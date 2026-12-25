@@ -16,6 +16,31 @@ dist/bin/rattle                      # the whole compiler, with the prover
 
 `rattlec` needs Xcode's command line tools, for `clang`. The build also needs `rustup`, which fetches the nightly that AnTT names.
 
+## The native compiler, with no LLVM
+
+This fork joins [rattle-foundation/rattle](https://github.com/rattle-foundation/rattle) with [roscopeco/rattle](https://github.com/roscopeco/rattle)'s arm64 port, and works on what `-O3` makes for arm64. It isn't affiliated with either.
+
+```sh
+./from-seed.sh OLDER_RATTLE          # three stages; the last two have to be the same bytes
+./compile.sh hello.rt                # ./hello, at -O3; the first run also compiles the standard library
+./compile.sh --proved hello.rt       # with the generator whose code is proved, which is much slower
+./check-o3.py                        # each test program, both ways: output and exit code have to agree
+```
+
+| File | What it does |
+|---|---|
+| `from-seed.sh` | Builds this tree's compiler from an older native one. The seed only makes stage 1. |
+| `native.py` | Builds a crate of `seed/crates.txt` and those below it. `-O3` takes the optimizing generator. |
+| `compile.sh` | Compiles one program. It keeps the compiled standard library in `build/std`. |
+| `crates.sh` | Writes `seed/crates.txt` anew, after a change to the BUILD files. |
+
+What to know before you use it:
+
+- **No proof covers the code that `-O3` makes for arm64**, nor a compiler that is built with it. `check-o3.py` and the self-build test it.
+- The arm64 proofs haven't been run since the two trees were joined. Where a merge conflicted in a proof, roscopeco's side was kept.
+- `std::process::Command` is absent on macOS.
+- `object` takes the optimizing generator only with `--unproved`.
+
 ## How it works
 
 1. `rattle bodies`, the compiler's own front end, takes source to MIR. It is the real compiler, with no change to its source.

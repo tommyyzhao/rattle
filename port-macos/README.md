@@ -25,6 +25,7 @@ This fork joins [rattle-foundation/rattle](https://github.com/rattle-foundation/
 ./compile.sh hello.rt                # ./hello, at -O3; the first run also compiles the standard library
 ./compile.sh --proved hello.rt       # with the generator whose code is proved, which is much slower
 ./check-o3.py                        # each test program, both ways: output and exit code have to agree
+./edges.py                           # what -O3 rewrites for arm64, at the edges of its types, against rustc
 ```
 
 | File | What it does |
@@ -36,7 +37,7 @@ This fork joins [rattle-foundation/rattle](https://github.com/rattle-foundation/
 
 What to know before you use it:
 
-- **No proof covers the code that `-O3` makes for arm64**, nor a compiler that is built with it. `check-o3.py` and the self-build test it.
+- **No proof covers the code that `-O3` makes for arm64**, nor a compiler that is built with it. `check-o3.py`, `edges.py` and the self-build test it.
 - The arm64 proofs haven't been run since the two trees were joined. Where a merge conflicted in a proof, roscopeco's side was kept.
 - `std::process::Command` is absent on macOS.
 - `object` takes the optimizing generator only with `--unproved`.

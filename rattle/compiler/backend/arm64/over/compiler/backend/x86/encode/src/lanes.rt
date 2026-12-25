@@ -74,6 +74,11 @@ fn on_lanes(w: &mut Words, op: LaneOp, width: Width, d: u32, a: u32, b: u32) {
         LaneOp::SubClamped => 0x6E20_2C00,
         LaneOp::AddClampedSigned => 0x4E20_0C00,
         LaneOp::SubClampedSigned => 0x4E20_2C00,
+        // What `rows/counted` writes for the bits of each byte.
+        LaneOp::Magnitude if width == Width::W64 => {
+            w.two(0x4E20_5800, d, b);
+            return;
+        }
         LaneOp::Magnitude => {
             w.two(0x4E20_B800 | size, d, b);
             return;

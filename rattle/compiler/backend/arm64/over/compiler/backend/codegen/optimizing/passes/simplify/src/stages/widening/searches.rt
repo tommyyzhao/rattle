@@ -1,0 +1,633 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Loops that only look for something: they read one element a turn, write no memory, and leave where a test of it
+//! holds. The way back to such a loop's head gets a wide loop, which goes over whole blocks that hold nothing to leave
+//! for. The old loop looks at the first elements and the last ones, and at the block with the find, so all that is read
+//! after the loop comes from it. A block lies on a multiple of its size, and the loop would read its first element, so
+//! no page is touched that the loop leaves alone.
+
+use crate::analyses::Analyses;
+use crate::branches::copies::redirect;
+use crate::steps::keep::is_whole;
+use crate::{Scratch, edit};
+use ids::{Class, Label};
+use machine::{Scale, Size, Width};
+use mid::{Addr, BLOCKS, Base, BinOp, Block, Cond, Func, Index, Inst, LaneOp, LaneSet, Operand, Reg, Term, Test, VectorOp};
+use mid_func::operand::{imm, reg, same, same_addr};
+use mid_func::regs::{Regs, writes};
+use mid_func::{build, lanes};
+use support::word;
+
+/// The most blocks and rows of a turn, and the most lines on lanes.
+const MAX_PATH: usize = 6;
+const MAX_ROWS: u32 = 24;
+const MAX_LINES: usize = 6;
+
+/// What a register holds in the turn at hand.
+#[derive(Clone, Copy)]
+enum Value {
+    /// The same in each turn.
+    Fixed { of: Operand },
+    /// What this register held when the turn began, and a number.
+    Step { of: Reg, add: i64 },
+    /// In its low bits the element that the nth line gives. The first line is the load.
+    Lane { nth: usize },
+    Unknown,
+}
+
+#[derive(Clone, Copy)]
+struct Line {
+    op: BinOp,
+    lhs: Value,
+    rhs: Value,
+}
+
+/// The turn leaves the loop where this holds, of two lanes or of a lane and a number.
+#[derive(Clone, Copy)]
+struct Hit {
+    cond: Cond,
+    lhs: Value,
+    rhs: Value,
+}
+
+/// The turn leaves the loop where this holds of the register's first value and `add`, and `end`.
+#[derive(Clone, Copy)]
+struct Bound {
+    cond: Cond,
+    of: Reg,
+    add: i64,
+    end: Operand,
+}
+
+#[derive(Drop)]
+struct Plan {
+    head: Label,
+    latch: Label,
+    w: Width,
+    at: Addr,
+    lines: Vec<Line>,
+    hits: Vec<Hit>,
+    bounds: Vec<Bound>,
+    written: Vec<Reg>,
+    known: Vec<(Reg, Value)>,
+    /// What each turn adds to the registers that the next one reads.
+    steps: Vec<(Reg, i64)>,
+}
+
+fn swapped(cond: Cond) -> Cond {
+    match cond {
+        Cond::Eq | Cond::Ne => cond,
+        Cond::Ult => Cond::Ugt,
+        Cond::Ule => Cond::Uge,
+        Cond::Ugt => Cond::Ult,
+        Cond::Uge => Cond::Ule,
+        Cond::Slt => Cond::Sgt,
+        Cond::Sle => Cond::Sge,
+        Cond::Sgt => Cond::Slt,
+        Cond::Sge => Cond::Sle,
+    }
+}
+
+fn negated(cond: Cond) -> Cond {
+    match cond {
+        Cond::Eq => Cond::Ne,
+        Cond::Ne => Cond::Eq,
+        Cond::Ult => Cond::Uge,
+        Cond::Ule => Cond::Ugt,
+        Cond::Ugt => Cond::Ule,
+        Cond::Uge => Cond::Ult,
+        Cond::Slt => Cond::Sge,
+        Cond::Sle => Cond::Sgt,
+        Cond::Sgt => Cond::Sle,
+        Cond::Sge => Cond::Slt,
+    }
+}
+
+/// The same condition on numbers whose top bit is clear.
+fn unsigned(cond: Cond) -> Cond {
+    match cond {
+        Cond::Slt => Cond::Ult,
+        Cond::Sle => Cond::Ule,
+        Cond::Sgt => Cond::Ugt,
+        Cond::Sge => Cond::Uge,
+        _ => cond,
+    }
+}
+
+fn moved(disp: i32, by: i64) -> Option<i32> {
+    let sum = disp as i64 + by;
+    if sum.unsigned_abs() < 1 << 20 { Some(sum as i32) } else { None }
+}
+
+fn times(scale: Scale) -> i64 {
+    match scale {
+        Scale::X1 => 1,
+        Scale::X2 => 2,
+        Scale::X4 => 4,
+        Scale::X8 => 8,
+    }
+}
+
+impl Plan {
+    fn value(&self, of: Operand) -> Value {
+        let Operand::Reg { reg } = of else {
+            return Value::Fixed { of };
+        };
+        for (r, v) in self.known.iter().rev() {
+            if r.id == reg.id {
+                return *v;
+            }
+        }
+        if self.written.iter().any(|r| r.id == reg.id) {
+            return Value::Step { of: reg, add: 0 };
+        }
+        Value::Fixed { of }
+    }
+
+    /// The address by what its registers held when the turn began.
+    fn place(&self, addr: Addr) -> Option<Addr> {
+        let Base::Reg { reg: base } = addr.base else {
+            return None;
+        };
+        let mut at = addr;
+        match self.value(reg(base)) {
+            Value::Fixed { of: Operand::Reg { reg } } => at.base = Base::Reg { reg },
+            Value::Step { of, add } => {
+                at.base = Base::Reg { reg: of };
+                at.disp = moved(at.disp, add)?;
+            }
+            _ => return None,
+        }
+        if let Index::Scaled { reg: index, scale } = addr.index {
+            match self.value(reg(index)) {
+                Value::Fixed { of: Operand::Reg { reg } } => at.index = Index::Scaled { reg, scale },
+                Value::Step { of, add } => {
+                    at.index = Index::Scaled { reg: of, scale };
+                    at.disp = moved(at.disp, add.checked_mul(times(scale))?)?;
+                }
+                _ => return None,
+            }
+        }
+        Some(at)
+    }
+
+    fn load(&mut self, w: Width, addr: Addr) -> Value {
+        let Some(at) = self.place(addr) else {
+            return Value::Unknown;
+        };
+        if self.lines.is_empty() {
+            self.w = w;
+            self.at = at;
+            let none = Value::Unknown;
+            self.lines.push(Line { op: BinOp::Add, lhs: none, rhs: none });
+        }
+        if w == self.w && same_addr(at, self.at) { Value::Lane { nth: 0 } } else { Value::Unknown }
+    }
+
+    fn sum(&self, a: Value, b: Value, is_less: bool) -> Value {
+        if let (Value::Step { of, add }, Value::Fixed { of: Operand::Imm { bits } }) = (a, b) {
+            let by = bits as i64;
+            if by.unsigned_abs() < 1 << 16 && add.unsigned_abs() < 1 << 20 {
+                return Value::Step { of, add: if is_less { add - by } else { add + by } };
+            }
+        }
+        Value::Unknown
+    }
+
+    fn bin(&mut self, f: &Func, op: BinOp, s: Size, lhs: Operand, rhs: Operand) -> Value {
+        let (a, b) = (self.value(lhs), self.value(rhs));
+        if s == Size::S64 {
+            let sum = match op {
+                BinOp::Add if matches!(a, Value::Fixed { .. }) => self.sum(b, a, false),
+                BinOp::Add => self.sum(a, b, false),
+                BinOp::Sub => self.sum(a, b, true),
+                _ => Value::Unknown,
+            };
+            if let Value::Step { .. } = sum {
+                return sum;
+            }
+        }
+        let keeps_low = matches!(op, BinOp::Add | BinOp::Sub | BinOp::And | BinOp::Or | BinOp::Xor);
+        if !keeps_low || !self.are_lanes(f, a, b) || (self.w == Width::W64 && s != Size::S64) || self.lines.len() == MAX_LINES {
+            return Value::Unknown;
+        }
+        self.lines.push(Line { op, lhs: a, rhs: b });
+        Value::Lane { nth: self.lines.len() - 1 }
+    }
+
+    /// Whether one is a lane, and the other too or the same in each turn.
+    fn are_lanes(&self, f: &Func, a: Value, b: Value) -> bool {
+        let may_spread = |v: Value| match v {
+            Value::Lane { .. } | Value::Fixed { of: Operand::Imm { .. } } => true,
+            Value::Fixed { of: Operand::Reg { reg } } => f.classes[reg.id as usize] == Class::Int,
+            _ => false,
+        };
+        (matches!(a, Value::Lane { .. }) || matches!(b, Value::Lane { .. })) && may_spread(a) && may_spread(b)
+    }
+
+    fn row(&mut self, f: &Func, inst: &Inst, list: &mut Regs) -> Option<()> {
+        let (dst, value) = match *inst {
+            Inst::Nop => return Some(()),
+            Inst::Store { .. } | Inst::Copy { .. } | Inst::Bulk { .. } | Inst::Call { .. } | Inst::Havoc { .. } => {
+                return None;
+            }
+            Inst::Move { dst, src } => (dst, self.value(src)),
+            Inst::Load { w, dst, addr } => (dst, self.load(w, addr)),
+            Inst::Bin { op, s, dst, lhs, rhs } => (dst, self.bin(f, op, s, lhs, rhs)),
+            Inst::Zext { from, dst, src } => match self.value(reg(src)) {
+                Value::Lane { nth } if from == self.w => (dst, Value::Lane { nth }),
+                _ => (dst, Value::Unknown),
+            },
+            Inst::Lea { dst, addr } => match (addr.base, addr.index) {
+                (Base::Reg { reg: base }, Index::None) => {
+                    let by = Value::Fixed { of: imm(addr.disp as i64 as u64) };
+                    (dst, self.sum(self.value(reg(base)), by, false))
+                }
+                _ => (dst, Value::Unknown),
+            },
+            _ => {
+                writes(f, inst, list);
+                for k in 0..list.len {
+                    self.known.push((list.regs[k], Value::Unknown));
+                }
+                return Some(());
+            }
+        };
+        self.known.push((dst, value));
+        Some(())
+    }
+
+    /// Notes a test after which the turn leaves the loop.
+    fn test(&mut self, f: &Func, cond: Cond, w: Width, lhs: Operand, rhs: Operand) -> Option<()> {
+        let (a, b) = (self.value(lhs), self.value(rhs));
+        match (a, b) {
+            (Value::Fixed { .. }, Value::Fixed { .. }) => return Some(()),
+            (Value::Step { of, add }, Value::Fixed { of: end }) if w == Width::W64 => {
+                self.bounds.push(Bound { cond, of, add, end });
+                return Some(());
+            }
+            (Value::Fixed { of: end }, Value::Step { of, add }) if w == Width::W64 => {
+                self.bounds.push(Bound { cond: swapped(cond), of, add, end });
+                return Some(());
+            }
+            _ => {}
+        }
+        if !self.are_lanes(f, a, b) {
+            return None;
+        }
+        let mut cond = cond;
+        if w != self.w {
+            // The element itself has nothing above it.
+            let (Value::Lane { nth: 0 }, Value::Fixed { of: Operand::Imm { bits } }) = (a, b) else {
+                return None;
+            };
+            if word::bits(w) < word::bits(self.w) || word::low(w, bits) > word::mask(self.w) {
+                return None;
+            }
+            cond = unsigned(cond);
+        }
+        self.hits.push(Hit { cond, lhs: a, rhs: b });
+        Some(())
+    }
+
+    fn step(&self, r: Reg) -> i64 {
+        self.steps.iter().find(|(of, _)| of.id == r.id).map_or(0, |(_, by)| *by)
+    }
+
+    fn turns(&self) -> u64 {
+        size(self.w) / word::bytes(self.w) as u64
+    }
+
+    /// Whether the bound holds for all turns ahead where the register is more than their steps from its end. The turn
+    /// before has passed the test, so the register has not gone by the end.
+    fn suits(&self, b: &Bound) -> bool {
+        let step = self.step(b.of);
+        let by = if step < 0 { -b.add } else { b.add };
+        match b.cond {
+            Cond::Eq => step != 0 && 0 <= by && by <= step.abs(),
+            Cond::Uge | Cond::Sge => step > 0 && (by == step || (by == 0 && step == 1)),
+            Cond::Ugt | Cond::Sgt => step > 0 && by == step,
+            _ => false,
+        }
+    }
+
+    /// Fills in what the next turn reads. Gives whether the loop is one that blocks may go over.
+    fn settle(&mut self, a: &Analyses) -> bool {
+        for k in 0..self.written.len() {
+            let r = self.written[k];
+            if a.live.at_entry(&a.graph, self.head, r) && self.step(r) == 0 {
+                match self.value(reg(r)) {
+                    Value::Step { of, add } if of.id == r.id => self.steps.push((r, add)),
+                    _ => return false,
+                }
+            }
+        }
+        for b in &mut self.bounds {
+            // A number that is not to be passed is the one before a number that is not to be reached.
+            if let (Cond::Ugt, Operand::Imm { bits }) = (b.cond, b.end) && bits != u64::MAX {
+                b.cond = Cond::Uge;
+                b.end = imm(bits + 1);
+            }
+        }
+        let mut stride = 0;
+        if let Base::Reg { reg } = self.at.base {
+            stride += self.step(reg);
+        }
+        if let Index::Scaled { reg, scale } = self.at.index {
+            stride += self.step(reg) * times(scale);
+        }
+        let few = |b: &Bound| matches!(b.end, Operand::Imm { bits } if b.cond != Cond::Eq && bits < 4 * self.turns());
+        stride == word::bytes(self.w) as i64 && self.bounds.iter().all(|b| self.suits(b) && !few(b))
+    }
+}
+
+/// The bytes of a block: sixteen elements, or as many as four vectors hold.
+fn size(w: Width) -> u64 {
+    (16 * word::bytes(w) as u64).min(64)
+}
+
+/// The test that lanes have for this one, whether it takes the two the other way round, and whether it says where it
+/// does not hold.
+fn on_lanes(cond: Cond) -> (Cond, bool, bool) {
+    match cond {
+        Cond::Eq => (Cond::Eq, false, false),
+        Cond::Ne => (Cond::Eq, false, true),
+        Cond::Uge => (Cond::Uge, false, false),
+        Cond::Ule => (Cond::Uge, true, false),
+        Cond::Ult => (Cond::Uge, false, true),
+        Cond::Ugt => (Cond::Uge, true, true),
+        Cond::Sgt => (Cond::Sgt, false, false),
+        Cond::Slt => (Cond::Sgt, true, false),
+        Cond::Sle => (Cond::Sgt, false, true),
+        Cond::Sge => (Cond::Sgt, true, true),
+    }
+}
+
+/// Reads one turn of the loop from its head back to it, if that is all the loop has.
+fn plan(f: &Func, a: &Analyses, set: &LaneSet, head: Label, list: &mut Regs) -> Option<Plan> {
+    let mut path = [head; MAX_PATH];
+    let (mut len, mut rows, mut block) = (0, 0, head);
+    while len == 0 || block.id != head.id {
+        if len == MAX_PATH || !a.loops.is_in(head, block) {
+            return None;
+        }
+        path[len] = block;
+        len += 1;
+        rows += f.blocks[block.id as usize].insts.len;
+        block = match f.blocks[block.id as usize].term {
+            Term::Jump { to } => to,
+            Term::Branch { yes, no, .. } => {
+                let stays = a.loops.contains(&a.graph, head, yes);
+                if stays == a.loops.contains(&a.graph, head, no) {
+                    return None;
+                }
+                if stays { yes } else { no }
+            }
+            _ => return None,
+        };
+    }
+    if rows > MAX_ROWS {
+        return None;
+    }
+    let mut p = Plan {
+        head,
+        latch: path[len - 1],
+        w: Width::W8,
+        at: Addr { base: Base::Area, index: Index::None, disp: 0 },
+        lines: Vec::new(),
+        hits: Vec::new(),
+        bounds: Vec::new(),
+        written: Vec::new(),
+        known: Vec::new(),
+        steps: Vec::new(),
+    };
+    for block in &path[..len] {
+        let insts = f.blocks[block.id as usize].insts;
+        for row in insts.first..insts.first + insts.len {
+            writes(f, &f.insts[row as usize], list);
+            for k in 0..list.len {
+                p.written.push(list.regs[k]);
+            }
+        }
+    }
+    for k in 0..len {
+        let Block { insts, term } = f.blocks[path[k].id as usize];
+        for row in insts.first..insts.first + insts.len {
+            p.row(f, &f.insts[row as usize], list)?;
+        }
+        if let Term::Branch { test, yes, .. } = term {
+            let Test::Int { cond, w, lhs, rhs } = test else {
+                return None;
+            };
+            let next = path[(k + 1) % len];
+            p.test(f, if yes.id == next.id { negated(cond) } else { cond }, w, lhs, rhs)?;
+        }
+    }
+    let has = |op: LaneOp| lanes::has(set, op, p.w);
+    let is_whole = !p.hits.is_empty()
+        && p.lines.iter().skip(1).all(|l| has(LaneOp::Each { op: l.op }))
+        && p.hits.iter().all(|h| has(LaneOp::Test { cond: on_lanes(h.cond).0 }));
+    if is_whole { Some(p) } else { None }
+}
+
+fn fresh(out: &mut Func) -> Reg {
+    build::fresh(out, Class::Int)
+}
+
+fn bin(out: &mut Func, op: BinOp, lhs: Operand, rhs: Operand) -> Reg {
+    let dst = fresh(out);
+    build::push(out, Inst::Bin { op, s: Size::S64, dst, lhs, rhs });
+    dst
+}
+
+fn test(cond: Cond, lhs: Reg, bits: u64) -> Test {
+    Test::Int { cond, w: Width::W64, lhs: reg(lhs), rhs: imm(bits) }
+}
+
+/// The number in each lane of a word.
+fn spread(out: &mut Func, of: Operand, w: Width) -> Reg {
+    let dst = build::fresh(out, Class::Float);
+    let src = match of {
+        Operand::Imm { bits } => imm(word::mul(word::low(w, bits), lanes::units(w))),
+        Operand::Reg { reg: src } if w != Width::W64 => {
+            let low = fresh(out);
+            build::push(out, Inst::Zext { from: w, dst: low, src });
+            reg(bin(out, BinOp::Mul, reg(low), imm(lanes::units(w))))
+        }
+        Operand::Reg { .. } => of,
+    };
+    build::push(out, Inst::Move { dst, src });
+    dst
+}
+
+/// The words of the lines so far, and the numbers that are spread.
+#[derive(Drop)]
+struct Made {
+    lines: Vec<Vec<Reg>>,
+    spread: Vec<(Operand, Reg)>,
+}
+
+impl Made {
+    fn word(&self, of: Value, nth: usize) -> Operand {
+        match of {
+            Value::Lane { nth: line } => reg(self.lines[line][nth]),
+            Value::Fixed { of } => match self.spread.iter().find(|(was, _)| same(*was, of)) {
+                Some((_, r)) => reg(*r),
+                None => unreachable!(),
+            },
+            _ => unreachable!(),
+        }
+    }
+}
+
+fn wordwise(out: &mut Func, op: LaneOp, w: Width, count: usize, of: impl Fn(usize) -> (Operand, Operand) + Drop) -> Vec<Reg> {
+    let made: Vec<Reg> = (0..count).map(|_| build::fresh(out, Class::Float)).collect();
+    for (q, &dst) in made.iter().enumerate() {
+        let (lhs, rhs) = of(q);
+        build::push(out, Inst::Lanes { op, w, dst, lhs, rhs });
+    }
+    made
+}
+
+/// All the words as one, by this operation.
+fn joined(out: &mut Func, op: BinOp, mut words: Vec<Reg>) -> Reg {
+    while words.len() > 2 {
+        let half = words.len() / 2;
+        words = wordwise(out, LaneOp::Each { op }, Width::W64, half, |q| (reg(words[q]), reg(words[half + q])));
+    }
+    let (low, high) = (fresh(out), fresh(out));
+    build::push(out, Inst::Move { dst: low, src: reg(words[0]) });
+    build::push(out, Inst::Move { dst: high, src: reg(words[1]) });
+    bin(out, op, reg(low), reg(high))
+}
+
+/// Ends the block with the tests that no turn of the next block leaves the loop by its bounds.
+fn end_by_bounds(out: &mut Func, p: &Plan, block: Label, yes: Label) {
+    let mut block = block;
+    for (k, b) in p.bounds.iter().enumerate() {
+        let step = p.step(b.of);
+        let left = if step > 0 {
+            bin(out, BinOp::Sub, b.end, reg(b.of))
+        } else {
+            bin(out, BinOp::Sub, reg(b.of), b.end)
+        };
+        let next = if k + 1 == p.bounds.len() { yes } else { build::label(out) };
+        let test = test(Cond::Ugt, left, step.unsigned_abs() * p.turns());
+        build::end(out, block, Term::Branch { test, yes: next, no: p.head });
+        if next.id != yes.id {
+            build::start(out, next);
+            block = next;
+        }
+    }
+    if p.bounds.is_empty() {
+        build::end(out, block, Term::Jump { to: yes });
+    }
+}
+
+fn write(out: &mut Func, p: &Plan) {
+    let (back, near, ready, wide, on) =
+        (build::label(out), build::label(out), build::label(out), build::label(out), build::label(out));
+    let (w, bytes) = (p.w, size(p.w));
+    redirect(out, p.latch, p.head, back);
+
+    build::start(out, back);
+    let at = fresh(out);
+    build::push(out, Inst::Lea { dst: at, addr: p.at });
+    let past = bin(out, BinOp::And, reg(at), imm(bytes - 1));
+    build::end(out, back, Term::Branch { test: test(Cond::Eq, past, 0), yes: near, no: p.head });
+    build::start(out, near);
+    end_by_bounds(out, p, near, ready);
+
+    build::start(out, ready);
+    let mut m = Made { lines: Vec::new(), spread: Vec::new() };
+    let sides = p.lines.iter().skip(1).map(|l| (l.lhs, l.rhs)).chain(p.hits.iter().map(|h| (h.lhs, h.rhs)));
+    for (a, b) in sides {
+        for side in [a, b] {
+            if let Value::Fixed { of } = side && !m.spread.iter().any(|(was, _)| same(*was, of)) {
+                m.spread.push((of, spread(out, of, w)));
+            }
+        }
+    }
+    build::end(out, ready, Term::Jump { to: wide });
+
+    build::start(out, wide);
+    let count = (bytes / 8) as usize;
+    let loaded: Vec<Reg> = (0..count).map(|_| build::fresh(out, Class::Float)).collect();
+    for (q, &dst) in loaded.iter().enumerate() {
+        let addr = Addr { disp: p.at.disp + 8 * q as i32, ..p.at };
+        build::push(out, Inst::Load { w: Width::W64, dst, addr });
+    }
+    m.lines.push(loaded);
+    for l in p.lines.iter().skip(1) {
+        let words = wordwise(out, LaneOp::Each { op: l.op }, w, count, |q| (m.word(l.lhs, q), m.word(l.rhs, q)));
+        m.lines.push(words);
+    }
+    // The lanes to leave for, and those to stay for.
+    let mut found: [Option<Vec<Reg>>; 2] = [None, None];
+    for h in &p.hits {
+        let (cond, swaps, is_not) = on_lanes(h.cond);
+        let (a, b) = if swaps { (h.rhs, h.lhs) } else { (h.lhs, h.rhs) };
+        let words = wordwise(out, LaneOp::Test { cond }, w, count, |q| (m.word(a, q), m.word(b, q)));
+        let op = if is_not { BinOp::And } else { BinOp::Or };
+        let all = match found[is_not as usize].take() {
+            None => words,
+            Some(old) => wordwise(out, LaneOp::Each { op }, Width::W64, count, |q| (reg(old[q]), reg(words[q]))),
+        };
+        found[is_not as usize] = Some(all);
+    }
+    let [leaves, stays] = found;
+    let mut block = wide;
+    if let Some(words) = leaves {
+        let any = joined(out, BinOp::Or, words);
+        let next = if stays.is_some() { build::label(out) } else { on };
+        build::end(out, block, Term::Branch { test: test(Cond::Eq, any, 0), yes: next, no: p.head });
+        build::start(out, next);
+        block = next;
+    }
+    if let Some(words) = stays {
+        let all = joined(out, BinOp::And, words);
+        build::end(out, block, Term::Branch { test: test(Cond::Eq, all, u64::MAX), yes: on, no: p.head });
+        build::start(out, on);
+    }
+    for (r, by) in &p.steps {
+        let rhs = imm((*by * p.turns() as i64) as u64);
+        build::push(out, Inst::Bin { op: BinOp::Add, s: Size::S64, dst: *r, lhs: reg(*r), rhs });
+    }
+    end_by_bounds(out, p, on, wide);
+}
+
+/// Returns whether some loop got a wide loop. The function is then no longer in SSA form.
+pub fn widen(f: &mut Func, spare: &mut Func, s: &mut Scratch) -> bool {
+    if s.stopped || lanes::is_empty(&s.walk.lanes) {
+        return false;
+    }
+    let mut list = Regs::new();
+    let mut plans = Vec::new();
+    for i in 0..s.analyses.graph.norder {
+        let head = s.analyses.graph.order[i];
+        if s.analyses.loops.is_head[head.id as usize] {
+            if let Some(p) = plan(f, &s.analyses, &s.walk.lanes, head, &mut list) {
+                plans.push(p);
+            }
+        }
+    }
+    if plans.is_empty() {
+        return false;
+    }
+    let Analyses { graph, live, .. } = &mut s.analyses;
+    live.fill(graph, f);
+    plans.retain_mut(|p| p.settle(&s.analyses));
+    if plans.is_empty() || f.nblocks + 16 * plans.len() > BLOCKS / 2 {
+        return false;
+    }
+    edit::copy(f, spare);
+    for p in &plans {
+        write(spare, p);
+    }
+    if !is_whole(spare, s) {
+        return false;
+    }
+    edit::replace_with(f, spare);
+    s.analyses.update(f);
+    true
+}

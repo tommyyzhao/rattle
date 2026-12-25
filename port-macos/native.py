@@ -1,21 +1,25 @@
 #!/usr/bin/env python3
-"""native.py FOLDER MAIN [--image LIBRARY] [--extra NAME=ROOT,DEPENDENCY...] [-O3]: builds the crate MAIN of
+"""native.py FOLDER MAIN [--image LIBRARY] [--extra NAME=ROOT,DEPENDENCY...] [-O3 [--proved]]: builds the crate MAIN of
 seed/crates.txt, or one given with --extra, with build/rattle-a64's own generator, as upstream's
 rattle/bootstrap/steps.sh does: an interface and an object for each crate, then a link. With --image, the program
 calls the functions of that library, which macOS's loader finds where its header says. The executable is
-FOLDER/MAIN. RATTLE names another compiler than build/rattle-a64, and TARGET another target than aarch64-macos. A crate waits only for the interfaces of those
+FOLDER/MAIN. RATTLE names another compiler than build/rattle-a64, TARGET another target than aarch64-macos, and TREE other
+sources than build/arm64/rattle. A crate waits only for the interfaces of those
 that it depends on.
 
 Objects are built with --baseline, from source, unless -O3 is given: then each crate's bodies are optimized with
-those of all the crates below it."""
+those of all the crates below it, and the code is that of `rattle build -O3`, which has no proof. --proved takes the
+proved generator's, which is several times as large and slow."""
 import os, subprocess, sys, time
 from concurrent.futures import ThreadPoolExecutor
 here = os.path.dirname(os.path.realpath(__file__))
-compiler, tree = os.path.realpath(os.environ.get("RATTLE", f"{here}/build/rattle-a64")), f"{here}/build/arm64/rattle"
+compiler, tree = os.path.realpath(os.environ.get("RATTLE", f"{here}/build/rattle-a64")), os.path.realpath(os.environ.get("TREE", f"{here}/build/arm64/rattle"))
 target = ["--target", os.environ.get("TARGET", "aarch64-macos")]
 arguments = sys.argv[1:]
 image = extra = None; optimized = "-O3" in arguments
 if optimized: arguments.remove("-O3")
+generator = ["--unproved"]
+if "--proved" in arguments: arguments.remove("--proved"); generator = []
 if "--image" in arguments:
     at = arguments.index("--image"); image = os.path.realpath(arguments[at + 1]); del arguments[at:at + 2]
 crates = {line.split()[0]: line.split()[1:] for line in open(f"{here}/seed/crates.txt")}
@@ -60,8 +64,11 @@ with ThreadPoolExecutor(os.cpu_count()) as pool:
 if optimized and not failed:
     def optimize(index):
         name = order[index]
-        run(name, "object", "-O3", f"{out}/{name}.bodies", *[f"{out}/{d}.bodies" for d in order[:index] if d in closure(name, [])])
-    with ThreadPoolExecutor(os.cpu_count()) as pool: list(pool.map(optimize, range(len(order))))
+        threads = ["--threads", str(os.cpu_count())] if name == main else []
+        run(name, "object", "-O3", *generator, *threads, f"{out}/{name}.bodies", *[f"{out}/{d}.bodies" for d in order[:index] if d in closure(name, [])])
+    # The largest first, so that none is left to run alone at the end.
+    by_size = sorted(range(len(order)), key=lambda index: (order[index] != main, -os.path.getsize(f"{out}/{order[index]}.bodies")))
+    with ThreadPoolExecutor(os.cpu_count()) as pool: list(pool.map(optimize, by_size))
 if failed: sys.exit(f"{len(failed)} steps failed")
 run(main, "link", "--unproved", *(["--image", image] if image else []), *[f"{out}/{n}.object" for n in order])
 if failed: sys.exit("the link failed")

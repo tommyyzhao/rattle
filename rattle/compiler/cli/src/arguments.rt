@@ -58,7 +58,8 @@ steps:
                           with --tests it says which functions only the test build has
 
 options:
-  --unproved                allow an executable with no verdict; build and link require this
+  --unproved                allow an executable with no verdict; build and link require this, and object
+                            takes it where a level's code for the target has no proof
   -g, --debug-info          make build write line tables, which map each function's first
                             instruction to the line of its `fn`, for addr2line, gdb and perf; the
                             lines inside a function have none yet, and no segment loads them
@@ -89,8 +90,6 @@ options:
   --edition CRATE/YEAR      the edition of that crate's `.rs` files; before 2024, some temporaries
                             end later, and nothing else changes
   --env CRATE/NAME=VALUE    what `env!(\"NAME\")` gives in that crate
-  --target NAME             the processor and system to build for: x86_64-linux, the default, or
-                            aarch64-macos. Each crate has to list it in `#![targets(..)]`
   --interface FILE          the interface of a dependency
   --codegen-interface FILE  the codegen interface of a dependency
   --codegen-output FILE     where the interface step also writes the codegen interface
@@ -190,7 +189,8 @@ options of link and verdict:
 
 option of the steps that read source and write no proof (interface, codegen-interface, shims,
 mir, bodies, expand, test-list, contract-list, and object with --baseline or -O3), and of link:
-  --target NAME     x86_64-linux (default), or x86_64-windows, for which a file NAME.windows.rt
+  --target NAME     x86_64-linux (default), aarch64-macos, which only the compiler that port-macos builds
+                    makes code for, or x86_64-windows, for which a file NAME.windows.rt
                     takes the place of NAME.rt where both are there. A step that makes or checks
                     a proof refuses it, since nothing models Windows yet. build takes it only in a
                     rattle that runs on Windows, with --unproved and either --baseline or -O3, and says
@@ -259,6 +259,8 @@ pub struct Arguments<'a> {
     checks: Vec<&'a str>,
     /// Whether build leaves the checks out. They are its default for each crate that is not a library's.
     is_unchecked: bool,
+    /// Nothing that this step writes has to be covered by a proof.
+    pub is_unproved: bool,
     editions: Vec<(&'a str, u16)>,
     /// The processor and system that the build is for.
     pub target: BuildTarget,
@@ -338,6 +340,7 @@ impl<'a> Arguments<'a> {
             lossy_casts: Vec::new(),
             checks: Vec::new(),
             is_unchecked: false,
+            is_unproved: false,
             editions: Vec::new(),
             output: "",
             inputs: Vec::new(),
@@ -391,7 +394,6 @@ impl<'a> Arguments<'a> {
             seed: None,
         };
 
-        let mut allows_unproved = false;
         while let Some((position, word)) = words.next() {
             if word.starts_with("-O") || word.as_str() == "--baseline" {
                 arguments.set_level(word.as_str())?;
@@ -403,7 +405,7 @@ impl<'a> Arguments<'a> {
             } else if word.as_str() == "--help" {
                 return Err(String::from(USAGE));
             } else if word.as_str() == "--unproved" {
-                allows_unproved = true;
+                arguments.is_unproved = true;
             } else if word.as_str() == "--incremental" {
                 arguments.is_incremental = true;
             } else if word.as_str() == "--watch" {
@@ -448,7 +450,7 @@ impl<'a> Arguments<'a> {
         if arguments.profile.is_some() && !matches!(arguments.level(), Level::O3) {
             return Err(String::from("error: only -O3 takes a `--profile`"));
         }
-        check_unproved(arguments.step, allows_unproved)?;
+        check_unproved(arguments.step, arguments.is_unproved)?;
         let checks_proofs = matches!(
             arguments.step,
             Step::Logic | Step::Contracts | Step::Theorem | Step::Typing | Step::Verdict
@@ -934,10 +936,6 @@ impl<'a> Arguments<'a> {
             "--lossy-casts" => self.lossy_casts.push(parse_name(value)?),
             "--checks" => self.checks.push(parse_name(value)?),
             "--edition" => self.editions.push(parse_edition(value)?),
-            "--target" => {
-                self.target = BuildTarget::named(value)
-                    .ok_or_else(|| format!("error: `{value}` is no target: give `x86_64-linux` or `aarch64-macos`"))?
-            }
             "--env" => self.variables.push(parse_variable(value)?),
             "--output" => self.output = value,
             "--interface" => self.interfaces.push(value),
@@ -975,7 +973,10 @@ impl<'a> Arguments<'a> {
             "--table-space" => self.table_space = parse_size(value)?,
             "--processor" => self.uses_avx512 = parse_processor(value)?,
             "--foreign-stack" => self.foreign_stack = parse_size(value)?,
-            "--target" => self.is_windows = parse_target(value)?,
+            "--target" => {
+                self.target = parse_target(value)?;
+                self.is_windows = matches!(self.target, BuildTarget::X64Windows);
+            }
             "--threads" => self.threads = Some(parse_count(value)?),
             "--seed" => self.seed = Some(parse_amount(value)?),
             _ => set_effort(&mut self.effort, option, value)?,
@@ -1011,8 +1012,8 @@ fn check_unproved(step: Step, is_allowed: bool) -> Result<(), String> {
         (true, false) => Err(String::from(
             "error: this step's executable has no verdict, so it needs `--unproved`",
         )),
-        (false, true) => Err(String::from(
-            "error: only a step that writes an unproved executable takes `--unproved`",
+        (false, true) if !matches!(step, Step::Object) => Err(String::from(
+            "error: only `object` and a step that writes an unproved executable take `--unproved`",
         )),
         _ => Ok(()),
     }
@@ -1197,17 +1198,11 @@ fn parse_processor(word: &str) -> Result<bool, String> {
     }
 }
 
-/// Each target's name, and whether it is Windows. The first is the default.
-pub(crate) const TARGETS: &[(&str, bool)] = &[("x86_64-linux", false), ("x86_64-windows", true)];
+/// Each target's name. The first is the default.
+pub(crate) const TARGETS: &[&str] = &["x86_64-linux", "x86_64-windows", "aarch64-macos"];
 
-/// Whether it is Windows.
-fn parse_target(word: &str) -> Result<bool, String> {
-    for &(name, is_windows) in TARGETS {
-        if name == word {
-            return Ok(is_windows);
-        }
-    }
-    Err(format!("error: unknown target `{word}`"))
+fn parse_target(word: &str) -> Result<BuildTarget, String> {
+    BuildTarget::named(word).ok_or_else(|| format!("error: unknown target `{word}`"))
 }
 
 fn parse_size(word: &str) -> Result<u64, String> {

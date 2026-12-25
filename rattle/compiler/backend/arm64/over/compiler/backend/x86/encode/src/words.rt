@@ -20,6 +20,9 @@ pub struct Words {
     pub len: usize,
     /// It names a register that has no number here, or is of a kind with no code.
     pub is_bad: bool,
+    /// Where the sum of an operand's base and index goes, and whether it is there already.
+    pub sum: u32,
+    pub is_known: bool,
 }
 
 /// An operation's bit for 64 bits.
@@ -43,6 +46,8 @@ impl Words {
             words: [0; ROOM],
             len: 0,
             is_bad: false,
+            sum: ADDRESS,
+            is_known: false,
         }
     }
 
@@ -56,17 +61,17 @@ impl Words {
     }
 
     pub fn g(&mut self, reg: Reg) -> u32 {
-        if reg.n >= 16 {
+        if !(reg.n < 16 || 23 <= reg.n && reg.n <= 28) {
             self.is_bad = true;
         }
-        reg.n % 16
+        reg.n % 32
     }
 
     pub fn v(&mut self, reg: Vreg) -> u32 {
-        if reg.n >= 16 {
+        if !(reg.n < 16 || 22 <= reg.n && reg.n < 32) {
             self.is_bad = true;
         }
-        reg.n % 16
+        reg.n % 32
     }
 
     pub fn two(&mut self, opcode: u32, d: u32, n: u32) {

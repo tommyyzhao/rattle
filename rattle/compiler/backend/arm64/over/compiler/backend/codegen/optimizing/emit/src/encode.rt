@@ -15,7 +15,7 @@ ghost { from RattleLemmas.Tests use IsTrue };
 ghost { from native.List use length as vec_len };
 ghost { from std.List use map };
 
-use crate::flags;
+use crate::{flags, fuse};
 use crate::line::Line;
 use crate::{Declined, is_ok};
 use ids::FnId;
@@ -72,7 +72,7 @@ fn load(code: &mut Code, laid_out: &Code, lines: &[Line]) -> bool
         return false;
     }
 
-    let needs = flags::needs(lines, laid_out.nlabels);
+    let (needs, labels) = flags::needs(lines, laid_out.nlabels);
     for position in 0..lines.len() {
         let Some(item) = flags::coded(lines[position].item(), needs[position]) else {
             return false;
@@ -82,6 +82,7 @@ fn load(code: &mut Code, laid_out: &Code, lines: &[Line]) -> bool
         }
         code.items[position] = item;
     }
+    fuse::fuse(&mut code.items[..lines.len()], &needs, &labels);
     code.nitems = lines.len();
     code.nlabels = laid_out.nlabels;
     code.frame = laid_out.frame;

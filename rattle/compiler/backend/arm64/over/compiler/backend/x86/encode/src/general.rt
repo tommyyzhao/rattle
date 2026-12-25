@@ -17,6 +17,8 @@ pub enum Need {
     None,
     /// Not CF.
     Signs,
+    /// Of a product: whether it fits.
+    Fits,
     All,
 }
 
@@ -48,11 +50,13 @@ pub fn instruction(w: &mut Words, inst: &Inst) {
         // The emitter makes each operation an `A64::Coded`, which says which flags are read.
         Inst::Op { .. } => w.is_bad = true,
         Inst::A64 { form } => match form {
-            A64::Coded { keeps, op } => match keeps {
-                Keeps::Full => operation(w, Need::All, op),
-                Keeps::Signs => operation(w, Need::Signs, op),
-                Keeps::Quiet => operation(w, Need::None, op),
-            },
+            A64::Coded { keeps, op } => operation(w, need_of(keeps), op),
+            A64::From { keeps, op, first } => from(w, need_of(keeps), op, first),
+            A64::Via { keeps, op, at, is_known } => {
+                w.sum = w.g(at);
+                w.is_known = is_known;
+                operation(w, need_of(keeps), op);
+            }
             A64::Store { w: width, mem, reg } => {
                 let at = w.whole_address(mem);
                 let (size, r) = (log_of(width) << 30, w.g(reg));
@@ -103,6 +107,58 @@ pub fn instruction(w: &mut Words, inst: &Inst) {
             let t = w.g(dst);
             w.put(0xF840_8400 | STACK << 5 | t);
         }
+    }
+}
+
+fn need_of(keeps: Keeps) -> Need {
+    match keeps {
+        Keeps::Full => Need::All,
+        Keeps::Signs => Need::Signs,
+        Keeps::Fits => Need::Fits,
+        Keeps::Quiet => Need::None,
+    }
+}
+
+/// An operation of general registers whose first operand isn't its destination.
+fn from(w: &mut Words, need: Need, op: Op, first: Reg) {
+    let a = w.g(first);
+    match op {
+        Op::Alu {
+            op,
+            w: width,
+            dst,
+            src: Rm::Reg { reg },
+        } => {
+            let (d, n) = (w.g(dst), w.g(reg));
+            alu_on(w, need, op, width, d, a, With::Register { n });
+        }
+        Op::AluImm {
+            op,
+            dst: Rm::Reg { reg },
+            imm,
+        } => {
+            let (width, value) = split(imm);
+            let d = w.g(reg);
+            alu_on(w, need, op, width, d, a, With::Constant { value });
+        }
+        Op::Imul {
+            s,
+            dst,
+            src: Rm::Reg { reg },
+        } => {
+            let (d, b) = (w.g(dst), w.g(reg));
+            multiply(w, need, s, d, a, b);
+        }
+        Op::Cmov {
+            cond,
+            s,
+            dst,
+            src: Rm::Reg { reg },
+        } => {
+            let (d, n) = (w.g(dst), w.g(reg));
+            w.three(0x1A80_0000 | sf(s) | condition(cond) << 12, d, n, a);
+        }
+        _ => w.is_bad = true,
     }
 }
 
@@ -575,7 +631,9 @@ fn multiply(w: &mut Words, need: Need, s: Size, d: u32, a: u32, b: u32) {
             w.three(0xEB20_C000, ZERO, RIGHT, d);
         }
     }
-    w.spilled_unless_equal();
+    if need != Need::Fits {
+        w.spilled_unless_equal();
+    }
 }
 
 /// To rdx and rax, from rax.
@@ -600,7 +658,9 @@ fn wide_product(w: &mut Words, need: Need, signed: bool, s: Size, b: u32) {
         (true, Size::S64) => w.three(0xEB80_FC00, ZERO, 2, 0),
         (true, Size::S32) => w.three(0xEB20_C000, ZERO, ADDRESS, 0),
     }
-    w.spilled_unless_equal();
+    if need != Need::Fits {
+        w.spilled_unless_equal();
+    }
 }
 
 fn divide(w: &mut Words, signed: bool, s: Size, b: u32) {

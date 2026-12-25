@@ -1,0 +1,254 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! What arm64 can say in fewer words than x86's instructions one by one. Each item keeps its place, and one that isn't
+//! needed any more becomes an instruction of no words. No proof covers this, as none covers `-O3` on arm64.
+
+use machine::{Reg, Size, Width};
+use x64::{A64, AluOp, Cond, Imm, Inst, Keeps, Op, Rm, WideOp};
+use x64_asm::Item;
+
+/// `after` says which flags are read after each item, and `labels` which are read from each label on.
+pub fn fuse(items: &mut [Item], after: &[u8], labels: &[u8]) {
+    for k in 1..items.len() {
+        branch_on(items, k, after, labels);
+    }
+    for k in 1..items.len() {
+        drop_copy(items, k);
+    }
+    keep_addresses(items);
+}
+
+/// An overflow or a carry that only the branch at `k` reads needs no word of its own: `Z` says whether a product
+/// fits, and `C` is what an addition carries.
+fn branch_on(items: &mut [Item], k: usize, after: &[u8], labels: &[u8]) {
+    let Item::Jcc { cond, to } = items[k] else {
+        return;
+    };
+    let Item::Inst {
+        inst: Inst::A64 { form: A64::Coded { op, .. } },
+    } = items[k - 1]
+    else {
+        return;
+    };
+    if after[k] != 0 || labels[to.id as usize] != 0 {
+        return;
+    }
+    let is_product = match op {
+        Op::Imul { .. } | Op::ImulImm { .. } => true,
+        Op::Wide { op, .. } => matches!(op, WideOp::Mul | WideOp::Imul),
+        _ => false,
+    };
+    let is_sum = match op {
+        Op::Alu { op, .. } | Op::AluTo { op, .. } | Op::AluImm { op, .. } => op == AluOp::Add,
+        _ => false,
+    };
+    let (keeps, cond) = if is_product {
+        match cond {
+            Cond::O | Cond::B => (Keeps::Fits, Cond::Ne),
+            Cond::No | Cond::Ae => (Keeps::Fits, Cond::E),
+            _ => return,
+        }
+    } else if is_sum {
+        match cond {
+            Cond::B => (Keeps::Signs, Cond::Ae),
+            Cond::Ae => (Keeps::Signs, Cond::B),
+            _ => return,
+        }
+    } else {
+        return;
+    };
+    items[k - 1] = Item::Inst {
+        inst: Inst::A64 { form: A64::Coded { keeps, op } },
+    };
+    items[k] = Item::Jcc { cond, to };
+}
+
+fn is_whole(w: Width) -> bool {
+    matches!(w, Width::W32 | Width::W64)
+}
+
+fn is_whole_imm(imm: Imm) -> bool {
+    matches!(imm, Imm::I32 { .. } | Imm::I64 { .. })
+}
+
+/// `op` on a copy: its other operand, if it is a register, is the copied one where it named the copy. None if arm64's
+/// form of it has no first operand apart, or if it doesn't write `to`.
+fn on_copy(op: Op, to: Reg, from: Reg) -> Option<Op> {
+    let other = |reg: Reg| if reg.n == to.n { from } else { reg };
+    match op {
+        Op::Alu {
+            op,
+            w,
+            dst,
+            src: Rm::Reg { reg },
+        } if dst.n == to.n && is_whole(w) && !matches!(op, AluOp::Cmp | AluOp::Adc | AluOp::Sbb) => {
+            Some(Op::Alu {
+                op,
+                w,
+                dst,
+                src: Rm::Reg { reg: other(reg) },
+            })
+        }
+        Op::AluImm {
+            op: alu,
+            dst: Rm::Reg { reg },
+            imm,
+        } if reg.n == to.n && is_whole_imm(imm) && !matches!(alu, AluOp::Cmp | AluOp::Adc | AluOp::Sbb) => {
+            Some(op)
+        }
+        Op::Imul {
+            s,
+            dst,
+            src: Rm::Reg { reg },
+        } if dst.n == to.n => Some(Op::Imul {
+            s,
+            dst,
+            src: Rm::Reg { reg: other(reg) },
+        }),
+        Op::Cmov {
+            cond,
+            s,
+            dst,
+            src: Rm::Reg { reg },
+        } if dst.n == to.n => Some(Op::Cmov {
+            cond,
+            s,
+            dst,
+            src: Rm::Reg { reg: other(reg) },
+        }),
+        _ => None,
+    }
+}
+
+/// `mov a, b` and then `op a, c` is `op a, b, c`.
+fn drop_copy(items: &mut [Item], k: usize) {
+    let Item::Inst {
+        inst: Inst::A64 { form: A64::Coded { keeps, op } },
+    } = items[k]
+    else {
+        return;
+    };
+    let Item::Inst {
+        inst: Inst::A64 {
+            form: A64::Coded {
+                op: Op::Mov {
+                    s: Size::S64,
+                    dst,
+                    src: Rm::Reg { reg: first },
+                },
+                ..
+            },
+        },
+    } = items[k - 1]
+    else {
+        return;
+    };
+    let Some(op) = on_copy(op, dst, first) else {
+        return;
+    };
+    items[k - 1] = Item::Inst {
+        inst: Inst::Vzeroupper,
+    };
+    items[k] = Item::Inst {
+        inst: Inst::A64 { form: A64::From { keeps, op, first } },
+    };
+}
+
+/// The registers that hold addresses from one item to a later one. Allocation never assigns them.
+const HOLDERS: [u32; 2] = [23, 24];
+
+/// `add x16, base, index, lsl #scale`, by which the encoder readies an operand that no single access can reach.
+fn sum_of(word: u32) -> Option<u32> {
+    let is_sum = word & 0xFF20_001F == 0x8B00_0010 && word >> 10 & 63 < 4 && word >> 5 & 31 != 16;
+    if is_sum { Some(word & 0xFFFF_FFE0) } else { None }
+}
+
+/// Whether the word may write general register `n`. It errs on that side: a store's register counts too.
+fn may_write(word: u32, n: u32, gives_general: bool) -> bool {
+    let is_float = word >> 25 & 7 == 7 || word >> 25 & 5 == 4 && word >> 26 & 1 == 1;
+    word & 31 == n && (gives_general || !is_float)
+}
+
+/// Sums of a base and an index that several accesses share are computed once, until something may change them.
+fn keep_addresses(items: &mut [Item]) {
+    let mut held: [Option<u32>; 2] = [None, None];
+    let mut last = 0;
+    for k in 0..items.len() {
+        let Item::Inst { inst } = items[k] else {
+            // A branch that isn't taken changes nothing.
+            if !matches!(items[k], Item::Jcc { .. }) {
+                held = [None, None];
+            }
+            continue;
+        };
+        let (keeps, op) = match inst {
+            Inst::A64 { form: A64::Coded { keeps, op } } => (keeps, op),
+            Inst::A64 { form: A64::From { .. } } | Inst::Vzeroupper => {
+                forget(&mut held, &inst, false);
+                continue;
+            }
+            _ => {
+                held = [None, None];
+                continue;
+            }
+        };
+        let Some(words) = x64_encode::words_of(&inst) else {
+            held = [None, None];
+            continue;
+        };
+        let first = if words.len > 0 { sum_of(words.words[0]) } else { None };
+        if let Some(sum) = first {
+            let is_known = held[0] == Some(sum) || held[1] == Some(sum);
+            let slot = if held[0] == Some(sum) {
+                0
+            } else if held[1] == Some(sum) {
+                1
+            } else {
+                1 - last
+            };
+            let at = Reg { n: HOLDERS[slot] };
+            let kept = Inst::A64 {
+                form: A64::Via { keeps, op, at, is_known },
+            };
+            if spells(&kept, sum | at.n, is_known, words.len) {
+                held[slot] = Some(sum);
+                last = slot;
+                items[k] = Item::Inst { inst: kept };
+            }
+        }
+        let gives_general = matches!(
+            op,
+            Op::FromXmm { .. } | Op::FloatToInt { .. } | Op::Signs { .. } | Op::Bits { .. } | Op::Long { .. }
+        );
+        forget(&mut held, &inst, gives_general);
+    }
+}
+
+/// Whether the instruction begins with that sum, or, if it is known, is what follows it.
+fn spells(inst: &Inst, sum: u32, is_known: bool, len: usize) -> bool {
+    match x64_encode::words_of(inst) {
+        Some(words) if is_known => words.len + 1 == len,
+        Some(words) => words.len == len && words.words[0] == sum,
+        None => false,
+    }
+}
+
+/// Drops the sums whose base or index the instruction may write.
+fn forget(held: &mut [Option<u32>; 2], inst: &Inst, gives_general: bool) {
+    let Some(words) = x64_encode::words_of(inst) else {
+        *held = [None, None];
+        return;
+    };
+    for slot in 0..2 {
+        if let Some(sum) = held[slot] {
+            let (base, index) = (sum >> 5 & 31, sum >> 16 & 31);
+            for k in 0..words.len {
+                let word = words.words[k];
+                if may_write(word, base, gives_general) || may_write(word, index, gives_general) {
+                    held[slot] = None;
+                }
+            }
+        }
+    }
+}

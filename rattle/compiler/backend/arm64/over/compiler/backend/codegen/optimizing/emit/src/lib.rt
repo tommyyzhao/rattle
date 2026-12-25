@@ -3,7 +3,7 @@
 
 //! Lays out a function whose registers are allocated, and assembles it as relocatable code.
 
-#![targets("x86_64-linux", "aarch64-macos")]
+#![targets("x86_64-linux", "x86_64-windows", "aarch64-macos")]
 #![total(derives)]
 #![never_panics]
 
@@ -22,6 +22,7 @@ mod convention;
 mod delay;
 mod encode;
 mod flags;
+mod fuse;
 mod line;
 mod pieces;
 mod plan;
@@ -31,7 +32,7 @@ mod scan;
 mod shift;
 mod stack;
 
-use ids::Signatures;
+use ids::{Label, Signatures};
 use o3_graph::Graph;
 use refusal::Outcome;
 use wide_x64_low::Func;
@@ -73,14 +74,16 @@ pub fn emit(
     function: &Func,
     signatures: &Signatures,
     pool: &[u64],
+    red_zone: u32,
     tables: &mut Tables,
 ) -> Result<object::Code, Declined>
-    requires { Sized function.now × Ready_ tables.old }
+    requires { Sized function.now × Ready_ tables.old × (red_zone < 2 ^ 31) }
     ensures ready { Ready_ tables.new }
     ensures has_bytes { IfOk result λ it. 0 < length it.bytes }
     ensures assembled {
         IfOk result λ it.
-          IsAssembled (names_of graph.now) (places_at signatures.now) (low function.now) pool.now it
+          IsAssembled red_zone (names_of graph.now) (places_at signatures.now) (low function.now)
+            pool.now it
     }
 {
     let outcome = x64_layout::lay_out(
@@ -118,10 +121,12 @@ pub fn emit(
         pushes: false,
         base: false,
     };
-    let plan = delay::choose(graph, items, labels, ranks, frame, &mut refused);
+    let plan = delay::choose(red_zone, graph, items, labels, ranks, frame, &mut refused);
     let bases = base::choose(graph, items, labels, &mut refused);
     tables.refused = refused;
-    let lines = rewrite::rewrite(graph, items, size, &plan, &bases);
+    let cold = Label { id: labels as u32 };
+    let lines = rewrite::rewrite(graph, items, size, &plan, &bases, cold);
+    tables.laid_out.nlabels = labels + 1;
     let encoded = encode::encode(
         &lines,
         &tables.laid_out,

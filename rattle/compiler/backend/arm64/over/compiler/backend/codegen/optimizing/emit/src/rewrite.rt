@@ -23,14 +23,16 @@ use crate::convention::row;
 use crate::line::{Line, Referent};
 use crate::plan::{Mark, Need, Plan, Stance, need, raises_rsp, takes_frame};
 use crate::shift::shifted;
-use ids::FnId;
+use ids::{FnId, Label};
 use machine::{Reg, Size, Width};
 use o3_graph::{Graph, Target};
 use object::{Runtime, Symbol};
 use x64::{A64, AluOp, Coding, Cond, Inst, Mem, Op, R10, R14, R15, RAX, RDI, RSI, RSP, Rm, SyncOp};
 use x64_asm::Item;
 
-pub fn rewrite(graph: &Graph, items: &[Item], size: u32, plan: &Plan, bases: &Bases) -> Vec<Line>
+/// The check of the stack goes on to the next word, and only a call that would overflow jumps, by way of `cold`, which
+/// stands after the function's other code.
+pub fn rewrite(graph: &Graph, items: &[Item], size: u32, plan: &Plan, bases: &Bases, cold: Label) -> Vec<Line>
     requires can_spell { Each (CanSpell graph.now) items.now }
     requires is_small { size < 2 ^ 31 × bases.now.base < 2 ^ 31 }
     requires is_short { length items.now < 2 ^ 30 }
@@ -40,16 +42,20 @@ pub fn rewrite(graph: &Graph, items: &[Item], size: u32, plan: &Plan, bases: &Ba
 
     let is_late = checks_late(items, size, plan);
     if plan.is_checked && !is_late {
-        check_stack(&mut lines, size);
+        check_stack(&mut lines, size, cold);
     }
 
     let top = size.saturating_sub(8);
     let (opening, rest) = items.split_at(items.len().min(1));
-    spell_all(&mut lines, graph, plan, bases, top, 0, opening);
+    spell_all(&mut lines, graph, plan, bases, top, 0, opening, cold);
     if is_late {
-        abort_below_limit(&mut lines, RSP);
+        abort_below_limit(&mut lines, RSP, cold);
     }
-    spell_all(&mut lines, graph, plan, bases, top, 1, rest);
+    spell_all(&mut lines, graph, plan, bases, top, 1, rest, cold);
+    if lines.iter().any(|line| matches!(line, Line::Item(Item::Jcc { to, .. }) if to.id == cold.id)) {
+        lines.push(Line::Item(Item::Here { label: cold }));
+        lines.push(Line::JumpTo(Referent::Symbol(Symbol::Runtime(Runtime::Overflow))));
+    }
     lines
 }
 
@@ -64,7 +70,7 @@ fn checks_late(items: &[Item], size: u32, plan: &Plan) -> bool
 }
 
 /// Aborts if the frame would end below the stack's limit.
-fn check_stack(lines: &mut Vec<Line>, size: u32)
+fn check_stack(lines: &mut Vec<Line>, size: u32, cold: Label)
     requires { size < 2 ^ 31 }
     ensures { Adds lines.old lines.new (spec.checking true size) }
 {
@@ -73,10 +79,10 @@ fn check_stack(lines: &mut Vec<Line>, size: u32)
         dst: RAX,
         src: above(RSP, -(size as i32)),
     }));
-    abort_below_limit(lines, RAX);
+    abort_below_limit(lines, RAX, cold);
 }
 
-fn abort_below_limit(lines: &mut Vec<Line>, register: Reg)
+fn abort_below_limit(lines: &mut Vec<Line>, register: Reg, cold: Label)
     ensures { Adds lines.old lines.new (spec.abort_below_limit register.n) }
 {
     lines.push(operation(Op::Alu {
@@ -85,10 +91,7 @@ fn abort_below_limit(lines: &mut Vec<Line>, register: Reg)
         dst: register,
         src: Rm::Reg { reg: R15 },
     }));
-    lines.push(Line::BranchTo(
-        Cond::L,
-        Referent::Symbol(Symbol::Runtime(Runtime::Overflow)),
-    ));
+    lines.push(Line::Item(Item::Jcc { cond: Cond::L, to: cold }));
 }
 
 fn spell_all(
@@ -99,6 +102,7 @@ fn spell_all(
     top: u32,
     first: usize,
     items: &[Item],
+    cold: Label,
 )
     requires can_spell { Each (CanSpell graph.now) items.now }
     requires is_small { top < 2 ^ 31 × first ≤ 1 × bases.now.base < 2 ^ 31 }
@@ -118,6 +122,7 @@ fn spell_all(
             next,
             is_based: bases.at(first + index),
             stays_based: bases.at(first + index + 1),
+            cold,
         };
         spell(lines, graph, place, &items[index]);
     }
@@ -132,6 +137,7 @@ struct Place {
     next: Mark,
     is_based: bool,
     stays_based: bool,
+    cold: Label,
 }
 
 fn spell(lines: &mut Vec<Line>, graph: &Graph, place: Place, item: &Item)
@@ -334,7 +340,7 @@ fn call_from(lines: &mut Vec<Line>, graph: &Graph, place: Place, id: FnId)
         return;
     }
     if !matches!(need, Need::Nothing) && !place.here.is_checked {
-        abort_below_limit(lines, RSP);
+        abort_below_limit(lines, RSP, place.cold);
     }
     call(lines, graph, id, false);
     switch(lines, place.top, place.here.stance, place.next.stance);

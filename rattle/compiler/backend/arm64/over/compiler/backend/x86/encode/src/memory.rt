@@ -84,8 +84,10 @@ impl Words {
                         scaled,
                     };
                 }
-                self.scaled(Size::S64, ADDRESS, base, index, by);
-                self.reach(ADDRESS, disp, log)
+                if !self.is_known {
+                    self.scaled(Size::S64, self.sum, base, index, by);
+                }
+                self.reach(self.sum, disp, log)
             }
             Mem::Scaled { index, scale, disp } => {
                 let index = self.g(index);

@@ -421,6 +421,10 @@ pub enum Inst {
 pub enum A64 {
     /// The operation, leaving only the flags that something reads.
     Coded { keeps: Keeps, op: Op },
+    /// The same with `first` in place of its destination as its first operand.
+    From { keeps: Keeps, op: Op, first: Reg },
+    /// The same, with the sum of its operand's base and index in `at`, which has it already if it is known.
+    Via { keeps: Keeps, op: Op, at: Reg, is_known: bool },
     /// A store that comes after all that is before it.
     Store { w: Width, mem: Mem, reg: Reg },
     /// The address of a symbol, which the linker fills in.
@@ -432,8 +436,10 @@ pub enum A64 {
 pub enum Keeps {
     /// None: nothing reads them.
     Quiet,
-    /// All but CF.
+    /// All but CF. After an addition, `C` is what x86 calls CF, and not its opposite.
     Signs,
+    /// Of a product: ZF says whether it fits.
+    Fits,
     /// All but PF, or, if it compares floats, all but SF and OF.
     Full,
 }

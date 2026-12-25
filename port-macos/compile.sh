@@ -19,6 +19,7 @@ precompile() {
     below=(); for need in $needs; do below+=(--interface "$new/$need.rti" --codegen-interface "$new/$need.rtc"); done
     "$rattle" interface "${common[@]}" --crate-name "$crate" ${below[@]+"${below[@]}"} --output "$new/$crate.rti" --codegen-output "$new/$crate.rtc" "$root"
     "$rattle" bodies "${common[@]}" --crate-name "$crate" ${below[@]+"${below[@]}"} --output "$new/$crate.rtb" --export-output "$new/$crate.rtg" "$root"
+    "$rattle" object "${common[@]}" --crate-name "$crate" ${below[@]+"${below[@]}"} --baseline --output "$new/$crate.rto" "$root"
   done < ../../../seed/crates.txt
   rm -rf "$std"; mv "$new" "$std"
 }

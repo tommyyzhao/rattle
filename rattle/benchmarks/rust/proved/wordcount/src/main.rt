@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // The same algorithm as ../programs/wordcount.rs, as plain Rattle: no run-time checks, and prove shows that none is needed.
 // Count the words of a text file in a HashMap and print the ten most frequent.
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 
 use std::collections::HashMap;
 

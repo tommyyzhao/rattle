@@ -3,7 +3,7 @@
 // The same algorithm as ../programs/nbody.rs, as plain Rattle: no run-time checks, and prove shows that none is needed.
 // The floats are MaybeNan<f64>, which may be NaN: that is what f64 is in the Rust dialect, so the results are the same.
 // The five-body solar system of the Computer Language Benchmarks Game; the input file holds the number of steps.
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 
 use std::num::MaybeNan;
 

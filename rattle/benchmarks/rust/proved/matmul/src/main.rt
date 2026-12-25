@@ -3,7 +3,7 @@
 // The same algorithm as ../programs/matmul.rs, as plain Rattle: no run-time checks, and prove shows that none is needed.
 // The floats are MaybeNan<f64>, which may be NaN: that is what f64 is in the Rust dialect, so the results are the same.
 // C = A * B for two n*n matrices of f64 in the input file (n as the first 8 bytes), loop order i, k, j.
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 
 use std::num::MaybeNan;
 

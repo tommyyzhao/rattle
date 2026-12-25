@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // The same algorithm as ../programs/binary_trees.rs, as plain Rattle: no run-time checks, and prove shows that none is needed.
 // Allocate and free many small trees (the Benchmarks Game's binary-trees); the input file holds the depth.
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 
 #[derive(Drop)]
 struct Node {

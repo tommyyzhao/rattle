@@ -3,7 +3,7 @@
 // The same algorithm as ../programs/numbers.rs, as plain Rattle: no run-time checks, and prove shows that none is needed.
 // The input file has one decimal number per line. Parse them, add them up, and print each running total of every
 // 1000th line (formatting work).
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 
 #[unconfined]
 fn main() {

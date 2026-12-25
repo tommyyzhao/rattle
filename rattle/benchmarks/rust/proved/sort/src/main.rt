@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // The same algorithm as ../programs/sort.rs, as plain Rattle: no run-time checks, and prove shows that none is needed.
 // The input file holds little-endian u64 numbers. Sort them twice (stable and unstable) and print what is at a few places.
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 
 #[unconfined]
 fn main() {

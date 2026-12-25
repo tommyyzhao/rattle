@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Primes below the number in the input file, with a sieve of Eratosthenes on a Vec<bool>.
 // The same algorithm as ../programs/sieve.rs, as plain Rattle: no run-time checks, and `prove` shows that none is needed.
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 
 /// The number of primes up to `n` and their sum. The sum of the primes below 2^32 is below 2^63.
 #[total]

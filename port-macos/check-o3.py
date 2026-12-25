@@ -18,7 +18,7 @@ def one(root):
         ends = []
         for level in ("--proved", None):
             exe = f"{to}/{level}"
-            b = subprocess.run([f"{here}/compile.sh", *([level] if level else []), root, exe], capture_output=True, text=True)
+            b = subprocess.run([f"{here}/compile.sh", *([level] if level else []), root, exe], capture_output=True, text=True, env=ENV)
             if b.returncode: return "skipped" if not ends else "DIFFERS", (b.stderr.strip().splitlines() or ["?"])[0]
             os.makedirs(f"{exe}.d")
             try: r = subprocess.run([exe], capture_output=True, stdin=subprocess.DEVNULL, timeout=60, cwd=f"{exe}.d")
@@ -26,7 +26,12 @@ def one(root):
             ends.append((r.returncode, VARIES.sub(b"", r.stdout), VARIES.sub(b"", r.stderr)))
         return ("same", "") if ends[0] == ends[1] else ("DIFFERS", f"{ends[0][0]} {ends[0][1][-200:]!r} | {ends[1][0]} {ends[1][1][-200:]!r}")
 
-subprocess.run([f"{here}/compile.sh", roots[0], "/dev/null"], capture_output=True)  # the library, once
+# The library, once. After that no build looks for changes to it, and each has one thread, as there is one build for each
+# processor already.
+with tempfile.TemporaryDirectory() as to:
+    b = subprocess.run([f"{here}/compile.sh", f"{tests}/first_programs/bowling_night/src/main.rt", f"{to}/first"], capture_output=True, text=True)
+    if b.returncode: sys.exit(b.stderr.strip()[-2000:] or "compile.sh failed")
+ENV = {**os.environ, "THREADS": "1", "IS_FRESH": "1"}
 with ThreadPoolExecutor(os.cpu_count()) as pool: results = list(pool.map(one, roots))
 for root, (kind, why) in zip(roots, results):
     if kind != "same": print(kind, os.path.relpath(root, tests), why[:400])

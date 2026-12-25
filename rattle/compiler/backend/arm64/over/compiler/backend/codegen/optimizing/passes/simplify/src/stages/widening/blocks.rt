@@ -1,0 +1,1857 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Loops whose arithmetic is checked for overflow. The way back to such a loop's head gets a wide loop, which goes over
+//! whole blocks of turns: it loads what they read, computes on lanes, and finds whether some turn would leave the loop
+//! by a check. If none would, it stores the results and goes on. Else it has changed nothing, and the old loop does
+//! these turns one by one, so that the first check that fails still finds all as it was.
+//!
+//! Sums and differences are tested lane by lane. Products, running totals, and results of more than one step are tested
+//! by the largest numbers of the block, which may send a block to the old loop that needn't go there. After each such
+//! block the wide loop waits for twice as many turns.
+//!
+//! A block may load what the old loop would not have come to, as a check would have left it before. So it stays within
+//! the pages that the turn before it has loaded from. Where one of them ends, the old loop does a turn.
+
+use super::checks::{Rows, ends_there};
+use super::searches::{bin, fresh, moved, negated, on_lanes, spread, swapped, test, times, wordwise};
+use crate::analyses::Analyses;
+use crate::branches::copies::redirect;
+use crate::steps::keep::is_whole;
+use crate::{Scratch, edit};
+use ids::{Class, Label};
+use machine::{Size, Width};
+use mid::{Addr, BLOCKS, Base, BinOp, Cond, DivOp, Func, Index, Inst, LaneOp, LaneSet, MAX_GROWN_INSTS, MAX_GROWN_REGS, Operand, Reg, Term, Test, UnOp, VectorOp};
+use mid_func::operand::{imm, reg, same, same_addr, same_start};
+use mid_func::regs::{Regs, writes};
+use mid_func::{build, lanes};
+use support::word;
+
+/// The most blocks and rows of a turn.
+const MAX_PATH: usize = 16;
+const MAX_ROWS: u32 = 96;
+
+/// The most bytes of a block that one line loads or stores, and its most turns.
+const BYTES: u64 = 64;
+const MAX_TURNS: u64 = 32;
+
+/// The least size of a page.
+const PAGE: u64 = 4096;
+
+/// How far a value is followed.
+const MAX_DEPTH: u32 = 12;
+
+/// What a register holds in the turn at hand.
+#[derive(Clone, Copy)]
+enum Value {
+    /// The same in each turn. A register has it from the turn before.
+    Fixed { of: Operand },
+    /// What this register held when the turn began, a number, and a register that no turn changes.
+    Step { of: Reg, add: i64, plus: Option<Reg> },
+    Node { nth: usize },
+    Unknown,
+}
+
+/// How the turn computes a value.
+#[derive(Clone, Copy)]
+enum Node {
+    Load { w: Width, at: Addr },
+    Ext { from: Width, is_signed: bool, of: Value },
+    Bin { op: BinOp, s: Size, a: Value, b: Value },
+    /// Of numbers of 32 bits, by one that is no power of 2.
+    Div { op: DivOp, a: Value, by: u64 },
+    Not { s: Size, of: Value },
+    Set { cond: Cond, w: Width, a: Value, b: Value },
+    Select { cond: Cond, w: Width, a: Value, b: Value, yes: Value, no: Value },
+}
+
+/// The turn leaves the loop by a check where this holds.
+#[derive(Clone, Copy)]
+enum Ask {
+    /// The result of the low bits of both has more than the width.
+    Over { op: BinOp, w: Width, is_signed: bool, a: Value, b: Value },
+    Test { cond: Cond, w: Width, a: Value, b: Value },
+}
+
+/// The turn leaves the path where this holds of the register's first value with what is added, and `end`.
+#[derive(Clone, Copy)]
+struct Bound {
+    cond: Cond,
+    of: Reg,
+    add: i64,
+    plus: Option<Reg>,
+    end: Operand,
+}
+
+#[derive(Clone, Copy)]
+struct Store {
+    w: Width,
+    at: Addr,
+    src: Value,
+}
+
+/// A register to which each turn adds a value.
+#[derive(Clone, Copy)]
+struct Sum {
+    of: Reg,
+    w: Width,
+    is_signed: bool,
+    by: Value,
+}
+
+#[derive(Drop)]
+struct Plan {
+    head: Label,
+    /// Where each way round ends.
+    latches: Vec<Label>,
+    turns: u64,
+    nodes: Vec<Node>,
+    asks: Vec<Ask>,
+    bounds: Vec<Bound>,
+    stores: Vec<Store>,
+    written: Vec<Reg>,
+    known: Vec<(Reg, Value)>,
+    steps: Vec<(Reg, i64)>,
+    sums: Vec<Sum>,
+    /// Whether each way round comes through the block at hand.
+    is_common: bool,
+}
+
+/// The function and where each register is written.
+#[derive(Clone, Copy)]
+struct Of<'a> {
+    f: &'a Func,
+    rows: &'a Rows,
+    set: &'a LaneSet,
+}
+
+fn is_same(a: Value, b: Value) -> bool {
+    match (a, b) {
+        (Value::Fixed { of: x }, Value::Fixed { of: y }) => same(x, y),
+        (Value::Step { of: x, add: n, plus: None }, Value::Step { of: y, add: m, plus: None }) => x.id == y.id && n == m,
+        (Value::Node { nth: x }, Value::Node { nth: y }) => x == y,
+        _ => false,
+    }
+}
+
+fn is_fixed(v: Value) -> bool {
+    matches!(v, Value::Fixed { .. })
+}
+
+fn number(v: Value) -> Option<u64> {
+    match v {
+        Value::Fixed { of: Operand::Imm { bits } } => Some(bits),
+        _ => None,
+    }
+}
+
+fn bits(w: Width) -> u32 {
+    word::bits(w) as u32
+}
+
+fn width(s: Size) -> Width {
+    match s {
+        Size::S32 => Width::W32,
+        Size::S64 => Width::W64,
+    }
+}
+
+/// The low bits as a signed number.
+fn signed(w: Width, x: u64) -> i64 {
+    let up = 64 - bits(w);
+    (x << up) as i64 >> up
+}
+
+/// The largest number of the width.
+fn largest(w: Width, is_signed: bool) -> u64 {
+    if is_signed { word::mask(w) >> 1 } else { word::mask(w) }
+}
+
+/// Whether what is extended from the one width is what the low bits of the other extend to.
+fn is_narrow(from: Width, own: bool, w: Width, is_signed: bool) -> bool {
+    if own { is_signed && bits(from) <= bits(w) } else { bits(from) + is_signed as u32 <= bits(w) }
+}
+
+impl Plan {
+    fn value(&self, of: Operand) -> Value {
+        let Operand::Reg { reg } = of else {
+            return Value::Fixed { of };
+        };
+        for (r, v) in self.known.iter().rev() {
+            if r.id == reg.id {
+                return *v;
+            }
+        }
+        if self.written.iter().any(|r| r.id == reg.id) {
+            return Value::Step { of: reg, add: 0, plus: None };
+        }
+        Value::Fixed { of }
+    }
+
+    fn node(&mut self, node: Node) -> Value {
+        self.nodes.push(node);
+        Value::Node { nth: self.nodes.len() - 1 }
+    }
+
+    fn node_of(&self, v: Value) -> Option<Node> {
+        match v {
+            Value::Node { nth } => Some(self.nodes[nth]),
+            _ => None,
+        }
+    }
+
+    /// The address by what its registers held when the turn began.
+    fn place(&self, addr: Addr) -> Option<Addr> {
+        let mut at = addr;
+        if let Base::Reg { reg: base } = addr.base {
+            match self.value(reg(base)) {
+                Value::Fixed { of: Operand::Reg { reg } } => at.base = Base::Reg { reg },
+                Value::Step { of, add, plus: None } => {
+                    at.base = Base::Reg { reg: of };
+                    at.disp = moved(at.disp, add)?;
+                }
+                _ => return None,
+            }
+        }
+        if let Index::Scaled { reg: index, scale } = addr.index {
+            match self.value(reg(index)) {
+                Value::Fixed { of: Operand::Reg { reg } } => at.index = Index::Scaled { reg, scale },
+                Value::Step { of, add, plus: None } => {
+                    at.index = Index::Scaled { reg: of, scale };
+                    at.disp = moved(at.disp, add.checked_mul(times(scale))?)?;
+                }
+                _ => return None,
+            }
+        }
+        Some(at)
+    }
+
+    fn sum(&self, a: Value, b: Value, is_less: bool) -> Value {
+        match (a, b) {
+            (Value::Step { of, add, plus }, Value::Fixed { of: Operand::Imm { bits } }) => {
+                let by = bits as i64;
+                if by.unsigned_abs() < 1 << 16 && add.unsigned_abs() < 1 << 20 {
+                    return Value::Step { of, add: if is_less { add - by } else { add + by }, plus };
+                }
+                Value::Unknown
+            }
+            (Value::Step { of, add, plus: None }, Value::Fixed { of: Operand::Reg { reg } }) if !is_less => {
+                Value::Step { of, add, plus: Some(reg) }
+            }
+            _ => Value::Unknown,
+        }
+    }
+
+    fn bin(&mut self, op: BinOp, s: Size, dst: Reg, a: Value, b: Value) -> Value {
+        if is_fixed(a) && is_fixed(b) {
+            return self.kept(dst);
+        }
+        if s == Size::S64 {
+            let sum = match op {
+                BinOp::Add if is_fixed(a) => self.sum(b, a, false),
+                BinOp::Add => self.sum(a, b, false),
+                BinOp::Sub => self.sum(a, b, true),
+                _ => Value::Unknown,
+            };
+            if let Value::Step { .. } = sum {
+                return sum;
+            }
+        }
+        self.node(Node::Bin { op, s, a, b })
+    }
+
+    /// What each turn computes anew of the same.
+    fn kept(&self, dst: Reg) -> Value {
+        if self.is_common { Value::Fixed { of: reg(dst) } } else { Value::Unknown }
+    }
+
+    fn row(&mut self, f: &Func, inst: &Inst, list: &mut Regs) -> Option<()> {
+        let (dst, value) = match *inst {
+            Inst::Nop => return Some(()),
+            Inst::Copy { .. } | Inst::Bulk { .. } | Inst::Call { .. } | Inst::Havoc { .. } => return None,
+            Inst::Store { w, addr, src } => {
+                let store = Store { w, at: self.place(addr)?, src: self.value(src) };
+                self.stores.push(store);
+                return Some(());
+            }
+            Inst::Load { w, dst, addr } => {
+                if !self.stores.is_empty() {
+                    return None;
+                }
+                let value = match self.place(addr) {
+                    Some(at) => self.node(Node::Load { w, at }),
+                    None => Value::Unknown,
+                };
+                (dst, value)
+            }
+            Inst::Move { dst, src } => (dst, self.value(src)),
+            Inst::Address { dst, .. } => (dst, self.kept(dst)),
+            Inst::Bin { op, s, dst, lhs, rhs } => (dst, self.bin(op, s, dst, self.value(lhs), self.value(rhs))),
+            Inst::Div { op, s: Size::S32, dst, lhs, rhs: Operand::Imm { bits } } => {
+                let (a, by) = (self.value(lhs), word::low(Width::W32, bits));
+                let is_near = (3..1 << 31).contains(&by) && !by.is_power_of_two() && !is_fixed(a);
+                (dst, if is_near { self.node(Node::Div { op, a, by }) } else { Value::Unknown })
+            }
+            Inst::Lea { dst, addr } => {
+                let is_still = |r: Reg| is_fixed(self.value(reg(r)));
+                let value = match (addr.base, addr.index) {
+                    (Base::Reg { reg: base }, Index::Scaled { reg: index, .. }) if is_still(base) && is_still(index) => {
+                        self.kept(dst)
+                    }
+                    (Base::Reg { reg: base }, Index::None) if is_still(base) => self.kept(dst),
+                    (Base::Reg { reg: base }, Index::None) => {
+                        self.sum(self.value(reg(base)), Value::Fixed { of: imm(addr.disp as i64 as u64) }, false)
+                    }
+                    _ => Value::Unknown,
+                };
+                (dst, value)
+            }
+            Inst::Zext { from, dst, src } | Inst::AssumeFits { w: from, dst, src } => {
+                (dst, self.extended(from, false, dst, src))
+            }
+            Inst::Sext { from, to, dst, src } => {
+                let whole = self.extended(from, true, dst, src);
+                let cut = Node::Ext { from: Width::W32, is_signed: false, of: whole };
+                (dst, if to == Size::S64 || is_fixed(whole) { whole } else { self.node(cut) })
+            }
+            Inst::Un { op: UnOp::Not, s, dst, src } => {
+                let of = self.value(reg(src));
+                (dst, if is_fixed(of) { self.kept(dst) } else { self.node(Node::Not { s, of }) })
+            }
+            Inst::Set { test: Test::Int { cond, w, lhs, rhs }, dst } => {
+                let (a, b) = (self.value(lhs), self.value(rhs));
+                (dst, self.node(Node::Set { cond, w, a, b }))
+            }
+            Inst::Select { test: Test::Int { cond, w, lhs, rhs }, dst, yes, no } => {
+                let (a, b) = (self.value(lhs), self.value(rhs));
+                let (yes, no) = (self.value(yes), self.value(no));
+                (dst, self.node(Node::Select { cond, w, a, b, yes, no }))
+            }
+            _ => {
+                writes(f, inst, list);
+                for k in 0..list.len {
+                    self.known.push((list.regs[k], Value::Unknown));
+                }
+                return Some(());
+            }
+        };
+        self.known.push((dst, value));
+        Some(())
+    }
+
+    fn extended(&mut self, from: Width, is_signed: bool, dst: Reg, src: Reg) -> Value {
+        let of = self.value(reg(src));
+        if is_fixed(of) {
+            return self.kept(dst);
+        }
+        self.node(Node::Ext { from, is_signed, of })
+    }
+
+    /// The value without the extensions that leave its low bits.
+    fn core(&self, by: Of, v: Value, w: Width) -> Value {
+        let mut v = v;
+        for _depth in 0..MAX_DEPTH {
+            v = match v {
+                Value::Node { nth } => match self.nodes[nth] {
+                    Node::Ext { from, of, .. } if bits(from) >= bits(w) => of,
+                    _ => return v,
+                },
+                Value::Fixed { of } => match by.rows.line(by.f, of) {
+                    Inst::Zext { from, src, .. }
+                    | Inst::AssumeFits { w: from, src, .. }
+                    | Inst::Sext { from, src, to: Size::S64, .. }
+                        if bits(from) >= bits(w) && by.rows.is_single(src) =>
+                    {
+                        Value::Fixed { of: reg(src) }
+                    }
+                    _ => return v,
+                },
+                _ => return v,
+            };
+        }
+        v
+    }
+
+    /// Whether the low bits of both are the same.
+    fn is_alike(&self, by: Of, a: Value, b: Value, w: Width, depth: u32) -> bool {
+        let (a, b) = (self.core(by, a, w), self.core(by, b, w));
+        if is_same(a, b) {
+            return true;
+        }
+        if let (Some(x), Some(y)) = (number(a), number(b)) {
+            return word::low(w, x) == word::low(w, y);
+        }
+        let (Some(Node::Bin { op, s, a: x, b: y }), Some(Node::Bin { op: other, s: t, a: p, b: q })) =
+            (self.node_of(a), self.node_of(b))
+        else {
+            return false;
+        };
+        let is_low = matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul) && bits(w) <= bits(width(s)).min(bits(width(t)));
+        if op != other || !is_low || depth == 0 {
+            return false;
+        }
+        let is_pair = |p: Value, q: Value| self.is_alike(by, x, p, w, depth - 1) && self.is_alike(by, y, q, w, depth - 1);
+        is_pair(p, q) || (op != BinOp::Sub && is_pair(q, p))
+    }
+
+    /// Whether the whole register holds what its low bits extend to.
+    fn is_extended(&self, by: Of, v: Value, w: Width, is_signed: bool) -> bool {
+        match v {
+            Value::Fixed { of: Operand::Imm { bits: x } } => {
+                x == if is_signed { signed(w, x) as u64 } else { word::low(w, x) }
+            }
+            Value::Fixed { of } => match by.rows.line(by.f, of) {
+                Inst::Zext { from, .. } | Inst::AssumeFits { w: from, .. } => is_narrow(from, false, w, is_signed),
+                Inst::Sext { from, to: Size::S64, .. } => is_narrow(from, true, w, is_signed),
+                _ => false,
+            },
+            Value::Node { nth } => match self.nodes[nth] {
+                Node::Load { w: from, .. } => is_narrow(from, false, w, is_signed),
+                Node::Ext { from, is_signed: own, .. } => is_narrow(from, own, w, is_signed),
+                Node::Bin { s: Size::S32, .. } | Node::Div { .. } => is_narrow(Width::W32, false, w, is_signed),
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    /// The first is the extension of the low bits of the second, which are not equal where those have too few.
+    fn of_extension(&self, by: Of, low: Value, whole: Value) -> Option<Ask> {
+        let Node::Ext { from: w, is_signed, of } = self.node_of(low)? else {
+            return None;
+        };
+        let Node::Bin { op, s: Size::S64, a, b } = self.node_of(whole)? else {
+            return None;
+        };
+        if !self.is_alike(by, of, whole, w, MAX_DEPTH) || !self.is_extended(by, a, w, is_signed) {
+            return None;
+        }
+        match (op, number(b)) {
+            (BinOp::Shl, Some(k)) if k + 1 < bits(w) as u64 => {
+                Some(Ask::Over { op: BinOp::Mul, w, is_signed, a, b: Value::Fixed { of: imm(1 << k) } })
+            }
+            (BinOp::Add | BinOp::Sub | BinOp::Mul, _) if self.is_extended(by, b, w, is_signed) => {
+                Some(Ask::Over { op, w, is_signed, a, b })
+            }
+            _ => None,
+        }
+    }
+
+    /// The two of which the first is below the second, as signed numbers, where the value is 1.
+    fn less(&self, v: Value) -> Option<(Width, Value, Value)> {
+        match self.node_of(v)? {
+            Node::Set { cond: Cond::Slt, w, a, b } => Some((w, a, b)),
+            Node::Set { cond: Cond::Sgt, w, a, b } => Some((w, b, a)),
+            _ => None,
+        }
+    }
+
+    /// The sum or difference that overflows where just one of two orders holds.
+    fn of_orders(&self, by: Of, order: Value, sign: Value) -> Option<Ask> {
+        let (w, low, high) = self.less(order)?;
+        let (own, term, zero) = self.less(sign)?;
+        if own != w || number(zero) != Some(0) {
+            return None;
+        }
+        let is = |x: Value, y: Value| self.is_alike(by, x, y, w, 0);
+        if let Some(Node::Bin { op: BinOp::Add, a, b, .. }) = self.node_of(low) {
+            if (is(a, high) && is(b, term)) || (is(b, high) && is(a, term)) {
+                return Some(Ask::Over { op: BinOp::Add, w, is_signed: true, a, b });
+            }
+        }
+        if let Some(Node::Bin { op: BinOp::Sub, a, b, .. }) = self.node_of(high) {
+            if is(a, low) && is(b, term) {
+                return Some(Ask::Over { op: BinOp::Sub, w, is_signed: true, a, b });
+            }
+        }
+        None
+    }
+
+    /// The sum of a number and a constant, which overflows where the first is below the second.
+    fn of_step(&self, by: Of, w: Width, low: Value, high: Value) -> Option<Ask> {
+        for (sum, from, is_up) in [(low, high, true), (high, low, false)] {
+            if let Some(Node::Bin { op: BinOp::Add, a, b, .. }) = self.node_of(sum) {
+                if let Some(c) = number(b) {
+                    if (signed(w, c) > 0) == is_up && signed(w, c) != 0 && self.is_alike(by, a, from, w, 0) {
+                        return Some(Ask::Over { op: BinOp::Add, w, is_signed: true, a, b });
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn ask_of(&self, by: Of, cond: Cond, w: Width, a: Value, b: Value) -> Ask {
+        let of_carry = |a: Value, b: Value| match self.node_of(b)? {
+            Node::Not { of, .. } => Some(Ask::Over { op: BinOp::Add, w, is_signed: false, a, b: of }),
+            _ => None,
+        };
+        let found = match cond {
+            Cond::Ne if w == Width::W64 => self.of_extension(by, a, b).or_else(|| self.of_extension(by, b, a)),
+            Cond::Ne => self.of_orders(by, a, b).or_else(|| self.of_orders(by, b, a)),
+            Cond::Slt => self.of_step(by, w, a, b),
+            Cond::Sgt => self.of_step(by, w, b, a),
+            Cond::Ugt => of_carry(a, b),
+            Cond::Ult => of_carry(b, a),
+            _ => None,
+        };
+        match found {
+            Some(ask) => ask,
+            None => Ask::Test { cond, w, a, b },
+        }
+    }
+
+    /// Whether the value is the result of that operation.
+    fn is_result(&self, by: Of, v: Value, op: BinOp, a: Value, b: Value, w: Width) -> bool {
+        let Some(Node::Bin { op: own, a: x, b: y, .. }) = self.node_of(self.core(by, v, w)) else {
+            return false;
+        };
+        let is = |x: Value, y: Value| self.is_alike(by, x, y, w, MAX_DEPTH);
+        match (own, number(y)) {
+            (BinOp::Shl, Some(k)) if op == BinOp::Mul && k < 63 => is(x, a) && number(b) == Some(1 << k),
+            _ => own == op && ((is(x, a) && is(y, b)) || (op != BinOp::Sub && is(x, b) && is(y, a))),
+        }
+    }
+
+    /// The operands of the check that tests the value's last step.
+    fn asked(&self, by: Of, v: Value, w: Width) -> Option<(Value, Value)> {
+        for ask in &self.asks {
+            if let Ask::Over { op, w: own, is_signed: true, a, b } = *ask {
+                if own == w && self.is_result(by, v, op, a, b, w) {
+                    return Some((a, b));
+                }
+            }
+        }
+        None
+    }
+
+    /// The loads that the value comes from by checked steps, and what the checks of these cost lane by lane. Other
+    /// values count as loads.
+    fn trail(&self, by: Of, v: Value, w: Width, leaves: &mut Vec<Value>, steps: &mut Vec<Value>, depth: u32) -> u32 {
+        let v = self.core(by, v, w);
+        if is_fixed(v) || leaves.iter().chain(steps.iter()).any(|x| is_same(*x, v)) {
+            return 0;
+        }
+        let asked = if depth == 0 { None } else { self.asked(by, v, w) };
+        let (Some((a, b)), Some(Node::Bin { op, .. })) = (asked, self.node_of(v)) else {
+            leaves.push(v);
+            return 0;
+        };
+        steps.push(v);
+        let own = match (op, number(b)) {
+            (BinOp::Mul | BinOp::Shl, Some(_)) => 3,
+            // This goes by the largest numbers anyway.
+            (BinOp::Mul | BinOp::Shl, None) => 0,
+            (_, Some(_)) => 2,
+            _ => 3,
+        };
+        own + self.trail(by, a, w, leaves, steps, depth - 1) + self.trail(by, b, w, leaves, steps, depth - 1)
+    }
+
+    /// The results whose checks cost less by the largest numbers of the block, which take two lines for each load.
+    fn far(&self, by: Of) -> (Vec<(Value, Width)>, Vec<Value>) {
+        // What needs the largest numbers in any case.
+        let (mut had, mut far): (Vec<Value>, Vec<(Value, Width)>) = (Vec::new(), Vec::new());
+        let w = Width::W32;
+        for s in &self.sums {
+            let v = self.core(by, s.by, w);
+            had.push(self.near(by, v, w));
+        }
+        for ask in &self.asks {
+            if let Ask::Over { op: BinOp::Mul, w: Width::W32, is_signed: true, a, b } = *ask && number(b).is_none() {
+                let mut steps = Vec::new();
+                self.trail(by, a, w, &mut had, &mut steps, 0);
+                self.trail(by, b, w, &mut had, &mut steps, 0);
+            }
+        }
+        for nth in (0..self.nodes.len()).rev() {
+            let v = Value::Node { nth };
+            let (mut leaves, mut steps) = (Vec::new(), Vec::new());
+            let own = self.trail(by, v, w, &mut leaves, &mut steps, MAX_DEPTH);
+            let more = leaves.iter().filter(|x| !had.iter().any(|h| is_same(*h, **x))).count() as u32;
+            let is_new = |x: &Value| !far.iter().any(|(was, _)| is_same(*was, *x));
+            if own > 2 * more && steps.iter().all(is_new) && leaves.iter().all(|x| self.is_plain(*x)) {
+                for x in steps {
+                    far.push((x, w));
+                }
+                for x in leaves {
+                    had.push(x);
+                }
+            }
+        }
+        (far, had)
+    }
+
+    /// The value that lies as far from 0.
+    fn near(&self, by: Of, v: Value, w: Width) -> Value {
+        match self.node_of(v).and_then(|node| self.distance_of(by, node)) {
+            Some(of) => self.core(by, of, w),
+            None => v,
+        }
+    }
+
+    /// Whether the value is not one that the turns add up or count.
+    fn is_plain(&self, v: Value) -> bool {
+        matches!(v, Value::Node { .. })
+    }
+
+    /// Notes a test after which the turn leaves the loop.
+    fn test(&mut self, by: Of, cond: Cond, w: Width, lhs: Operand, rhs: Operand, fails: bool) -> Option<()> {
+        let (a, b) = (self.value(lhs), self.value(rhs));
+        match (a, b) {
+            (Value::Fixed { .. }, Value::Fixed { .. }) => return Some(()),
+            (Value::Step { of, add, plus }, Value::Fixed { of: end }) if w == Width::W64 => {
+                self.bounds.push(Bound { cond, of, add, plus, end });
+                return Some(());
+            }
+            (Value::Fixed { of: end }, Value::Step { of, add, plus }) if w == Width::W64 => {
+                self.bounds.push(Bound { cond: swapped(cond), of, add, plus, end });
+                return Some(());
+            }
+            // One of the two is to be a register that this way round leaves as it is. Another way may change it.
+            (Value::Step { of, add, plus }, Value::Step { of: end, add: 0, plus: None }) if w == Width::W64 && cond == Cond::Eq => {
+                self.bounds.push(Bound { cond, of, add, plus, end: reg(end) });
+                return Some(());
+            }
+            _ => {}
+        }
+        let ask = self.ask_of(by, cond, w, a, b);
+        // Other ways out of the loop are for `searches`.
+        if !fails && !matches!(ask, Ask::Over { .. }) {
+            return None;
+        }
+        self.asks.push(ask);
+        Some(())
+    }
+
+    fn step(&self, r: Reg) -> i64 {
+        self.steps.iter().find(|(of, _)| of.id == r.id).map_or(0, |(_, by)| *by)
+    }
+
+    fn stride(&self, at: Addr) -> i64 {
+        let mut stride = 0;
+        if let Base::Reg { reg } = at.base {
+            stride += self.step(reg);
+        }
+        if let Index::Scaled { reg, scale } = at.index {
+            stride += self.step(reg) * times(scale);
+        }
+        stride
+    }
+
+    /// Whether the bound holds for all turns ahead where the register is more than their steps from its end. The turn
+    /// before has passed the test, so the register has not gone by the end.
+    fn suits(&self, b: &Bound) -> bool {
+        let step = self.step(b.of);
+        if let Operand::Reg { reg } = b.end && self.step(reg) != 0 {
+            return false;
+        }
+        let by = if step < 0 { -b.add } else { b.add };
+        match b.cond {
+            Cond::Eq => step != 0 && 0 <= by && by <= step.abs(),
+            Cond::Uge | Cond::Sge => step > 0 && (by == step || (by == 0 && step == 1)),
+            Cond::Ugt | Cond::Sgt => step > 0 && by == step,
+            _ => false,
+        }
+    }
+
+    /// The register that the value is as the turn begins, if the turns add to it.
+    fn sum_of(&self, by: Of, v: Value, w: Width) -> Option<Sum> {
+        let Value::Step { of, add: 0, plus: None } = self.core(by, v, w) else {
+            return None;
+        };
+        self.sums.iter().find(|s| s.of.id == of.id).copied()
+    }
+
+    /// What each turn adds to the register, if the value is their sum.
+    fn total(&self, by: Of, r: Reg, v: Value) -> Option<Sum> {
+        let is_own = |x: Value, w: Width| matches!(self.core(by, x, w), Value::Step { of, add: 0, plus: None } if of.id == r.id);
+        let (mut v, mut is_signed, mut w) = (v, false, Width::W64);
+        if let Node::Ext { from, is_signed: own, of } = self.node_of(v)? {
+            (v, is_signed, w) = (of, own, from);
+        }
+        let Node::Bin { op: BinOp::Add, s, a, b } = self.node_of(v)? else {
+            return None;
+        };
+        if s == Size::S32 {
+            w = Width::W32;
+        }
+        for ask in &self.asks {
+            if let Ask::Over { op: BinOp::Add, w: own, is_signed: sign, a: x, b: y } = *ask {
+                if is_own(x, own) || is_own(y, own) {
+                    // A sum of 64 bits that is tested for fewer has them extended.
+                    is_signed = if s == Size::S64 && w == Width::W64 { sign } else { is_signed };
+                    w = own;
+                }
+            }
+        }
+        if w != Width::W32 && w != Width::W64 {
+            return None;
+        }
+        if is_own(a, w) {
+            Some(Sum { of: r, w, is_signed, by: b })
+        } else if is_own(b, w) {
+            Some(Sum { of: r, w, is_signed, by: a })
+        } else {
+            None
+        }
+    }
+
+    /// Fills in what the next turn reads. Gives whether the loop is one that blocks may go over.
+    fn settle(&mut self, by: Of, a: &Analyses) -> Option<()> {
+        for k in 0..self.written.len() {
+            let r = self.written[k];
+            let is_known = self.steps.iter().any(|(of, _)| of.id == r.id) || self.sums.iter().any(|s| s.of.id == r.id);
+            if is_known || !a.live.at_entry(&a.graph, self.head, r) {
+                continue;
+            }
+            match self.value(reg(r)) {
+                Value::Fixed { .. } => {}
+                Value::Step { of, add, plus: None } if of.id == r.id => self.steps.push((r, add)),
+                v => match self.total(by, r, v) {
+                    Some(sum) => self.sums.push(sum),
+                    None => return None,
+                },
+            }
+        }
+        if self.bounds.iter().all(|b| self.suits(b)) { Some(()) } else { None }
+    }
+
+    /// Sets how many turns a block has. Gives whether that is enough.
+    fn size(&mut self) -> bool {
+        let mut most = 8;
+        let mut note = |w: Width| most = bits(w).max(most);
+        for n in &self.nodes {
+            if let Node::Load { w, .. } = n {
+                note(*w);
+            }
+        }
+        for s in &self.stores {
+            note(s.w);
+        }
+        for s in &self.sums {
+            note(s.w);
+        }
+        for ask in &self.asks {
+            let (Ask::Over { w, .. } | Ask::Test { w, .. }) = *ask;
+            note(w);
+        }
+        self.turns = (BYTES * 8 / most as u64).min(MAX_TURNS);
+        // What a block does once then costs less.
+        if self.stores.is_empty() && most == 32 && self.nodes.iter().filter(|n| matches!(n, Node::Load { .. })).count() == 1 {
+            self.turns *= 2;
+        }
+        for b in &self.bounds {
+            if let (Operand::Imm { bits }, false) = (b.end, b.cond == Cond::Eq) {
+                while self.turns >= 8 && bits < 4 * self.turns {
+                    self.turns /= 2;
+                }
+            }
+        }
+        self.turns >= 8 && !self.bounds.is_empty()
+    }
+
+    /// Reads these blocks of a turn. The last goes on to `to`, or in two ways.
+    fn read(&mut self, by: Of, a: &Analyses, blocks: &[Label], to: Option<Label>, list: &mut Regs) -> Option<()> {
+        let f = by.f;
+        for (k, block) in blocks.iter().enumerate() {
+            let insts = f.blocks[block.id as usize].insts;
+            self.is_common = self.latches.iter().all(|latch| a.dom.dominates(*block, *latch));
+            for row in insts.first..insts.first + insts.len {
+                self.row(f, &f.insts[row as usize], list)?;
+            }
+            let Some(next) = blocks.get(k + 1).copied().or(to) else {
+                return Some(());
+            };
+            if let Term::Branch { test, yes, no } = f.blocks[block.id as usize].term {
+                let Test::Int { cond, w, lhs, rhs } = test else {
+                    return None;
+                };
+                let (cond, out) = if yes.id == next.id { (negated(cond), no) } else { (cond, yes) };
+                self.test(by, cond, w, lhs, rhs, ends_there(f, out))?;
+            }
+        }
+        Some(())
+    }
+
+    /// Joins the two ways that a turn may go, by what each adds to the registers. The first holds where the test does.
+    fn join(&mut self, by: Of, test: (Cond, Width, Value, Value), first: Way, second: Way, common: usize) -> Option<()> {
+        let is_same_bound = |(x, y): (&Bound, &Bound)| {
+            let is_same_plus = match (x.plus, y.plus) {
+                (Some(p), Some(q)) => p.id == q.id,
+                (None, None) => true,
+                _ => false,
+            };
+            x.cond == y.cond && x.of.id == y.of.id && x.add == y.add && is_same_plus && same(x.end, y.end)
+        };
+        let is_known = |(r, step): &(Reg, i64)| second.steps.iter().any(|(q, by)| q.id == r.id && by == step);
+        if first.bounds.len() != second.bounds.len() || !first.bounds.iter().zip(&second.bounds).all(is_same_bound) {
+            return None;
+        }
+        for (r, step) in &first.steps {
+            if !is_known(&(*r, *step)) && (*step != 0 || !second.sums.iter().any(|s| s.of.id == r.id)) {
+                return None;
+            }
+        }
+        let (cond, w, a, b) = test;
+        let none = Value::Fixed { of: imm(0) };
+        for s in first.sums.iter().chain(&second.sums) {
+            if self.sums.iter().any(|was| was.of.id == s.of.id) {
+                continue;
+            }
+            let own = |way: &Way| way.sums.iter().find(|t| t.of.id == s.of.id).copied();
+            let is_still = |way: &Way| way.steps.iter().any(|(r, step)| r.id == s.of.id && *step == 0);
+            let (x, y) = (own(&first), own(&second));
+            if (x.is_none() && !is_still(&first)) || (y.is_none() && !is_still(&second)) {
+                return None;
+            }
+            if let (Some(x), Some(y)) = (x, y) && (x.w != y.w || x.is_signed != y.is_signed) {
+                return None;
+            }
+            let (yes, no) = (x.map_or(none, |t| t.by), y.map_or(none, |t| t.by));
+            let of = self.node(Node::Select { cond, w, a, b, yes, no });
+            self.sums.push(Sum { by: of, ..*s });
+        }
+        for (way, asks) in [(&first, &first.asks), (&second, &second.asks)] {
+            for ask in asks.iter().skip(common) {
+                let mut ask = *ask;
+                if let Ask::Over { op: BinOp::Add, w, a, b, .. } = &mut ask {
+                    // A check of a sum becomes that of the joined one.
+                    let is_own = |x: Value, r: Reg| matches!(self.core(by, x, *w), Value::Step { of, add: 0, plus: None } if of.id == r.id);
+                    for s in &way.sums {
+                        let joined = self.sums.iter().find(|t| t.of.id == s.of.id)?.by;
+                        if is_own(*a, s.of) && self.is_alike(by, *b, s.by, *w, MAX_DEPTH) {
+                            *b = joined;
+                        } else if is_own(*b, s.of) && self.is_alike(by, *a, s.by, *w, MAX_DEPTH) {
+                            *a = joined;
+                        }
+                    }
+                }
+                self.asks.push(ask);
+            }
+        }
+        self.bounds = first.bounds;
+        self.steps = first.steps.into_iter().filter(|(r, _)| !second.sums.iter().any(|s| s.of.id == r.id)).collect();
+        Some(())
+    }
+}
+
+/// Whether the block does what no block of lanes may.
+fn has_call(f: &Func, block: Label) -> bool {
+    let insts = f.blocks[block.id as usize].insts;
+    (insts.first..insts.first + insts.len).any(|row| matches!(f.insts[row as usize], Inst::Call { .. } | Inst::Bulk { .. }))
+}
+
+/// What one way round does.
+#[derive(Drop)]
+struct Way {
+    asks: Vec<Ask>,
+    bounds: Vec<Bound>,
+    steps: Vec<(Reg, i64)>,
+    sums: Vec<Sum>,
+}
+
+/// Adds the blocks from this one on up to the head, or up to one that may go on in two ways, which it gives. Where some
+/// turn may go another way, as to get more memory, that has a call, and the wide loop leaves for it as it does for a
+/// check that fails.
+fn follow(f: &Func, a: &Analyses, head: Label, from: Label, path: &mut Vec<Label>) -> Option<Option<(Label, Label)>> {
+    let mut block = from;
+    while path.is_empty() || block.id != head.id {
+        if path.len() == MAX_PATH || !a.loops.is_in(head, block) || has_call(f, block) {
+            return None;
+        }
+        path.push(block);
+        block = match f.blocks[block.id as usize].term {
+            Term::Jump { to } => to,
+            Term::Branch { yes, no, .. } => {
+                let stays = |b: Label| a.loops.contains(&a.graph, head, b) && !has_call(f, b);
+                match (stays(yes), stays(no)) {
+                    (true, true) => return Some(Some((yes, no))),
+                    (true, false) => yes,
+                    (false, true) => no,
+                    (false, false) => return None,
+                }
+            }
+            _ => return None,
+        };
+    }
+    Some(None)
+}
+
+/// Reads one turn of the loop from its head back to it, by one way or two. Without `settles` it only finds whether that is
+/// worth finding what is live.
+fn plan(by: Of, a: &Analyses, head: Label, list: &mut Regs, settles: bool) -> Option<Plan> {
+    let f = by.f;
+    let mut path = Vec::new();
+    let fork = follow(f, a, head, head, &mut path)?;
+    let mut ways: Vec<Vec<Label>> = Vec::new();
+    if let Some((yes, no)) = fork {
+        for from in [yes, no] {
+            let mut way = Vec::new();
+            if from.id == head.id || follow(f, a, head, from, &mut way)?.is_some() {
+                return None;
+            }
+            ways.push(way);
+        }
+    }
+    let mut p = Plan {
+        head,
+        latches: Vec::new(),
+        turns: 0,
+        nodes: Vec::new(),
+        asks: Vec::new(),
+        bounds: Vec::new(),
+        stores: Vec::new(),
+        written: Vec::new(),
+        known: Vec::new(),
+        steps: Vec::new(),
+        sums: Vec::new(),
+        is_common: true,
+    };
+    let mut rows = 0;
+    for blocks in [&path].into_iter().chain(&ways) {
+        for block in blocks {
+            rows += f.blocks[block.id as usize].insts.len;
+        }
+    }
+    if rows > MAX_ROWS {
+        return None;
+    }
+    for i in 0..a.graph.norder {
+        let block = a.graph.order[i];
+        if a.loops.contains(&a.graph, head, block) {
+            let insts = f.blocks[block.id as usize].insts;
+            for row in insts.first..insts.first + insts.len {
+                writes(f, &f.insts[row as usize], list);
+                for k in 0..list.len {
+                    p.written.push(list.regs[k]);
+                }
+            }
+        }
+    }
+    if ways.is_empty() {
+        p.latches.push(path[path.len() - 1]);
+        p.read(by, a, &path, Some(head), list)?;
+        if settles {
+            p.settle(by, a)?;
+        }
+        return if p.asks.is_empty() || (settles && !p.size()) { None } else { Some(p) };
+    }
+    for way in &ways {
+        p.latches.push(way[way.len() - 1]);
+    }
+    let last = path[path.len() - 1];
+    p.read(by, a, &path, None, list)?;
+    let Term::Branch { test: Test::Int { cond, w, lhs, rhs }, .. } = f.blocks[last.id as usize].term else {
+        return None;
+    };
+    let test = (cond, w, p.value(lhs), p.value(rhs));
+    let (known, asks, bounds, stores) = (p.known.len(), p.asks.len(), p.bounds.len(), p.stores.len());
+    let mut read: Vec<Way> = Vec::new();
+    for way in &ways {
+        p.read(by, a, way, Some(head), list)?;
+        if settles {
+            p.settle(by, a)?;
+        }
+        if p.stores.len() != stores {
+            return None;
+        }
+        read.push(Way {
+            asks: p.asks.iter().map(|ask| *ask).collect(),
+            bounds: p.bounds.iter().map(|b| *b).collect(),
+            steps: p.steps.iter().map(|step| *step).collect(),
+            sums: p.sums.iter().map(|s| *s).collect(),
+        });
+        p.known.truncate(known);
+        p.asks.truncate(asks);
+        p.bounds.truncate(bounds);
+        p.steps.clear();
+        p.sums.clear();
+    }
+    let (Some(second), Some(first)) = (read.pop(), read.pop()) else {
+        return None;
+    };
+    if !settles {
+        return if first.asks.is_empty() && second.asks.is_empty() { None } else { Some(p) };
+    }
+    p.join(by, test, first, second, asks)?;
+    if p.asks.is_empty() || !p.size() { None } else { Some(p) }
+}
+
+/// Writes the lanes of a block. What each value has is kept, so that it is written once.
+#[derive(Drop)]
+struct Maker {
+    turns: u64,
+    lanes: Vec<(Value, Width, Vec<Reg>)>,
+    most: Vec<(Value, Width, bool, Operand)>,
+    /// The numbers and registers that are spread before the loop, and the largest numbers of such registers.
+    spread: Vec<(Operand, Width, Reg)>,
+    fixed: Vec<(Reg, Width, bool, Reg)>,
+    loads: Vec<(Width, Addr)>,
+    /// Words that are 0 where the turns pass their checks, and numbers that are then not negative.
+    clear: Vec<Vec<Reg>>,
+    signs: Vec<Reg>,
+    /// The results whose checks go by the largest numbers, and the values that these are found of.
+    far: Vec<(Value, Width)>,
+    had: Vec<Value>,
+}
+
+/// The lines that an operation on two rows of words takes.
+fn each(out: &mut Func, by: Of, op: LaneOp, w: Width, a: &[Reg], b: &[Reg]) -> Option<Vec<Reg>> {
+    if !lanes::has(by.set, op, w) || a.len() != b.len() {
+        return None;
+    }
+    Some(wordwise(out, op, w, a.len(), |q| (reg(a[q]), reg(b[q]))))
+}
+
+const fn of_bin(op: BinOp) -> LaneOp {
+    LaneOp::Each { op }
+}
+
+const fn vector(op: VectorOp) -> LaneOp {
+    LaneOp::Vector { op }
+}
+
+/// The first half of the words with the second.
+fn halved(out: &mut Func, by: Of, op: LaneOp, w: Width, words: &[Reg]) -> Option<Vec<Reg>> {
+    let half = words.len() / 2;
+    each(out, by, op, w, &words[..half], &words[half..])
+}
+
+fn copied(words: &[Reg]) -> Vec<Reg> {
+    words.iter().map(|r| *r).collect()
+}
+
+/// The word in a general register.
+fn taken(out: &mut Func, word: Reg) -> Reg {
+    let dst = fresh(out);
+    build::push(out, Inst::Move { dst, src: reg(word) });
+    dst
+}
+
+/// The distance from 0 of a signed number, or one less if it is below. That has no overflow.
+fn distance(out: &mut Func, of: Operand) -> Reg {
+    let sign = bin(out, BinOp::Sar, of, imm(63));
+    bin(out, BinOp::Xor, of, reg(sign))
+}
+
+fn extended(out: &mut Func, from: Width, is_signed: bool, src: Reg) -> Reg {
+    if from == Width::W64 {
+        return src;
+    }
+    let dst = fresh(out);
+    let line = if is_signed { Inst::Sext { from, to: Size::S64, dst, src } } else { Inst::Zext { from, dst, src } };
+    build::push(out, line);
+    dst
+}
+
+impl Maker {
+    fn new(turns: u64) -> Maker {
+        Maker {
+            turns,
+            lanes: Vec::new(),
+            most: Vec::new(),
+            spread: Vec::new(),
+            fixed: Vec::new(),
+            loads: Vec::new(),
+            clear: Vec::new(),
+            signs: Vec::new(),
+            far: Vec::new(),
+            had: Vec::new(),
+        }
+    }
+
+    fn count(&self, w: Width) -> usize {
+        (self.turns * word::bytes(w) as u64 / 8) as usize
+    }
+
+    /// The words of an operand that no turn changes.
+    fn still(&mut self, out: &mut Func, of: Operand, w: Width) -> Vec<Reg> {
+        let count = self.count(w);
+        let found = self.spread.iter().find(|(was, own, _)| *own == w && same(*was, of)).map(|(_, _, r)| *r);
+        let word = match found {
+            Some(r) => r,
+            None => {
+                let r = build::fresh(out, Class::Float);
+                self.spread.push((of, w, r));
+                r
+            }
+        };
+        (0..count).map(|_| word).collect()
+    }
+
+    fn lanes_of(&mut self, out: &mut Func, by: Of, p: &Plan, v: Value, w: Width) -> Option<Vec<Reg>> {
+        if let Some((_, _, words)) = self.lanes.iter().find(|(was, own, _)| *own == w && is_same(*was, v)) {
+            return Some(copied(words));
+        }
+        let words = match v {
+            Value::Fixed { of } => return Some(self.still(out, of, w)),
+            Value::Node { nth } => self.lanes_of_node(out, by, p, v, p.nodes[nth], w)?,
+            _ => return None,
+        };
+        self.lanes.push((v, w, copied(&words)));
+        Some(words)
+    }
+
+    /// The words of lanes that are extended from fewer bits.
+    fn widened(&mut self, out: &mut Func, by: Of, words: Vec<Reg>, from: Width, to: Width, is_signed: bool) -> Option<Vec<Reg>> {
+        let (mut words, mut from) = (words, from);
+        while from != to {
+            let (low, high) = if is_signed {
+                (vector(VectorOp::ExtendLow), vector(VectorOp::ExtendHigh))
+            } else {
+                (vector(VectorOp::ZipLow), vector(VectorOp::ZipHigh))
+            };
+            if !lanes::has(by.set, low, from) || !lanes::has(by.set, high, from) {
+                return None;
+            }
+            let zero = if is_signed { None } else { Some(self.still(out, imm(0), Width::W64)[0]) };
+            words = (0..2 * words.len())
+                .map(|q| {
+                    let dst = build::fresh(out, Class::Float);
+                    let word = words[q / 2];
+                    let op = if q % 2 == 0 { low } else { high };
+                    let rhs = reg(zero.unwrap_or(word));
+                    build::push(out, Inst::Lanes { op, w: from, dst, lhs: reg(word), rhs });
+                    dst
+                })
+                .collect();
+            from = lanes::twice(from);
+        }
+        Some(words)
+    }
+
+    fn lanes_of_node(&mut self, out: &mut Func, by: Of, p: &Plan, v: Value, node: Node, w: Width) -> Option<Vec<Reg>> {
+        match node {
+            Node::Load { w: own, at } if own == w => {
+                if p.stride(at) != word::bytes(w) as i64 {
+                    return None;
+                }
+                self.loads.push((w, at));
+                let words: Vec<Reg> = (0..self.count(w)).map(|_| build::fresh(out, Class::Float)).collect();
+                for (q, &dst) in words.iter().enumerate() {
+                    let addr = Addr { disp: moved(at.disp, 8 * q as i64)?, ..at };
+                    build::push(out, Inst::Load { w: Width::W64, dst, addr });
+                }
+                Some(words)
+            }
+            Node::Load { w: own, .. } if bits(own) < bits(w) => {
+                let words = self.lanes_of(out, by, p, v, own)?;
+                self.widened(out, by, words, own, w, false)
+            }
+            Node::Ext { from, of, .. } if bits(from) >= bits(w) => self.lanes_of(out, by, p, of, w),
+            Node::Ext { from, is_signed, of } => {
+                let words = self.lanes_of(out, by, p, of, from)?;
+                self.widened(out, by, words, from, w, is_signed)
+            }
+            Node::Bin { s: Size::S32, .. } | Node::Not { s: Size::S32, .. } | Node::Div { .. } if w == Width::W64 => {
+                let words = self.lanes_of(out, by, p, v, Width::W32)?;
+                self.widened(out, by, words, Width::W32, w, false)
+            }
+            Node::Bin { op: BinOp::Mul, a, b, .. } if w == Width::W64 => {
+                if !p.is_extended(by, a, Width::W32, true) || !p.is_extended(by, b, Width::W32, true) {
+                    return None;
+                }
+                let x = self.lanes_of(out, by, p, a, Width::W32)?;
+                let y = self.lanes_of(out, by, p, b, Width::W32)?;
+                let twice = |words: &[Reg]| -> Vec<Reg> { (0..2 * words.len()).map(|q| words[q / 2]).collect() };
+                let (x, y) = (twice(&x), twice(&y));
+                let (low, high) = (vector(VectorOp::MulLongLow), vector(VectorOp::MulLongHigh));
+                if !lanes::has(by.set, low, Width::W32) || !lanes::has(by.set, high, Width::W32) {
+                    return None;
+                }
+                let made: Vec<Reg> = (0..x.len()).map(|_| build::fresh(out, Class::Float)).collect();
+                for (q, &dst) in made.iter().enumerate() {
+                    let op = if q % 2 == 0 { low } else { high };
+                    build::push(out, Inst::Lanes { op, w: Width::W32, dst, lhs: reg(x[q]), rhs: reg(y[q]) });
+                }
+                Some(made)
+            }
+            Node::Bin { op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::And | BinOp::Or | BinOp::Xor, a, b, .. } => {
+                let Node::Bin { op, .. } = node else {
+                    return None;
+                };
+                let x = self.lanes_of(out, by, p, a, w)?;
+                let y = self.lanes_of(out, by, p, b, w)?;
+                each(out, by, of_bin(op), w, &x, &y)
+            }
+            Node::Bin { op, s, a, b } => {
+                let count = number(b)?;
+                let fits = |is_signed: bool| width(s) == w || p.is_extended(by, a, w, is_signed);
+                let op = match op {
+                    BinOp::Shl => VectorOp::Shl,
+                    BinOp::Shr if fits(false) => VectorOp::Shr,
+                    BinOp::Sar if fits(true) => VectorOp::Sar,
+                    _ => return None,
+                };
+                let x = self.lanes_of(out, by, p, a, w)?;
+                if count >= bits(w) as u64 || !lanes::has(by.set, vector(op), w) {
+                    return None;
+                }
+                Some(wordwise(out, vector(op), w, x.len(), |q| (reg(x[q]), imm(count))))
+            }
+            Node::Div { op, a, by: divisor } if w == Width::W32 => self.quotients(out, by, p, op, a, divisor),
+            Node::Not { of, .. } => {
+                let x = self.lanes_of(out, by, p, of, w)?;
+                let ones = self.still(out, imm(u64::MAX), w);
+                each(out, by, of_bin(BinOp::Xor), w, &x, &ones)
+            }
+            Node::Select { cond, w: own, a, b, yes, no } if bits(own) <= bits(w) => {
+                if let (Some(of), true) = (p.distance_of(by, node), own == w) {
+                    let x = self.lanes_of(out, by, p, of, w)?;
+                    return self.distances(out, by, &x, w);
+                }
+                let (mask, is_not) = self.mask(out, by, p, cond, own, a, b)?;
+                let mask = self.widened(out, by, mask, own, w, true)?;
+                let (yes, no) = if is_not { (no, yes) } else { (yes, no) };
+                let x = self.lanes_of(out, by, p, yes, w)?;
+                let y = self.lanes_of(out, by, p, no, w)?;
+                let x = each(out, by, of_bin(BinOp::And), Width::W64, &x, &mask)?;
+                let y = each(out, by, vector(VectorOp::AndNot), Width::W64, &mask, &y)?;
+                each(out, by, of_bin(BinOp::Or), Width::W64, &x, &y)
+            }
+            _ => None,
+        }
+    }
+
+    /// The quotients of lanes of 32 bits, or what they leave, by the upper halves of their products with 2^(32 + k) / by
+    /// rounded up. That is exact for all numbers where the excess times the number stays below 2^(32 + k).
+    fn quotients(&mut self, out: &mut Func, by: Of, p: &Plan, op: DivOp, a: Value, divisor: u64) -> Option<Vec<Reg>> {
+        let w = Width::W32;
+        let is_signed = matches!(op, DivOp::SignedDiv | DivOp::SignedRem);
+        let x = self.lanes_of(out, by, p, a, w)?;
+        let (mut k, d) = (0, divisor as u128);
+        let factor = |k: u32| (1u128 << (32 + k)) / d + 1;
+        let most = if is_signed { 1u128 << 31 } else { 1 << 32 };
+        while (factor(k) * d - (1 << (32 + k))) * most > 1 << (32 + k) {
+            k += 1;
+        }
+        let factor = self.still(out, imm(factor(k) as u32 as u64), w);
+        let is_long = (1u128 << (32 + k)) / d + 1 >= if is_signed { 1 << 31 } else { 1 << 32 };
+        let op_high = if is_signed { vector(VectorOp::MulHighSigned) } else { of_bin(BinOp::MulHigh) };
+        let high = each(out, by, op_high, w, &x, &factor)?;
+        let shifted = |out: &mut Func, op: VectorOp, words: &[Reg], k: u32| -> Vec<Reg> {
+            wordwise(out, vector(op), w, words.len(), |q| (reg(words[q]), imm(k as u64)))
+        };
+        let (add, sub) = (of_bin(BinOp::Add), of_bin(BinOp::Sub));
+        let whole = match (is_signed, is_long) {
+            // The factor has a bit more than its lane, or as a signed number is 2^32 less. The one adds the number.
+            (true, _) => {
+                let high = if is_long { each(out, by, add, w, &high, &x)? } else { high };
+                let down = shifted(out, VectorOp::Sar, &high, k);
+                let below = shifted(out, VectorOp::Shr, &x, 31);
+                each(out, by, add, w, &down, &below)?
+            }
+            (false, true) => {
+                let left = each(out, by, sub, w, &x, &high)?;
+                let half = shifted(out, VectorOp::Shr, &left, 1);
+                let sum = each(out, by, add, w, &half, &high)?;
+                shifted(out, VectorOp::Shr, &sum, k - 1)
+            }
+            (false, false) => shifted(out, VectorOp::Shr, &high, k),
+        };
+        if matches!(op, DivOp::Div | DivOp::SignedDiv) {
+            return Some(whole);
+        }
+        let divisor = self.still(out, imm(divisor), w);
+        let taken = each(out, by, of_bin(BinOp::Mul), w, &whole, &divisor)?;
+        each(out, by, sub, w, &x, &taken)
+    }
+
+    /// All ones in the lanes where the test holds, or where it does not.
+    fn mask(&mut self, out: &mut Func, by: Of, p: &Plan, cond: Cond, w: Width, a: Value, b: Value) -> Option<(Vec<Reg>, bool)> {
+        let (cond, swaps, is_not) = on_lanes(cond);
+        let x = self.lanes_of(out, by, p, a, w)?;
+        let y = self.lanes_of(out, by, p, b, w)?;
+        let (x, y) = if swaps { (y, x) } else { (x, y) };
+        Some((each(out, by, LaneOp::Test { cond }, w, &x, &y)?, is_not))
+    }
+
+    /// How far each signed lane is from 0. Of 64 bits, one less if it is below.
+    fn distances(&mut self, out: &mut Func, by: Of, words: &[Reg], w: Width) -> Option<Vec<Reg>> {
+        if w != Width::W64 {
+            return each(out, by, vector(VectorOp::Magnitude), w, words, words);
+        }
+        let zero = self.still(out, imm(0), w);
+        let below = each(out, by, LaneOp::Test { cond: Cond::Sgt }, w, &zero, words)?;
+        each(out, by, of_bin(BinOp::Xor), w, words, &below)
+    }
+
+    /// A number that no lane of the block is further from 0 than.
+    fn most_of(&mut self, out: &mut Func, by: Of, p: &Plan, v: Value, w: Width, is_signed: bool) -> Option<Operand> {
+        let v = p.core(by, v, w);
+        let v = if is_signed { p.near(by, v, w) } else { v };
+        let is_known = |k: &&(Value, Width, bool, Operand)| k.1 == w && k.2 == is_signed && is_same(k.0, v);
+        if let Some((_, _, _, most)) = self.most.iter().find(is_known) {
+            return Some(*most);
+        }
+        let most = match (v, p.node_of(v)) {
+            (Value::Fixed { of: Operand::Imm { bits } }, _) => {
+                imm(if is_signed { signed(w, bits).unsigned_abs() } else { word::low(w, bits) })
+            }
+            (Value::Fixed { of: Operand::Reg { reg: of } }, _) => {
+                let is_own = |k: &&(Reg, Width, bool, Reg)| k.0.id == of.id && k.1 == w && k.2 == is_signed;
+                match self.fixed.iter().find(is_own) {
+                    Some((_, _, _, most)) => reg(*most),
+                    None => {
+                        let most = fresh(out);
+                        self.fixed.push((of, w, is_signed, most));
+                        reg(most)
+                    }
+                }
+            }
+            (_, Some(Node::Load { w: from, .. })) if bits(from) < bits(w) => imm(word::mask(from)),
+            (_, Some(Node::Ext { from, is_signed: true, .. })) if is_signed => imm(1 << (bits(from) - 1)),
+            (_, Some(Node::Ext { from, is_signed: false, .. })) => imm(word::mask(from)),
+            (_, Some(Node::Bin { op: op @ (BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Shl), .. })) if is_signed && self.tells(by, p, v, w) => {
+                let (a, b) = p.asked(by, v, w)?;
+                let x = self.most_of(out, by, p, a, w, true)?;
+                let y = self.most_of(out, by, p, b, w, true)?;
+                let op = if op == BinOp::Mul || op == BinOp::Shl { BinOp::Mul } else { BinOp::Add };
+                reg(bin(out, op, x, y))
+            }
+            (_, Some(Node::Bin { op: BinOp::Mul, a, b, .. })) if is_signed && w == Width::W64 => {
+                if !(p.is_extended(by, a, Width::W32, true) && p.is_extended(by, b, Width::W32, true)) {
+                    return None;
+                }
+                let x = self.most_of(out, by, p, a, Width::W32, true)?;
+                let y = self.most_of(out, by, p, b, Width::W32, true)?;
+                reg(bin(out, BinOp::Mul, x, y))
+            }
+            (_, Some(_)) => {
+                let mut words = self.lanes_of(out, by, p, v, w)?;
+                if is_signed {
+                    words = self.distances(out, by, &words, w)?;
+                }
+                reg(largest_of(out, by, words, w)?)
+            }
+            _ => return None,
+        };
+        self.most.push((v, w, is_signed, most));
+        Some(most)
+    }
+
+    /// Whether the check of the value's last step goes by the largest numbers that it comes from.
+    fn tells(&self, by: Of, p: &Plan, v: Value, w: Width) -> bool {
+        let is_product = matches!(p.node_of(v), Some(Node::Bin { op: BinOp::Mul, b, .. }) if number(b).is_none());
+        (is_product && w == Width::W32) || self.far.iter().any(|(was, own)| *own == w && p.is_alike(by, *was, v, w, 0))
+    }
+
+    /// Notes what shows that no turn leaves the loop by the check.
+    fn ask(&mut self, out: &mut Func, by: Of, p: &Plan, ask: Ask) -> Option<()> {
+        let (op, w, is_signed, a, b) = match ask {
+            Ask::Over { op, w, is_signed, a, b } => (op, w, is_signed, a, b),
+            Ask::Test { cond, w, a, b } => return self.ask_test(out, by, p, cond, w, a, b),
+        };
+        for (sum, other) in [(a, b), (b, a)] {
+            if let Some(s) = p.sum_of(by, sum, w) {
+                if op != BinOp::Add || s.w != w || !p.is_alike(by, s.by, other, w, MAX_DEPTH) {
+                    return None;
+                }
+                return self.ask_total(out, by, p, s, is_signed);
+            }
+        }
+        if op == BinOp::Mul {
+            return self.ask_product(out, by, p, w, is_signed, a, b);
+        }
+        if is_signed && self.far.iter().any(|(v, own)| *own == w && p.is_result(by, *v, op, a, b, w)) {
+            let x = self.most_of(out, by, p, a, w, true)?;
+            let y = self.most_of(out, by, p, b, w, true)?;
+            let most = bin(out, BinOp::Add, x, y);
+            let left = bin(out, BinOp::Sub, imm(largest(w, true)), reg(most));
+            self.signs.push(left);
+            return Some(());
+        }
+        let x = self.lanes_of(out, by, p, a, w)?;
+        let limit = match number(b) {
+            Some(c) if is_signed && op == BinOp::Add => signed(w, c),
+            _ => 0,
+        };
+        let words = if limit != 0 {
+            // The sum with a constant overflows for the numbers past this one.
+            let end = if limit > 0 { signed(w, largest(w, true)) - limit } else { signed(w, largest(w, true) + 1) - limit };
+            let end = self.still(out, imm(word::low(w, end as u64)), w);
+            let (high, low) = if limit > 0 { (&x, &end) } else { (&end, &x) };
+            each(out, by, LaneOp::Test { cond: Cond::Sgt }, w, high, low)?
+        } else {
+            let y = self.lanes_of(out, by, p, b, w)?;
+            match (is_signed, op) {
+                (true, _) => {
+                    let near = if op == BinOp::Add { VectorOp::AddClampedSigned } else { VectorOp::SubClampedSigned };
+                    let near = each(out, by, vector(near), w, &x, &y)?;
+                    let sum = each(out, by, of_bin(op), w, &x, &y)?;
+                    each(out, by, of_bin(BinOp::Xor), Width::W64, &near, &sum)?
+                }
+                (false, BinOp::Add) => {
+                    let sum = each(out, by, of_bin(op), w, &x, &y)?;
+                    each(out, by, vector(VectorOp::SubClamped), w, &x, &sum)?
+                }
+                (false, _) => each(out, by, vector(VectorOp::SubClamped), w, &y, &x)?,
+            }
+        };
+        self.clear.push(words);
+        Some(())
+    }
+
+    fn ask_test(&mut self, out: &mut Func, by: Of, p: &Plan, cond: Cond, w: Width, a: Value, b: Value) -> Option<()> {
+        // Only the lowest number has no negative.
+        let is_lowest = cond == Cond::Slt && number(b).map(|x| word::low(w, x)) == Some(largest(w, true) + 2);
+        if is_lowest && w == Width::W32 && self.had.iter().any(|x| is_same(*x, p.core(by, a, w))) {
+            let most = self.most_of(out, by, p, a, w, true)?;
+            self.signs.push(bin(out, BinOp::Sub, imm(largest(w, true)), most));
+            return Some(());
+        }
+        let words = match cond {
+            Cond::Ugt | Cond::Ult | Cond::Ne => {
+                let x = self.lanes_of(out, by, p, a, w)?;
+                let y = self.lanes_of(out, by, p, b, w)?;
+                match cond {
+                    Cond::Ugt => each(out, by, vector(VectorOp::SubClamped), w, &x, &y)?,
+                    Cond::Ult => each(out, by, vector(VectorOp::SubClamped), w, &y, &x)?,
+                    _ => each(out, by, of_bin(BinOp::Xor), w, &x, &y)?,
+                }
+            }
+            _ => {
+                let (words, is_not) = self.mask(out, by, p, cond, w, a, b)?;
+                if is_not {
+                    let ones = self.still(out, imm(u64::MAX), w);
+                    each(out, by, of_bin(BinOp::Xor), w, &words, &ones)?
+                } else {
+                    words
+                }
+            }
+        };
+        self.clear.push(words);
+        Some(())
+    }
+
+    fn ask_product(&mut self, out: &mut Func, by: Of, p: &Plan, w: Width, is_signed: bool, a: Value, b: Value) -> Option<()> {
+        if w == Width::W64 {
+            return None;
+        }
+        let limit = largest(w, is_signed);
+        let is_far = is_signed && self.far.iter().any(|(v, own)| *own == w && p.is_result(by, *v, BinOp::Mul, a, b, w));
+        if let (Some(c), false) = (number(b), is_far) {
+            let c = if is_signed { signed(w, c).unsigned_abs() } else { word::low(w, c) };
+            if c < 2 {
+                // Only the lowest number has no product with -1.
+                return if c == 0 || !is_signed { Some(()) } else { None };
+            }
+            let mut words = self.lanes_of(out, by, p, a, w)?;
+            if is_signed {
+                words = self.distances(out, by, &words, w)?;
+            }
+            let most = self.still(out, imm(limit / c), w);
+            self.clear.push(each(out, by, vector(VectorOp::SubClamped), w, &words, &most)?);
+            return Some(());
+        }
+        let x = self.most_of(out, by, p, a, w, is_signed)?;
+        let y = self.most_of(out, by, p, b, w, is_signed)?;
+        let most = bin(out, BinOp::Mul, x, y);
+        let left = bin(out, BinOp::Sub, imm(limit), reg(most));
+        self.signs.push(left);
+        if !is_signed {
+            self.signs.push(most);
+        }
+        Some(())
+    }
+
+    /// The total stays within its width if all turns add as much as the largest number of the block.
+    fn ask_total(&mut self, out: &mut Func, by: Of, p: &Plan, s: Sum, is_signed: bool) -> Option<()> {
+        let most = self.most_of(out, by, p, s.by, s.w, is_signed)?;
+        let start = extended(out, s.w, is_signed, s.of);
+        let used = if is_signed { distance(out, reg(start)) } else { start };
+        let room = bin(out, BinOp::Sub, imm(largest(s.w, is_signed)), reg(used));
+        let each = bin(out, BinOp::Shr, reg(room), imm(self.turns.trailing_zeros() as u64));
+        let left = bin(out, BinOp::Sub, reg(each), most);
+        self.signs.push(left);
+        if let (Operand::Reg { reg: most }, false) = (most, is_signed) {
+            self.signs.push(most);
+        }
+        Some(())
+    }
+
+    /// One number that is 0 where all checks pass.
+    fn all_clear(&mut self, out: &mut Func, by: Of) -> Option<Option<Reg>> {
+        let or = of_bin(BinOp::Or);
+        let mut all: Option<Vec<Reg>> = None;
+        while let Some(mut words) = self.clear.pop() {
+            all = Some(match all {
+                None => words,
+                Some(mut was) => {
+                    while was.len() > words.len() {
+                        was = halved(out, by, or, Width::W64, &was)?;
+                    }
+                    while words.len() > was.len() {
+                        words = halved(out, by, or, Width::W64, &words)?;
+                    }
+                    each(out, by, or, Width::W64, &was, &words)?
+                }
+            });
+        }
+        let Some(mut words) = all else {
+            return Some(None);
+        };
+        while words.len() > 2 {
+            words = halved(out, by, or, Width::W64, &words)?;
+        }
+        Some(Some(if words.len() == 1 { taken(out, words[0]) } else { across(out, ANY, &words) }))
+    }
+}
+
+/// What arm64 does across the lanes of a register, by counts that no slide of bytes has: whether any bit is set, the
+/// largest lane, to whose number that of the width is added, and all lanes added.
+const ANY: u8 = 85;
+
+const LARGEST: u8 = 86;
+
+const ADDED: u8 = 90;
+
+fn across(out: &mut Func, skip: u8, words: &[Reg]) -> Reg {
+    let dst = build::fresh(out, Class::Float);
+    let (lhs, rhs) = (reg(words[0]), reg(words[1]));
+    build::push(out, Inst::Lanes { op: LaneOp::Slide { skip }, w: Width::W64, dst, lhs, rhs });
+    taken(out, dst)
+}
+
+fn place_of(w: Width) -> u8 {
+    match w {
+        Width::W8 => 0,
+        Width::W16 => 1,
+        Width::W32 => 2,
+        Width::W64 => 3,
+    }
+}
+
+/// The largest lane of all words as an unsigned number. Of 64 bits, less than twice as much.
+fn largest_of(out: &mut Func, by: Of, words: Vec<Reg>, w: Width) -> Option<Reg> {
+    let mut words = words;
+    let op = if w == Width::W64 { of_bin(BinOp::Or) } else { LaneOp::Choose { cond: Cond::Ugt } };
+    while words.len() > 1 {
+        if words.len() == 2 && w != Width::W64 {
+            return Some(across(out, LARGEST + place_of(w), &words));
+        }
+        words = halved(out, by, op, w, &words)?;
+    }
+    let mut half = 32;
+    while half >= bits(w) {
+        let high = wordwise(out, vector(VectorOp::Shr), Width::W64, 1, |_q| (reg(words[0]), imm(half as u64)));
+        words = each(out, by, op, w, &words, &high)?;
+        half /= 2;
+    }
+    let low = taken(out, words[0]);
+    Some(extended(out, w, false, low))
+}
+
+/// All lanes added to the sum.
+fn summed(out: &mut Func, by: Of, words: Vec<Reg>, s: Sum) -> Option<Reg> {
+    let mut words = words;
+    while words.len() > 2 {
+        words = halved(out, by, of_bin(BinOp::Add), s.w, &words)?;
+    }
+    if words.len() < 2 {
+        return None;
+    }
+    let all = across(out, ADDED + place_of(s.w), &words);
+    let all = bin(out, BinOp::Add, reg(s.of), reg(all));
+    Some(extended(out, s.w, s.is_signed, all))
+}
+
+fn lesser(out: &mut Func, a: Reg, b: Reg) -> Reg {
+    let dst = fresh(out);
+    let test = Test::Int { cond: Cond::Ult, w: Width::W64, lhs: reg(a), rhs: reg(b) };
+    build::push(out, Inst::Select { test, dst, yes: reg(a), no: reg(b) });
+    dst
+}
+
+impl Plan {
+    /// The value whose distance from 0 the choice gives.
+    fn distance_of(&self, by: Of, node: Node) -> Option<Value> {
+        let Node::Select { cond: Cond::Slt, w, a, b, yes, no } = node else {
+            return None;
+        };
+        let Node::Bin { op: BinOp::Sub, a: zero, b: of, .. } = self.node_of(yes)? else {
+            return None;
+        };
+        let is = |x: Value| self.is_alike(by, x, a, w, 0);
+        if number(b) == Some(0) && number(zero) == Some(0) && is(no) && is(of) { Some(a) } else { None }
+    }
+
+    /// Ends the block with the tests that no turn of the next block leaves the loop by its bounds.
+    /// Gives what is left to each.
+    fn end_by_bounds(&self, out: &mut Func, block: Label, yes: Label, no: Label) -> Vec<Reg> {
+        let (mut block, mut all) = (block, Vec::new());
+        for (k, b) in self.bounds.iter().enumerate() {
+            let step = self.step(b.of);
+            let at = match b.plus {
+                Some(plus) => bin(out, BinOp::Add, reg(b.of), reg(plus)),
+                None => b.of,
+            };
+            let left = if step > 0 {
+                bin(out, BinOp::Sub, b.end, reg(at))
+            } else {
+                bin(out, BinOp::Sub, reg(at), b.end)
+            };
+            all.push(left);
+            let next = if k + 1 == self.bounds.len() { yes } else { build::label(out) };
+            let test = test(Cond::Ugt, left, step.unsigned_abs() * self.turns);
+            build::end(out, block, Term::Branch { test, yes: next, no });
+            if next.id != yes.id {
+                build::start(out, next);
+                block = next;
+            }
+        }
+        all
+    }
+
+    /// The turns until some load gets to the end of its page. The byte before is one that the turn before has loaded.
+    fn paged(&self, out: &mut Func, loads: &[(Width, Addr)]) -> Reg {
+        let mut least: Option<Reg> = None;
+        for (w, at) in loads {
+            let next = fresh(out);
+            build::push(out, Inst::Lea { dst: next, addr: *at });
+            let back = bin(out, BinOp::Sub, imm(0), reg(next));
+            let bytes = bin(out, BinOp::And, reg(back), imm(PAGE - 1));
+            let turns = bin(out, BinOp::Shr, reg(bytes), imm(word::bytes(*w).trailing_zeros() as u64));
+            least = Some(match least {
+                None => turns,
+                Some(was) => lesser(out, was, turns),
+            });
+        }
+        match least {
+            Some(r) => r,
+            None => {
+                let all = fresh(out);
+                build::push(out, Inst::Move { dst: all, src: imm(1 << 32) });
+                all
+            }
+        }
+    }
+
+    /// Tests that no store of a block meets a load of a later turn, or another store. Loads come first in a turn.
+    /// Gives the block that goes on, or nothing if they are known to meet.
+    fn part(&self, out: &mut Func, loads: &[(Width, Addr)], block: Label, no: Label) -> Option<Label> {
+        let mut block = block;
+        for (k, s) in self.stores.iter().enumerate() {
+            let others = self.stores[..k].iter().map(|t| (t.w, t.at, true));
+            for (w, at, is_store) in loads.iter().map(|(w, at)| (*w, *at, false)).chain(others) {
+                if !is_store && same_addr(at, s.at) && w == s.w {
+                    continue;
+                }
+                // Both keep their distance only if they step alike.
+                if w != s.w {
+                    return None;
+                }
+                let bytes = (self.turns * word::bytes(w) as u64) as i64;
+                // A store may lie behind a load, but not before one or on either side of a store.
+                let (from, len) = if is_store { (1 - bytes, 2 * bytes - 1) } else { (1, bytes - 1) };
+                if same_start(at, s.at) {
+                    let gap = s.at.disp as i64 - at.disp as i64;
+                    if from <= gap && gap < from + len {
+                        return None;
+                    }
+                    continue;
+                }
+                let (to, by) = (fresh(out), fresh(out));
+                build::push(out, Inst::Lea { dst: to, addr: s.at });
+                build::push(out, Inst::Lea { dst: by, addr: at });
+                let gap = bin(out, BinOp::Sub, reg(to), reg(by));
+                let past = bin(out, BinOp::Sub, reg(gap), imm(from as u64));
+                let next = build::label(out);
+                let test = test(Cond::Uge, past, len as u64);
+                build::end(out, block, Term::Branch { test, yes: next, no });
+                build::start(out, next);
+                block = next;
+            }
+        }
+        Some(block)
+    }
+
+    /// Writes the wide loop with what an earlier try found that it needs before it.
+    fn write(&self, out: &mut Func, by: Of, a: &Analyses, before: &Maker) -> Option<Maker> {
+        let [first, back, near, ready, wide, on, done, wait, never] = [(); 9].map(|_| build::label(out));
+        // The turns until the next try, and how many follow a block that fails. Then the blocks left.
+        let (left, pause, count) = (fresh(out), fresh(out), fresh(out));
+        for b in 0..by.f.nblocks {
+            let from = Label { id: b as u32 };
+            if a.graph.reached[b] && !a.loops.contains(&a.graph, self.head, from) {
+                redirect(out, from, self.head, first);
+            }
+        }
+        for latch in &self.latches {
+            redirect(out, *latch, self.head, back);
+        }
+        let set = |out: &mut Func, dst: Reg, to: Operand| build::push(out, Inst::Move { dst, src: to });
+
+        build::start(out, first);
+        set(out, left, imm(1));
+        set(out, pause, imm(self.turns));
+        build::end(out, first, Term::Jump { to: self.head });
+        build::start(out, back);
+        let fewer = bin(out, BinOp::Sub, reg(left), imm(1));
+        set(out, left, reg(fewer));
+        build::end(out, back, Term::Branch { test: test(Cond::Eq, fewer, 0), yes: near, no: self.head });
+        build::start(out, never);
+        set(out, left, imm(0));
+        build::end(out, never, Term::Jump { to: self.head });
+        build::start(out, wait);
+        set(out, left, reg(pause));
+        let twice = bin(out, BinOp::Shl, reg(pause), imm(1));
+        set(out, pause, reg(twice));
+        build::end(out, wait, Term::Jump { to: self.head });
+
+        build::start(out, near);
+        let parted = build::label(out);
+        let ahead = self.end_by_bounds(out, near, parted, never);
+        build::start(out, parted);
+        let last = self.part(out, &before.loads, parted, never)?;
+        let paged = self.paged(out, &before.loads);
+        let next = bin(out, BinOp::Add, reg(paged), imm(1));
+        set(out, left, reg(next));
+        let by_turns = self.turns.trailing_zeros() as u64;
+        let mut blocks = bin(out, BinOp::Shr, reg(paged), imm(by_turns));
+        build::end(out, last, Term::Branch { test: test(Cond::Ne, blocks, 0), yes: ready, no: self.head });
+
+        build::start(out, ready);
+        for (b, ahead) in self.bounds.iter().zip(&ahead) {
+            let step = self.step(b.of).unsigned_abs();
+            if !step.is_power_of_two() {
+                return None;
+            }
+            let whole = bin(out, BinOp::Sub, reg(*ahead), imm(1));
+            let own = bin(out, BinOp::Shr, reg(whole), imm(by_turns + step.trailing_zeros() as u64));
+            blocks = lesser(out, blocks, own);
+        }
+        set(out, count, reg(blocks));
+        let gone = bin(out, BinOp::Shl, reg(blocks), imm(by_turns));
+        let rest = bin(out, BinOp::Sub, reg(left), reg(gone));
+        set(out, left, reg(rest));
+        let mut m = Maker::new(self.turns);
+        (m.far, m.had) = self.far(by);
+        for (of, w, _) in &before.spread {
+            m.spread.push((*of, *w, spread(out, *of, *w)));
+        }
+        for (of, w, is_signed, _) in &before.fixed {
+            let whole = extended(out, *w, *is_signed, *of);
+            let sign = bin(out, BinOp::Sar, reg(whole), imm(63));
+            let turned = bin(out, BinOp::Xor, reg(whole), reg(sign));
+            let most = if *is_signed { bin(out, BinOp::Sub, reg(turned), reg(sign)) } else { whole };
+            m.fixed.push((*of, *w, *is_signed, most));
+        }
+        build::end(out, ready, Term::Jump { to: wide });
+
+        build::start(out, wide);
+        for ask in &self.asks {
+            m.ask(out, by, self, *ask)?;
+        }
+        let mut stored: Vec<Vec<Reg>> = Vec::new();
+        for s in &self.stores {
+            if self.stride(s.at) != word::bytes(s.w) as i64 {
+                return None;
+            }
+            stored.push(m.lanes_of(out, by, self, s.src, s.w)?);
+        }
+        let mut added: Vec<Vec<Reg>> = Vec::new();
+        for s in &self.sums {
+            added.push(m.lanes_of(out, by, self, s.by, s.w)?);
+        }
+        // Without this the loop has a version that needs no such tests.
+        if m.clear.is_empty() && m.most.iter().all(|(_, _, _, most)| matches!(most, Operand::Imm { .. })) {
+            return None;
+        }
+        let clear = m.all_clear(out, by)?;
+        let mut signs: Option<Reg> = None;
+        for s in &m.signs {
+            signs = Some(match signs {
+                None => *s,
+                Some(was) => bin(out, BinOp::Or, reg(was), reg(*s)),
+            });
+        }
+        let mut block = wide;
+        for (of, cond) in [(clear, Cond::Eq), (signs, Cond::Sge)] {
+            if let Some(of) = of {
+                let next = build::label(out);
+                build::end(out, block, Term::Branch { test: test(cond, of, 0), yes: next, no: wait });
+                build::start(out, next);
+                block = next;
+            }
+        }
+        build::end(out, block, Term::Jump { to: on });
+
+        build::start(out, on);
+        for (s, words) in self.stores.iter().zip(&stored) {
+            for (q, r) in words.iter().enumerate() {
+                let addr = Addr { disp: moved(s.at.disp, 8 * q as i64)?, ..s.at };
+                build::push(out, Inst::Store { w: Width::W64, addr, src: reg(*r) });
+            }
+        }
+        for (s, words) in self.sums.iter().zip(&added) {
+            let all = summed(out, by, copied(words), *s)?;
+            set(out, s.of, reg(all));
+        }
+        for (r, step) in self.steps.iter().filter(|(_, step)| *step != 0) {
+            let rhs = imm((*step * self.turns as i64) as u64);
+            build::push(out, Inst::Bin { op: BinOp::Add, s: Size::S64, dst: *r, lhs: reg(*r), rhs });
+        }
+        let fewer = bin(out, BinOp::Sub, reg(count), imm(1));
+        set(out, count, reg(fewer));
+        build::end(out, on, Term::Branch { test: test(Cond::Ne, fewer, 0), yes: wide, no: done });
+        build::start(out, done);
+        set(out, pause, imm(self.turns));
+        build::end(out, done, Term::Jump { to: self.head });
+        Some(m)
+    }
+}
+
+/// Returns whether some loop got a wide loop. The function is then no longer in SSA form.
+pub fn widen(f: &mut Func, spare: &mut Func, s: &mut Scratch) -> bool {
+    if s.stopped || lanes::is_empty(&s.walk.lanes) || f.ninsts > MAX_GROWN_INSTS / 2 || f.nregs > MAX_GROWN_REGS / 2 {
+        return false;
+    }
+    let rows = Rows::new(f);
+    let set = s.walk.lanes;
+    let mut list = Regs::new();
+    let mut heads = Vec::new();
+    for i in 0..s.analyses.graph.norder {
+        let head = s.analyses.graph.order[i];
+        if s.analyses.loops.is_head[head.id as usize] {
+            if plan(Of { f, rows: &rows, set: &set }, &s.analyses, head, &mut list, false).is_some() {
+                heads.push(head);
+            }
+        }
+    }
+    if heads.is_empty() {
+        return false;
+    }
+    let Analyses { graph, live, .. } = &mut s.analyses;
+    live.fill(graph, f);
+    let by = Of { f, rows: &rows, set: &set };
+    let mut found: Vec<(Plan, Maker)> = Vec::new();
+    for head in heads {
+        let Some(p) = plan(by, &s.analyses, head, &mut list, true) else {
+            continue;
+        };
+        // The first try finds what the loop needs before it, and is thrown away.
+        edit::copy(f, spare);
+        if let Some(m) = p.write(spare, by, &s.analyses, &Maker::new(p.turns)) {
+            edit::copy(f, spare);
+            if p.write(spare, by, &s.analyses, &m).is_some() {
+                found.push((p, m));
+            }
+        }
+    }
+    if found.is_empty() || f.nblocks + 32 * found.len() > BLOCKS / 2 {
+        return false;
+    }
+    edit::copy(f, spare);
+    for (p, m) in &found {
+        if p.write(spare, by, &s.analyses, m).is_none() {
+            return false;
+        }
+    }
+    if !is_whole(spare, s) {
+        return false;
+    }
+    edit::replace_with(f, spare);
+    s.analyses.update(f);
+    true
+}

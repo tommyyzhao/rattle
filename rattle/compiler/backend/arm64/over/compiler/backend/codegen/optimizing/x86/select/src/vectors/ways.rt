@@ -17,6 +17,11 @@ use select_base::joints::Choice;
 use x64::{FloatLaneOp, PackedOp, ShiftOp, Whole};
 use x64_support::has_whole;
 
+/// The upper halves of products of 32 bits, which x86-64 lacks, by counts of bytes that no `Align` has.
+const HIGH: u8 = 82;
+
+const HIGH_SIGNED: u8 = 83;
+
 /// How selection does an operation on lanes.
 #[derive(Clone, Copy)]
 pub enum Way {
@@ -83,6 +88,7 @@ fn each(op: BinOp, w: Width) -> Way
         BinOp::Sub => lanewise(x64::LaneOp::Sub, w),
         BinOp::Mul if w != Width::W8 => lanewise(x64::LaneOp::Mul, w),
         BinOp::MulHigh if w == Width::W16 => packed(PackedOp::Pmulhuw),
+        BinOp::MulHigh if w == Width::W32 => Way::Wordwise { by: Whole::Align { skip: HIGH } },
         BinOp::And => packed(PackedOp::Andps),
         BinOp::Or => packed(PackedOp::Orps),
         BinOp::Xor => packed(PackedOp::Xorps),
@@ -216,6 +222,7 @@ fn vector(op: VectorOp, w: Width) -> Way
             op: PackedOp::Cvttpd2dq,
         },
         VectorOp::MulHighSigned if w == Width::W16 => packed(PackedOp::Pmulhw),
+        VectorOp::MulHighSigned if w == Width::W32 => Way::Wordwise { by: Whole::Align { skip: HIGH_SIGNED } },
         VectorOp::Magnitude if w != Width::W64 => lanewise(x64::LaneOp::Magnitude, w),
         // No float has 8 bits. `rows/counted` writes this for the count of each byte's bits, which the encoder knows as
         // the magnitude that x86-64 lacks.
@@ -258,9 +265,9 @@ pub fn way_of(op: LaneOp, w: Width) -> Way
         LaneOp::Pick { low, high } => pick(low, high),
         LaneOp::ShiftAnd { left, count } => shift_and(left, count, w),
         LaneOp::Choose { cond } => choose(cond, w),
-        LaneOp::Lookup { high } if w == Width::W8 => Way::Lookup { high },
+        LaneOp::Lookup { high } if w == Width::W8 || w == Width::W16 => Way::Lookup { high },
         LaneOp::Lookup { .. } => Way::Missing,
-        LaneOp::Slide { skip } if w == Width::W64 && skip < 8 => Way::Slide { skip },
+        LaneOp::Slide { skip } if w == Width::W64 && (skip < 8 || skip >= 85) => Way::Slide { skip },
         LaneOp::Slide { .. } => Way::Missing,
         LaneOp::FloatChoose { greater: false } => floats(FloatLaneOp::Min, w),
         LaneOp::FloatChoose { greater: true } => floats(FloatLaneOp::Max, w),

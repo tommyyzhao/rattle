@@ -107,7 +107,7 @@ fn has_lanes(op: LaneOp, w: Width) -> bool {
         LaneOp::AddClamped
         | LaneOp::SubClamped
         | LaneOp::AddClampedSigned
-        | LaneOp::SubClampedSigned => by_width(w, true, true, false, false),
+        | LaneOp::SubClampedSigned => true,
     }
 }
 

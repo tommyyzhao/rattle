@@ -63,7 +63,7 @@ enum Part {
 
 /// The row of the one line that writes each register, and the moves to those that more lines write.
 #[derive(Drop)]
-struct Rows {
+pub struct Rows {
     of: Vec<u32>,
     moves: Vec<(Reg, Operand)>,
 }
@@ -76,7 +76,7 @@ const MAX_TRACED: usize = 32;
 const MANY: u32 = u32::MAX - 1;
 
 impl Rows {
-    fn new(f: &Func) -> Rows {
+    pub fn new(f: &Func) -> Rows {
         let mut of: Vec<u32> = (0..f.nregs).map(|_| NO_ROW).collect();
         let mut note = |r: Reg, row: u32| {
             let was = &mut of[r.id as usize];
@@ -108,11 +108,11 @@ impl Rows {
         Rows { of, moves }
     }
 
-    fn is_single(&self, r: Reg) -> bool {
+    pub fn is_single(&self, r: Reg) -> bool {
         self.of[r.id as usize] < MANY
     }
 
-    fn line(&self, f: &Func, of: Operand) -> Inst {
+    pub fn line(&self, f: &Func, of: Operand) -> Inst {
         match of {
             Operand::Reg { reg } if self.is_single(reg) => f.insts[self.of[reg.id as usize] as usize],
             _ => Inst::Nop,
@@ -301,7 +301,7 @@ fn of_test(f: &Func, rows: &Rows, test: Test) -> Option<(Asks, bool)> {
 }
 
 /// Whether the function gets no further than that block, or than one that it jumps to, as where it panics.
-fn ends_there(f: &Func, block: Label) -> bool {
+pub fn ends_there(f: &Func, block: Label) -> bool {
     let mut at = block;
     for _jump in 0..4 {
         match f.blocks[at.id as usize].term {

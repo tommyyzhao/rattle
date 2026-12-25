@@ -273,6 +273,24 @@ fn shift_constant(w: &mut Words, op: ShiftOp, width: Width, d: u32, n: u32, by: 
 }
 
 fn align(w: &mut Words, skip: u32, d: u32, a: u32, b: u32) {
+    // `select` writes these where x86-64 takes more lines.
+    match skip {
+        64..=66 => return w.two(0x4F00_A400 | 8 << (skip - 64) << 16, d, b),
+        80 => return w.three(0x0EA0_C000, d, a, b),
+        81 => return w.three(0x4EA0_C000, d, a, b),
+        84 => return w.three(0x4E00_0000, d, a, b),
+        85 => return w.three(0x6EA0_A400, d, a, b),
+        86..=88 => return w.two(0x6E30_A800 | (skip - 86) << 22, d, a),
+        90..=92 => return w.two(0x4E31_B800 | (skip - 90) << 22, d, a),
+        93 => return w.two(0x5EF1_B800, d, a),
+        82 | 83 => {
+            let unsigned = if skip == 82 { 1 << 29 } else { 0 };
+            w.three(0x0EA0_C000 | unsigned, T, a, b);
+            w.three(0x4EA0_C000 | unsigned, U, a, b);
+            return w.three(0x4E80_5800, d, T, U);
+        }
+        _ => {}
+    }
     if skip < 16 {
         w.three(0x6E00_0000 | skip << 11, d, b, a);
         return;

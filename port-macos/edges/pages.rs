@@ -1,0 +1,64 @@
+// Loops of checked arithmetic that count on a failing check to stop them before the end of their memory. `edges.py` maps
+// 64 KB at `END - 65536` before the program starts, and nothing after them, so a load too far ends the program. The first
+// argument picks a type, then a loop.
+use std::hint::black_box;
+
+const END: usize = 0x7_0001_0000;
+
+macro_rules! loops {
+    ($name:ident, $t:ty) => {
+        mod $name {
+            use super::*;
+
+            /// Gives the turn that fails. The turns said are more than the memory has.
+            #[inline(never)] unsafe fn until(o: *mut $t, a: *const $t, b: *const $t, turns: usize, which: usize) -> usize {
+                let mut s = 1 as $t;
+                unsafe { match which {
+                    0 => for i in 0..turns { match (*a.add(i)).checked_add(*b.add(i)) { Some(z) => *o.add(i) = z, None => return i } },
+                    1 => for i in 0..turns { match s.checked_add(*a.add(i)) { Some(z) => s = z, None => return i } },
+                    2 => for i in 0..turns { match (*a.add(i)).checked_mul(3) { Some(z) => *o.add(i) = z, None => return i } },
+                    3 => for i in 0..turns { match (*a.add(i)).checked_mul(*b.add(i)) { Some(z) => *o.add(i) = z, None => return i } },
+                    _ => for i in 0..turns {
+                        // The second load comes after a check that may fail.
+                        let Some(z) = (*a.add(i)).checked_add(1) else { return i };
+                        let Some(z) = z.checked_sub(*b.add(i)) else { return i };
+                        *o.add(i) = z;
+                    },
+                } }
+                turns
+            }
+
+            pub fn run(which: usize) {
+                let size = size_of::<$t>();
+                let mut o: Vec<$t> = (0..9000).map(|_| 0 as $t).collect();
+                let other: Vec<$t> = (0..9000).map(|i| if which == 4 { 0 } else { (i % 2 * 2) as $t }).collect();
+                for len in (1..140).chain([2047, 2048, 2049, 5000]) {
+                    let at = (END - len * size) as *mut $t;
+                    for i in 0..len { unsafe { *at.add(i) = (i % 2) as $t; } }
+                    let last = unsafe { &mut *at.add(len - 1) };
+                    let turns = black_box(8000);
+                    *last = <$t>::MAX;
+                    let first = unsafe { until(o.as_mut_ptr(), at, other.as_ptr().add(len % 2), turns, which) };
+                    // The second alone ends there. Its last number is the one that fails.
+                    let mut a: Vec<$t> = (0..9000).map(|_| 1 as $t).collect();
+                    a[len - 1] = if which == 4 { <$t>::MAX - 1 } else { <$t>::MAX };
+                    *last = if which == 4 { 0 } else { <$t>::MAX };
+                    if which == 4 { a[len - 1] = <$t>::MAX; }
+                    let second = if which == 1 { 0 } else { unsafe { until(o.as_mut_ptr(), a.as_ptr(), at, turns, which) } };
+                    println!("{len} {first} {second}");
+                }
+            }
+        }
+    };
+}
+loops!(u8s, u8);
+loops!(i16s, i16);
+loops!(i32s, i32);
+loops!(u32s, u32);
+loops!(i64s, i64);
+loops!(u64s, u64);
+
+fn main() {
+    let case: usize = std::env::args().nth(1).map_or(0, |a| a.parse().unwrap());
+    [u8s::run, i16s::run, i32s::run, u32s::run, i64s::run, u64s::run][case / 5](case % 5);
+}

@@ -74,7 +74,7 @@ fn alone(options: &[String], answer: Result<String, String>) -> Result<String, S
 
 fn targets() -> Result<String, String> {
     let mut text = String::new();
-    for &(name, _) in TARGETS {
+    for &name in TARGETS {
         text.push_str(name);
         text.push('\n');
     }

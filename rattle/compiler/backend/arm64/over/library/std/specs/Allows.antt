@@ -772,6 +772,7 @@ allowances = [
   ("path::queries::impl-RefPath::symlink_metadata", calls_named [ "fstatat" ]),
   ("path::queries::impl-RefPath::try_exists", calls_named [ "fstatat" ]),
   ("process::impl-ExitCode", no_more),
+  ("process::impl-From-u8-for-ExitCode", no_more),
   ("rc", allocations),
   ("rc::object::counts::impl-Drop-for-Owner-D-C-O", unrestricted),
   ("rc::object::counts::unproved", unrestricted),

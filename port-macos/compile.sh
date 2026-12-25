@@ -1,15 +1,30 @@
 #!/bin/bash
 # compile.sh [--proved] FILE.rt [OUTPUT]: compiles a program to a macOS executable with Rattle's own generator and linker.
 # With --proved it takes the generator whose code is proved, which is slower. FILE may start with `#![dialect(Rust)]`.
-# It needs build/rattle-a64, which build-arm64.sh makes.
+# It needs build/rattle-a64, which build-arm64.sh or from-seed.sh makes. The standard library is compiled once, into
+# build/std, and again when the compiler or the library's sources change.
 set -euo pipefail
 level=-O3; [ "${1:-}" != --proved ] || { level=--baseline; shift; }
 [ $# -ge 1 ] || { sed -n 2,3p "$0"; exit 2; }
 file=$(realpath "$1"); name=$(basename "$1"); name=${name%.*}; name=${name//[^a-zA-Z0-9_]/_}
 out=${2:-${1%.*}}; out=$(realpath "$(dirname "$out")")/$(basename "$out"); cd "$(dirname "$0")"
-library=(); while read -r crate root needs; do needs=${needs% }
-  case " core os access global alloc heap std " in *" $crate "*) library+=("$crate=$root${needs:+,${needs// /,}}");; esac
-done < seed/crates.txt
+std=$PWD/build/std; rattle=$PWD/build/rattle-a64
+common=(--target aarch64-macos --library-crates core,os,access,global,alloc,heap,std)
+
+precompile() {
+  local new crate root needs need below
+  new=$(mktemp -d "$std.XXXXXX"); touch "$new/stamp"
+  while read -r crate root needs; do
+    case " core os access global alloc heap std " in *" $crate "*) ;; *) continue;; esac
+    below=(); for need in $needs; do below+=(--interface "$new/$need.rti" --codegen-interface "$new/$need.rtc"); done
+    "$rattle" interface "${common[@]}" --crate-name "$crate" ${below[@]+"${below[@]}"} --output "$new/$crate.rti" --codegen-output "$new/$crate.rtc" "$root"
+    "$rattle" bodies "${common[@]}" --crate-name "$crate" ${below[@]+"${below[@]}"} --output "$new/$crate.rtb" --export-output "$new/$crate.rtg" "$root"
+  done < ../../../seed/crates.txt
+  rm -rf "$std"; mv "$new" "$std"
+}
+
 cd build/arm64/rattle
-exec ../../rattle-a64 build --unproved --target aarch64-macos $level --library-crates core,os,access,global,alloc,heap,std --crate-name "$name" --output "$out" \
+if [ ! "$std/stamp" -nt "$rattle" ] || [ -n "$(find -L library -name '*.rt' -newer "$std/stamp" -print -quit)" ]; then precompile; fi
+library=(); for crate in core os access global alloc heap std; do library+=("$crate=$std/$crate.rti"); done
+exec "$rattle" build --unproved "${common[@]}" $level --crate-name "$name" --output "$out" \
   "${library[@]}" "$name=$file,core,std,alloc,os,access,heap,global"

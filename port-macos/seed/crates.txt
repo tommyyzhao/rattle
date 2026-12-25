@@ -1,211 +1,211 @@
-core library/core/src/lib.rt 
-os library/os/src/lib.rt core 
-access library/access/src/lib.rt core os 
-global library/global/src/lib.rt core 
-alloc library/alloc/src/lib.rt core global 
-heap library/heap/src/lib.rt core access os 
-std library/std/src/lib.rt core access alloc global heap os 
-accepted compiler/antt/accepted/src/lib.rt core std 
-std_lemmas compiler/lemmas/std/src/lib.rt core std 
-goal_lemmas compiler/lemmas/goals/src/lib.rt core std_lemmas std 
-limits compiler/limits/src/lib.rt core goal_lemmas std 
-base compiler/base/src/lib.rt core goal_lemmas std_lemmas limits std 
-encoding compiler/encoding/src/lib.rt core base goal_lemmas std_lemmas limits std 
-pool compiler/pool/src/lib.rt core goal_lemmas limits std 
-parallel compiler/pool/parallel/src/lib.rt core base goal_lemmas std_lemmas limits pool std 
-antt compiler/antt/src/lib.rt core accepted base encoding goal_lemmas limits pool parallel heap std 
-stack compiler/base/stack/src/lib.rt core goal_lemmas limits std 
-mir compiler/mir/src/lib.rt core base stack encoding goal_lemmas std_lemmas limits std 
-memo compiler/base/memo/src/lib.rt core goal_lemmas std 
-walk compiler/base/walk/src/lib.rt core base goal_lemmas limits std 
-types compiler/types/src/lib.rt core base memo walk encoding goal_lemmas std_lemmas limits pool parallel std 
-foreign compiler/backend/abi/ffi/foreign/src/lib.rt core base encoding goal_lemmas limits mir types std 
-layout compiler/backend/abi/layout/src/lib.rt core base stack goal_lemmas std_lemmas limits mir std 
-object compiler/backend/object/src/lib.rt core base encoding goal_lemmas std_lemmas limits pool std 
-assembler compiler/backend/x86/assembler/src/lib.rt core object base goal_lemmas limits std 
-adapters compiler/backend/abi/ffi/adapters/src/lib.rt core foreign layout object assembler base encoding goal_lemmas limits mir std 
-runtime compiler/backend/runtime/src/lib.rt core object assembler base goal_lemmas limits std 
-hosted compiler/backend/abi/ffi/hosted/src/lib.rt core adapters object runtime assembler base goal_lemmas limits std 
-table_listings build/compiler/backend/abi/tables/listings/src/lib.rt core assembler std 
-table_linking compiler/backend/abi/tables/linking/src/lib.rt core object assembler std 
-recipes compiler/backend/abi/tables/recipes/src/lib.rt core layout table_linking object assembler base goal_lemmas limits mir std 
-tables compiler/backend/abi/tables/src/lib.rt core table_listings recipes object assembler base goal_lemmas limits std 
-x64_refinement compiler/backend/codegen/baseline/refinement/src/lib.rt core layout object assembler mir std 
-x64_backend compiler/backend/codegen/baseline/src/lib.rt core layout recipes x64_refinement object assembler base stack encoding goal_lemmas std_lemmas limits mir std 
-wide_run compiler/backend/codegen/optimizing/run/src/lib.rt core std 
-machine compiler/backend/x86/machine/src/lib.rt core std_lemmas std 
-x64 compiler/backend/x86/inst/src/lib.rt core machine goal_lemmas std_lemmas std 
-x64_support compiler/backend/x86/support/src/lib.rt core x64 machine goal_lemmas std 
-parts compiler/backend/x86/encode/parts/src/lib.rt core x64 machine x64_support goal_lemmas std_lemmas std 
-x64_theory compiler/backend/x86/theory/laws/src/lib.rt core x64 machine std 
-x64_performs compiler/backend/x86/theory/performs/src/lib.rt core parts x64 machine x64_support x64_theory std 
-x86_processor compiler/backend/refinement/x86/src/lib.rt core parts x64 machine x64_theory x64_performs std 
-assembler_theory compiler/backend/x86/assembler/theory/src/lib.rt core object x86_processor assembler parts x64 machine x64_theory x64_performs std 
-o3_interface compiler/backend/codegen/common/interface/src/lib.rt core layout recipes x64_refinement x64_backend wide_run object x86_processor assembler assembler_theory mir std 
-ids compiler/backend/codegen/optimizing/ir/ids/src/lib.rt core machine goal_lemmas std_lemmas std 
-wide_limits compiler/limits/optimizing/src/lib.rt core goal_lemmas std 
-mid compiler/backend/codegen/optimizing/ir/mid/src/lib.rt core ids wide_run machine goal_lemmas std_lemmas wide_limits std 
-o3_graph compiler/backend/codegen/common/graph/src/lib.rt core layout recipes x64_refinement x64_backend o3_interface ids mid wide_run object machine base goal_lemmas mir std 
-link compiler/backend/link/src/lib.rt core object base goal_lemmas std_lemmas limits pool std 
-linux compiler/backend/refinement/linux/src/lib.rt core x86_processor std 
-runtime_theory compiler/backend/runtime/theory/src/lib.rt core x64_refinement link object linux x86_processor runtime assembler assembler_theory base std 
-linked compiler/backend/codegen/common/linked/src/lib.rt core layout tables table_linking x64_refinement x64_backend o3_interface link object runtime assembler base mir std 
-x64_linking compiler/backend/codegen/common/linking/src/lib.rt core layout tables table_linking table_listings x64_refinement x64_backend o3_interface linked link object linux x86_processor runtime runtime_theory assembler assembler_theory base mir std 
-codegen compiler/backend/codegen/src/lib.rt core hosted layout tables table_linking recipes x64_refinement x64_backend o3_graph o3_interface linked x64_linking link object linux runtime runtime_theory assembler base encoding goal_lemmas std_lemmas limits mir pool parallel std 
-mir_library compiler/backend/bodies/src/lib.rt core foreign layout codegen object base memo encoding goal_lemmas std_lemmas limits mir pool std 
-beside compiler/backend/build/beside/src/lib.rt linked core codegen x64_linking link object linux base goal_lemmas mir std 
-x64_routines compiler/backend/codegen/common/routines/src/lib.rt core x64_refinement object assembler std 
-assembly_theory compiler/backend/refinement/assembly/src/lib.rt core x86_processor assembler_theory parts x64 machine x64_theory x64_performs std 
-x64_assembly compiler/backend/codegen/common/assembly/src/lib.rt core codegen x64_refinement o3_interface linked x64_linking x64_routines object assembly_theory assembler assembler_theory goal_lemmas std 
-assembled compiler/backend/build/assembled/src/lib.rt linked core beside codegen x64_refinement x64_assembly x64_linking link object linux goal_lemmas std 
-evidence compiler/backend/passes/common/evidence/src/lib.rt core goal_lemmas std 
-lanes compiler/backend/build/lanes/src/lib.rt core layout recipes mir_library codegen x64_backend object evidence base goal_lemmas limits mir pool parallel std 
-image_theory compiler/backend/codegen/optimizing/theory/back/image/src/lib.rt core wide_run std 
-x64_asm compiler/backend/codegen/optimizing/x86/asm/src/lib.rt core ids wide_run x64 machine goal_lemmas wide_limits std 
-x64_assemble_theory compiler/backend/codegen/optimizing/x86/theory/assemble/src/lib.rt core image_theory x64_asm parts x64 machine std 
-o3_bytes compiler/backend/codegen/optimizing/emission/bytes/src/lib.rt core o3_interface image_theory x64_asm x64_assemble_theory object x86_processor assembler assembler_theory parts x64 machine x64_theory x64_performs std 
-wide_low compiler/backend/codegen/optimizing/ir/low/src/lib.rt core ids wide_run machine goal_lemmas std_lemmas wide_limits std 
-wide_x64_low compiler/backend/codegen/optimizing/x86/low/src/lib.rt core wide_low wide_run x64 goal_lemmas std 
-cells_theory compiler/backend/codegen/optimizing/theory/cells/src/lib.rt core wide_run std 
-x64_layout_theory compiler/backend/codegen/optimizing/x86/theory/layout/src/lib.rt core ids wide_low wide_run cells_theory x64_asm wide_x64_low parts x64 machine x64_support x64_theory std 
-o3_emission compiler/backend/codegen/optimizing/emission/theory/src/lib.rt core x64_refinement o3_interface o3_bytes ids wide_low wide_run x64_asm wide_x64_low x64_layout_theory object x86_processor assembler assembler_theory x64 machine x64_theory std 
-refusal compiler/backend/codegen/optimizing/ir/refusal/src/lib.rt core goal_lemmas std 
-image compiler/backend/codegen/optimizing/ir/image/src/lib.rt core ids refusal wide_run image_theory goal_lemmas std 
-bits_theory compiler/backend/codegen/optimizing/theory/bits/src/lib.rt core machine std 
-support compiler/backend/codegen/optimizing/support/src/lib.rt core ids bits_theory machine goal_lemmas std 
-low_func compiler/backend/codegen/optimizing/ir/low_func/src/lib.rt core ids wide_low support machine goal_lemmas std 
-abi_theory compiler/backend/codegen/optimizing/theory/tables/abi/src/lib.rt core ids wide_run machine std 
-x64_encode compiler/backend/x86/encode/src/lib.rt core parts x64 machine x64_support goal_lemmas std_lemmas std 
-x64_assemble compiler/backend/codegen/optimizing/x86/assemble/src/lib.rt core ids image refusal wide_run support image_theory x64_asm x64_assemble_theory parts x64_encode x64 machine goal_lemmas std 
-ids_func compiler/backend/codegen/optimizing/ir/ids_func/src/lib.rt core ids goal_lemmas std_lemmas std 
-block_order compiler/backend/codegen/optimizing/passes/order/src/lib.rt core ids wide_low low_func goal_lemmas std_lemmas std 
-equation compiler/backend/codegen/optimizing/ir/equation/src/lib.rt core wide_low goal_lemmas std_lemmas std 
-alloc_theory compiler/backend/codegen/optimizing/theory/back/alloc/src/lib.rt core equation ids wide_low wide_run machine std 
-low_pairs compiler/backend/codegen/optimizing/ir/low_pairs/src/lib.rt core equation wide_low low_func alloc_theory machine goal_lemmas std 
-x64_convention compiler/backend/codegen/optimizing/x86/convention/src/lib.rt core x64 goal_lemmas std 
-x64_machine compiler/backend/codegen/optimizing/x86/target/src/lib.rt core equation ids wide_low low_func low_pairs support alloc_theory x64_convention wide_x64_low x64 machine x64_support goal_lemmas std_lemmas std 
-x64_layout compiler/backend/codegen/optimizing/x86/layout/src/lib.rt core ids ids_func wide_low low_func refusal block_order wide_run support abi_theory x64_asm wide_x64_low x64_machine x64_layout_theory parts x64_encode x64 machine x64_support goal_lemmas std_lemmas std 
-hooks compiler/backend/hooks/src/lib.rt core goal_lemmas std 
-o3_emit compiler/backend/codegen/optimizing/emit/src/lib.rt core x64_refinement o3_graph o3_interface o3_bytes o3_emission ids image wide_low low_func refusal wide_run support image_theory abi_theory x64_asm x64_assemble x64_layout wide_x64_low x64_machine x64_assemble_theory x64_layout_theory hooks object x64 machine base stack goal_lemmas std 
-equation_func compiler/backend/codegen/optimizing/ir/equation_func/src/lib.rt core equation ids wide_low support machine goal_lemmas wide_limits std 
-register_alloc compiler/backend/codegen/optimizing/passes/alloc/src/lib.rt core ids wide_low low_func refusal support machine goal_lemmas wide_limits std 
-lanes_theory compiler/backend/codegen/optimizing/theory/lanes/src/lib.rt core mid wide_run machine std 
-mid_func compiler/backend/codegen/optimizing/ir/mid_func/src/lib.rt core ids mid support lanes_theory machine goal_lemmas std_lemmas std 
-mid_flow compiler/backend/codegen/optimizing/ir/mid_flow/src/lib.rt core ids mid mid_func support bits_theory goal_lemmas wide_limits std 
-simplify_theory compiler/backend/codegen/optimizing/theory/middle/simplify/src/lib.rt core ids mid wide_run machine std 
-mid_pairs compiler/backend/codegen/optimizing/ir/mid_pairs/src/lib.rt core mid mid_func simplify_theory machine goal_lemmas std 
-check_rename compiler/backend/codegen/optimizing/passes/check_rename/src/lib.rt core equation equation_func ids wide_low mid mid_pairs support simplify_theory machine goal_lemmas std_lemmas std 
-check_reshape compiler/backend/codegen/optimizing/passes/check_reshape/src/lib.rt core ids mid mid_func mid_pairs support bits_theory simplify_theory machine goal_lemmas std_lemmas std 
-lower_build compiler/backend/codegen/optimizing/theory/lowering/building/src/lib.rt core ids mid std 
-lower_theory compiler/backend/codegen/optimizing/theory/lowering/rules/src/lib.rt core mid wide_run std 
-lower_kit compiler/backend/codegen/optimizing/theory/lowering/kit/src/lib.rt core mid wide_run lower_theory machine std 
-lower_ops compiler/backend/codegen/optimizing/theory/lowering/ops/src/lib.rt core mid lower_kit machine std 
-walk_theory compiler/backend/codegen/optimizing/theory/middle/walk/src/lib.rt core ids mid wide_run simplify_theory machine std 
-walk_rules compiler/backend/codegen/optimizing/theory/middle/walk_rules/src/lib.rt core mid wide_run simplify_theory walk_theory machine std_lemmas std 
-expand_theory compiler/backend/codegen/optimizing/theory/middle/expand/src/lib.rt core ids mid wide_run bits_theory lower_build simplify_theory walk_theory walk_rules machine std 
-shallow compiler/base/shallow/src/lib.rt core stack goal_lemmas std 
-expand compiler/backend/codegen/optimizing/passes/expand/src/lib.rt core ids mid mid_func refusal wide_run support lanes_theory lower_build lower_kit lower_ops expand_theory simplify_theory walk_theory machine shallow stack goal_lemmas std_lemmas std 
-idle_theory compiler/backend/codegen/optimizing/theory/middle/idle/src/lib.rt core mid wide_run simplify_theory std 
-counted_theory compiler/backend/codegen/optimizing/theory/middle/counted/src/lib.rt core mid wide_run idle_theory simplify_theory machine std 
-loops compiler/backend/codegen/optimizing/passes/loops/src/lib.rt core ids mid mid_flow mid_func support counted_theory idle_theory simplify_theory machine shallow stack goal_lemmas std_lemmas std 
-selected compiler/backend/codegen/optimizing/theory/back/selected/src/lib.rt core ids wide_low mid wide_run cells_theory lanes_theory lower_ops machine std 
-select_base compiler/backend/codegen/optimizing/passes/select_base/src/lib.rt core ids ids_func wide_low low_func mid mid_flow mid_func mid_pairs refusal wide_run support selected bits_theory lanes_theory simplify_theory abi_theory machine goal_lemmas std_lemmas std 
-lower_wordwise compiler/backend/codegen/optimizing/theory/lowering/wordwise/src/lib.rt core lanes_theory lower_ops std 
-vector_theory compiler/backend/codegen/optimizing/theory/middle/vector/src/lib.rt core ids mid wide_run bits_theory cells_theory lanes_theory lower_build lower_theory expand_theory simplify_theory walk_theory machine std 
-vector compiler/backend/codegen/optimizing/passes/vector/src/lib.rt core ids mid mid_flow mid_func expand wide_run support bits_theory lanes_theory lower_build lower_kit lower_ops lower_theory lower_wordwise expand_theory simplify_theory vector_theory walk_theory walk_rules machine shallow stack goal_lemmas std_lemmas std 
-packs_theory compiler/backend/codegen/optimizing/theory/middle/packs/src/lib.rt core mid wide_run lanes_theory lower_theory expand_theory simplify_theory walk_theory machine std 
-versions_theory compiler/backend/codegen/optimizing/theory/middle/versions/src/lib.rt core mid wide_run simplify_theory walk_theory machine std 
-pipeline_theory compiler/backend/codegen/optimizing/theory/pipeline/src/lib.rt core mid wide_run expand_theory idle_theory packs_theory simplify_theory versions_theory walk_theory std 
-simplify compiler/backend/codegen/optimizing/passes/simplify/src/lib.rt core equation_func ids mid mid_flow mid_func refusal check_rename check_reshape expand loops select_base vector wide_run support bits_theory cells_theory lanes_theory lower_build lower_ops expand_theory packs_theory simplify_theory versions_theory walk_theory walk_rules pipeline_theory hooks machine shallow stack goal_lemmas std_lemmas limits wide_limits std 
-tails compiler/backend/codegen/optimizing/passes/tails/src/lib.rt core equation_func ids wide_low low_func low_pairs support alloc_theory selected machine goal_lemmas std 
-assumed compiler/backend/codegen/optimizing/assumed/src/lib.rt core wide_run simplify_theory std 
-columns_theory compiler/backend/codegen/optimizing/theory/middle/columns/src/lib.rt core mid wide_run simplify_theory machine std 
-columns compiler/backend/codegen/optimizing/passes/columns/src/lib.rt core ids mid mid_func check_reshape expand simplify wide_run support columns_theory simplify_theory machine goal_lemmas std 
-check_alloc compiler/backend/codegen/optimizing/passes/check_alloc/src/lib.rt core equation equation_func ids wide_low low_func low_pairs wide_run support alloc_theory bits_theory abi_theory machine goal_lemmas std 
-share compiler/backend/codegen/optimizing/passes/share/src/lib.rt core equation_func ids wide_low low_func low_pairs refusal check_alloc tails wide_run alloc_theory abi_theory machine goal_lemmas std 
-x64_halves compiler/backend/codegen/optimizing/x86/halves/src/lib.rt core x64 machine goal_lemmas std 
-x64_double_theory compiler/backend/codegen/optimizing/x86/theory/double/src/lib.rt core equation ids wide_low wide_run alloc_theory x64_halves wide_x64_low x64 machine x64_support x64_theory std 
-x64_double compiler/backend/codegen/optimizing/x86/double/src/lib.rt core equation equation_func ids wide_low low_func low_pairs refusal check_alloc wide_run support alloc_theory bits_theory abi_theory x64_halves wide_x64_low x64_machine x64_double_theory x64 machine x64_support goal_lemmas wide_limits std 
-x64_select_theory compiler/backend/codegen/optimizing/x86/theory/select/src/lib.rt core ids wide_low mid wide_run selected bits_theory cells_theory lanes_theory lower_ops wide_x64_low x64 machine x64_theory std 
-x64_select compiler/backend/codegen/optimizing/x86/select/src/lib.rt core ids wide_low low_func mid mid_flow mid_func refusal select_base wide_run support selected lanes_theory abi_theory x64_convention wide_x64_low x64_machine x64_select_theory x64 machine x64_support x64_theory goal_lemmas std_lemmas std 
-o3_passes compiler/backend/codegen/optimizing/passes/src/lib.rt core o3_graph assumed equation_func ids wide_low mid mid_func mid_pairs refusal register_alloc columns expand share simplify tails wide_run selected expand_theory simplify_theory abi_theory x64_double x64_layout wide_x64_low x64_select x64_machine x64_double_theory x64_select_theory hooks object x64 machine base goal_lemmas pool std 
-o3_given compiler/backend/codegen/optimizing/emission/given/src/lib.rt core o3_interface assumed o3_bytes o3_emission wide_low wide_run simplify_theory wide_x64_low object std 
-o3_pipeline compiler/backend/codegen/optimizing/pipeline/src/lib.rt core o3_graph o3_given o3_emit o3_passes x64_layout x64_select_theory object goal_lemmas std 
-o3_refinement compiler/backend/codegen/common/refinement/src/lib.rt core layout recipes x64_refinement x64_backend o3_graph o3_interface mid wide_run object assembler machine mir std 
-o3_tracking compiler/backend/codegen/common/tracking/src/lib.rt core layout x64_refinement o3_interface mid wide_run object assembler machine mir std 
-o3_rules compiler/backend/codegen/common/rules/src/lib.rt core layout x64_refinement x64_backend o3_graph o3_interface o3_refinement o3_tracking mid wide_run object assembler assembler_theory machine mir std 
-o3_lanes compiler/backend/codegen/common/lanes/src/lib.rt core x64_refinement o3_rules o3_tracking mid wide_run lanes_theory assembler_theory machine std 
-o3_words compiler/backend/codegen/common/words/src/lib.rt core x64_refinement o3_rules o3_tracking mid machine goal_lemmas mir std 
-o3_homes compiler/backend/codegen/optimizing/homes/src/lib.rt core layout goal_lemmas mir std 
-to_mid compiler/backend/codegen/optimizing/lowering/src/lib.rt core layout tables recipes x64_refinement x64_backend o3_graph o3_interface o3_lanes o3_rules o3_tracking o3_words o3_homes ids mid wide_run lanes_theory hooks object assembler assembler_theory machine base stack goal_lemmas std_lemmas limits mir access std 
-fallback compiler/backend/fallback/src/lib.rt core base goal_lemmas std 
-o3 compiler/backend/codegen/optimizing/src/lib.rt core layout x64_backend o3_graph o3_interface o3_refinement o3_emit refusal to_mid simplify o3_pipeline fallback object assembler base goal_lemmas limits mir std 
-profile compiler/backend/profile/src/lib.rt core base goal_lemmas std 
-o3_worker compiler/backend/codegen/optimizing/worker/src/lib.rt core layout x64_backend o3_graph o3_interface o3_emit equation_func ids wide_low mid refusal register_alloc simplify tails o3_passes o3_pipeline x64_double x64_layout wide_x64_low x64_select o3 fallback profile x64 base goal_lemmas mir std 
-flat_ir compiler/backend/codegen/quick/ir/src/lib.rt core x64_refinement o3_interface mid wide_run object x64 machine goal_lemmas std_lemmas std 
-flat_stages compiler/backend/codegen/quick/stages/src/lib.rt core layout x64_refinement x64_backend o3_interface linked x64_linking o3_refinement wide_run flat_ir object assembler mir std 
-flat_machine compiler/backend/codegen/quick/machine/src/lib.rt core o3_interface o3_bytes wide_run flat_ir object x86_processor assembler x64 machine std 
-flat_rules compiler/backend/codegen/quick/rules/src/lib.rt core x64_refinement o3_interface o3_refinement o3_rules o3_tracking mid wide_run flat_ir flat_stages object assembler assembler_theory std 
-flat_emission compiler/backend/codegen/quick/emission/src/lib.rt core x64_refinement o3_interface o3_bytes o3_emission mid wide_run x64_layout_theory flat_ir flat_machine flat_rules flat_stages object x86_processor assembler assembler_theory parts x64 machine x64_theory x64_performs std 
-flat_sweeping compiler/backend/codegen/quick/sweeping/src/lib.rt core mid wide_run flat_ir flat_machine flat_rules flat_stages std 
-specializer_rules compiler/backend/passes/quick-specialize/rules/src/lib.rt core std 
-specializer_passes compiler/backend/passes/quick-specialize/passes/src/lib.rt core specializer_rules std 
-resume compiler/backend/passes/common/resume/src/lib.rt core specializer_rules base stack goal_lemmas limits mir std 
-inlined compiler/backend/passes/common/executable/src/lib.rt core codegen link linux std 
-recursion_outcome compiler/backend/passes/recursion/outcome/src/lib.rt core mir std 
-recurred compiler/backend/passes/recursion/executable/src/lib.rt core codegen link inlined recursion_outcome linux mir std 
-folded compiler/backend/passes/statics/executable/src/lib.rt core beside codegen link object recurred linux mir std 
-static_loads compiler/backend/passes/statics/pass/src/lib.rt core codegen folded base goal_lemmas std_lemmas mir pool std 
-base_slices compiler/base/slices/src/lib.rt core std 
-specializer compiler/backend/passes/quick-specialize/src/lib.rt core layout recipes mir_library codegen fallback resume specializer_passes specializer_rules folded static_loads base base_slices stack walk goal_lemmas std_lemmas limits mir std 
-flat compiler/backend/codegen/quick/src/lib.rt core layout tables recipes x64_refinement x64_backend o3_graph o3_interface o3_lanes o3_rules o3_tracking o3_words o3_bytes mid wide_run lanes_theory walk_rules x64_layout_theory x64_select_theory flat_emission flat_ir flat_machine flat_rules flat_stages flat_sweeping fallback object specializer_passes specializer_rules specializer x86_processor assembler assembler_theory parts x64_encode x64 machine x64_theory base base_slices stack walk goal_lemmas std_lemmas limits mir std 
-rewrite compiler/backend/passes/optimize/rewrite/src/lib.rt core codegen inlined folded base goal_lemmas limits mir std 
-apply compiler/backend/passes/optimize/apply/src/lib.rt core layout codegen rewrite folded base goal_lemmas std_lemmas limits mir std 
-pruned compiler/backend/passes/prune/executable/src/lib.rt core beside codegen x64_refinement link object inlined linux mir std 
-pruning compiler/backend/passes/prune/pass/src/lib.rt core layout codegen pruned base stack walk goal_lemmas std_lemmas limits mir pool std 
-specialized compiler/backend/passes/quick-specialize/executable/src/lib.rt linked core tables table_linking recipes beside codegen x64_refinement x64_linking link object inlined pruned specializer_passes folded linux runtime runtime_theory mir std 
-specializing compiler/backend/build/specializing/src/lib.rt linked core layout tables recipes beside lanes codegen x64_refinement x64_backend x64_linking o3_worker flat_stages flat fallback link object evidence apply pruning specialized specializer_passes specializer_rules specializer folded runtime base base_slices goal_lemmas std_lemmas limits mir pool std 
-one_thread compiler/backend/passes/atomics/executable/src/lib.rt core codegen link inlined pruned linux mir std 
-rewrite_theory compiler/backend/build/theory/src/lib.rt core beside codegen link one_thread inlined rewrite pruned pruning recurred folded linux mir std 
-plain_atomics compiler/backend/passes/atomics/pass/src/lib.rt core codegen one_thread stack goal_lemmas mir std 
-mir_optimizer compiler/backend/passes/optimize/src/lib.rt core layout mir_library codegen x64_backend hooks inlined resume rewrite folded static_loads profile base stack goal_lemmas std_lemmas limits mir pool std 
-recursion compiler/backend/passes/recursion/pass/src/lib.rt core recursion_outcome base stack goal_lemmas mir std 
-backend compiler/backend/build/src/lib.rt linked core layout mir_library beside lanes specializing rewrite_theory codegen x64_backend x64_linking o3_worker fallback link object one_thread plain_atomics apply rewrite mir_optimizer pruned pruning specializer recurred recursion_outcome recursion folded static_loads profile linux runtime base goal_lemmas limits mir pool std 
-objects compiler/backend/build/objects/src/lib.rt core layout tables mir_library backend codegen x64_backend o3_worker flat fallback object mir_optimizer specializer profile parts base encoding goal_lemmas std_lemmas limits mir pool parallel std 
-field_order compiler/lower/order/src/lib.rt core layout base goal_lemmas limits mir types std 
-syntax compiler/syntax/src/lib.rt core base goal_lemmas std_lemmas limits std 
-expansion compiler/syntax/expand/src/lib.rt core base encoding goal_lemmas limits syntax std 
-traits compiler/traits/src/lib.rt core base stack walk goal_lemmas limits pool parallel types std 
-resolve compiler/resolve/src/lib.rt core base memo stack walk encoding foreign goal_lemmas limits field_order pool parallel syntax expansion traits types os alloc std 
-link_versions compiler/backend/link/versions/src/lib.rt core codegen base encoding goal_lemmas resolve std 
-link_prune compiler/backend/link/prune/src/lib.rt core object base encoding goal_lemmas limits pool parallel std 
-file_header compiler/cli/header/src/lib.rt core goal_lemmas std 
-compiler_source build/compiler/cli/source-hash/src/lib.rt core 
-sparse_file compiler/cli/sparse/src/lib.rt core object goal_lemmas std 
-body compiler/body/src/lib.rt core base walk goal_lemmas std_lemmas types std 
-known compiler/known/src/lib.rt core base body goal_lemmas limits types std 
-borrowck compiler/borrowck/src/lib.rt core base stack walk body known goal_lemmas std_lemmas limits types std 
-files compiler/driver/files/src/lib.rt core base goal_lemmas std_lemmas std 
-held compiler/traits/held/src/lib.rt core base walk goal_lemmas limits traits types std 
-typeck compiler/typeck/src/lib.rt core base memo walk encoding goal_lemmas limits resolve syntax traits types std 
-elaborate compiler/elaborate/src/lib.rt core foreign base stack walk body goal_lemmas std_lemmas limits syntax traits held typeck types std 
-engine compiler/engine/src/lib.rt core base goal_lemmas std_lemmas pool std 
-interpreter compiler/interpreter/src/lib.rt core layout base stack goal_lemmas std_lemmas limits mir std 
-lower compiler/lower/src/lib.rt core foreign object base stack walk body known goal_lemmas std_lemmas limits mir types std 
-lang_items compiler/types/lang_items/src/lib.rt core goal_lemmas types std 
-driver compiler/driver/src/lib.rt core foreign layout recipes mir_library codegen x64_backend object assembler base memo stack body borrowck files elaborate encoding engine interpreter known goal_lemmas std_lemmas limits lower field_order mir pool parallel resolve syntax expansion traits held typeck types lang_items std 
-arm64_macho compiler/backend/arm64/macho/src/lib.rt core goal_lemmas std_lemmas std 
-cli compiler/cli/src/lib.rt arm64_macho core adapters foreign hosted mir_library codegen link link_prune link_versions object runtime base file_header compiler_source sparse_file driver files elaborate encoding engine goal_lemmas limits lower pool parallel resolve syntax traits alloc global std 
-quote compiler/proving/quote/src/lib.rt core antt base stack goal_lemmas mir std 
-drafts compiler/proving/drafts/src/lib.rt core antt base goal_lemmas types std 
-statements compiler/proving/statements/src/lib.rt core antt base stack walk body encoding goal_lemmas std_lemmas limits pool parallel drafts quote syntax types std 
-goals compiler/proving/goals/src/lib.rt core antt base walk goal_lemmas limits mir quote statements types os std 
-logic_hashes build/compiler/proving/logic-hashes/src/lib.rt core 
-known_logic compiler/proving/known-logic/src/lib.rt core antt goal_lemmas logic_hashes std 
-derivation compiler/proving/derivation/src/lib.rt core base stack walk body borrowck goal_lemmas std_lemmas types std 
-descriptions compiler/proving/descriptions/src/lib.rt core antt base stack walk goal_lemmas limits pool drafts syntax types std 
-levels compiler/proving/levels/src/lib.rt core base walk body goal_lemmas limits statements types std 
-proof_terms compiler/proving/proof-terms/src/lib.rt core antt base stack body borrowck known goal_lemmas limits lower mir derivation goals levels quote statements types global std 
-validation compiler/proving/validation/src/lib.rt core antt base goal_lemmas descriptions statements types std 
-prover compiler/proving/prover/src/lib.rt core antt foreign tables codegen link base stack walk body borrowck elaborate encoding known goal_lemmas limits lower field_order mir pool parallel derivation descriptions goals levels proof_terms quote statements validation resolve syntax expansion types std 
-rattle compiler/cli/rattle/src/main.rt core antt adapters hosted layout mir_library assembled objects backend codegen expand o3_worker fallback link link_versions object profile runtime base cli sparse_file driver files elaborate encoding engine interpreter goal_lemmas limits mir pool parallel goals known_logic prover statements resolve types std 
+core library/core/src/lib.rt
+os library/os/src/lib.rt core
+access library/access/src/lib.rt core os
+global library/global/src/lib.rt core
+alloc library/alloc/src/lib.rt core global
+heap library/heap/src/lib.rt core access os
+std library/std/src/lib.rt core access alloc global heap os
+accepted compiler/antt/accepted/src/lib.rt core std
+std_lemmas compiler/lemmas/std/src/lib.rt core std
+goal_lemmas compiler/lemmas/goals/src/lib.rt core std_lemmas std
+limits compiler/limits/src/lib.rt core goal_lemmas std
+base compiler/base/src/lib.rt core goal_lemmas std_lemmas limits std
+encoding compiler/encoding/src/lib.rt core base goal_lemmas std_lemmas limits std
+pool compiler/pool/src/lib.rt core goal_lemmas limits std
+parallel compiler/pool/parallel/src/lib.rt core base goal_lemmas std_lemmas limits pool std
+antt compiler/antt/src/lib.rt core accepted base encoding goal_lemmas limits pool parallel heap std
+stack compiler/base/stack/src/lib.rt core goal_lemmas limits std
+mir compiler/mir/src/lib.rt core base stack encoding goal_lemmas std_lemmas limits std
+memo compiler/base/memo/src/lib.rt core goal_lemmas std
+walk compiler/base/walk/src/lib.rt core base goal_lemmas limits std
+types compiler/types/src/lib.rt core base memo walk encoding goal_lemmas std_lemmas limits pool parallel std
+foreign compiler/backend/abi/ffi/foreign/src/lib.rt core base encoding goal_lemmas limits mir types std
+layout compiler/backend/abi/layout/src/lib.rt core base stack goal_lemmas std_lemmas limits mir std
+object compiler/backend/object/src/lib.rt core base encoding goal_lemmas std_lemmas limits pool std
+assembler compiler/backend/x86/assembler/src/lib.rt core object base goal_lemmas limits std
+adapters compiler/backend/abi/ffi/adapters/src/lib.rt core foreign layout object assembler base encoding goal_lemmas limits mir std
+runtime compiler/backend/runtime/src/lib.rt core object assembler base goal_lemmas limits std
+hosted compiler/backend/abi/ffi/hosted/src/lib.rt core adapters object runtime assembler base goal_lemmas limits std
+table_listings build/compiler/backend/abi/tables/listings/src/lib.rt core assembler std
+table_linking compiler/backend/abi/tables/linking/src/lib.rt core object assembler std
+recipes compiler/backend/abi/tables/recipes/src/lib.rt core layout table_linking object assembler base goal_lemmas limits mir std
+tables compiler/backend/abi/tables/src/lib.rt core table_listings recipes object assembler base goal_lemmas limits std
+x64_refinement compiler/backend/codegen/baseline/refinement/src/lib.rt core layout object assembler mir std
+x64_backend compiler/backend/codegen/baseline/src/lib.rt core layout recipes x64_refinement object assembler base stack encoding goal_lemmas std_lemmas limits mir std
+wide_run compiler/backend/codegen/optimizing/run/src/lib.rt core std
+machine compiler/backend/x86/machine/src/lib.rt core std_lemmas std
+x64 compiler/backend/x86/inst/src/lib.rt core machine goal_lemmas std_lemmas std
+x64_support compiler/backend/x86/support/src/lib.rt core x64 machine goal_lemmas std
+parts compiler/backend/x86/encode/parts/src/lib.rt core x64 machine x64_support goal_lemmas std_lemmas std
+x64_theory compiler/backend/x86/theory/laws/src/lib.rt core x64 machine std
+x64_performs compiler/backend/x86/theory/performs/src/lib.rt core parts x64 machine x64_support x64_theory std
+x86_processor compiler/backend/refinement/x86/src/lib.rt core parts x64 machine x64_theory x64_performs std
+assembler_theory compiler/backend/x86/assembler/theory/src/lib.rt core object x86_processor assembler parts x64 machine x64_theory x64_performs std
+o3_interface compiler/backend/codegen/common/interface/src/lib.rt core layout recipes x64_refinement x64_backend wide_run object x86_processor assembler assembler_theory mir std
+link compiler/backend/link/src/lib.rt core object base goal_lemmas std_lemmas limits pool std
+linked compiler/backend/codegen/common/linked/src/lib.rt core layout tables table_linking x64_refinement x64_backend o3_interface link object runtime assembler base mir std
+ids compiler/backend/codegen/optimizing/ir/ids/src/lib.rt core machine goal_lemmas std_lemmas std
+wide_limits compiler/limits/optimizing/src/lib.rt core goal_lemmas std
+mid compiler/backend/codegen/optimizing/ir/mid/src/lib.rt core ids wide_run machine goal_lemmas std_lemmas wide_limits std
+o3_graph compiler/backend/codegen/common/graph/src/lib.rt core layout recipes x64_refinement x64_backend o3_interface ids mid wide_run object machine base goal_lemmas mir std
+linux compiler/backend/refinement/linux/src/lib.rt core x86_processor std
+runtime_theory compiler/backend/runtime/theory/src/lib.rt core x64_refinement link object linux x86_processor runtime assembler assembler_theory base std
+x64_linking compiler/backend/codegen/common/linking/src/lib.rt core layout tables table_linking table_listings x64_refinement x64_backend o3_interface linked link object linux x86_processor runtime runtime_theory assembler assembler_theory base mir std
+codegen compiler/backend/codegen/src/lib.rt core linked hosted layout tables table_linking recipes x64_refinement x64_backend o3_graph o3_interface x64_linking link object linux runtime runtime_theory assembler base encoding goal_lemmas std_lemmas limits mir pool parallel std
+mir_library compiler/backend/bodies/src/lib.rt core foreign layout codegen object base memo encoding goal_lemmas std_lemmas limits mir pool std
+beside compiler/backend/build/beside/src/lib.rt core linked codegen x64_linking link object linux base goal_lemmas mir std
+x64_routines compiler/backend/codegen/common/routines/src/lib.rt core x64_refinement object assembler std
+assembly_theory compiler/backend/refinement/assembly/src/lib.rt core x86_processor assembler_theory parts x64 machine x64_theory x64_performs std
+x64_assembly compiler/backend/codegen/common/assembly/src/lib.rt core linked codegen x64_refinement o3_interface x64_linking x64_routines object assembly_theory assembler assembler_theory goal_lemmas std
+assembled compiler/backend/build/assembled/src/lib.rt core linked beside codegen x64_refinement x64_assembly x64_linking link object linux goal_lemmas std
+evidence compiler/backend/passes/common/evidence/src/lib.rt core goal_lemmas std
+lanes compiler/backend/build/lanes/src/lib.rt core layout recipes mir_library codegen x64_backend object evidence base goal_lemmas limits mir pool parallel std
+image_theory compiler/backend/codegen/optimizing/theory/back/image/src/lib.rt core wide_run std
+x64_asm compiler/backend/codegen/optimizing/x86/asm/src/lib.rt core ids wide_run x64 machine goal_lemmas wide_limits std
+x64_assemble_theory compiler/backend/codegen/optimizing/x86/theory/assemble/src/lib.rt core image_theory x64_asm parts x64 machine std
+o3_bytes compiler/backend/codegen/optimizing/emission/bytes/src/lib.rt core o3_interface image_theory x64_asm x64_assemble_theory object x86_processor assembler assembler_theory parts x64 machine x64_theory x64_performs std
+wide_low compiler/backend/codegen/optimizing/ir/low/src/lib.rt core ids wide_run machine goal_lemmas std_lemmas wide_limits std
+wide_x64_low compiler/backend/codegen/optimizing/x86/low/src/lib.rt core wide_low wide_run x64 goal_lemmas std
+cells_theory compiler/backend/codegen/optimizing/theory/cells/src/lib.rt core wide_run std
+x64_layout_theory compiler/backend/codegen/optimizing/x86/theory/layout/src/lib.rt core ids wide_low wide_run cells_theory x64_asm wide_x64_low parts x64 machine x64_support x64_theory std
+o3_emission compiler/backend/codegen/optimizing/emission/theory/src/lib.rt core x64_refinement o3_interface o3_bytes ids wide_low wide_run x64_asm wide_x64_low x64_layout_theory object x86_processor assembler assembler_theory x64 machine x64_theory std
+refusal compiler/backend/codegen/optimizing/ir/refusal/src/lib.rt core goal_lemmas std
+image compiler/backend/codegen/optimizing/ir/image/src/lib.rt core ids refusal wide_run image_theory goal_lemmas std
+bits_theory compiler/backend/codegen/optimizing/theory/bits/src/lib.rt core machine std
+support compiler/backend/codegen/optimizing/support/src/lib.rt core ids bits_theory machine goal_lemmas std
+low_func compiler/backend/codegen/optimizing/ir/low_func/src/lib.rt core ids wide_low support machine goal_lemmas std
+abi_theory compiler/backend/codegen/optimizing/theory/tables/abi/src/lib.rt core ids wide_run machine std
+x64_encode compiler/backend/x86/encode/src/lib.rt core parts x64 machine x64_support goal_lemmas std_lemmas std
+x64_assemble compiler/backend/codegen/optimizing/x86/assemble/src/lib.rt core ids image refusal wide_run support image_theory x64_asm x64_assemble_theory parts x64_encode x64 machine goal_lemmas std
+ids_func compiler/backend/codegen/optimizing/ir/ids_func/src/lib.rt core ids goal_lemmas std_lemmas std
+block_order compiler/backend/codegen/optimizing/passes/order/src/lib.rt core ids wide_low low_func goal_lemmas std_lemmas std
+equation compiler/backend/codegen/optimizing/ir/equation/src/lib.rt core wide_low goal_lemmas std_lemmas std
+alloc_theory compiler/backend/codegen/optimizing/theory/back/alloc/src/lib.rt core equation ids wide_low wide_run machine std
+low_pairs compiler/backend/codegen/optimizing/ir/low_pairs/src/lib.rt core equation wide_low low_func alloc_theory machine goal_lemmas std
+x64_convention compiler/backend/codegen/optimizing/x86/convention/src/lib.rt core x64 goal_lemmas std
+x64_machine compiler/backend/codegen/optimizing/x86/target/src/lib.rt core equation ids wide_low low_func low_pairs support alloc_theory x64_convention wide_x64_low x64 machine x64_support goal_lemmas std_lemmas std
+x64_layout compiler/backend/codegen/optimizing/x86/layout/src/lib.rt core ids ids_func wide_low low_func refusal block_order wide_run support abi_theory x64_asm wide_x64_low x64_machine x64_layout_theory parts x64_encode x64 machine x64_support goal_lemmas std_lemmas std
+hooks compiler/backend/hooks/src/lib.rt core goal_lemmas std
+o3_emit compiler/backend/codegen/optimizing/emit/src/lib.rt core x64_refinement o3_graph o3_interface o3_bytes o3_emission ids image wide_low low_func refusal wide_run support image_theory abi_theory x64_asm x64_assemble x64_layout wide_x64_low x64_machine x64_assemble_theory x64_layout_theory hooks object x64_encode x64 machine base stack goal_lemmas std
+equation_func compiler/backend/codegen/optimizing/ir/equation_func/src/lib.rt core equation ids wide_low support machine goal_lemmas wide_limits std
+register_alloc compiler/backend/codegen/optimizing/passes/alloc/src/lib.rt core ids wide_low low_func refusal support machine goal_lemmas wide_limits std
+lanes_theory compiler/backend/codegen/optimizing/theory/lanes/src/lib.rt core mid wide_run machine std
+mid_func compiler/backend/codegen/optimizing/ir/mid_func/src/lib.rt core ids mid support lanes_theory machine goal_lemmas std_lemmas std
+mid_flow compiler/backend/codegen/optimizing/ir/mid_flow/src/lib.rt core ids mid mid_func support bits_theory goal_lemmas wide_limits std
+simplify_theory compiler/backend/codegen/optimizing/theory/middle/simplify/src/lib.rt core ids mid wide_run machine std
+mid_pairs compiler/backend/codegen/optimizing/ir/mid_pairs/src/lib.rt core mid mid_func simplify_theory machine goal_lemmas std
+check_rename compiler/backend/codegen/optimizing/passes/check_rename/src/lib.rt core equation equation_func ids wide_low mid mid_pairs support simplify_theory machine goal_lemmas std_lemmas std
+check_reshape compiler/backend/codegen/optimizing/passes/check_reshape/src/lib.rt core ids mid mid_func mid_pairs support bits_theory simplify_theory machine goal_lemmas std_lemmas std
+lower_build compiler/backend/codegen/optimizing/theory/lowering/building/src/lib.rt core ids mid std
+lower_theory compiler/backend/codegen/optimizing/theory/lowering/rules/src/lib.rt core mid wide_run std
+lower_kit compiler/backend/codegen/optimizing/theory/lowering/kit/src/lib.rt core mid wide_run lower_theory machine std
+lower_ops compiler/backend/codegen/optimizing/theory/lowering/ops/src/lib.rt core mid lower_kit machine std
+walk_theory compiler/backend/codegen/optimizing/theory/middle/walk/src/lib.rt core ids mid wide_run simplify_theory machine std
+walk_rules compiler/backend/codegen/optimizing/theory/middle/walk_rules/src/lib.rt core mid wide_run simplify_theory walk_theory machine std_lemmas std
+expand_theory compiler/backend/codegen/optimizing/theory/middle/expand/src/lib.rt core ids mid wide_run bits_theory lower_build simplify_theory walk_theory walk_rules machine std
+shallow compiler/base/shallow/src/lib.rt core stack goal_lemmas std
+expand compiler/backend/codegen/optimizing/passes/expand/src/lib.rt core ids mid mid_func refusal wide_run support lanes_theory lower_build lower_kit lower_ops expand_theory simplify_theory walk_theory machine shallow stack goal_lemmas std_lemmas std
+idle_theory compiler/backend/codegen/optimizing/theory/middle/idle/src/lib.rt core mid wide_run simplify_theory std
+counted_theory compiler/backend/codegen/optimizing/theory/middle/counted/src/lib.rt core mid wide_run idle_theory simplify_theory machine std
+loops compiler/backend/codegen/optimizing/passes/loops/src/lib.rt core ids mid mid_flow mid_func support counted_theory idle_theory simplify_theory machine shallow stack goal_lemmas std_lemmas std
+selected compiler/backend/codegen/optimizing/theory/back/selected/src/lib.rt core ids wide_low mid wide_run cells_theory lanes_theory lower_ops machine std
+select_base compiler/backend/codegen/optimizing/passes/select_base/src/lib.rt core ids ids_func wide_low low_func mid mid_flow mid_func mid_pairs refusal wide_run support selected bits_theory lanes_theory simplify_theory abi_theory machine goal_lemmas std_lemmas std
+lower_wordwise compiler/backend/codegen/optimizing/theory/lowering/wordwise/src/lib.rt core lanes_theory lower_ops std
+vector_theory compiler/backend/codegen/optimizing/theory/middle/vector/src/lib.rt core ids mid wide_run bits_theory cells_theory lanes_theory lower_build lower_theory expand_theory simplify_theory walk_theory machine std
+vector compiler/backend/codegen/optimizing/passes/vector/src/lib.rt core ids mid mid_flow mid_func expand wide_run support bits_theory lanes_theory lower_build lower_kit lower_ops lower_theory lower_wordwise expand_theory simplify_theory vector_theory walk_theory walk_rules machine shallow stack goal_lemmas std_lemmas std
+packs_theory compiler/backend/codegen/optimizing/theory/middle/packs/src/lib.rt core mid wide_run lanes_theory lower_theory expand_theory simplify_theory walk_theory machine std
+versions_theory compiler/backend/codegen/optimizing/theory/middle/versions/src/lib.rt core mid wide_run simplify_theory walk_theory machine std
+pipeline_theory compiler/backend/codegen/optimizing/theory/pipeline/src/lib.rt core mid wide_run expand_theory idle_theory packs_theory simplify_theory versions_theory walk_theory std
+simplify compiler/backend/codegen/optimizing/passes/simplify/src/lib.rt core equation_func ids mid mid_flow mid_func refusal check_rename check_reshape expand loops select_base vector wide_run support bits_theory cells_theory lanes_theory lower_build lower_ops expand_theory packs_theory simplify_theory versions_theory walk_theory walk_rules pipeline_theory hooks machine shallow stack goal_lemmas std_lemmas limits wide_limits std
+tails compiler/backend/codegen/optimizing/passes/tails/src/lib.rt core equation_func ids wide_low low_func low_pairs support alloc_theory selected machine goal_lemmas std
+assumed compiler/backend/codegen/optimizing/assumed/src/lib.rt core wide_run simplify_theory std
+columns_theory compiler/backend/codegen/optimizing/theory/middle/columns/src/lib.rt core mid wide_run simplify_theory machine std
+columns compiler/backend/codegen/optimizing/passes/columns/src/lib.rt core ids mid mid_func check_reshape expand simplify wide_run support columns_theory simplify_theory machine goal_lemmas std
+check_alloc compiler/backend/codegen/optimizing/passes/check_alloc/src/lib.rt core equation equation_func ids wide_low low_func low_pairs wide_run support alloc_theory bits_theory abi_theory machine goal_lemmas std
+share compiler/backend/codegen/optimizing/passes/share/src/lib.rt core equation_func ids wide_low low_func low_pairs refusal check_alloc tails wide_run alloc_theory abi_theory machine goal_lemmas std
+x64_halves compiler/backend/codegen/optimizing/x86/halves/src/lib.rt core x64 machine goal_lemmas std
+x64_double_theory compiler/backend/codegen/optimizing/x86/theory/double/src/lib.rt core equation ids wide_low wide_run alloc_theory x64_halves wide_x64_low x64 machine x64_support x64_theory std
+x64_double compiler/backend/codegen/optimizing/x86/double/src/lib.rt core equation equation_func ids wide_low low_func low_pairs refusal check_alloc wide_run support alloc_theory bits_theory abi_theory x64_halves wide_x64_low x64_machine x64_double_theory x64 machine x64_support goal_lemmas wide_limits std
+x64_select_theory compiler/backend/codegen/optimizing/x86/theory/select/src/lib.rt core ids wide_low mid wide_run selected bits_theory cells_theory lanes_theory lower_ops wide_x64_low x64 machine x64_theory std
+x64_select compiler/backend/codegen/optimizing/x86/select/src/lib.rt core ids wide_low low_func mid mid_flow mid_func refusal select_base wide_run support selected lanes_theory abi_theory x64_convention wide_x64_low x64_machine x64_select_theory x64 machine x64_support x64_theory goal_lemmas std_lemmas std
+o3_passes compiler/backend/codegen/optimizing/passes/src/lib.rt core o3_graph assumed equation_func ids wide_low mid mid_func mid_pairs refusal register_alloc columns expand share simplify tails wide_run selected expand_theory simplify_theory abi_theory x64_double x64_layout wide_x64_low x64_select x64_machine x64_double_theory x64_select_theory hooks object x64 machine base goal_lemmas pool std
+o3_given compiler/backend/codegen/optimizing/emission/given/src/lib.rt core o3_interface assumed o3_bytes o3_emission wide_low wide_run simplify_theory wide_x64_low object std
+o3_pipeline compiler/backend/codegen/optimizing/pipeline/src/lib.rt core o3_graph o3_given o3_emit o3_passes x64_layout x64_select_theory object goal_lemmas std
+o3_refinement compiler/backend/codegen/common/refinement/src/lib.rt core layout recipes x64_refinement x64_backend o3_graph o3_interface mid wide_run object assembler machine mir std
+o3_tracking compiler/backend/codegen/common/tracking/src/lib.rt core layout x64_refinement o3_interface mid wide_run object assembler machine mir std
+o3_rules compiler/backend/codegen/common/rules/src/lib.rt core layout x64_refinement x64_backend o3_graph o3_interface o3_refinement o3_tracking mid wide_run object assembler assembler_theory machine mir std
+o3_lanes compiler/backend/codegen/common/lanes/src/lib.rt core x64_refinement o3_rules o3_tracking mid wide_run lanes_theory assembler_theory machine std
+o3_words compiler/backend/codegen/common/words/src/lib.rt core x64_refinement o3_rules o3_tracking mid machine goal_lemmas mir std
+o3_homes compiler/backend/codegen/optimizing/homes/src/lib.rt core layout goal_lemmas mir std
+to_mid compiler/backend/codegen/optimizing/lowering/src/lib.rt core layout tables recipes x64_refinement x64_backend o3_graph o3_interface o3_lanes o3_rules o3_tracking o3_words o3_homes ids mid wide_run lanes_theory hooks object assembler assembler_theory machine base stack goal_lemmas std_lemmas limits mir access std
+fallback compiler/backend/fallback/src/lib.rt core base goal_lemmas std
+o3 compiler/backend/codegen/optimizing/src/lib.rt core layout x64_backend o3_graph o3_interface o3_refinement o3_emit refusal to_mid simplify o3_pipeline fallback object assembler base goal_lemmas limits mir std
+profile compiler/backend/profile/src/lib.rt core base goal_lemmas std
+o3_worker compiler/backend/codegen/optimizing/worker/src/lib.rt core layout x64_backend o3_graph o3_interface o3_emit equation_func ids wide_low mid refusal register_alloc simplify tails o3_passes o3_pipeline x64_double x64_layout wide_x64_low x64_select o3 fallback profile x64 base goal_lemmas mir std
+flat_ir compiler/backend/codegen/quick/ir/src/lib.rt core x64_refinement o3_interface mid wide_run object x64 machine goal_lemmas std_lemmas std
+flat_stages compiler/backend/codegen/quick/stages/src/lib.rt core linked layout x64_refinement x64_backend o3_interface x64_linking o3_refinement wide_run flat_ir object assembler mir std
+flat_machine compiler/backend/codegen/quick/machine/src/lib.rt core o3_interface o3_bytes wide_run flat_ir object x86_processor assembler x64 machine std
+flat_rules compiler/backend/codegen/quick/rules/src/lib.rt core x64_refinement o3_interface o3_refinement o3_rules o3_tracking mid wide_run flat_ir flat_stages object assembler assembler_theory std
+flat_emission compiler/backend/codegen/quick/emission/src/lib.rt core x64_refinement o3_interface o3_bytes o3_emission mid wide_run x64_layout_theory flat_ir flat_machine flat_rules flat_stages object x86_processor assembler assembler_theory parts x64 machine x64_theory x64_performs std
+flat_sweeping compiler/backend/codegen/quick/sweeping/src/lib.rt core mid wide_run flat_ir flat_machine flat_rules flat_stages std
+specializer_rules compiler/backend/passes/quick-specialize/rules/src/lib.rt core std
+specializer_passes compiler/backend/passes/quick-specialize/passes/src/lib.rt core specializer_rules std
+resume compiler/backend/passes/common/resume/src/lib.rt core specializer_rules base stack goal_lemmas limits mir std
+inlined compiler/backend/passes/common/executable/src/lib.rt core codegen link linux std
+recursion_outcome compiler/backend/passes/recursion/outcome/src/lib.rt core mir std
+recurred compiler/backend/passes/recursion/executable/src/lib.rt core codegen link inlined recursion_outcome linux mir std
+folded compiler/backend/passes/statics/executable/src/lib.rt core beside codegen link object recurred linux mir std
+static_loads compiler/backend/passes/statics/pass/src/lib.rt core codegen folded base goal_lemmas std_lemmas mir pool std
+base_slices compiler/base/slices/src/lib.rt core std
+specializer compiler/backend/passes/quick-specialize/src/lib.rt core layout recipes mir_library codegen fallback resume specializer_passes specializer_rules folded static_loads base base_slices stack walk goal_lemmas std_lemmas limits mir std
+flat compiler/backend/codegen/quick/src/lib.rt core layout tables recipes x64_refinement x64_backend o3_graph o3_interface o3_lanes o3_rules o3_tracking o3_words o3_bytes mid wide_run lanes_theory walk_rules x64_layout_theory x64_select_theory flat_emission flat_ir flat_machine flat_rules flat_stages flat_sweeping fallback object specializer_passes specializer_rules specializer x86_processor assembler assembler_theory parts x64_encode x64 machine x64_theory base base_slices stack walk goal_lemmas std_lemmas limits mir std
+rewrite compiler/backend/passes/optimize/rewrite/src/lib.rt core codegen inlined folded base goal_lemmas limits mir std
+apply compiler/backend/passes/optimize/apply/src/lib.rt core layout codegen rewrite folded base goal_lemmas std_lemmas limits mir std
+pruned compiler/backend/passes/prune/executable/src/lib.rt core beside codegen x64_refinement link object inlined linux mir std
+pruning compiler/backend/passes/prune/pass/src/lib.rt core layout codegen pruned base stack walk goal_lemmas std_lemmas limits mir pool std
+specialized compiler/backend/passes/quick-specialize/executable/src/lib.rt core linked tables table_linking recipes beside codegen x64_refinement x64_linking link object inlined pruned specializer_passes folded linux runtime runtime_theory mir std
+specializing compiler/backend/build/specializing/src/lib.rt core linked layout tables recipes beside lanes codegen x64_refinement x64_backend x64_linking o3_worker flat_stages flat fallback link object evidence apply pruning specialized specializer_passes specializer_rules specializer folded runtime base base_slices goal_lemmas std_lemmas limits mir pool std
+one_thread compiler/backend/passes/atomics/executable/src/lib.rt core codegen link inlined pruned linux mir std
+rewrite_theory compiler/backend/build/theory/src/lib.rt core beside codegen link one_thread inlined rewrite pruned pruning recurred folded linux mir std
+plain_atomics compiler/backend/passes/atomics/pass/src/lib.rt core codegen one_thread stack goal_lemmas mir std
+mir_optimizer compiler/backend/passes/optimize/src/lib.rt core layout mir_library codegen x64_backend hooks inlined resume rewrite folded static_loads profile base stack goal_lemmas std_lemmas limits mir pool std
+recursion compiler/backend/passes/recursion/pass/src/lib.rt core recursion_outcome base stack goal_lemmas mir std
+backend compiler/backend/build/src/lib.rt core linked layout mir_library beside lanes specializing rewrite_theory codegen x64_backend x64_linking o3_worker fallback link object one_thread plain_atomics apply rewrite mir_optimizer pruned pruning specializer recurred recursion_outcome recursion folded static_loads profile linux runtime base goal_lemmas limits mir pool std
+objects compiler/backend/build/objects/src/lib.rt core layout tables mir_library backend codegen x64_backend o3_worker flat fallback object mir_optimizer specializer profile parts base encoding goal_lemmas std_lemmas limits mir pool parallel std
+field_order compiler/lower/order/src/lib.rt core layout base goal_lemmas limits mir types std
+syntax compiler/syntax/src/lib.rt core base goal_lemmas std_lemmas limits std
+expansion compiler/syntax/expand/src/lib.rt core base encoding goal_lemmas limits syntax std
+traits compiler/traits/src/lib.rt core base stack walk goal_lemmas limits pool parallel types std
+resolve compiler/resolve/src/lib.rt core base memo stack walk encoding foreign goal_lemmas limits field_order pool parallel syntax expansion traits types os alloc std
+link_versions compiler/backend/link/versions/src/lib.rt core codegen base encoding goal_lemmas resolve std
+arm64_macho compiler/backend/arm64/macho/src/lib.rt core goal_lemmas std_lemmas std
+link_prune compiler/backend/link/prune/src/lib.rt core object base encoding goal_lemmas limits pool parallel std
+file_header compiler/cli/header/src/lib.rt core goal_lemmas std
+compiler_source build/compiler/cli/source-hash/src/lib.rt core
+sparse_file compiler/cli/sparse/src/lib.rt core object goal_lemmas std
+body compiler/body/src/lib.rt core base walk goal_lemmas std_lemmas types std
+known compiler/known/src/lib.rt core base body goal_lemmas limits types std
+borrowck compiler/borrowck/src/lib.rt core base stack walk body known goal_lemmas std_lemmas limits types std
+files compiler/driver/files/src/lib.rt core base goal_lemmas std_lemmas std
+held compiler/traits/held/src/lib.rt core base walk goal_lemmas limits traits types std
+typeck compiler/typeck/src/lib.rt core base memo walk encoding goal_lemmas limits resolve syntax traits types std
+elaborate compiler/elaborate/src/lib.rt core foreign base stack walk body goal_lemmas std_lemmas limits syntax traits held typeck types std
+engine compiler/engine/src/lib.rt core base goal_lemmas std_lemmas pool std
+interpreter compiler/interpreter/src/lib.rt core layout base stack goal_lemmas std_lemmas limits mir std
+lower compiler/lower/src/lib.rt core foreign object base stack walk body known goal_lemmas std_lemmas limits mir types std
+lang_items compiler/types/lang_items/src/lib.rt core goal_lemmas types std
+driver compiler/driver/src/lib.rt core foreign layout recipes mir_library codegen x64_backend object assembler base memo stack body borrowck files elaborate encoding engine interpreter known goal_lemmas std_lemmas limits lower field_order mir pool parallel resolve syntax expansion traits held typeck types lang_items std
+cli compiler/cli/src/lib.rt core adapters arm64_macho foreign hosted mir_library codegen link link_prune link_versions object runtime base file_header compiler_source sparse_file driver files elaborate encoding engine goal_lemmas limits lower pool parallel resolve syntax traits alloc global std
+quote compiler/proving/quote/src/lib.rt core antt base stack goal_lemmas mir std
+drafts compiler/proving/drafts/src/lib.rt core antt base goal_lemmas types std
+statements compiler/proving/statements/src/lib.rt core antt base stack walk body encoding goal_lemmas std_lemmas limits pool parallel drafts quote syntax types std
+goals compiler/proving/goals/src/lib.rt core antt base walk goal_lemmas limits mir quote statements types os std
+logic_hashes build/compiler/proving/logic-hashes/src/lib.rt core
+known_logic compiler/proving/known-logic/src/lib.rt core antt goal_lemmas logic_hashes std
+derivation compiler/proving/derivation/src/lib.rt core base stack walk body borrowck goal_lemmas std_lemmas types std
+descriptions compiler/proving/descriptions/src/lib.rt core antt base stack walk goal_lemmas limits pool drafts syntax types std
+levels compiler/proving/levels/src/lib.rt core base walk body goal_lemmas limits statements types std
+proof_terms compiler/proving/proof-terms/src/lib.rt core antt base stack body borrowck known goal_lemmas limits lower mir derivation goals levels quote statements types global std
+validation compiler/proving/validation/src/lib.rt core antt base goal_lemmas descriptions statements types std
+prover compiler/proving/prover/src/lib.rt core antt foreign tables codegen link base stack walk body borrowck elaborate encoding known goal_lemmas limits lower field_order mir pool parallel derivation descriptions goals levels proof_terms quote statements validation resolve syntax expansion types std
+rattle compiler/cli/rattle/src/main.rt core antt adapters hosted layout mir_library assembled objects backend codegen expand o3_worker fallback link link_versions object profile runtime base cli sparse_file driver files elaborate encoding engine interpreter goal_lemmas limits mir pool parallel goals known_logic prover statements resolve syntax expansion types std

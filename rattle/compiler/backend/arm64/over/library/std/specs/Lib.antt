@@ -41,6 +41,7 @@ pub use Rattle.core.specs.Traits.Iterator as iter
 pub use Rattle.core.specs.Traits.Iterator.Accumulate as accumulate
 pub use Rattle.core.specs.Traits.Iterator.Counted as counted
 pub use Rattle.core.specs.Traits.Iterator.Ending as running
+pub use Rattle.core.specs.Traits.Iterator.Extending as extending
 pub use Rattle.core.specs.Traits.Iterator.Remaining as remaining
 pub use Rattle.core.specs.Lemmas.Traits.Cmp as laws
 pub use Rattle.core.specs.Lemmas.Traits.Hash as hash_laws
@@ -57,6 +58,7 @@ pub use Rattle.core.specs.Unsafe.Slot as slot
 pub use Rattle.core.specs.Sequences.Sort as sort
 pub use Rattle.core.specs.Traits.Calls as calls
 pub use Rattle.core.specs.Sequences.Sorting as sorting
+pub use Rattle.core.specs.Text.Char as char
 pub use Rattle.core.specs.Text.Str as str
 pub use Rattle.core.specs.Text.Str.Pattern as pattern
 pub use Rattle.core.specs.Text.Str.Split as split

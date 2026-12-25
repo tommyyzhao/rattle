@@ -1,0 +1,34 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""check-o3.py [SUBSTRING] [SHARD/SHARDS]: builds each test program with the generator that is proved and with -O3,
+which isn't, runs both, and compares their output and how they end. It needs build/rattle-a64, and no other machine."""
+import glob, os, re, subprocess, sys, tempfile
+from concurrent.futures import ThreadPoolExecutor
+here = os.path.dirname(os.path.realpath(__file__)); tests = os.path.realpath(f"{here}/../rattle/tests")
+want = next((a for a in sys.argv[1:] if not re.fullmatch(r"\d+/\d+", a)), "")
+shard, shards = map(int, next((a for a in sys.argv[1:] if re.fullmatch(r"\d+/\d+", a)), "0/1").split("/"))
+roots = sorted(f for kind in ("library", "language", "programs", "dialect", "panic", "main", "first_programs", "random")
+    for f in glob.glob(f"{tests}/{kind}/**/*.r[ts]", recursive=True)
+    if want in f and ".windows." not in f and re.search(r"^(pub )?(total )?fn main\(\)", open(f, errors="replace").read(), re.M))[shard::shards]
+# What differs from one run to the next, whatever the generator.
+VARIES = re.compile(rb"0x[0-9a-f]{6,}|\d+(\.\d+)?(ns|us|ms|s)\b")
+
+def one(root):
+    with tempfile.TemporaryDirectory() as to:
+        ends = []
+        for level in ("--proved", None):
+            exe = f"{to}/{level}"
+            b = subprocess.run([f"{here}/compile.sh", *([level] if level else []), root, exe], capture_output=True, text=True)
+            if b.returncode: return "skipped" if not ends else "DIFFERS", (b.stderr.strip().splitlines() or ["?"])[0]
+            os.makedirs(f"{exe}.d")
+            try: r = subprocess.run([exe], capture_output=True, stdin=subprocess.DEVNULL, timeout=60, cwd=f"{exe}.d")
+            except subprocess.TimeoutExpired: return "skipped" if not ends else "DIFFERS", "takes over a minute"
+            ends.append((r.returncode, VARIES.sub(b"", r.stdout), VARIES.sub(b"", r.stderr)))
+        return ("same", "") if ends[0] == ends[1] else ("DIFFERS", f"{ends[0][0]} {ends[0][1][-200:]!r} | {ends[1][0]} {ends[1][1][-200:]!r}")
+
+subprocess.run([f"{here}/compile.sh", roots[0], "/dev/null"], capture_output=True)  # the library, once
+with ThreadPoolExecutor(os.cpu_count()) as pool: results = list(pool.map(one, roots))
+for root, (kind, why) in zip(roots, results):
+    if kind != "same": print(kind, os.path.relpath(root, tests), why[:400])
+print({k: sum(r[0] == k for r in results) for k in ("same", "DIFFERS", "skipped")})
+sys.exit(any(r[0] == "DIFFERS" for r in results))

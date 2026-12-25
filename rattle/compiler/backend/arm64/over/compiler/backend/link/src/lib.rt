@@ -7,7 +7,7 @@
 //!
 //! After an edit, a [`Relinker`] can patch the executable instead. It is only tested.
 
-#![targets("x86_64-linux", "aarch64-macos")]
+#![targets("x86_64-linux", "x86_64-windows", "aarch64-macos")]
 #![total]
 #![never_panics]
 
@@ -20,17 +20,17 @@ ghost { from Rattle.link.specs.Stubs use as_linked };
 ghost { from RattleLemmas.Results use IfOk, IsOk };
 
 mod align;
-mod contents;
-mod elf;
-mod layout;
+pub mod contents;
+pub mod elf;
+pub mod layout;
 mod locals;
-mod parts;
-mod reach;
+pub mod parts;
+pub mod reach;
 mod recent;
 mod references;
 mod relink;
-mod section;
-mod stubs;
+pub mod section;
+pub mod stubs;
 
 use base::Name;
 use layout::Layout;

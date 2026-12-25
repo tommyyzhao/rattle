@@ -1,0 +1,41 @@
+#!/bin/bash
+# from-seed.sh SEED: builds this tree's compiler as build/native-o3/rattle and build/rattle-a64, with SEED, an older
+# native compiler of this port. No LLVM. AnTT is built as a library beside it.
+#
+# An older seed doesn't know every target and language item that the sources name, so it compiles a copy without them.
+# The seed's `object` step also has only the proved generator. The compiler that it makes knows them, and builds itself twice from the sources as they are, to the same bytes.
+set -euo pipefail
+seed=$(realpath "$1"); cd "$(dirname "$0")"; here=$PWD
+library=antt-link/target/release/libantt_link.dylib
+
+# AnTT, as a library that macOS's loader finds beside the executable.
+dylib() { (cd antt-link && cargo rustc --release --lib --crate-type cdylib --quiet -- \
+  -C link-arg=-Wl,-install_name,@executable_path/libantt_link.dylib); }
+
+# stage COMPILER TREE FOLDER [--proved]. The shims that AnTT's crate asks for are named as the compiler names them.
+stage() {
+  local crate options=()
+  RATTLE=$1 TREE=$2 python3 native.py "$3" rattle -O3 ${4:-} --image "$library"
+  for crate in $(grep "^antt " seed/crates.txt | cut -d' ' -f3-); do
+    options+=(--interface "$here/$3/$crate.interface" --codegen-interface "$here/$3/$crate.codegen-interface"); done
+  (cd "$2" && "$1" shims --library-crates core,os,access,heap,global,alloc,std --crate-name antt \
+    --output "$here/$3/antt.shims" "${options[@]}" compiler/antt/src/lib.rt)
+  cmp -s "$3/antt.shims" antt-link/src/native_shims.rs || { cp "$3/antt.shims" antt-link/src/native_shims.rs; dylib; }
+  cp "$library" "$3/"
+}
+
+python3 ../rattle/compiler/backend/arm64/layer.py > /dev/null
+[ -e "$library" ] || dylib
+
+old=build/seed-tree; rm -rf "$old"; cp -R -P build/arm64 "$old"
+# `find` goes into no folder that is a link, so only the copy's own links are replaced.
+find "$old/rattle"/{build,compiler,library} -name '*.rt' -type l -exec grep -lE '^#!\[targets\(.*"x86_64-windows"|#\[lang = "(win64_fn|unsafe_cell_new|unsafe_cell_raw_get)"\]' {} + | while read -r file; do
+  sed -E -e '/^#!\[targets\(/s/, "x86_64-windows"//' -e '/#\[lang = "(win64_fn|unsafe_cell_new|unsafe_cell_raw_get)"\]/d' "$file" > "$file.new"
+  mv -f "$file.new" "$file"
+done
+
+stage "$seed" "$here/$old/rattle" build/stage1 --proved
+stage "$here/build/stage1/rattle" "$here/build/arm64/rattle" build/stage2
+stage "$here/build/stage2/rattle" "$here/build/arm64/rattle" build/native-o3
+cmp build/stage2/rattle build/native-o3/rattle; echo "The compiler reproduces itself"
+cp "$library" build/native-o3/rattle build/; mv build/rattle build/rattle-a64; echo "build/rattle-a64"

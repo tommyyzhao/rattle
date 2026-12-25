@@ -1,0 +1,19 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! The calls that only a build with no theorem may make. On macOS there are none yet: Linux's start another program,
+//! and `std::process` has no `Command` here.
+
+use crate::Calls;
+use object::Object;
+
+/// Each has a name, a number, and a bit for each argument that is a `u32`, as in `CALLS`.
+pub const UNPROVED_CALLS: &[(&str, u16, u8)] = &[];
+
+pub fn unproved_routines(_wanted: &Calls) -> Object {
+    Object::new(Vec::new(), Vec::new())
+}
+
+pub fn unproved_call_named(_id: u64) -> Option<&'static str> {
+    None
+}

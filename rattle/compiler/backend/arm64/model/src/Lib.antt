@@ -1,0 +1,13 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A model of the part of A64 that the arm64 backend uses. It is trusted: nothing proves that it is what a
+-- processor does, and `../tests` compares it with one.
+--
+-- It is for one thread in user mode, little endian, with no pointer tags. It has no exception levels, no page
+-- tables and no other thread. Each definition follows the pseudocode of the Arm Architecture Reference Manual.
+pub mod State
+pub mod Richer
+pub mod Decode
+pub mod Floats
+pub mod RicherRuns
+pub mod Execute

@@ -3,7 +3,7 @@
 
 //! Checks that functions which run short of fuel share what they buy, and in any order buy the same.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 #![dialect(Rust)]
 
 #[cfg(test)]

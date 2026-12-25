@@ -3,7 +3,7 @@
 
 //! What the contracts don't say: that the specs mean what we intend.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 #![total(derives)]
 #![dialect(Rust)]
 

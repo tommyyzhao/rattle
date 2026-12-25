@@ -224,6 +224,8 @@ parts_of Inst.Ret = alone 0xc3 Trailer.None
 parts_of (Inst.LeaRip d z) =
     parts Prefix.Bare false true 0x8d (Operands.Rip d.n) (Trailer.Four (of_ℤ w32 z))
 parts_of Inst.Ud2 = alone 0x0f0b Trailer.None
+-- x86 has no bytes for these: only arm64's encoder writes them.
+parts_of (Inst.A64 _) = missing
 parts_of Inst.Vzeroupper = parts Prefix.Bare false false 0xc177 Operands.VexAlone Trailer.None
 parts_of Inst.Pause = parts Prefix.PF3 false false 0x90 Operands.None Trailer.None
 parts_of (Inst.Sync o w m r) = synced o w m r
@@ -267,6 +269,7 @@ Fit (Inst.CallTo r) = Unit {0}
 Fit Inst.Ret = Unit {0}
 Fit (Inst.LeaRip d z) = FitsSigned w32 z
 Fit Inst.Ud2 = Unit {0}
+Fit (Inst.A64 _) = Unit {0}
 Fit Inst.Vzeroupper = Unit {0}
 Fit Inst.Pause = Unit {0}
 Fit (Inst.Sync o w m r) = Unit {0}

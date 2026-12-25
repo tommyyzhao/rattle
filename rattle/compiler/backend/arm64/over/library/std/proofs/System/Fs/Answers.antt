@@ -1,0 +1,181 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The goals that the generator leaves.
+from RattleGenerated.Prelude use ThisTarget
+mod Answers {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
+use Rattle.std.crate.needs {𝓁} as needs
+from Rattle.std.crate.proofs.System.Io.Answers {𝓁} use error_fits
+from Rattle.std.specs.System.Fs.Clauses use IsOpenWith, MayOpen, Opens
+from Rattle.std.specs.System.Fs.Control use may_add, needs_mode, others_fit
+from RattleIntegers.Integer use neg_ℤ, negsuc, pos, positive_part, ℤ, ◌<ℤ◌, ◌≤ℤ◌
+from RattleMacosSignatures.Signatures use has_flag, has_only_the_bits, may_open
+from native.Bits use eq_of_test_bit-eq, test_bit, test_bit-bit_or
+use native.Bits as Bits
+from native.Bool use eqb, eqb-eq-true_iff
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, transport, ◌∙◌, ◌≡◌
+
+is_small : {answer : ℤ}
+    → ((error : ℕ) × (negsuc error ≡ answer) × error < 4095)
+    → pos 0 ≤ℤ neg_ℤ answer × neg_ℤ answer <ℤ pos 65536
+is_small (error, is, small) =
+    subst (λ answer. pos 0 ≤ℤ neg_ℤ answer × neg_ℤ answer <ℤ pos 65536) is (omega, omega)
+
+pub fs-file-calls-errno : needs.fs-file-calls-errno-needs
+fs-file-calls-errno = record {
+  overflow_neg-result = λ known.
+      error_fits known.target.pointer_size (neg_ℤ known.args.answer) (is_small known.requires);
+  cast-result = λ known. is_small known.requires;
+  returns = λ _ _ is. ap (λ it. positive_part (neg_ℤ it)) is;
+}
+
+pub fs-options-impl-OpenOptions-open-io-open-requires :
+    needs.fs-options-impl-OpenOptions-open-io-open-requires-goal
+fs-options-impl-OpenOptions-open-io-open-requires generics known =
+    let (_, is_path, may) = known.requires.io in
+    let (is_taken, is_string) = known.new.ensures.if_valid is_path in
+    let it = known.for_macos-flags.ensures in
+    record {
+      plain = (known.new.ensures.is_string, it.may_open);
+      io = (is_taken,
+          transport
+            (λ i.
+              MayOpen generics.File-ghosts.allows known.this-call.ends known.io.old
+                (IsOpenWith (sym it.flags i) (sym it.mode i) (is_string i)))
+            may);
+    }
+
+pub fs-options-impl-OpenOptions-open-io-returns :
+    needs.fs-options-impl-OpenOptions-open-io-returns-goal
+fs-options-impl-OpenOptions-open-io-returns _ known =
+    let is_string = (known.new.ensures.if_valid known.requires.io.1).1 in
+    let it = known.for_macos-flags.ensures in
+    record {
+      plain = tt;
+      io =
+          transport
+            (λ i.
+              Opens (λ (error : ℕ). error) known.this-call.ends known.io.old known.open.io
+                (IsOpenWith (it.flags i) (it.mode i) (sym is_string i)) known.open.result)
+            known.open.ensures.io;
+    }
+
+-- What no open may have.
+abbrev refused : ℕ
+refused = 0xffff_ffff - bit_and 0x0152_0f8f 0xffff_ffff
+
+-- As `native.Bits` has it, which keeps it private.
+within : (x m k : ℕ) → bit_and x m ≡ 0 → bit_and k m ≡ k → bit_and x k ≡ 0
+within x m k p q = eq_of_test_bit-eq _ _ λ i. simp Bits.digit_laws (grind Bits.digit_laws)
+
+clear_or : (a b m : ℕ) → bit_and a m ≡ 0 → bit_and b m ≡ 0 → bit_and (bit_or a b) m ≡ 0
+clear_or a b m p q = eq_of_test_bit-eq _ _ λ i. simp Bits.digit_laws (grind Bits.digit_laws)
+
+flag_of : (n k : ℕ) → has_flag n (2 ^ k) ≡ test_bit n k
+unfolding test_bit
+flag_of n k = refl
+
+allowed : (custom others mode : ℕ) (create : Bool) (flags passed : ℕ)
+    → others_fit others ≡ true
+    → may_add custom ≡ true
+    → flags ≡ bit_or custom (bit_or 0x102_0000 (bit_or (cond create 0x200 0) others))
+    → passed ≡ cond (create || needs_mode custom) mode 0
+    → may_open flags passed ≡ true
+unfolding test_bit
+allowed custom others mode create flags passed fits may is_flags is_mode =
+    let custom_clear : bit_and custom refused ≡ 0 = (eqb-eq-true_iff _ _).0 may in
+    let others_clear : bit_and others refused ≡ 0 =
+      within others 0xffff_f3f4 refused ((eqb-eq-true_iff _ _).0 fits) refl in
+    let create_clear : bit_and (cond create 0x200 0) refused ≡ 0 =
+      elim create as (λ b. bit_and (cond b 0x200 0) refused ≡ 0) [ true ↦ refl | false ↦ refl ] in
+    let whole : bit_and flags refused ≡ 0 =
+      rw is_flags (clear_or custom _ refused custom_clear
+        (clear_or 0x102_0000 _ refused refl (clear_or _ others refused create_clear others_clear))) in
+    let only : has_only_the_bits 0x0152_0f8f flags ≡ true = (eqb-eq-true_iff _ _).1 whole in
+    let bit : (k : ℕ) → test_bit flags k ≡ (test_bit custom k || (test_bit 0x102_0000 k
+        || (test_bit (cond create 0x200 0) k || test_bit others k))) =
+      λ k. rw is_flags (simp (test_bit-bit_or) refl) in
+    let quiet : has_flag flags 0x2_0000 ≡ true = flag_of flags 17 ∙ bit 17 ∙ grind in
+    let created : has_flag flags 0x200 ≡ (test_bit custom 9 || (create || test_bit others 9)) =
+      flag_of flags 9 ∙ bit 9 ∙ elim create as
+        (λ b. (test_bit custom 9 || (test_bit 0x102_0000 9 || (test_bit (cond b 0x200 0) 9 || test_bit others 9)))
+          ≡ (test_bit custom 9 || (b || test_bit others 9))) [ true ↦ refl | false ↦ refl ] in
+    let moded : (has_flag flags 0x200 || eqb passed 0) ≡ true =
+      rw (created, is_mode) (elim create as
+        (λ b. ((test_bit custom 9 || (b || test_bit others 9)) || eqb (cond (b || has_flag custom 0x200) mode 0) 0) ≡ true) [
+          | true ↦ grind
+          | false ↦ elim (has_flag custom 0x200) as (λ c. has_flag custom 0x200 ≡ c → ((test_bit custom 9 || (false || test_bit others 9)) || eqb (cond (false || c) mode 0) 0) ≡ true) [
+              | true ↦ λ is. rw (sym (flag_of custom 9) ∙ is) grind
+              | false ↦ λ _. grind
+            ] refl
+        ]) in
+    rw (quiet, only, moded) refl
+
+pub fs-options-flags_and_mode-returns-clause-may_open : needs.fs-options-flags_and_mode-returns-clause-may_open-goal
+fs-options-flags_and_mode-returns-clause-may_open it =
+    allowed it.args.custom it.args.others it.args.mode it.args.create (bit_or it.args.custom it.chosen.result)
+      it.if-needs_mode.value it.requires.others it.requires.custom grind grind
+
+-- Each of the access and three choices that `OpenOptions` adds.
+all_eight : (f : Bool → Bool → Bool → Bool)
+    → f true true true ≡ true → f true true false ≡ true → f true false true ≡ true → f true false false ≡ true
+    → f false true true ≡ true → f false true false ≡ true → f false false true ≡ true
+    → f false false false ≡ true
+    → (a b c : Bool) → f a b c ≡ true
+all_eight _ p _ _ _ _ _ _ _ true true true = p
+all_eight _ _ p _ _ _ _ _ _ true true false = p
+all_eight _ _ _ p _ _ _ _ _ true false true = p
+all_eight _ _ _ _ p _ _ _ _ true false false = p
+all_eight _ _ _ _ _ p _ _ _ false true true = p
+all_eight _ _ _ _ _ _ p _ _ false true false = p
+all_eight _ _ _ _ _ _ _ p _ false false true = p
+all_eight _ _ _ _ _ _ _ _ p false false false = p
+
+abbrev choice : (access : ℕ) (is_new truncates appends : Bool) → Bool
+choice access is_new truncates appends =
+    others_fit (access + cond is_new 0x800 0 + cond truncates 0x400 0 + cond appends 0x8 0)
+
+choices : (access : ℕ) → access < 3 → (is_new truncates appends : Bool)
+    → choice access is_new truncates appends ≡ true
+choices zero _ = all_eight (choice 0) refl refl refl refl refl refl refl refl
+choices (suc zero) _ = all_eight (choice 1) refl refl refl refl refl refl refl refl
+choices (suc (suc zero)) _ = all_eight (choice 2) refl refl refl refl refl refl refl refl
+choices (suc (suc (suc _))) small = absurd (omega only small)
+
+pub fs-options-with_choices-returns-clause-bits : needs.fs-options-with_choices-returns-clause-bits-goal
+fs-options-with_choices-returns-clause-bits known =
+    let a = known.args in
+    let picked = choices a.access known.requires a.is_new a.truncates a.appends in
+    elim known.if-is_new.branch [
+      | inl one ↦ elim known.if-truncates.branch [
+          | inl two ↦ elim known.if-appends.branch [
+              | inl three ↦ rw (one.exclusion-is, two.truncation-is, three.appending-is)
+                  (rw (one.if-is_new.is, two.if-truncates.is, three.if-appends.is) at picked)
+              | inr three ↦ rw (one.exclusion-is, two.truncation-is, three.appending-is)
+                  (rw (one.if-is_new.is, two.if-truncates.is, three.if-appends.is) at picked)
+            ]
+          | inr two ↦ elim known.if-appends.branch [
+              | inl three ↦ rw (one.exclusion-is, two.truncation-is, three.appending-is)
+                  (rw (one.if-is_new.is, two.if-truncates.is, three.if-appends.is) at picked)
+              | inr three ↦ rw (one.exclusion-is, two.truncation-is, three.appending-is)
+                  (rw (one.if-is_new.is, two.if-truncates.is, three.if-appends.is) at picked)
+            ]
+        ]
+      | inr one ↦ elim known.if-truncates.branch [
+          | inl two ↦ elim known.if-appends.branch [
+              | inl three ↦ rw (one.exclusion-is, two.truncation-is, three.appending-is)
+                  (rw (one.if-is_new.is, two.if-truncates.is, three.if-appends.is) at picked)
+              | inr three ↦ rw (one.exclusion-is, two.truncation-is, three.appending-is)
+                  (rw (one.if-is_new.is, two.if-truncates.is, three.if-appends.is) at picked)
+            ]
+          | inr two ↦ elim known.if-appends.branch [
+              | inl three ↦ rw (one.exclusion-is, two.truncation-is, three.appending-is)
+                  (rw (one.if-is_new.is, two.if-truncates.is, three.if-appends.is) at picked)
+              | inr three ↦ rw (one.exclusion-is, two.truncation-is, three.appending-is)
+                  (rw (one.if-is_new.is, two.if-truncates.is, three.if-appends.is) at picked)
+            ]
+        ]
+    ]

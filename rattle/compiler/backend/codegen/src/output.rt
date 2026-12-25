@@ -10,7 +10,7 @@ ghost {
 ghost { from Rattle.codegen.specs.Internal.Descriptions use IsDescribedIn };
 ghost { from Rattle.codegen.specs.Internal.Index use Every };
 ghost { from Rattle.mir.specs.Items use function_of };
-ghost { from Rattle.x64_linking.specs.Objects use DefinesDescriptor };
+ghost { from Rattle.linked.specs.Objects use DefinesDescriptor };
 ghost { from RattleLemmas.Options use IfSome };
 ghost { from RattleLemmas.Results use IfOk };
 ghost { from RattleTables.Table use IsIn };

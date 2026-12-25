@@ -1,0 +1,345 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What each instruction does.
+
+from Arm64.Decode use
+    Index, Instr, Logic, ShiftBy, Size, adcs, add, adds, adr, and, ands, arithmetic, asrv, bfm, bits16, bits32,
+    bits64, bits8, br, branch, branch_if, casal, cfinv, addv_8b, branch_nonzero, ccmp, cnt_8b, sub_immediate, clz, cmeq_2d, csel, csinc, dup_2d, eor, extr, fcmp, fcvt, fcvtzs, fmadd,
+    fmov_from_d, fmov_from_s, fmov_to_d, ldaddal, ldr, ldrsw_literal, ldur_q, logic, lslv, lsrv, madd, movk,
+    movz, mrs_nzcv, msr_nzcv, msub, orr, post, rbit, rorv, sbcs, sbfm, scvtf, sdiv, shift_by, single, str, stur_q, sub, subs, sum, swpal, ubfm,
+    udiv, umov_d, umulh, unscaled, richer
+from Arm64.Floats use
+    binary_result, converted, fused_result, lane, of_word, other, to_word, unary_result
+from Arm64.Richer use Transfer, load_acquire, moves, moves_vector, store_release
+from Arm64.RicherRuns use address_of, bytes_after, is_settled, next_richer, set_richer
+from Arm64.State use
+    Registers, base, reg, vector, with_base, with_pc, with_reg, with_vector
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from RattleIeee.Bits use of_bits
+use RattleIeee.Compare as Compare
+from RattleIeee.Float use is_nan
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.Option use Option, none, some
+
+-- ## Numbers
+
+abbrev pub wrap : ℕ → ℕ
+wrap n = n % 2 ^ 64
+
+abbrev pub invert : ℕ → ℕ
+invert n = 2 ^ 64 - 1 - n
+
+abbrev pub is_negative : ℕ → Bool
+is_negative n = leb (2 ^ 63) n
+
+-- A field of this many bits, as a signed number in 64 bits.
+abbrev pub signed : (bits n : ℕ) → ℕ
+signed bits n =
+    cond (ltb (n % 2 ^ bits) (2 ^ (bits - 1))) (n % 2 ^ bits) (n % 2 ^ bits + (2 ^ 64 - 2 ^ bits))
+
+abbrev pub differ : Bool → Bool → Bool
+differ a b = cond a (not b) b
+
+-- ## Memory, low byte first
+
+abbrev pub Bytes : Type 0
+Bytes = (address : ℕ) → ℕ
+
+unfoldable pub load : (count address : ℕ) → Bytes → ℕ
+load zero address bytes = 0
+load (suc count) address bytes = bytes address % 256 + 256 * load count (address + 1) bytes
+
+unfoldable pub stored : (count address word : ℕ) → Bytes → Bytes
+stored zero address word bytes a = bytes a
+stored (suc count) address word bytes a =
+    cond (eqb a address) (word % 256) (stored count (address + 1) (word / 256) bytes a)
+
+abbrev pub byte_count : Size → ℕ
+byte_count bits8 = 1
+byte_count bits16 = 2
+byte_count bits32 = 4
+byte_count bits64 = 8
+
+-- ## Flags
+
+-- `AddWithCarry`.
+abbrev pub total : (a b carry : ℕ) → ℕ
+total a b carry = a + b + carry
+
+abbrev pub with_flags : (a b carry : ℕ) → Registers → Registers
+with_flags a b carry s =
+    let result = wrap (total a b carry) in
+    record s {
+      n = is_negative result;
+      z = eqb result 0;
+      c = leb (2 ^ 64) (total a b carry);
+      v =
+          not (differ (is_negative a) (is_negative b))
+          && differ (is_negative a) (is_negative result);
+    }
+
+abbrev pub with_logic_flags : (result : ℕ) → Registers → Registers
+with_logic_flags result s = record s {
+  n = is_negative result;
+  z = eqb result 0;
+  c = false;
+  v = false;
+}
+
+-- `ConditionHolds`. The low bit inverts a test, but for 15.
+abbrev pub test : (kind : ℕ) → Registers → Bool
+test kind s =
+    let same = not (differ s.n s.v) in
+    cond (eqb kind 0) s.z (
+      cond (eqb kind 1) s.c (
+        cond (eqb kind 2) s.n (
+          cond (eqb kind 3) s.v (
+            cond (eqb kind 4) (s.c && not s.z)
+              (cond (eqb kind 5) same (cond (eqb kind 6) (same && not s.z) true))))))
+
+abbrev pub holds : (condition : ℕ) → Registers → Bool
+holds condition s =
+    differ (eqb (condition % 2) 1 && not (eqb condition 15)) (test (condition / 2) s)
+
+-- ## Instructions
+
+-- The processor, as one thread sees it.
+pub record Machine : Type 0 where
+  pub registers : Registers
+  pub bytes : Bytes
+
+abbrev pub logic_result : Logic → ℕ → ℕ → ℕ
+logic_result and a b = bit_and a b
+logic_result ands a b = bit_and a b
+logic_result orr a b = bit_or a b
+logic_result eor a b = bit_xor a b
+
+abbrev pub shifted : ShiftBy → (a amount : ℕ) → ℕ
+shifted lslv a amount = wrap (a * 2 ^ amount)
+shifted lsrv a amount = a / 2 ^ amount
+shifted asrv a amount = cond (is_negative a) (invert (invert a / 2 ^ amount)) (a / 2 ^ amount)
+shifted rorv a amount = a / 2 ^ amount + a % 2 ^ amount * 2 ^ (64 - amount)
+
+abbrev pub magnitude : ℕ → ℕ
+magnitude a = cond (is_negative a) (2 ^ 64 - a) a
+
+abbrev pub negated_if : Bool → ℕ → ℕ
+negated_if is_so a = cond is_so (wrap (2 ^ 64 - a)) a
+
+-- Toward zero, and zero where the divisor is.
+abbrev pub signed_quotient : ℕ → ℕ → ℕ
+signed_quotient a b =
+    cond (eqb b 0) 0
+      (negated_if (differ (is_negative a) (is_negative b)) (magnitude a / magnitude b))
+
+abbrev pub quotient : ℕ → ℕ → ℕ
+quotient a b = cond (eqb b 0) 0 (a / b)
+
+-- How many of the word's low `count` bits are above its highest one.
+unfoldable pub zeros_above : (count word : ℕ) → ℕ
+zeros_above zero _ = 0
+zeros_above (suc count) word =
+    cond (eqb (word / 2 ^ count % 2) 1) 0 (suc (zeros_above count word))
+
+abbrev pub ones : (count word : ℕ) → ℕ
+ones zero _ = 0
+ones (suc count) word = word % 2 + ones count (word / 2)
+
+-- The number of ones in each byte, and the sum of some bytes.
+abbrev pub ones_by_byte : (count word : ℕ) → ℕ
+ones_by_byte zero _ = 0
+ones_by_byte (suc count) word = ones 8 word + 256 * ones_by_byte count (word / 256)
+
+abbrev pub sum_bytes : (count word : ℕ) → ℕ
+sum_bytes zero _ = 0
+sum_bytes (suc count) word = word % 256 + sum_bytes count (word / 256)
+
+unfoldable pub reversed : (count word : ℕ) → ℕ
+reversed zero _ = 0
+reversed (suc count) word = word % 2 * 2 ^ count + reversed count (word / 2)
+
+abbrev pub same_halves : ℕ → ℕ → ℕ
+same_halves a b =
+    cond (eqb (a % 2 ^ 64) (b % 2 ^ 64)) (2 ^ 64 - 1) 0
+    + 2 ^ 64 * cond (eqb (a / 2 ^ 64) (b / 2 ^ 64)) (2 ^ 64 - 1) 0
+
+-- All but `MOVK`'s part.
+abbrev pub keep_rest : (old imm16 part : ℕ) → ℕ
+keep_rest old imm16 part =
+    old / 2 ^ (16 * part + 16) * 2 ^ (16 * part + 16)
+    + imm16 * 2 ^ (16 * part)
+    + old % 2 ^ (16 * part)
+
+abbrev pub access_address : Index → (n imm9 : ℕ) → Registers → ℕ
+access_address post n _ s = base s n
+access_address _ n imm9 s = wrap (base s n + signed 9 imm9)
+
+abbrev pub indexed_base : Index → (n imm9 : ℕ) → Registers → Registers
+indexed_base unscaled _ _ s = s
+indexed_base _ n imm9 s = with_base n (wrap (base s n + signed 9 imm9)) s
+
+-- The registers after all instructions but stores and branches, with the old program counter.
+abbrev pub set_registers : Instr → Bytes → Registers → Registers
+set_registers (logic ands d n m) _ s =
+    let result = bit_and (reg s n) (reg s m) in with_logic_flags result (with_reg d result s)
+set_registers (logic op d n m) _ s = with_reg d (logic_result op (reg s n) (reg s m)) s
+set_registers (sum add d n m) _ s = with_reg d (wrap (total (reg s n) (reg s m) 0)) s
+set_registers (sum sub d n m) _ s = with_reg d (wrap (total (reg s n) (invert (reg s m)) 1)) s
+set_registers (sum adds d n m) _ s =
+    with_flags (reg s n) (reg s m) 0 (with_reg d (wrap (total (reg s n) (reg s m) 0)) s)
+set_registers (sum subs d n m) _ s =
+    with_flags (reg s n) (invert (reg s m)) 1
+      (with_reg d (wrap (total (reg s n) (invert (reg s m)) 1)) s)
+set_registers (sum adcs d n m) _ s =
+    let carry = cond s.c 1 0 in
+    with_flags (reg s n) (reg s m) carry
+      (with_reg d (wrap (total (reg s n) (reg s m) carry)) s)
+set_registers (sum sbcs d n m) _ s =
+    let carry = cond s.c 1 0 in
+    with_flags (reg s n) (invert (reg s m)) carry
+      (with_reg d (wrap (total (reg s n) (invert (reg s m)) carry)) s)
+set_registers (shift_by op d n m) _ s = with_reg d (shifted op (reg s n) (reg s m % 64)) s
+set_registers (madd d n m a) _ s = with_reg d (wrap (reg s a + reg s n * reg s m)) s
+set_registers (msub d n m a) _ s =
+    with_reg d (wrap (reg s a + (2 ^ 64 - wrap (reg s n * reg s m)))) s
+set_registers (umulh d n m) _ s = with_reg d (reg s n * reg s m / 2 ^ 64) s
+set_registers (sdiv d n m) _ s = with_reg d (signed_quotient (reg s n) (reg s m)) s
+set_registers (udiv d n m) _ s = with_reg d (quotient (reg s n) (reg s m)) s
+set_registers (extr d n m low) _ s =
+    with_reg d (wrap ((reg s n * 2 ^ 64 + reg s m) / 2 ^ low)) s
+set_registers (clz d n) _ s = with_reg d (zeros_above 64 (reg s n)) s
+set_registers (rbit d n) _ s = with_reg d (reversed 64 (reg s n)) s
+set_registers (csinc d n m condition) _ s =
+    with_reg d (cond (holds condition s) (reg s n) (wrap (reg s m + 1))) s
+set_registers (bfm d n imms) _ s =
+    with_reg d
+      (reg s d / 2 ^ (imms + 1) * 2 ^ (imms + 1) + reg s n % 2 ^ (imms + 1)) s
+set_registers (ldur_q t n imm9) bytes s =
+    with_vector t (load 16 (access_address unscaled n imm9 s) bytes) s
+set_registers (cmeq_2d d n m) _ s = with_vector d (same_halves (vector s n) (vector s m)) s
+set_registers (dup_2d d n) _ s =
+    with_vector d (vector s n % 2 ^ 64 + 2 ^ 64 * (vector s n % 2 ^ 64)) s
+set_registers (umov_d d n half) _ s = with_reg d (vector s n / 2 ^ (64 * half) % 2 ^ 64) s
+set_registers (cnt_8b d n) _ s = with_vector d (ones_by_byte 8 (vector s n)) s
+set_registers (addv_8b d n) _ s = with_vector d (sum_bytes 8 (vector s n) % 256) s
+set_registers (sub_immediate d n imm12) _ s = with_reg d (wrap (total (reg s n) (invert imm12) 1)) s
+set_registers (ccmp n m condition nzcv) _ s =
+    let bit = λ (place : ℕ). eqb (nzcv / 2 ^ place % 2) 1 in
+    cond (holds condition s) (with_flags (reg s n) (invert (reg s m)) 1 s)
+      (record s { n = bit 3; z = bit 2; c = bit 1; v = bit 0 })
+set_registers (arithmetic op f d n m) _ s =
+    with_vector d (binary_result op f (lane f (s.q n)) (lane f (s.q m))) s
+set_registers (single op f d n) _ s = with_vector d (unary_result op f (lane f (s.q n))) s
+set_registers (fmadd f d n m a) _ s =
+    with_vector d (fused_result f (lane f (s.q n)) (lane f (s.q m)) (lane f (s.q a))) s
+set_registers (fcmp f n m) _ s =
+    let x = of_bits f (lane f (s.q n)) in
+    let y = of_bits f (lane f (s.q m)) in
+    let unordered = is_nan x || is_nan y in
+    record s {
+      n = Compare.lt x y;
+      z = Compare.eq x y;
+      c = not (Compare.lt x y);
+      v = unordered;
+    }
+set_registers (scvtf f d n) _ s = with_vector d (of_word f (reg s n)) s
+set_registers (fcvtzs f d n) _ s = with_reg d (to_word f (lane f (s.q n))) s
+set_registers (fcvt to d n) _ s = with_vector d (converted to (lane (other to) (s.q n))) s
+set_registers (mrs_nzcv t) _ s =
+    let bit = λ (b : Bool). cond b 1 0 in
+    with_reg t (bit s.n * 2 ^ 31 + bit s.z * 2 ^ 30 + bit s.c * 2 ^ 29 + bit s.v * 2 ^ 28) s
+set_registers (msr_nzcv t) _ s =
+    let bit = λ (place : ℕ). eqb (reg s t / 2 ^ place % 2) 1 in
+    record s { n = bit 31; z = bit 30; c = bit 29; v = bit 28 }
+set_registers (fmov_to_d d n) _ s = with_vector d (reg s n) s
+set_registers (fmov_from_d d n) _ s = with_reg d (vector s n % 2 ^ 64) s
+set_registers (fmov_from_s d n) _ s = with_reg d (vector s n % 2 ^ 32) s
+set_registers (swpal size _ t n) bytes s = with_reg t (load (byte_count size) (base s n) bytes) s
+set_registers (ldaddal size _ t n) bytes s = with_reg t (load (byte_count size) (base s n) bytes) s
+set_registers (casal size own _ n) bytes s = with_reg own (load (byte_count size) (base s n) bytes) s
+set_registers (csel d n m condition) _ s =
+    with_reg d (cond (holds condition s) (reg s n) (reg s m)) s
+set_registers (movz d imm16 part) _ s = with_reg d (imm16 * 2 ^ (16 * part)) s
+set_registers (movk d imm16 part) _ s = with_reg d (keep_rest (reg s d) imm16 part) s
+set_registers (ubfm d n imms) _ s = with_reg d (reg s n % 2 ^ (imms + 1)) s
+set_registers (sbfm d n imms) _ s = with_reg d (signed (imms + 1) (reg s n)) s
+set_registers (ldr size index t n imm9) bytes s =
+    with_reg t (load (byte_count size) (access_address index n imm9 s) bytes)
+      (indexed_base index n imm9 s)
+set_registers (str _ index _ n imm9) _ s = indexed_base index n imm9 s
+set_registers (ldrsw_literal t imm19) bytes s =
+    with_reg t (signed 32 (load 4 (wrap (s.pc + signed 21 (4 * imm19))) bytes)) s
+set_registers (adr d imm21) _ s = with_reg d (wrap (s.pc + signed 21 imm21)) s
+set_registers cfinv _ s = record s { c = not s.c }
+set_registers (richer it) bytes s = set_richer it bytes s
+set_registers _ _ s = s
+
+abbrev pub next_pc : Instr → Registers → ℕ
+next_pc (branch imm26) s = wrap (s.pc + signed 28 (4 * imm26))
+next_pc (branch_if condition imm19) s =
+    cond (holds condition s) (wrap (s.pc + signed 21 (4 * imm19))) (wrap (s.pc + 4))
+next_pc (branch_nonzero t imm19) s =
+    cond (eqb (reg s t) 0) (wrap (s.pc + 4)) (wrap (s.pc + signed 21 (4 * imm19)))
+next_pc (br n) s = reg s n
+next_pc (richer it) s = next_richer it s
+next_pc _ s = wrap (s.pc + 4)
+
+abbrev pub set_bytes : Instr → Registers → Bytes → Bytes
+set_bytes (str size index t n imm9) s bytes =
+    stored (byte_count size) (access_address index n imm9 s) (reg s t) bytes
+set_bytes (stur_q t n imm9) s bytes =
+    stored 16 (access_address unscaled n imm9 s) (vector s t) bytes
+set_bytes (swpal size own _ n) s bytes = stored (byte_count size) (base s n) (reg s own) bytes
+set_bytes (ldaddal size own _ n) s bytes =
+    stored (byte_count size) (base s n) (load (byte_count size) (base s n) bytes + reg s own) bytes
+set_bytes (casal size own t n) s bytes =
+    cond (eqb (load (byte_count size) (base s n) bytes) (reg s own % 256 ^ byte_count size))
+      (stored (byte_count size) (base s n) (reg s t) bytes) bytes
+set_bytes (richer it) s bytes = bytes_after it s bytes
+set_bytes _ _ bytes = bytes
+
+abbrev pub execute : Instr → Machine → Machine
+execute i now = record {
+  registers = with_pc (next_pc i now.registers) (set_registers i now.bytes now.registers);
+  bytes = set_bytes i now.registers now.bytes;
+}
+
+-- ## What it touches
+
+pub data Access : Type 0 where
+  reads writes : (address size : ℕ) → Access
+  updates : (address size : ℕ) → Access  -- a read and a write in one
+
+abbrev pub access_of : Instr → Registers → Option Access
+access_of (ldr size index _ n imm9) s =
+    some (reads (access_address index n imm9 s) (byte_count size))
+access_of (str size index _ n imm9) s =
+    some (writes (access_address index n imm9 s) (byte_count size))
+access_of (ldur_q _ n imm9) s = some (reads (access_address unscaled n imm9 s) 16)
+access_of (stur_q _ n imm9) s = some (writes (access_address unscaled n imm9 s) 16)
+access_of (swpal size _ _ n) s = some (updates (base s n) (byte_count size))
+access_of (ldaddal size _ _ n) s = some (updates (base s n) (byte_count size))
+access_of (casal size _ _ n) s = some (updates (base s n) (byte_count size))
+access_of (ldrsw_literal _ imm19) s = some (reads (wrap (s.pc + signed 21 (4 * imm19))) 4)
+access_of (richer (moves Transfer.store log place _)) s = some (writes (address_of place s) (2 ^ log))
+access_of (richer (moves _ log place _)) s = some (reads (address_of place s) (2 ^ log))
+access_of (richer (moves_vector true log place _)) s = some (reads (address_of place s) (2 ^ log))
+access_of (richer (moves_vector false log place _)) s = some (writes (address_of place s) (2 ^ log))
+access_of (richer (load_acquire log _ n)) s = some (reads (base s n) (2 ^ log))
+access_of (richer (store_release log _ n)) s = some (writes (base s n) (2 ^ log))
+access_of _ _ = none
+
+-- A load or a store that changes its base can't also use that register for its data: the manual leaves the
+-- result open. Nor is a field of 64 bits or more one that `UBFM` with no rotation has.
+abbrev pub is_predictable : Instr → Bool
+is_predictable (ldr _ index t n _) = elim index [
+  | unscaled ↦ true
+  | _ ↦ not (eqb t n && not (eqb n 31))
+]
+is_predictable (str _ index t n _) = elim index [
+  | unscaled ↦ true
+  | _ ↦ not (eqb t n && not (eqb n 31))
+]
+is_predictable (richer it) = is_settled it
+is_predictable _ = true

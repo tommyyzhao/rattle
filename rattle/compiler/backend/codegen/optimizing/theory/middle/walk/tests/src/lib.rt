@@ -2,5 +2,5 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Walks that are allowed, and walks that are not.
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 #![total]

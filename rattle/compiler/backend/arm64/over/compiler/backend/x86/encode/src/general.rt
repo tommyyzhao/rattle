@@ -1,0 +1,1118 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Instructions on general registers, and which of the others go to `lanes`.
+
+use crate::lanes;
+use crate::memory::{LOAD, LOAD_SIGNED, LOAD_SIGNED_32, STORE};
+use crate::{bitmask, words};
+use crate::words::{ADDRESS, LEFT, RIGHT, SPARE, VALUE, Words, ZERO, bits, sf};
+use machine::{Float, FloatUn, Reg, Size, Vreg, Width};
+use x64::{
+    A64, AluOp, BitOp, BitsOp, Coding, Cond, FloatOp, Imm, Inst, Keeps, Mem, Narrow, Op, Rm, ShiftOp, SyncOp, ThreeOp, UnaryOp, WideOp, Xm,
+};
+
+/// Which of the flags that an operation leaves something may read.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Need {
+    None,
+    /// Not CF.
+    Signs,
+    All,
+}
+
+const STACK: u32 = 4;
+const LINK: u32 = 30;
+const ADCS: u32 = 0x3A00_0000;
+
+pub fn condition(cond: Cond) -> u32 {
+    match cond {
+        Cond::E => 0,
+        Cond::Ne => 1,
+        Cond::Ae => 2,
+        Cond::B => 3,
+        Cond::S => 4,
+        Cond::Ns => 5,
+        Cond::O | Cond::P => 6,
+        Cond::No | Cond::Np => 7,
+        Cond::A => 8,
+        Cond::Be => 9,
+        Cond::Ge => 10,
+        Cond::L => 11,
+        Cond::G => 12,
+        Cond::Le => 13,
+    }
+}
+
+pub fn instruction(w: &mut Words, inst: &Inst) {
+    match *inst {
+        // The emitter makes each operation an `A64::Coded`, which says which flags are read.
+        Inst::Op { .. } => w.is_bad = true,
+        Inst::A64 { form } => match form {
+            A64::Coded { keeps, op } => match keeps {
+                Keeps::Full => operation(w, Need::All, op),
+                Keeps::Signs => operation(w, Need::Signs, op),
+                Keeps::Quiet => operation(w, Need::None, op),
+            },
+            A64::Store { w: width, mem, reg } => {
+                let at = w.whole_address(mem);
+                let (size, r) = (log_of(width) << 30, w.g(reg));
+                w.two(0x089F_FC00 | size, r, at);
+            }
+            A64::Far { dst } => {
+                let d = w.g(dst);
+                w.put(0x9000_0000 | d);
+                w.put(0x9100_0000 | d << 5 | d);
+            }
+        },
+        // The distances are filled in later.
+        Inst::Jmp { .. } => w.put(0x1400_0000),
+        Inst::Jcc { cond, .. } => {
+            w.put(0x5400_0040 | condition(cond) ^ 1);
+            w.put(0x1400_0000);
+        }
+        Inst::JmpTo { target } => {
+            let n = w.g(target);
+            w.put(0xD61F_0000 | n << 5);
+        }
+        Inst::Call { .. } => {
+            pushes_next(w);
+            w.put(0x9400_0000);
+        }
+        Inst::CallTo { target } => {
+            let n = w.g(target);
+            pushes_next(w);
+            w.put(0xD63F_0000 | n << 5);
+        }
+        Inst::Ret => {
+            w.put(0xF840_8400 | STACK << 5 | LINK);
+            w.put(0xD65F_0000 | LINK << 5);
+        }
+        Inst::LeaRip { dst, disp } => {
+            let d = w.g(dst);
+            near_address(w, d, disp as i64 + 4);
+        }
+        Inst::Ud2 => w.put(0),
+        Inst::Vzeroupper => {}
+        Inst::Pause => w.put(0xD503_203F),
+        Inst::Sync { op, w: width, mem, reg } => sync(w, op, width, mem, reg),
+        Inst::Push { src } => {
+            let t = w.g(src);
+            w.put(0xF81F_8C00 | STACK << 5 | t);
+        }
+        Inst::Pop { dst } => {
+            let t = w.g(dst);
+            w.put(0xF840_8400 | STACK << 5 | t);
+        }
+    }
+}
+
+/// Pushes the address after the word that follows, which is a call.
+fn pushes_next(w: &mut Words) {
+    w.put(0x1000_0060 | VALUE);
+    w.put(0xF81F_8C00 | STACK << 5 | VALUE);
+}
+
+/// `d` takes the address this far from the word itself.
+pub fn near_address(w: &mut Words, d: u32, by: i64) {
+    if by < -(1 << 20) || by >= 1 << 20 {
+        w.is_bad = true;
+        return;
+    }
+    let field = (by + (1 << 21)) as u32 % (1 << 21);
+    w.put(0x1000_0000 | (field % 4) << 29 | (field >> 2) << 5 | d);
+}
+
+fn log_of(width: Width) -> u32 {
+    match width {
+        Width::W8 => 0,
+        Width::W16 => 1,
+        Width::W32 => 2,
+        Width::W64 => 3,
+    }
+}
+
+fn log(s: Size) -> u32 {
+    match s {
+        Size::S32 => 2,
+        Size::S64 => 3,
+    }
+}
+
+fn whole(width: Width) -> Option<Size> {
+    match width {
+        Width::W32 => Some(Size::S32),
+        Width::W64 => Some(Size::S64),
+        Width::W8 | Width::W16 => None,
+    }
+}
+
+fn read(w: &mut Words, rm: Rm, log: u32) -> u32 {
+    match rm {
+        Rm::Reg { reg } => w.g(reg),
+        Rm::Mem { mem } => {
+            let at = w.at(mem, log);
+            w.word_at(LOAD, log, VALUE, at);
+            VALUE
+        }
+    }
+}
+
+fn type_of(f: Float) -> u32 {
+    match f {
+        Float::F32 => 0,
+        Float::F64 => 1 << 22,
+    }
+}
+
+fn float_log(f: Float) -> u32 {
+    match f {
+        Float::F32 => 2,
+        Float::F64 => 3,
+    }
+}
+
+const FLOAT: u32 = 17;
+
+fn read_float(w: &mut Words, xm: Xm, f: Float) -> u32 {
+    match xm {
+        Xm::Xmm { xmm } => w.v(xmm),
+        Xm::Mem { mem } => {
+            let at = w.at(mem, float_log(f));
+            w.vector_at(true, float_log(f), FLOAT, at);
+            FLOAT
+        }
+    }
+}
+
+/// After a logical operation set the flags, where CF has to be clear.
+fn no_carry(w: &mut Words, need: Need) {
+    if need == Need::All {
+        w.flip_carry();
+    }
+}
+
+/// Sets what a logical operation does by its result.
+fn by_result(w: &mut Words, need: Need, s: Size, d: u32) {
+    if need != Need::None {
+        w.three(0x6A00_0000 | sf(s), ZERO, d, d);
+        no_carry(w, need);
+    }
+}
+
+/// `d` takes C, or its opposite.
+fn take_flag(w: &mut Words, d: u32, code: u32) {
+    w.three(0x9A80_0400 | (code ^ 1) << 12, d, ZERO, ZERO);
+}
+
+/// C takes the low bit.
+fn give_carry(w: &mut Words, n: u32) {
+    w.put(0xBA00_0400 | 63 << 15 | n << 5 | 2);
+}
+
+/// `d` takes the operation of two registers.
+fn alu(w: &mut Words, need: Need, op: AluOp, s: Size, d: u32, a: u32, b: u32) {
+    let sets = if need == Need::None { 0 } else { 1 << 29 };
+    match op {
+        AluOp::Add => {
+            w.three(0x0B00_0000 | sf(s) | sets, d, a, b);
+            no_carry(w, need);
+        }
+        AluOp::Sub => w.three(0x4B00_0000 | sf(s) | sets, d, a, b),
+        AluOp::Cmp => w.three(0x6B00_0000 | sf(s), ZERO, a, b),
+        AluOp::And => {
+            w.three(0x0A00_0000 | sf(s) | sets * 3, d, a, b);
+            no_carry(w, need);
+        }
+        AluOp::Or => {
+            w.three(0x2A00_0000 | sf(s), d, a, b);
+            by_result(w, need, s, d);
+        }
+        AluOp::Xor => {
+            if a == b {
+                w.put(0xD280_0000 | d);
+            } else {
+                w.three(0x4A00_0000 | sf(s), d, a, b);
+            }
+            by_result(w, need, s, d);
+        }
+        AluOp::Adc => {
+            w.flip_carry();
+            w.three(ADCS & !(1 << 29) | sf(s) | sets, d, a, b);
+            no_carry(w, need);
+        }
+        AluOp::Sbb => w.three(0x5A00_0000 | sf(s) | sets, d, a, b),
+    }
+}
+
+/// The same with a constant, which `s` cuts.
+fn alu_constant(w: &mut Words, need: Need, op: AluOp, s: Size, d: u32, a: u32, value: u64) {
+    let sets = if need == Need::None { 0 } else { 1 << 29 };
+    let signed = match s {
+        Size::S32 => value as u32 as i32 as i64,
+        Size::S64 => value as i64,
+    };
+    let far = signed.unsigned_abs();
+    let fields = match s {
+        Size::S32 => bitmask::fields_32(value as u32),
+        Size::S64 => bitmask::fields(value),
+    };
+    let is_short = far < 4096 || (far < 1 << 24 && far % 4096 == 0);
+    let imm = if far < 4096 {
+        (far as u32) << 10
+    } else {
+        1 << 22 | (far >> 12) as u32 % 4096 << 10
+    };
+    match op {
+        AluOp::Add if is_short => {
+            let opcode = if signed < 0 { 0x5100_0000 } else { 0x1100_0000 };
+            w.put(opcode | sf(s) | sets | imm | a << 5 | d);
+            no_carry(w, need);
+        }
+        AluOp::Sub | AluOp::Cmp if is_short => {
+            let opcode = if signed < 0 { 0x1100_0000 } else { 0x5100_0000 };
+            let (sets, d) = if op == AluOp::Cmp { (1 << 29, ZERO) } else { (sets, d) };
+            w.put(opcode | sf(s) | sets | imm | a << 5 | d);
+        }
+        AluOp::And | AluOp::Or | AluOp::Xor if fields.is_some() => {
+            let fields = fields.unwrap();
+            let opcode = match op {
+                AluOp::And => 0x1200_0000 | sets * 3,
+                AluOp::Or => 0x3200_0000,
+                _ => 0x5200_0000,
+            };
+            w.put(opcode | sf(s) | fields | a << 5 | d);
+            if op == AluOp::And {
+                no_carry(w, need);
+            } else {
+                by_result(w, need, s, d);
+            }
+        }
+        _ => {
+            w.constant(SPARE, value);
+            alu(w, need, op, s, d, a, SPARE);
+        }
+    }
+}
+
+/// On 8 or 16 bits: at the top of 32, where the flags come out right. The result is in `LEFT`.
+fn alu_narrow(w: &mut Words, need: Need, op: AluOp, count: u32, a: u32, b: u32) {
+    let by = 32 - count;
+    match op {
+        AluOp::Adc | AluOp::Sbb => {
+            w.is_bad = true;
+            return;
+        }
+        _ => {}
+    }
+    w.shift_left(Size::S32, LEFT, a, by);
+    w.shift_left(Size::S32, RIGHT, b, by);
+    alu(w, need, op, Size::S32, LEFT, LEFT, RIGHT);
+    if op != AluOp::Cmp {
+        w.shift_right(Size::S32, LEFT, LEFT, by);
+    }
+}
+
+#[derive(Clone, Copy)]
+enum With {
+    Register { n: u32 },
+    Constant { value: u64 },
+}
+
+fn alu_on(w: &mut Words, need: Need, op: AluOp, width: Width, d: u32, a: u32, with: With) {
+    if let Some(s) = whole(width) {
+        match with {
+            With::Register { n } => alu(w, need, op, s, d, a, n),
+            With::Constant { value } => alu_constant(w, need, op, s, d, a, value),
+        }
+        return;
+    }
+    let count = 8 << log_of(width);
+    let b = match with {
+        With::Register { n } => n,
+        With::Constant { value } => {
+            w.constant(SPARE, value);
+            SPARE
+        }
+    };
+    alu_narrow(w, need, op, count, a, b);
+    if op != AluOp::Cmp {
+        w.insert_low(d, LEFT, count);
+    }
+}
+
+/// An operation whose first operand and destination may be memory.
+fn alu_to(w: &mut Words, need: Need, op: AluOp, width: Width, dst: Rm, with: With) {
+    match dst {
+        Rm::Reg { reg } => {
+            let d = w.g(reg);
+            alu_on(w, need, op, width, d, d, with);
+        }
+        Rm::Mem { mem } => {
+            let log = log_of(width);
+            let at = w.at(mem, log);
+            w.word_at(LOAD, log, VALUE, at);
+            alu_on(w, need, op, width, VALUE, VALUE, with);
+            if op != AluOp::Cmp {
+                w.word_at(STORE, log, VALUE, at);
+            }
+        }
+    }
+}
+
+fn split(imm: Imm) -> (Width, u64) {
+    match imm {
+        Imm::I8 { bits } => (Width::W8, bits as u64),
+        Imm::I16 { bits } => (Width::W16, bits as u64),
+        Imm::I32 { bits } => (Width::W32, bits as u64),
+        Imm::I64 { value } => (Width::W64, value as i64 as u64),
+    }
+}
+
+fn test(w: &mut Words, need: Need, width: Width, a: u32, b: u32) {
+    if need == Need::None {
+        return;
+    }
+    if let Some(s) = whole(width) {
+        w.three(0x6A00_0000 | sf(s), ZERO, a, b);
+    } else {
+        w.three(0x0A00_0000, LEFT, a, b);
+        w.shift_left(Size::S32, LEFT, LEFT, 32 - (8 << log_of(width)));
+        w.three(0x6A00_0000, ZERO, LEFT, LEFT);
+    }
+    no_carry(w, need);
+}
+
+fn test_constant(w: &mut Words, need: Need, a: Rm, imm: Imm) {
+    if need == Need::None {
+        return;
+    }
+    let (width, value) = split(imm);
+    let a = read(w, a, log_of(width));
+    let fields = match width {
+        Width::W64 => bitmask::fields(value),
+        Width::W32 => bitmask::fields_32(value as u32),
+        _ => None,
+    };
+    match (fields, whole(width)) {
+        (Some(fields), Some(s)) => {
+            w.put(0x7200_0000 | sf(s) | fields | a << 5 | ZERO);
+            no_carry(w, need);
+        }
+        _ => {
+            w.constant(SPARE, value);
+            test(w, need, width, a, SPARE);
+        }
+    }
+}
+
+fn unary_on(w: &mut Words, need: Need, op: UnaryOp, width: Width, d: u32) {
+    let size = whole(width);
+    let s = match size {
+        Some(s) => s,
+        None => Size::S32,
+    };
+    let count = 8 << log_of(width);
+    match op {
+        UnaryOp::Not => {
+            let to = if size.is_some() { d } else { LEFT };
+            w.three(0x2A20_0000 | sf(s), to, ZERO, d);
+        }
+        UnaryOp::Swap => match s {
+            Size::S32 => w.two(0x5AC0_0800, d, d),
+            Size::S64 => w.two(0xDAC0_0C00, d, d),
+        },
+        UnaryOp::Neg => {
+            if size.is_some() {
+                alu(w, need, AluOp::Sub, s, d, ZERO, d);
+            } else {
+                alu_narrow(w, need, AluOp::Sub, count, ZERO, d);
+            }
+        }
+        UnaryOp::Inc | UnaryOp::Dec => {
+            let keeps = need == Need::All;
+            if keeps {
+                take_flag(w, ADDRESS_FLAG, 2);
+            }
+            let op = if op == UnaryOp::Inc { AluOp::Add } else { AluOp::Sub };
+            let signs = if keeps { Need::Signs } else { need };
+            if size.is_some() {
+                alu_constant(w, signs, op, s, d, d, 1);
+            } else {
+                w.constant(SPARE, 1);
+                alu_narrow(w, signs, op, count, d, SPARE);
+            }
+            if keeps {
+                give_carry(w, ADDRESS_FLAG);
+            }
+        }
+    }
+    if size.is_none() && op != UnaryOp::Swap {
+        w.insert_low(d, LEFT, count);
+    }
+}
+
+/// Holds a flag meanwhile. No other step of these takes it.
+const ADDRESS_FLAG: u32 = 22;
+
+fn unary(w: &mut Words, need: Need, op: UnaryOp, width: Width, dst: Rm) {
+    match dst {
+        Rm::Reg { reg } => {
+            let d = w.g(reg);
+            unary_on(w, need, op, width, d);
+        }
+        Rm::Mem { mem } => {
+            let log = log_of(width);
+            let at = w.at(mem, log);
+            w.word_at(LOAD, log, VALUE, at);
+            unary_on(w, need, op, width, VALUE);
+            w.word_at(STORE, log, VALUE, at);
+        }
+    }
+}
+
+fn rotate_right(w: &mut Words, s: Size, d: u32, a: u32, by: u32) {
+    w.put(0x1380_0000 | sf(s) | sf(s) >> 9 | a << 16 | by << 10 | a << 5 | d);
+}
+
+fn shift_on(w: &mut Words, need: Need, op: ShiftOp, s: Size, d: u32, by: u32) {
+    let size = bits(s);
+    let by = by % size;
+    if by == 0 {
+        w.copy(s, d, d);
+        return;
+    }
+    if op == ShiftOp::Rol {
+        rotate_right(w, s, d, d, size - by);
+        if need == Need::All {
+            w.carry_from(d, 0);
+        }
+        return;
+    }
+    if op == ShiftOp::Shl && by == 1 && need != Need::None {
+        alu(w, need, AluOp::Add, s, d, d, d);
+        return;
+    }
+    if need != Need::None {
+        w.three(0xAA00_0000, RIGHT, ZERO, d);
+    }
+    match op {
+        ShiftOp::Shl => w.shift_left(s, d, d, by),
+        ShiftOp::Shr => w.shift_right(s, d, d, by),
+        _ => w.shift_signed(s, d, d, by),
+    }
+    if need == Need::None {
+        return;
+    }
+    w.three(0x6A00_0000 | sf(s), ZERO, d, d);
+    if need == Need::All {
+        w.carry_from(RIGHT, if op == ShiftOp::Shl { size - by } else { by - 1 });
+    }
+    if op == ShiftOp::Shr && by == 1 {
+        w.put(0xBA00_0400 | (size - 1) << 15 | RIGHT << 5 | 1);
+    }
+}
+
+fn shift(w: &mut Words, need: Need, op: ShiftOp, s: Size, dst: Rm, by: u32) {
+    match dst {
+        Rm::Reg { reg } => {
+            let d = w.g(reg);
+            shift_on(w, need, op, s, d, by);
+        }
+        Rm::Mem { mem } => {
+            let at = w.at(mem, log(s));
+            w.word_at(LOAD, log(s), VALUE, at);
+            shift_on(w, need, op, s, VALUE, by);
+            w.word_at(STORE, log(s), VALUE, at);
+        }
+    }
+}
+
+fn variable_shift(w: &mut Words, op: ShiftOp, s: Size, d: u32, a: u32, by: u32) {
+    match op {
+        ShiftOp::Shl => w.three(0x1AC0_2000 | sf(s), d, a, by),
+        ShiftOp::Shr => w.three(0x1AC0_2400 | sf(s), d, a, by),
+        ShiftOp::Sar => w.three(0x1AC0_2800 | sf(s), d, a, by),
+        ShiftOp::Rol => {
+            w.three(0x4B00_0000, SPARE, ZERO, by);
+            w.three(0x1AC0_2C00 | sf(s), d, a, SPARE);
+        }
+    }
+}
+
+fn shift_by_rcx(w: &mut Words, need: Need, op: ShiftOp, s: Size, dst: Rm) {
+    // A count of 0 would keep the flags.
+    if need != Need::None {
+        w.is_bad = true;
+    }
+    match dst {
+        Rm::Reg { reg } => {
+            let d = w.g(reg);
+            variable_shift(w, op, s, d, d, 1);
+        }
+        Rm::Mem { mem } => {
+            let at = w.at(mem, log(s));
+            w.word_at(LOAD, log(s), VALUE, at);
+            variable_shift(w, op, s, VALUE, VALUE, 1);
+            w.word_at(STORE, log(s), VALUE, at);
+        }
+    }
+}
+
+fn multiply(w: &mut Words, need: Need, s: Size, d: u32, a: u32, b: u32) {
+    if need == Need::None {
+        w.three(0x1B00_7C00 | sf(s), d, a, b);
+        return;
+    }
+    match s {
+        Size::S64 => {
+            w.three(0x9B40_7C00, ADDRESS, a, b);
+            w.three(0x9B00_7C00, d, a, b);
+            w.three(0xEB80_FC00, ZERO, ADDRESS, d);
+        }
+        Size::S32 => {
+            w.three(0x9B20_7C00, RIGHT, a, b);
+            w.three(0x2A00_0000, d, ZERO, RIGHT);
+            w.three(0xEB20_C000, ZERO, RIGHT, d);
+        }
+    }
+    w.spilled_unless_equal();
+}
+
+/// To rdx and rax, from rax.
+fn wide_product(w: &mut Words, need: Need, signed: bool, s: Size, b: u32) {
+    match s {
+        Size::S64 => {
+            w.three(if signed { 0x9B40_7C00 } else { 0x9BC0_7C00 }, ADDRESS, 0, b);
+            w.three(0x9B00_7C00, 0, 0, b);
+            w.three(0xAA00_0000, 2, ZERO, ADDRESS);
+        }
+        Size::S32 => {
+            w.three(if signed { 0x9B20_7C00 } else { 0x9BA0_7C00 }, ADDRESS, 0, b);
+            w.three(0x2A00_0000, 0, ZERO, ADDRESS);
+            w.shift_right(Size::S64, 2, ADDRESS, 32);
+        }
+    }
+    if need == Need::None {
+        return;
+    }
+    match (signed, s) {
+        (false, _) => w.put(0xF100_0000 | 2 << 5 | ZERO),
+        (true, Size::S64) => w.three(0xEB80_FC00, ZERO, 2, 0),
+        (true, Size::S32) => w.three(0xEB20_C000, ZERO, ADDRESS, 0),
+    }
+    w.spilled_unless_equal();
+}
+
+fn divide(w: &mut Words, signed: bool, s: Size, b: u32) {
+    match (signed, s) {
+        (true, _) => {
+            w.three(0x1AC0_0C00 | sf(s), ADDRESS, 0, b);
+            w.three(0x1B00_8000 | sf(s), 2, ADDRESS, b);
+            w.three(0x2A00_0000 | sf(s), 0, ZERO, ADDRESS);
+        }
+        (false, Size::S32) => {
+            w.three(0x2A00_0000, VALUE, ZERO, b);
+            w.shift_left(Size::S64, ADDRESS, 2, 32);
+            w.three(0x8B20_4000, ADDRESS, ADDRESS, 0);
+            w.three(0x9AC0_0800, 0, ADDRESS, VALUE);
+            w.put(0x9B00_8000 | VALUE << 16 | ADDRESS << 10 | 2);
+        }
+        (false, Size::S64) => {
+            w.put(0xB500_00A2);
+            w.three(0x9AC0_0800, ADDRESS, 0, b);
+            w.three(0x9B00_8000, 2, ADDRESS, b);
+            w.put(0xAA10_03E0);
+            w.put(0x1400_000B);
+            w.three(0xAA00_0000, VALUE, ZERO, b);
+            w.put(0xD280_0810);
+            w.put(0xBA00_0000);
+            w.put(0xBA02_0042);
+            w.put(0xFA51_3042);
+            w.put(0x5400_0043);
+            w.put(0xCB11_0042);
+            w.put(0xD100_0610);
+            w.put(0xB5FF_FF50);
+            w.put(0xBA00_0000);
+        }
+    }
+}
+
+fn bit_count(w: &mut Words, need: Need, op: BitsOp, s: Size, d: u32, a: u32) {
+    match op {
+        BitsOp::Popcnt => {
+            w.two(if matches!(s, Size::S64) { 0x9E67_0000 } else { 0x1E27_0000 }, 16, a);
+            w.two(0x0E20_5800, 16, 16);
+            w.two(0x0E31_B800, 16, 16);
+            w.two(0x1E26_0000, d, 16);
+            by_result(w, need, s, d);
+        }
+        BitsOp::Lzcnt | BitsOp::Tzcnt => {
+            let mut from = a;
+            if op == BitsOp::Tzcnt {
+                w.two(0x5AC0_0000 | sf(s), LEFT, a);
+                from = LEFT;
+            }
+            w.two(0x5AC0_1000 | sf(s), d, from);
+            if need != Need::None {
+                w.three(0x6A00_0000 | sf(s), ZERO, d, d);
+            }
+            if need == Need::All {
+                w.carry_from(d, if matches!(s, Size::S64) { 6 } else { 5 });
+            }
+        }
+        BitsOp::Blsi => {
+            w.three(0x4B00_0000 | sf(s), LEFT, ZERO, a);
+            let sets = if need == Need::None { 0 } else { 3 << 29 };
+            w.three(0x0A00_0000 | sf(s) | sets, d, a, LEFT);
+            if need == Need::All {
+                take_flag(w, ADDRESS_FLAG, 0);
+                give_carry(w, ADDRESS_FLAG);
+            }
+        }
+        BitsOp::Blsr => {
+            let sets = if need == Need::None { 0 } else { 1 << 29 };
+            w.put(0x5100_0400 | sf(s) | sets | a << 5 | LEFT);
+            if need == Need::All {
+                take_flag(w, ADDRESS_FLAG, 2);
+            }
+            w.three(0x0A00_0000 | sf(s) | sets * 3, d, a, LEFT);
+            if need == Need::All {
+                give_carry(w, ADDRESS_FLAG);
+            }
+        }
+    }
+}
+
+/// Lays the low bits of `value` where `mask` has ones.
+fn deposit(w: &mut Words, s: Size, d: u32, mask: u32, value: u32) {
+    w.three(0x2A00_0000 | sf(s), SPARE, ZERO, mask);
+    w.three(0xAA00_0000, LEFT, ZERO, value);
+    w.put(0xD280_0000 | RIGHT);
+    w.put(0xB400_0000 | 9 << 5 | SPARE);
+    w.three(0xCB00_0000, ADDRESS, ZERO, SPARE);
+    w.three(0x8A00_0000, ADDRESS, ADDRESS, SPARE);
+    w.field(0x1300_0000, Size::S64, VALUE, LEFT, 0, 0);
+    w.three(0x8A00_0000, VALUE, VALUE, ADDRESS);
+    w.three(0xAA00_0000, RIGHT, RIGHT, VALUE);
+    w.shift_right(Size::S64, LEFT, LEFT, 1);
+    w.three(0xCA00_0000, SPARE, SPARE, ADDRESS);
+    w.put(0x17FF_FFF8);
+    w.three(0xAA00_0000, d, ZERO, RIGHT);
+}
+
+/// Packs the bits of `value` that stand where `mask` has ones.
+fn extract(w: &mut Words, s: Size, d: u32, mask: u32, value: u32) {
+    w.three(0x2A00_0000 | sf(s), SPARE, ZERO, mask);
+    w.three(0xAA00_0000, LEFT, ZERO, value);
+    w.put(0xD280_0000 | RIGHT);
+    w.put(0xD280_0020 | VALUE);
+    w.put(0xB400_0000 | 12 << 5 | SPARE);
+    w.three(0xCB00_0000, ADDRESS, ZERO, SPARE);
+    w.three(0x8A00_0000, ADDRESS, ADDRESS, SPARE);
+    w.three(0xCA00_0000, SPARE, SPARE, ADDRESS);
+    w.three(0x8A00_0000, ADDRESS, ADDRESS, LEFT);
+    w.two(0xDAC0_1000, ADDRESS, ADDRESS);
+    w.shift_right(Size::S64, ADDRESS, ADDRESS, 6);
+    w.put(0xD100_0400 | ADDRESS << 5 | ADDRESS);
+    w.three(0x8A00_0000, ADDRESS, ADDRESS, VALUE);
+    w.three(0xAA00_0000, RIGHT, RIGHT, ADDRESS);
+    w.shift_left(Size::S64, VALUE, VALUE, 1);
+    w.put(0x17FF_FFF5);
+    w.three(0xAA00_0000, d, ZERO, RIGHT);
+}
+
+fn three_operands(w: &mut Words, need: Need, op: ThreeOp, s: Size, d: u32, a: u32, by: u32) {
+    match op {
+        ThreeOp::Andn => {
+            let sets = if need == Need::None { 0 } else { 3 << 29 };
+            w.three(0x0A20_0000 | sf(s) | sets, d, a, by);
+            no_carry(w, need);
+        }
+        ThreeOp::Shlx => variable_shift(w, ShiftOp::Shl, s, d, a, by),
+        ThreeOp::Shrx => variable_shift(w, ShiftOp::Shr, s, d, a, by),
+        ThreeOp::Sarx => variable_shift(w, ShiftOp::Sar, s, d, a, by),
+        ThreeOp::Pdep => deposit(w, s, d, a, by),
+        ThreeOp::Pext => extract(w, s, d, a, by),
+    }
+}
+
+fn one_bit(w: &mut Words, need: Need, op: BitOp, s: Size, d: u32, at: u32) {
+    if need == Need::All {
+        w.three(0x1AC0_2400 | sf(s), LEFT, d, at);
+        w.carry_from(LEFT, 0);
+    }
+    if op == BitOp::Test {
+        return;
+    }
+    w.put(0xD280_0020 | SPARE);
+    w.three(0x1AC0_2000 | sf(s), LEFT, SPARE, at);
+    let opcode = if op == BitOp::Set { 0x2A00_0000 } else { 0x4A00_0000 };
+    w.three(opcode | sf(s), d, d, LEFT);
+}
+
+fn float_opcode(op: FloatOp) -> Option<(u32, bool)> {
+    Some(match op {
+        FloatOp::Add => (0x1E20_2800, true),
+        FloatOp::Sub => (0x1E20_3800, true),
+        FloatOp::Mul => (0x1E20_0800, true),
+        FloatOp::Div => (0x1E20_1800, true),
+        FloatOp::Of { op } => match op {
+            FloatUn::Sqrt => (0x1E21_C000, false),
+            FloatUn::Trunc => (0x1E25_C000, false),
+            FloatUn::Floor => (0x1E25_4000, false),
+            FloatUn::Ceil => (0x1E24_C000, false),
+            FloatUn::RoundEven => (0x1E24_4000, false),
+            FloatUn::Round => return None,
+        },
+    })
+}
+
+fn float_arithmetic(w: &mut Words, op: FloatOp, f: Float, dst: Vreg, first: Vreg, src: Xm) {
+    let (d, a) = (w.v(dst), w.v(first));
+    let b = read_float(w, src, f);
+    match float_opcode(op) {
+        Some((opcode, true)) => w.three(opcode | type_of(f), d, a, b),
+        Some((opcode, false)) => w.two(opcode | type_of(f), d, b),
+        None => w.is_bad = true,
+    }
+}
+
+/// Toward zero. A NaN, and what doesn't fit, gives the least number.
+fn truncate(w: &mut Words, need: Need, f: Float, s: Size, d: u32, x: u32) {
+    if need != Need::None {
+        w.put(0xD53B_4200 | RIGHT);
+    }
+    w.two(0x1E38_0000 | sf(s) | type_of(f), d, x);
+    let limit = match (f, s) {
+        (Float::F32, Size::S32) => 0x4F00,
+        (Float::F32, Size::S64) => 0x5F00,
+        (Float::F64, Size::S32) => 0x41E0,
+        (Float::F64, Size::S64) => 0x43E0,
+    };
+    match f {
+        Float::F32 => {
+            w.put(0x52A0_0000 | limit << 5 | ADDRESS);
+            w.two(0x1E27_0000, 16, ADDRESS);
+        }
+        Float::F64 => {
+            w.put(0xD2E0_0000 | limit << 5 | ADDRESS);
+            w.two(0x9E67_0000, 16, ADDRESS);
+        }
+    }
+    w.put(0x1E20_2000 | type_of(f) | 16 << 16 | x << 5);
+    match s {
+        Size::S32 => w.put(0x52B0_0000 | ADDRESS),
+        Size::S64 => w.put(0xD2F0_0000 | ADDRESS),
+    }
+    w.three(0x1A80_4000 | sf(s), d, d, ADDRESS);
+    if need != Need::None {
+        w.put(0xD51B_4200 | RIGHT);
+    }
+}
+
+fn sync(w: &mut Words, op: SyncOp, width: Width, mem: Mem, reg: Reg) {
+    let at = w.whole_address(mem);
+    let (log, r) = (log_of(width), w.g(reg));
+    let size = log << 30;
+    let count = 8 << log;
+    match op {
+        SyncOp::Load => w.two(0x08DF_FC00 | size, r, at),
+        SyncOp::Swap | SyncOp::Add => {
+            let opcode = if op == SyncOp::Swap { 0x38E0_8000 } else { 0x38E0_0000 };
+            if log >= 2 {
+                w.three(opcode | size, r, at, r);
+            } else {
+                w.three(opcode | size, VALUE, at, r);
+                w.insert_low(r, VALUE, count);
+            }
+        }
+        SyncOp::CompareSwap => {
+            w.field(0x5300_0000, Size::S64, VALUE, 0, 0, count - 1);
+            w.three(0xAA00_0000, LEFT, ZERO, VALUE);
+            w.three(0x08E0_FC00 | size, r, at, LEFT);
+            w.three(0xEB00_0000, ZERO, VALUE, LEFT);
+            if log >= 2 {
+                w.three(0x9A80_0000, 0, 0, LEFT);
+            } else {
+                w.insert_low(0, LEFT, count);
+            }
+        }
+    }
+}
+
+fn operation(w: &mut Words, need: Need, op: Op) {
+    match op {
+        Op::Mov { s, dst, src } => {
+            let d = w.g(dst);
+            match src {
+                Rm::Reg { reg } => {
+                    let n = w.g(reg);
+                    w.copy(s, d, n);
+                }
+                Rm::Mem { mem } => {
+                    let at = w.at(mem, log(s));
+                    w.word_at(LOAD, log(s), d, at);
+                }
+            }
+        }
+        Op::Const { dst, value } => {
+            let d = w.g(dst);
+            w.constant(d, value);
+        }
+        Op::Store { w: width, dst, src } => {
+            let t = w.g(src);
+            let at = w.at(dst, log_of(width));
+            w.word_at(STORE, log_of(width), t, at);
+        }
+        Op::StoreImm { dst, imm } => {
+            let (width, value) = split(imm);
+            let at = w.at(dst, log_of(width));
+            let mut t = ZERO;
+            if value != 0 {
+                w.constant(VALUE, value);
+                t = VALUE;
+            }
+            w.word_at(STORE, log_of(width), t, at);
+        }
+        Op::Movzx { from, dst, src } => {
+            let d = w.g(dst);
+            let log = match from {
+                Narrow::N8 => 0,
+                Narrow::N16 => 1,
+            };
+            match src {
+                Rm::Reg { reg } => {
+                    let n = w.g(reg);
+                    w.field(0x5300_0000, Size::S32, d, n, 0, (8 << log) - 1);
+                }
+                Rm::Mem { mem } => {
+                    let at = w.at(mem, log);
+                    w.word_at(LOAD, log, d, at);
+                }
+            }
+        }
+        Op::Movsx { from, to, dst, src } => {
+            let d = w.g(dst);
+            let log = match from {
+                Narrow::N8 => 0,
+                Narrow::N16 => 1,
+            };
+            extend_signed(w, log, to, d, src);
+        }
+        Op::Movsxd { dst, src } => {
+            let d = w.g(dst);
+            extend_signed(w, 2, Size::S64, d, src);
+        }
+        Op::Lea { s, dst, src } => {
+            let d = w.g(dst);
+            w.address(s, d, src);
+        }
+        Op::Alu {
+            op,
+            w: width,
+            dst,
+            src,
+        } => {
+            let d = w.g(dst);
+            let n = read(w, src, log_of(width));
+            alu_on(w, need, op, width, d, d, With::Register { n });
+        }
+        Op::AluTo {
+            op,
+            w: width,
+            dst,
+            src,
+        } => {
+            let n = w.g(src);
+            alu_to(w, need, op, width, dst, With::Register { n });
+        }
+        Op::AluImm { op, dst, imm } => {
+            let (width, value) = split(imm);
+            alu_to(w, need, op, width, dst, With::Constant { value });
+        }
+        Op::Test { w: width, a, b } => {
+            if need != Need::None {
+                let b = w.g(b);
+                let a = read(w, a, log_of(width));
+                test(w, need, width, a, b);
+            }
+        }
+        Op::TestImm { a, imm } => test_constant(w, need, a, imm),
+        Op::Unary { op, w: width, dst } => unary(w, need, op, width, dst),
+        Op::Shift { op, s, dst, count } => shift(w, need, op, s, dst, count as u32),
+        Op::ShiftCl { op, s, dst } => shift_by_rcx(w, need, op, s, dst),
+        Op::Imul { s, dst, src } => {
+            let d = w.g(dst);
+            let b = read(w, src, log(s));
+            multiply(w, need, s, d, d, b);
+        }
+        Op::ImulImm { s, dst, src, imm } => {
+            let d = w.g(dst);
+            let a = read(w, src, log(s));
+            w.constant(SPARE, imm as i64 as u64);
+            multiply(w, need, s, d, a, SPARE);
+        }
+        Op::Wide { op, s, src } => {
+            let b = read(w, src, log(s));
+            match op {
+                WideOp::Mul => wide_product(w, need, false, s, b),
+                WideOp::Imul => wide_product(w, need, true, s, b),
+                WideOp::Div => divide(w, false, s, b),
+                WideOp::Idiv => divide(w, true, s, b),
+            }
+        }
+        Op::Cdq { s } => w.shift_signed(s, 2, 0, bits(s) - 1),
+        Op::Set { cond, dst } => {
+            take_flag(w, LEFT, condition(cond));
+            match dst {
+                Rm::Reg { reg } => {
+                    let d = w.g(reg);
+                    w.insert_low(d, LEFT, 8);
+                }
+                Rm::Mem { mem } => {
+                    let at = w.at(mem, 0);
+                    w.word_at(STORE, 0, LEFT, at);
+                }
+            }
+        }
+        Op::Cmov { cond, s, dst, src } => {
+            let d = w.g(dst);
+            let n = read(w, src, log(s));
+            w.three(0x1A80_0000 | sf(s) | condition(cond) << 12, d, n, d);
+        }
+        Op::Bits { op, s, dst, src } => {
+            let d = w.g(dst);
+            let a = read(w, src, log(s));
+            bit_count(w, need, op, s, d, a);
+        }
+        Op::Three {
+            op,
+            s,
+            dst,
+            src,
+            by,
+        } => {
+            let (d, by) = (w.g(dst), w.g(by));
+            let a = read(w, src, log(s));
+            three_operands(w, need, op, s, d, a, by);
+        }
+        Op::Rorx { s, dst, src, count } => {
+            let d = w.g(dst);
+            let a = read(w, src, log(s));
+            rotate_right(w, s, d, a, count as u32 % bits(s));
+        }
+        Op::Mulx { s, high, low, src } => {
+            let (h, l) = (w.g(high), w.g(low));
+            let b = read(w, src, log(s));
+            match s {
+                Size::S64 => {
+                    w.three(0x9BC0_7C00, ADDRESS, 2, b);
+                    w.three(0x9B00_7C00, l, 2, b);
+                    w.three(0xAA00_0000, h, ZERO, ADDRESS);
+                }
+                Size::S32 => {
+                    w.three(0x9BA0_7C00, ADDRESS, 2, b);
+                    w.three(0x2A00_0000, l, ZERO, ADDRESS);
+                    w.shift_right(Size::S64, h, ADDRESS, 32);
+                }
+            }
+        }
+        Op::Bit { op, s, dst, at } => {
+            let (d, at) = (w.g(dst), w.g(at));
+            one_bit(w, need, op, s, d, at);
+        }
+        Op::Prefetch { at } => {
+            let n = w.whole_address(at);
+            w.put(0xF980_0000 | n << 5);
+        }
+        Op::FloatLoad { f, dst, src } => {
+            let t = w.v(dst);
+            let at = w.at(src, float_log(f));
+            w.vector_at(true, float_log(f), t, at);
+        }
+        Op::FloatStore { f, dst, src } => {
+            let t = w.v(src);
+            let at = w.at(dst, float_log(f));
+            w.vector_at(false, float_log(f), t, at);
+        }
+        Op::VecLoad { dst, src } => {
+            let t = w.v(dst);
+            let at = w.at(src, 4);
+            w.vector_at(true, 4, t, at);
+        }
+        Op::VecStore { dst, src } => {
+            let t = w.v(src);
+            let at = w.at(dst, 4);
+            w.vector_at(false, 4, t, at);
+        }
+        Op::ToXmm { s, dst, src } => {
+            let (d, n) = (w.v(dst), w.g(src));
+            w.two(if matches!(s, Size::S64) { 0x9E67_0000 } else { 0x1E27_0000 }, d, n);
+        }
+        Op::FromXmm { s, dst, src } => {
+            let (d, n) = (w.g(dst), w.v(src));
+            w.two(if matches!(s, Size::S64) { 0x9E66_0000 } else { 0x1E26_0000 }, d, n);
+        }
+        Op::FloatArith {
+            op,
+            f,
+            dst,
+            first,
+            src,
+        } => float_arithmetic(w, op, f, dst, first, src),
+        Op::Fma { f, dst, first, src } => {
+            let (d, a) = (w.v(dst), w.v(first));
+            let b = read_float(w, src, f);
+            w.three(0x1F00_0000 | type_of(f) | d << 10, d, a, b);
+        }
+        Op::Ucomis { f, a, b } => {
+            if need != Need::None {
+                let a = w.v(a);
+                let b = read_float(w, b, f);
+                w.three(0x1E20_2000 | type_of(f), 0, a, b);
+                w.three(0x1E20_7400 | type_of(f), 5, a, b);
+            }
+        }
+        Op::IntToFloat { f, s, dst, src, .. } => {
+            let d = w.v(dst);
+            let n = read(w, src, log(s));
+            w.two(0x1E22_0000 | sf(s) | type_of(f), d, n);
+        }
+        Op::FloatToInt { f, s, dst, src } => {
+            let d = w.g(dst);
+            let x = read_float(w, src, f);
+            truncate(w, need, f, s, d, x);
+        }
+        Op::FloatToFloat { to, dst, src, .. } => {
+            let d = w.v(dst);
+            match to {
+                Float::F64 => {
+                    let x = read_float(w, src, Float::F32);
+                    w.two(0x1E22_C000, d, x);
+                }
+                Float::F32 => {
+                    let x = read_float(w, src, Float::F64);
+                    w.two(0x1E62_4000, d, x);
+                }
+            }
+        }
+        _ => lanes::operation(w, op),
+    }
+}
+
+fn extend_signed(w: &mut Words, log: u32, to: Size, d: u32, src: Rm) {
+    match src {
+        Rm::Reg { reg } => {
+            let n = w.g(reg);
+            w.field(0x1300_0000, to, d, n, 0, (8 << log) - 1);
+        }
+        Rm::Mem { mem } => {
+            let at = w.at(mem, log);
+            let opc = match to {
+                Size::S64 => LOAD_SIGNED,
+                Size::S32 => LOAD_SIGNED_32,
+            };
+            w.word_at(opc, log, d, at);
+        }
+    }
+}

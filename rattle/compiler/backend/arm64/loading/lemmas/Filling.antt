@@ -1,0 +1,107 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Filling in all of the pointers does to a constant what filling in its own does.
+--
+-- Adapted from `Pointers.antt` in `runtime_theory`.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.arm64_loading.specs.Started use fill_all, fill_in, fill_pointers
+from Rattle.assembler.specs.Lemmas.Bytes use stored_writes
+from Rattle.assembler.specs.Machine use stored
+from Rattle.object.specs.Contents use pointers_of, size_of
+from Rattle.object.specs.Object use Definition, symbol_of
+from Rattle.object.types use contents-Pointer as Pointer, symbol-Symbol as Symbol
+from Rattle.x64_refinement.specs.Internal.StaticDefinitions use with_pointers
+from Rattle.x64_refinement.specs.Internal.Statics use Reference
+from Rattle.x64_refinement.specs.Lemmas.Statics.Writing use stored_alike, with_references
+from RattleLemmas.Quantifiers use All
+from native.Bool use eqb
+from native.List use get_or, length
+from std.Bool use cond
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- An address counts from zero, and an offset from the item's start.
+stored_shift : (count start place word : ℕ) (ram bytes : ℕ → ℕ) (i : ℕ)
+    → ram (start + i) ≡ bytes i
+    → stored count (start + place) word ram (start + i) ≡ stored count place word bytes i
+unfolding stored
+stored_shift zero _ _ _ _ _ _ same = same
+stored_shift (suc count) start place word ram bytes i same =
+    let rest = stored_shift count start (place + 1) (word / 256) ram bytes i same in
+    let is_next : start + (place + 1) ≡ start + place + 1 = omega only in
+    let moved =
+      subst (λ at. stored count at (word / 256) ram (start + i)
+          ≡ stored count (place + 1) (word / 256) bytes i) is_next rest in
+    grind_qf only moved
+
+abbrev pub Fits : (size : ℕ) → List Pointer → Type 0
+Fits size = All (λ it. it.offset + 8 ≤ size)
+
+mod _ (address : Symbol → ℕ) where
+  pub fills_as_written :
+      (start : ℕ) (pointers : List Pointer) (earlier : List Reference) (ram bytes : ℕ → ℕ) (i : ℕ)
+      → ram (start + i) ≡ with_references address earlier bytes i
+      → fill_pointers address start pointers ram (start + i)
+        ≡ with_references address (with_pointers pointers earlier) bytes i
+  fills_as_written _ [] _ _ _ _ same = same
+  fills_as_written start (it ∷ rest) earlier ram bytes i same =
+      fills_as_written start rest
+        (record { offset = it.offset; target = it.target; addend = it.addend } ∷ earlier) _ bytes i
+        (stored_shift 8 start it.offset (address it.target + it.addend) ram
+          (with_references address earlier bytes) i same)
+
+  pub pointers_alike : (start : ℕ) (pointers : List Pointer) (old new : ℕ → ℕ) (at : ℕ)
+      → new at ≡ old at
+      → fill_pointers address start pointers new at ≡ fill_pointers address start pointers old at
+  pointers_alike _ [] _ _ _ same = same
+  pointers_alike start (it ∷ rest) old new at same =
+      pointers_alike start rest _ _ at (stored_alike address 8 (start + it.offset) _ old new at same)
+
+  pub pointers_miss : (start size at : ℕ)
+      → (at < start) ⊎ (start + size ≤ at)
+      → (pointers : List Pointer) → Fits size pointers
+      → (ram : ℕ → ℕ) → fill_pointers address start pointers ram at ≡ ram at
+  pointers_miss _ _ _ _ [] _ _ = refl
+  pointers_miss start size at outside (it ∷ rest) fit ram =
+      pointers_miss start size at outside rest (λ k d inside. fit (suc k) d (omega only inside)) _
+      ∙ (stored_writes 8 (start + it.offset) (address it.target + it.addend) ram).keeps at
+          (omega only (outside, fit 0 it omega))
+
+  mod _ (at : ℕ) where
+    abbrev pub Misses : Definition → Type 0
+    Misses it = (ram : ℕ → ℕ) → fill_in address it ram at ≡ ram at
+
+    all_miss : (all : List Definition)
+        → All Misses all
+        → (ram : ℕ → ℕ) → fill_all address all ram at ≡ ram at
+    all_miss [] _ _ = refl
+    all_miss (first ∷ rest) miss ram =
+        all_miss rest (λ k d inside. miss (suc k) d (omega only inside)) _ ∙ miss 0 first omega ram
+
+    all_alike : (all : List Definition) (old new : ℕ → ℕ)
+        → new at ≡ old at
+        → fill_all address all new at ≡ fill_all address all old at
+    all_alike [] _ _ same = same
+    all_alike (first ∷ rest) old new same =
+        all_alike rest _ _
+          (pointers_alike (address (symbol_of first)) (pointers_of first.contents) old new at same)
+
+    pub others_miss : (all : List Definition) (index : ℕ) (d : Definition)
+        → index < length all
+        → ((k : ℕ) (default : Definition)
+            → k < length all
+            → ¬ (k ≡ index)
+            → Misses (get_or all k default))
+        → (ram : ℕ → ℕ)
+        → fill_all address all ram at ≡ fill_in address (get_or all index d) ram at
+    others_miss [] _ _ never _ _ = absurd (omega only never)
+    others_miss (first ∷ rest) zero _ _ miss _ =
+        all_miss rest (λ k d inside. miss (suc k) d (omega only inside) omega) _
+    others_miss (first ∷ rest) (suc index) d is_index miss ram =
+        all_alike rest ram (fill_in address first ram) (miss 0 first omega omega ram)
+        ∙ others_miss rest index d (omega only is_index)
+            (λ k default inside differs.
+              miss (suc k) default (omega only inside) (omega only differs))
+            ram

@@ -1,0 +1,460 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The processor's float instructions give what IEEE 754 says, with some NaN for a NaN.
+
+from Arm64.Decode use
+    Arithmetic, Single as OnOne, fadd, fdiv, fmul, frintm, frintn, frintp, frintz, fsqrt, fsub
+from Arm64.Execute use holds
+from Arm64.State use Registers
+from Arm64.Floats use
+    binary_result, chosen_nan, converted, default_nan, first_nan, first_signaling, fused_result, given, is_infinite, is_quiet,
+    is_signaling, is_zero, lane, of_word, operate, operate_on_one, other, quieted, signed_word, to_word, unary_result, width_of
+from Prim.Native.Nat use compare, min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_theory.specs.Lemmas.Decoding use limit_digits
+from Rattle.assembler.specs.Encoding use condition_code
+from Rattle.assembler.specs.Instructions use
+    Above, AboveOrEqual, Below, BelowOrEqual, Condition, Double, Equal, FloatOp, Greater, GreaterOrEqual, Less,
+    LessOrEqual, NoParity, NotEqual, Parity, Precision, Single, TiesEven, TowardNegative, TowardPositive, TowardZero
+from Rattle.assembler.specs.Machine use
+    HasFloat, float_in, float_operation, float_part, format_of, test_floats, truncated_word
+use RattleIeee.Arithmetic as Ieee
+from RattleIeee.Arithmetic use mul_add
+from RattleIeee.Bits use hid, nan_bits, of_bits, ones, quiet, to_bits, top
+use RattleIeee.Compare as Compare
+from RattleIeee.Compare use below, level
+use RattleIeee.Convert as Convert
+from RattleIeee.Float use Float, Format, binary32, binary64, down, emax, fin, inf, is_nan, low, nan, prec, up
+from RattleIeee.Round use nearest, odd, round, size, units
+from RattleIntegers.Integer use neg_ℤ, negsuc, pos, ℤ
+from RattleLanguage.Syntax use i64
+from RattleLanguage.Proofs.Value use to_bits-lt as to_bits-lt-width
+from RattleLanguage.Value use fits as fits_int, from_bits, to_bits as int_bits
+from RattleSep.Proofs.Ieee.Bits use nan_bits_is, to_bits-lt
+from RattleSep.Proofs.Ieee.Class use fits
+from RattleSep.Proofs.Ieee.Fits use
+    add-fits, div-fits, down_pos, mul-fits, mul_add-fits, of_int-fits, rounded-fits, sqrt-fits, sub-fits, to_whole-fits
+from RattleTriples.Tests use T
+from native.Nat use div-lt_iff_lt-mul
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ## NaNs
+
+abbrev pub IsWord : Format → ℕ → Type 0
+IsWord f n = n < 2 ^ width_of f
+
+abbrev pub IsNan : Format → ℕ → Type 0
+IsNan f n = (nan_bits f n ≡ true) × IsWord f n
+
+pub data AreLanes (f : Format) : List ℕ → Type 0 where
+  no_lanes : AreLanes f []
+  and_lane : {n : ℕ} {rest : List ℕ} → IsWord f n → AreLanes f rest → AreLanes f (n ∷ rest)
+
+pub lane-lt : (f : Format) (vector : ℕ) → IsWord f (lane f vector)
+lane-lt binary32 _ = omega only
+lane-lt binary64 _ = omega only
+
+default_is_nan : (f : Format) → IsNan f (default_nan f)
+default_is_nan binary32 = (refl, omega)
+default_is_nan binary64 = (refl, omega)
+
+quieted_is_nan : (f : Format) (n : ℕ) → IsWord f n → nan_bits f n ≡ true → IsNan f (quieted f n)
+quieted_is_nan binary32 n is_word is_nan = (grind_qf only (is_word, is_nan), grind_qf only (is_word, is_nan))
+quieted_is_nan binary64 n is_word is_nan = (grind_qf only (is_word, is_nan), grind_qf only (is_word, is_nan))
+
+either_nan : {f : Format} (b : Bool) {m n : ℕ} → (b ≡ true → IsNan f m) → IsNan f n → IsNan f (cond b m n)
+either_nan true if_so _ = if_so refl
+either_nan false _ if_not = if_not
+
+first_is_nan : (f : Format) (operands : List ℕ) → AreLanes f operands → IsNan f (first_nan f operands)
+first_is_nan f [] _ = default_is_nan f
+first_is_nan f (n ∷ rest) (and_lane is_word others) =
+    either_nan (nan_bits f n) (quieted_is_nan f n is_word) (first_is_nan f rest others)
+
+signaling_is_nan : (f : Format) (operands : List ℕ) (instead : ℕ)
+    → AreLanes f operands
+    → IsNan f instead
+    → IsNan f (first_signaling f operands instead)
+signaling_is_nan f [] instead _ is_nan = is_nan
+signaling_is_nan f (n ∷ rest) instead (and_lane is_word others) is_nan =
+    either_nan (is_signaling f n) (λ signals. quieted_is_nan f n is_word (grind_qf only signals))
+      (signaling_is_nan f rest instead others is_nan)
+
+pub chosen_is_nan : (f : Format) (operands : List ℕ) → AreLanes f operands → IsNan f (chosen_nan f operands)
+chosen_is_nan f operands are_words =
+    signaling_is_nan f operands _ are_words (first_is_nan f operands are_words)
+
+-- ## Results
+
+to_bits-word : (f : Format) (x : Float) → T (fits f x) → IsWord f (to_bits f x)
+to_bits-word binary32 x held = to_bits-lt binary32 x held
+to_bits-word binary64 x held = to_bits-lt binary64 x held
+
+part-low : (p : Precision) (n : ℕ) → IsWord (format_of p) n → float_part p (n % 2 ^ 64) ≡ n
+part-low Single n is_word = omega only is_word
+part-low Double n is_word = omega only is_word
+
+pub given_has : (p : Precision) (instead : ℕ) (x : Float)
+    → (is_nan x ≡ true → IsNan (format_of p) instead)
+    → T (fits (format_of p) x)
+    → HasFloat p (given (format_of p) instead x % 2 ^ 64) x
+given_has p instead x is_a_nan held = by_test (is_nan x) refl
+  where
+    f : Format
+    f = format_of p
+
+    by_test : (b : Bool)
+        → is_nan x ≡ b
+        → cond b (nan_bits f (float_part p (cond b instead (to_bits f x) % 2 ^ 64)) ≡ true)
+            (float_part p (cond b instead (to_bits f x) % 2 ^ 64) ≡ to_bits f x)
+    by_test true is_so =
+        let found = is_a_nan is_so in ap (nan_bits f) (part-low p instead found.1) ∙ found.0
+    by_test false _ = part-low p (to_bits f x) (to_bits-word f x held)
+
+-- The float in a vector register is the one that its low word holds.
+pub lane_is : (p : Precision) (q word : ℕ) → q % 2 ^ 64 ≡ word → lane (format_of p) q ≡ float_part p word
+lane_is Single q word same = omega only same
+lane_is Double q word same = same
+
+abbrev pub operands_of : FloatOp → ℕ → ℕ → List ℕ
+operands_of FloatOp.Sqrt _ b = [ b ]
+operands_of (FloatOp.Round _) _ b = [ b ]
+operands_of _ a b = [ a, b ]
+
+pub operation_has : (op : FloatOp) (p : Precision) (a b : ℕ)
+    → IsWord (format_of p) a
+    → IsWord (format_of p) b
+    → let x = float_operation op (format_of p) (of_bits (format_of p) a) (of_bits (format_of p) b) in
+      HasFloat p (given (format_of p) (chosen_nan (format_of p) (operands_of op a b)) x % 2 ^ 64) x
+operation_has op p a b first second =
+    given_has p _ _ (λ _. chosen_is_nan f _ (are_lanes op)) (fitting op)
+  where
+    f : Format
+    f = format_of p
+
+    are_lanes : (op : FloatOp) → AreLanes f (operands_of op a b)
+    are_lanes FloatOp.Sqrt = and_lane second no_lanes
+    are_lanes (FloatOp.Round _) = and_lane second no_lanes
+    are_lanes FloatOp.Add = and_lane first (and_lane second no_lanes)
+    are_lanes FloatOp.Sub = and_lane first (and_lane second no_lanes)
+    are_lanes FloatOp.Mul = and_lane first (and_lane second no_lanes)
+    are_lanes FloatOp.Div = and_lane first (and_lane second no_lanes)
+
+    fitting : (op : FloatOp) → T (fits f (float_operation op f (of_bits f a) (of_bits f b)))
+    fitting FloatOp.Add = add-fits f (of_bits f a) (of_bits f b)
+    fitting FloatOp.Sub = sub-fits f (of_bits f a) (of_bits f b)
+    fitting FloatOp.Mul = mul-fits f (of_bits f a) (of_bits f b)
+    fitting FloatOp.Div = div-fits f (of_bits f a) (of_bits f b)
+    fitting FloatOp.Sqrt = sqrt-fits f (of_bits f b)
+    fitting (FloatOp.Round TiesEven) = to_whole-fits Ieee.ties_even f (of_bits f b)
+    fitting (FloatOp.Round TowardNegative) = to_whole-fits Ieee.toward_negative f (of_bits f b)
+    fitting (FloatOp.Round TowardPositive) = to_whole-fits Ieee.toward_positive f (of_bits f b)
+    fitting (FloatOp.Round TowardZero) = to_whole-fits Ieee.toward_zero f (of_bits f b)
+
+pub fused_has : (p : Precision) (a b c : ℕ)
+    → IsWord (format_of p) a
+    → IsWord (format_of p) b
+    → IsWord (format_of p) c
+    → HasFloat p (fused_result (format_of p) a b c % 2 ^ 64)
+        (mul_add (format_of p) (of_bits (format_of p) a) (of_bits (format_of p) b) (of_bits (format_of p) c))
+fused_has p a b c first second third =
+    let f = format_of p in
+    let x = of_bits f a in
+    let y = of_bits f b in
+    let is_invalid = (is_infinite x && is_zero y) || (is_zero x && is_infinite y) in
+    given_has p (cond (is_invalid && nan_bits f c && is_quiet f c) (default_nan f) (chosen_nan f [ c, a, b ]))
+      (mul_add f x y (of_bits f c))
+      (λ _. either_nan (is_invalid && nan_bits f c && is_quiet f c) (λ _. default_is_nan f)
+        (chosen_is_nan f [ c, a, b ] (and_lane third (and_lane first (and_lane second no_lanes)))))
+      (mul_add-fits f x y (of_bits f c))
+
+-- ## Conversions
+
+signed-eq : (a : ℕ) → a < 2 ^ 64 → signed_word a ≡ from_bits i64 a
+signed-eq a is_word = grind_qf
+
+pub round_is_number : (f : Format) (s : Bool) (num den : ℕ) → is_nan (round f s num den) ≡ false
+unfolding round units odd is_nan
+round_is_number f s num den =
+    let n = num * 2 ^ low f in
+    let k = size (n / den) - prec f in
+    let q = nearest (n / (den * 2 ^ k)) (compare (n % (den * 2 ^ k) * 2) (den * 2 ^ k)) in
+    by_size (ltb (q * 2 ^ k) (2 ^ (low f + suc (emax f)))) q k
+  where
+    by_size : (fits : Bool) (q k : ℕ)
+        → is_nan (cond fits (odd (suc (prec f)) s q k (low f)) (inf s)) ≡ false
+    by_size true zero _ = refl
+    by_size _ _ _ = refl
+
+no_nan : (f : Format) (n : ℤ) → is_nan (Convert.of_int f n) ≡ false
+no_nan f (pos n) = round_is_number f false n 1
+no_nan f (negsuc n) = round_is_number f true (suc n) 1
+
+pub of_word_has : (p : Precision) (a : ℕ)
+    → a < 2 ^ 64
+    → HasFloat p (of_word (format_of p) a % 2 ^ 64) (Convert.of_int (format_of p) (from_bits i64 a))
+of_word_has p a is_word =
+    let f = format_of p in
+    let x = Convert.of_int f (signed_word a) in
+    let spelled : given f 0 x ≡ to_bits f x = rw (no_nan f (signed_word a)) refl in
+    subst (λ n. HasFloat p (of_word f a % 2 ^ 64) (Convert.of_int f n)) (signed-eq a is_word)
+      (subst (λ bits. HasFloat p (bits % 2 ^ 64) x) spelled
+        (given_has p 0 x (λ never. absurd (cc only (never, no_nan f (signed_word a)))) (of_int-fits f _)))
+
+moved_is_nan : (f : Format) (a : ℕ)
+    → IsWord (other f) a
+    → nan_bits (other f) a ≡ true
+    → IsNan f (quieted f (
+        cond (leb (top (other f)) a) (top f) 0 + ones f * hid f + a % hid (other f) * hid f / hid (other f)))
+moved_is_nan binary32 a is_word is_nan = (grind_qf only (is_word, is_nan), grind_qf only (is_word, is_nan))
+moved_is_nan binary64 a is_word is_nan = (grind_qf only (is_word, is_nan), grind_qf only (is_word, is_nan))
+
+rounded_nan : (f : Format) (x : Float) → is_nan (Convert.rounded f x) ≡ true → is_nan x ≡ true
+rounded_nan f (nan _ _ _) _ = refl
+rounded_nan f (inf _) never = absurd (cc only never)
+rounded_nan f (fin s m e) never =
+    absurd (cc only (never, round_is_number f s (m * up e) (down e)))
+
+pub converted_has : (p : Precision) (a : ℕ)
+    → IsWord (other (format_of p)) a
+    → HasFloat p (converted (format_of p) a % 2 ^ 64)
+        (Convert.rounded (format_of p) (of_bits (other (format_of p)) a))
+converted_has p a is_word =
+    let f = format_of p in
+    given_has p _ _
+      (λ is_so. moved_is_nan f a is_word (nan_bits_is (other f) a ∙ rounded_nan f _ is_so)) (rounded-fits f _)
+
+-- ## Comparison
+
+-- One of the two is a NaN, or one of three holds: x < y, x = y, y < x. The last is y = x.
+pub data Order : (unordered less equal greater again : Bool) → Type 0 where
+  nan_order : Order true false false false false
+  less_order : Order false true false false false
+  equal_order : Order false false true false true
+  greater_order : Order false false false true false
+
+one_holds : (less equal greater again : Bool)
+    → again ≡ equal
+    → (cond less 1 0 + cond equal 1 0 + cond greater 1 0 ≡ 1)
+    → Order false less equal greater again
+one_holds true false false false _ _ = less_order
+one_holds false true false true _ _ = equal_order
+one_holds false false true false _ _ = greater_order
+one_holds true _ _ _ same one = absurd (grind_qf only (same, one))
+one_holds false _ _ _ same one = absurd (grind_qf only (same, one))
+
+order_numbers : (s : Bool) (a : ℕ) (t : Bool) (b : ℕ)
+    → Order false (below s a t b) (level s a t b) (below t b s a) (level t b s a)
+order_numbers true a true b = one_holds _ _ _ _ (grind_qf only) (grind_qf only)
+order_numbers true a false b = one_holds _ _ _ _ (grind_qf only) (grind_qf only)
+order_numbers false a true b = one_holds _ _ _ _ (grind_qf only) (grind_qf only)
+order_numbers false a false b = one_holds _ _ _ _ (grind_qf only) (grind_qf only)
+
+pub order : (x y : Float)
+    → Order (is_nan x || is_nan y) (Compare.lt x y) (Compare.eq x y) (Compare.lt y x) (Compare.eq y x)
+order (nan _ _ _) (nan _ _ _) = nan_order
+order (nan _ _ _) (inf _) = nan_order
+order (nan _ _ _) (fin _ _ _) = nan_order
+order (inf _) (nan _ _ _) = nan_order
+order (fin _ _ _) (nan _ _ _) = nan_order
+order (inf true) (inf true) = equal_order
+order (inf true) (inf false) = less_order
+order (inf false) (inf true) = greater_order
+order (inf false) (inf false) = equal_order
+order (inf true) (fin _ _ _) = less_order
+order (inf false) (fin _ _ _) = greater_order
+order (fin _ _ _) (inf true) = greater_order
+order (fin _ _ _) (inf false) = less_order
+order (fin s m e) (fin t n d) = order_numbers s (m * up e * down d) t (n * up d * down e)
+
+abbrev pub flag_word : (n z c v : Bool) → ℕ
+flag_word n z c v =
+    let bit = λ (b : Bool). cond b 1 0 in bit n * 2 ^ 31 + bit z * 2 ^ 30 + bit c * 2 ^ 29 + bit v * 2 ^ 28
+
+abbrev pub flag_in : (word place : ℕ) → Bool
+flag_in word place = eqb (word / 2 ^ place % 2) 1
+
+-- The flags that conditions are tested on, once they are put right.
+abbrev pub right_flags : (unordered less equal : Bool) → ℕ
+right_flags u l e = cond u (0xD000 * 2 ^ (16 * 1) % 2 ^ 64) (cond l 0 (flag_word l e (not l) u % 2 ^ 64) % 2 ^ 64)
+
+abbrev pub with_flag_word : ℕ → Registers → Registers
+with_flag_word word s =
+    record s { n = flag_in word 31; z = flag_in word 30; c = flag_in word 29; v = flag_in word 28 }
+
+abbrev tests : Condition → (unordered less equal greater again : Bool) → Bool
+tests Parity u _ _ _ _ = u
+tests NoParity u _ _ _ _ = not u
+tests Equal u _ e _ _ = u || e
+tests NotEqual u _ e _ _ = not (u || e)
+tests Above _ _ _ g _ = g
+tests AboveOrEqual _ _ _ g f = g || f
+tests Below _ _ _ g f = not (g || f)
+tests BelowOrEqual _ _ _ g _ = not g
+tests Less _ _ _ _ _ = false
+tests GreaterOrEqual _ _ _ _ _ = true
+tests LessOrEqual u _ e _ _ = u || e
+tests Greater u _ e _ _ = not (u || e)
+
+tests_hold : (c : Condition) {u l e g f : Bool} (s : Registers)
+    → Order u l e g f
+    → holds (condition_code c) (with_flag_word (right_flags u l e % 2 ^ 64) s) ≡ tests c u l e g f
+tests_hold Parity _ nan_order = refl
+tests_hold Parity _ less_order = refl
+tests_hold Parity _ equal_order = refl
+tests_hold Parity _ greater_order = refl
+tests_hold NoParity _ nan_order = refl
+tests_hold NoParity _ less_order = refl
+tests_hold NoParity _ equal_order = refl
+tests_hold NoParity _ greater_order = refl
+tests_hold Equal _ nan_order = refl
+tests_hold Equal _ less_order = refl
+tests_hold Equal _ equal_order = refl
+tests_hold Equal _ greater_order = refl
+tests_hold NotEqual _ nan_order = refl
+tests_hold NotEqual _ less_order = refl
+tests_hold NotEqual _ equal_order = refl
+tests_hold NotEqual _ greater_order = refl
+tests_hold Above _ nan_order = refl
+tests_hold Above _ less_order = refl
+tests_hold Above _ equal_order = refl
+tests_hold Above _ greater_order = refl
+tests_hold AboveOrEqual _ nan_order = refl
+tests_hold AboveOrEqual _ less_order = refl
+tests_hold AboveOrEqual _ equal_order = refl
+tests_hold AboveOrEqual _ greater_order = refl
+tests_hold Below _ nan_order = refl
+tests_hold Below _ less_order = refl
+tests_hold Below _ equal_order = refl
+tests_hold Below _ greater_order = refl
+tests_hold BelowOrEqual _ nan_order = refl
+tests_hold BelowOrEqual _ less_order = refl
+tests_hold BelowOrEqual _ equal_order = refl
+tests_hold BelowOrEqual _ greater_order = refl
+tests_hold Less _ nan_order = refl
+tests_hold Less _ less_order = refl
+tests_hold Less _ equal_order = refl
+tests_hold Less _ greater_order = refl
+tests_hold GreaterOrEqual _ nan_order = refl
+tests_hold GreaterOrEqual _ less_order = refl
+tests_hold GreaterOrEqual _ equal_order = refl
+tests_hold GreaterOrEqual _ greater_order = refl
+tests_hold LessOrEqual _ nan_order = refl
+tests_hold LessOrEqual _ less_order = refl
+tests_hold LessOrEqual _ equal_order = refl
+tests_hold LessOrEqual _ greater_order = refl
+tests_hold Greater _ nan_order = refl
+tests_hold Greater _ less_order = refl
+tests_hold Greater _ equal_order = refl
+tests_hold Greater _ greater_order = refl
+
+or_right : (a b c : Bool) → a || b || c ≡ (a || b) || c
+or_right true _ _ = refl
+or_right false _ _ = refl
+
+tests-eq : (c : Condition) (x y : Float)
+    → tests c (is_nan x || is_nan y) (Compare.lt x y) (Compare.eq x y) (Compare.lt y x) (Compare.eq y x)
+      ≡ test_floats c x y
+tests-eq Equal x y = sym (or_right (is_nan x) (is_nan y) (Compare.eq x y))
+tests-eq NotEqual x y = ap not (sym (or_right (is_nan x) (is_nan y) (Compare.eq x y)))
+tests-eq LessOrEqual x y = sym (or_right (is_nan x) (is_nan y) (Compare.eq x y))
+tests-eq Greater x y = ap not (sym (or_right (is_nan x) (is_nan y) (Compare.eq x y)))
+tests-eq Parity _ _ = refl
+tests-eq NoParity _ _ = refl
+tests-eq Above _ _ = refl
+tests-eq AboveOrEqual _ _ = refl
+tests-eq Below _ _ = refl
+tests-eq BelowOrEqual _ _ = refl
+tests-eq Less _ _ = refl
+tests-eq GreaterOrEqual _ _ = refl
+
+pub flags_are_right : (c : Condition) (x y : Float) (s : Registers)
+    → holds (condition_code c)
+        (with_flag_word (right_flags (is_nan x || is_nan y) (Compare.lt x y) (Compare.eq x y) % 2 ^ 64) s)
+      ≡ test_floats c x y
+flags_are_right c x y s = tests_hold c s (order x y) ∙ tests-eq c x y
+
+-- Flags that are read and written back.
+flag_back : (n z c v : Bool)
+    → let word = flag_word n z c v % 2 ^ 64 in
+      (flag_in word 31 ≡ n) × (flag_in word 30 ≡ z) × (flag_in word 29 ≡ c) × (flag_in word 28 ≡ v)
+flag_back n z c v = (grind_qf only, grind_qf only, grind_qf only, grind_qf only)
+
+pub flags_back : (condition : ℕ) (old new : Registers)
+    → holds condition (with_flag_word (flag_word old.n old.z old.c old.v % 2 ^ 64) new) ≡ holds condition old
+flags_back condition old new =
+    let (n, z, c, v) = flag_back old.n old.z old.c old.v in
+    λ i. holds condition (record new { n = n i; z = z i; c = c i; v = v i })
+
+-- ## Truncation
+
+abbrev pub limit : Float
+limit = fin false 1 (pos 63)
+
+pub limit_is : (p : Precision)
+    → of_bits (format_of p) (lane (format_of p) ((limit_digits p).0 * 2 ^ (16 * (limit_digits p).1) % 2 ^ 64)) ≡ limit
+limit_is Single = refl
+limit_is Double = refl
+
+abbrev word_of_float : Float → ℕ
+word_of_float x =
+    elim (Convert.to_signed 65 x) [
+      | pos n ↦ cond (is_nan x) 0 (cond (ltb n (2 ^ 63)) n (2 ^ 63 - 1))
+      | negsuc n ↦ cond (ltb n (2 ^ 63)) (2 ^ 64 - 1 - n) (2 ^ 63)
+    ]
+
+abbrev word_of_int : ℤ → ℕ
+word_of_int (pos n) = cond (ltb n (2 ^ 63)) n (2 ^ 63 - 1)
+word_of_int (negsuc n) = cond (ltb n (2 ^ 63)) (2 ^ 64 - 1 - n) (2 ^ 63)
+
+below_limit : (a d : ℕ) → 0 < d → ltb (a * 1) (1 * 2 ^ 63 * d) ≡ ltb (a / d) (2 ^ 63)
+below_limit a d is_some =
+    let iff = div-lt_iff_lt-mul {k = d} {x = a} {y = 2 ^ 63} is_some in grind_qf only (iff.0, iff.1)
+
+whole_up : (n : ℕ)
+    → cond (not (ltb n (2 ^ 63))) (2 ^ 63)
+        (cond (ltb (min n (2 ^ 65 - 1)) (2 ^ 63)) (min n (2 ^ 65 - 1)) (2 ^ 63 - 1))
+      ≡ cond (fits_int i64 (pos (min n (2 ^ 65 - 1)))) (int_bits i64 (pos (min n (2 ^ 65 - 1)))) (2 ^ 63)
+whole_up n = grind_qf
+
+is_below : (a d : ℕ) → 0 < d → ltb 0 (a * 1 + 1 * 2 ^ 63 * d) ≡ true
+is_below a d is_some = grind_qf only (is_some)
+
+whole_down : (n : ℕ) → word_of_int (neg_ℤ (pos (min n (2 ^ 65)))) ≡
+      cond (fits_int i64 (neg_ℤ (pos (min n (2 ^ 65))))) (int_bits i64 (neg_ℤ (pos (min n (2 ^ 65))))) (2 ^ 63)
+whole_down n = grind_qf
+
+pub truncates : (x : Float)
+    → cond (not (Compare.lt x limit)) (2 ^ 63) (word_of_float x) ≡ truncated_word x
+truncates (nan _ _ _) = refl
+truncates (inf true) = refl
+truncates (inf false) = refl
+truncates (fin false m e) = rw (below_limit (m * up e) (down e) (down_pos e)) (whole_up (m * up e / down e))
+truncates (fin true m e) = rw (is_below (m * up e) (down e) (down_pos e)) (whole_down (m * up e / down e))
+
+truncated-lt : (x : Float) → truncated_word x < 2 ^ 64
+truncated-lt x = by_test (not (is_nan x) && fits_int i64 (Convert.to_signed 65 x)) (to_bits-lt-width i64 (Convert.to_signed 65 x))
+  where
+    by_test : (b : Bool) {n : ℕ} → n < 2 ^ 64 → cond b n (2 ^ 63) < 2 ^ 64
+    by_test true fits = fits
+    by_test false _ = omega only
+
+-- The word that is left, once the comparison has chosen between the limit and what the conversion gave.
+pub chooses_word : (p : Precision) (a : ℕ) {bound : Float} {converted : ℕ}
+    → bound ≡ limit
+    → converted ≡ to_word (format_of p) a % 2 ^ 64
+    → cond (not (Compare.lt (of_bits (format_of p) a) bound)) (2 ^ 63) converted % 2 ^ 64
+      ≡ truncated_word (of_bits (format_of p) a)
+chooses_word p a {bound} {converted} is_limit is_converted =
+    let x = of_bits (format_of p) a in
+    let fits = truncated-lt x in
+    (λ i. cond (not (Compare.lt x (is_limit i))) (2 ^ 63) (is_converted i) % 2 ^ 64)
+    ∙ again (not (Compare.lt x limit)) (word_of_float x)
+    ∙ ap (◌% 2 ^ 64) (truncates x)
+    ∙ omega only fits
+  where
+    again : (b : Bool) (n : ℕ) → cond b (2 ^ 63) (n % 2 ^ 64) % 2 ^ 64 ≡ cond b (2 ^ 63) n % 2 ^ 64
+    again true _ = refl
+    again false _ = omega only

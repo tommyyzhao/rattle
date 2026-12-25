@@ -9,7 +9,7 @@ use Rattle.goal_lemmas.specs.Bridge {𝓁} as bridge
 from Rattle.goal_lemmas.specs.Bridge {𝓁} use usual
 use Rattle.goal_lemmas.specs.Loops as loops
 use Rattle.object.crate.needs {𝓁} as goal
-from Rattle.object.specs.Code use is_close, overwrite
+from Rattle.object.specs.Code use branches_to, is_close, overwrite
 from Rattle.object.specs.Lemmas.Bytes use little_endian-4
 from Rattle.object.specs.Lemmas.Relocate use fill-wrap, has_near-append
 from RattleLemmas.Proofs.Lists.Parts use take_next-get_or
@@ -54,6 +54,26 @@ relocation-impl-Encode-for-Field-decode-returns-in_err-decode-3 known = grind fo
 pub relocation-impl-Encode-for-Field-decode-returns-in_err-decode-4 :
     goal.relocation-impl-Encode-for-Field-decode-returns-in_err-decode-4-goal
 relocation-impl-Encode-for-Field-decode-returns-in_err-decode-4 known = grind formats
+
+pub relocation-impl-Encode-for-Field-decode-returns-in_err-decode-5 :
+    goal.relocation-impl-Encode-for-Field-decode-returns-in_err-decode-5-goal
+relocation-impl-Encode-for-Field-decode-returns-in_err-decode-5 known = grind formats
+
+pub relocation-impl-Encode-for-Field-decode-returns-in_err-decode-6 :
+    goal.relocation-impl-Encode-for-Field-decode-returns-in_err-decode-6-goal
+relocation-impl-Encode-for-Field-decode-returns-in_err-decode-6 known = grind formats
+
+pub relocation-impl-Encode-for-Field-decode-returns-in_err-decode-7 :
+    goal.relocation-impl-Encode-for-Field-decode-returns-in_err-decode-7-goal
+relocation-impl-Encode-for-Field-decode-returns-in_err-decode-7 known = grind formats
+
+pub relocation-impl-Encode-for-Field-decode-returns-in_err-decode-8 :
+    goal.relocation-impl-Encode-for-Field-decode-returns-in_err-decode-8-goal
+relocation-impl-Encode-for-Field-decode-returns-in_err-decode-8 known = grind formats
+
+pub relocation-branches_to-returns : goal.relocation-branches_to-returns-goal
+unfolding branches_to
+relocation-branches_to-returns known = grind (usual, common_steps)
 
 pub relocation-impl-Encode-for-Field-decode-returns :
     goal.relocation-impl-Encode-for-Field-decode-returns-goal

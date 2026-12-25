@@ -1,0 +1,19 @@
+# Copyright 2026 Anthropic PBC
+# SPDX-License-Identifier: Apache-2.0
+
+load("//bazel:rules.bzl", "rattle_library")
+
+# The runtime's routines on macOS, on the model of a process in `../process`. Only arm64 macOS builds it: `prove.py`
+# lists it beside the other arm64 crates.
+rattle_library(
+    name = "arm64_hosted",
+    proves_on_build = False,
+    logic = "//compiler:backend_logic",
+    deps = [
+        "//compiler/backend/arm64/theory:arm64_theory",
+        "//compiler/backend/x86/assembler",
+        "//compiler/lemmas/goals:goal_lemmas",
+        "//compiler/lemmas/std:std_lemmas",
+        "//library/std",
+    ],
+)

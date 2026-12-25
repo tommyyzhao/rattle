@@ -16,7 +16,7 @@ from Rattle.mir.specs.Types.Items.ItemFunction use Function as Written-Function
 from Rattle.object.specs.Object use Definition
 from Rattle.specializer_passes.specs.Uses use ShowsUses
 use Rattle.table_linking.specs.Objects as Tables
-from Rattle.x64_linking.specs.Objects use Choices, DefinesDescriptor, HoldsFunction
+from Rattle.linked.specs.Objects use Choices, DefinesDescriptor, HoldsFunction
 from RattleDenotation.Program use Program
 from RattleLanguage.Limits use CompilationConfig
 from RattleLanguage.Syntax use Function, FunctionId, FunctionRef, GenericArg

@@ -3,7 +3,7 @@
 
 //! Tests of what the contract leaves open: that the pass changes what it can.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 #![dialect(Rust)]
 
 #[cfg(test)]

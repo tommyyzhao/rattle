@@ -17,15 +17,15 @@ from Rattle.runtime_theory.specs.Lemmas.Runs use later, ◌◁◌
 from Rattle.runtime_theory.specs.Lemmas.Start use Entry as Filling, Space, filled_in
 from Rattle.runtime_theory.specs.Lemmas.Startup use AreStarted
 from Rattle.runtime_theory.specs.Lemmas.Theorem.Compiled use HasStatics
-from Rattle.x64_linking.specs.Fills use HoldsFills, holes_of
+from Rattle.linked.specs.Fills use HoldsFills, holes_of
 from Rattle.x64_linking.specs.Lemmas.Functions use ServesTables
 from Rattle.x64_linking.specs.Lemmas.Holes use
     fills_static, has_own_needs, is_started, slot_is_in_cache
 from Rattle.x64_linking.specs.Lemmas.Loads use is_item
 from Rattle.x64_linking.specs.Lemmas.Statics use first_bytes, has_descriptor, is_written
 from Rattle.x64_linking.specs.Lemmas.Tables use image_in, linking_for
-from Rattle.x64_linking.specs.Objects use Choices, FitsBackend, HoldsCode
-from Rattle.x64_linking.specs.Statics use HoldsStatics
+from Rattle.linked.specs.Objects use Choices, FitsBackend, HoldsCode
+from Rattle.linked.specs.Statics use HoldsStatics
 from Rattle.x64_refinement.specs.Internal.Statics use tables_in
 from Rattle.x64_refinement.specs.Internal.Thunk use is_named
 from Rattle.x64_refinement.specs.Lemmas.Activation use Host

@@ -3,7 +3,7 @@
 
 //! A small machine with its proof: it counts to `n` by `n` nested calls.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 #![total(derives)]
 #![dialect(Rust)]
 

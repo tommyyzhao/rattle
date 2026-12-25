@@ -28,8 +28,8 @@ from Rattle.specialized.specs.Lemmas.Items.Holding use holds_program, linked_in
 from Rattle.specialized.specs.Lemmas.Items.Picking use are_made
 from Rattle.specialized.specs.Lemmas.Items.Reaching use keeps_declared
 from Rattle.specialized.specs.Lemmas.Items.Specializing use Scene, declares_among, new, specializes
-from Rattle.x64_linking.specs.Foreign use HoldsForeign
-from Rattle.x64_linking.specs.Lemmas.Foreign use holds_among_more
+from Rattle.linked.specs.Foreign use HoldsForeign
+from Rattle.linked.specs.Lemmas.Foreign use holds_among_more
 from RattleBehavior.Budget use RuntimeConfig
 from RattleInstances.Program use no_instances
 from RattleLanguage.Limits use CompilationConfig

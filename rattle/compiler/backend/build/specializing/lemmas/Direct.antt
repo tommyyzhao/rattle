@@ -22,7 +22,7 @@ from Rattle.specializing.specs.Internal.Direct use IsDefined, IsPointee, Thunk
 from Rattle.x64_backend.specs.Compiled use HaveShapes
 from Rattle.x64_backend.specs.Lemmas.Functions use keeps_header
 from Rattle.x64_backend.specs.Thunks use AreCovered, IsThunkFor
-from Rattle.x64_linking.specs.Objects use
+from Rattle.linked.specs.Objects use
     Choices, HasShapes, HoldsFunction, HoldsThunk, system_call_id
 from Rattle.x64_refinement.specs.Convention use Passing, Taken, in_two_words, none_taken, not_passed
 from Rattle.x64_refinement.specs.Instructions use Address

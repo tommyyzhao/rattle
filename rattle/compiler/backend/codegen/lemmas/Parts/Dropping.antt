@@ -8,7 +8,7 @@ from Rattle.codegen.specs.Internal.Copies use Drops, is_thunk, without_thunk
 from Rattle.codegen.specs.Internal.Definitions use IsPartOf
 from Rattle.codegen.specs.Lemmas.Lists use not_true
 from Rattle.object.specs.Object use Definition, symbol_of
-from Rattle.x64_linking.specs.Objects use AreAdjacent
+from Rattle.linked.specs.Objects use AreAdjacent
 from std.Bool use cond, false, true
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌

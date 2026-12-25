@@ -1,0 +1,54 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- From being in a list to having an index, which is how the linker says it.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌
+from Rattle.arm64_linking.specs.Objects use AreAdjacent
+from Rattle.object.specs.Object use Definition
+from RattleLemmas.Quantifiers use All
+from RattleTables.Table use IsIn
+from native.List use get_or, length
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ {X : Type 0} where
+  pub record IsAt (x : X) (xs : List X) : Type 0 where
+    pub index : ℕ
+    pub is_index : index < length xs
+    pub is_at : (default : X) → get_or xs index default ≡ x
+
+  pub index_of : (x : X) (xs : List X) → IsIn x xs → IsAt x xs
+  index_of _ [] never = absurd never
+  index_of _ (_ ∷ _) (inl same) =
+      record { index = 0; is_index = omega only; is_at = λ _. sym same }
+  index_of x (_ ∷ rest) (inr later) =
+      let it = index_of x rest later in
+      record { index = suc it.index; is_index = omega only it.is_index; is_at = it.is_at }
+
+  pub at_index : (xs : List X) (k : ℕ) (default : X) → k < length xs → IsIn (get_or xs k default) xs
+  at_index [] _ _ never = absurd (omega only never)
+  at_index (_ ∷ _) zero _ _ = inl refl
+  at_index (_ ∷ rest) (suc k) default inside = inr (at_index rest k default (omega only inside))
+
+  pub holds_of : {xs : List X} {x : X} (P : X → Type 0) → All P xs → IsIn x xs → P x
+  holds_of {xs} {x} P each inside =
+      let it = index_of x xs inside in subst P (it.is_at x) (each it.index x it.is_index)
+
+adjacent_after : (a b : Definition) (all : List Definition)
+    → AreAdjacent a b all
+    → (k : ℕ) × (k + 1 < length all) × (get_or all k a ≡ a) × (get_or all (suc k) a ≡ b)
+adjacent_after _ _ [] never = absurd never
+adjacent_after _ _ (_ ∷ []) never = absurd never
+adjacent_after _ _ (_ ∷ _ ∷ _) (inl (first, second)) = (0, omega only, first, second)
+adjacent_after a b (_ ∷ second ∷ rest) (inr later) =
+    let (k, inside, is_first, is_second) = adjacent_after a b (second ∷ rest) later in
+    (suc k, omega only inside, is_first, is_second)
+
+pub adjacent_at : (a b : Definition) (all : List Definition)
+    → AreAdjacent a b all
+    → (k : ℕ) × (k + 1 < length all) × (get_or all k a ≡ a) × (get_or all (k + 1) a ≡ b)
+adjacent_at a b all adjacent =
+    let (k, inside, is_first, is_second) = adjacent_after a b all adjacent in
+    let same : k + 1 ≡ suc k = omega only in
+    (k, inside, is_first, ap (λ i. get_or all i a) same ∙ is_second)

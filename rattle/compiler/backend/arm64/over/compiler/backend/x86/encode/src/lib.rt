@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Each instruction of the optimizer, as words of A64 that do the same.
+//!
+//! General register `n` is X`n` and vector register `n` is V`n`. X16, X17 and X19 to X21, and V16 to
+//! V21, hold what is needed within one instruction. C is the opposite of CF, as after a subtraction.
+//! ZF, SF and OF are Z, N and V, and after a comparison of floats V is PF.
+
+#![targets("x86_64-linux", "aarch64-macos")]
+
+mod bitmask;
+mod general;
+
+pub use general::condition;
+mod lanes;
+mod memory;
+mod words;
+
+use words::Words;
+use x64::{A64, Inst, Keeps};
+
+/// No instruction takes more bytes.
+pub const MAX_LENGTH: usize = 252;
+
+/// Whether it has words where nothing reads its flags. Which are read is known only later.
+pub fn can_encode(inst: &Inst) -> bool {
+    match *inst {
+        Inst::Op { op, .. } => try_len(&Inst::A64 {
+            form: A64::Coded { keeps: Keeps::Quiet, op },
+        })
+        .is_some(),
+        _ => try_len(inst).is_some(),
+    }
+}
+
+/// Writes the instruction at `at`, and says where it ends.
+pub fn try_encode(inst: &Inst, out: &mut [u8], at: usize) -> Option<usize> {
+    let mut words = Words::new();
+    general::instruction(&mut words, inst);
+    if words.is_bad {
+        return None;
+    }
+    for k in 0..words.len {
+        let bytes = words.words[k].to_le_bytes();
+        for b in 0..4 {
+            out[at + 4 * k + b] = bytes[b];
+        }
+    }
+    Some(at + 4 * words.len)
+}
+
+pub fn encode(inst: &Inst, out: &mut [u8], at: usize) -> usize {
+    match try_encode(inst, out, at) {
+        Some(end) => end,
+        None => at,
+    }
+}
+
+pub fn try_len(inst: &Inst) -> Option<usize> {
+    let mut words = Words::new();
+    general::instruction(&mut words, inst);
+    if words.is_bad { None } else { Some(4 * words.len) }
+}

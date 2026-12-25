@@ -1,0 +1,7 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from Prim.Native.Nat use ℕ
+pub from Rattle.adapters.types use classes-MAX_IN_REGISTERS, plan-FLOAT_REGISTERS, plan-WORD_REGISTERS
+
+abbrev pub code-RED_ZONE_BYTES : ℕ
+code-RED_ZONE_BYTES = 128

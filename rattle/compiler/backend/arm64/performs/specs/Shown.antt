@@ -1,0 +1,79 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- When an arm64 processor's state stands for a core of the optimizer's instructions, and what it is for code at an
+-- address to have an instruction's effect.
+--
+-- X0 to X15 are the general registers and V0 to V15 the vector registers. C is the opposite of CF. V is OF, or PF
+-- after floats are compared: an instruction leaves only one of them known. Nothing stands for the bits above 128 of
+-- a vector register, since no instruction with words of arm64 reads them.
+
+from Arm64.State use Registers
+from Prim.Native.Nat use ℕ, ◌%◌, ◌<◌, ◌^◌
+from Rattle.arm64_theory.specs.Chip use arm64_chip
+from Rattle.assembler.specs.Follows use Runs
+from Rattle.x64.specs.Flags use Flags, Is
+from Rattle.x64.specs.State use Core, State
+from RattleFunction.Processor use Access, Cpu, Image, Rights, atomic, plain, reads, updates, writes
+from RattleLanguage.Bytes use in_range
+from RattleLanguage.Options use is_some
+from RattleLemmas.Memory use Permission
+from RattleLemmas.Processor use IsWellFormed, at
+from std.Bool use Bool, cond, false, not, true, ◌||◌
+from std.Option use Option, some
+from std.Path use ◌≡◌
+
+pub record HasFlags (n z c v : Bool) (flags : Flags) : Type 0 where
+  pub cf : Is (not c) flags.cf
+  pub pf : Is v flags.pf
+  pub zf : Is z flags.zf
+  pub sf : Is n flags.sf
+  pub of : Is v flags.of
+
+pub record Stands (core : Core) (pc : ℕ) (cpu : Cpu Registers) : Type 0 where
+  pub is_at : cpu.registers.pc ≡ pc
+  pub gpr : (n : ℕ) → n < 16 → cpu.registers.x n % 2 ^ 64 ≡ core.gpr n
+  pub vec : (n : ℕ) → n < 16 → cpu.registers.q n % 2 ^ 128 ≡ core.vec n
+  pub flags :
+      let s = cpu.registers in HasFlags s.n s.z s.c s.v core.flags
+  pub bytes : (address : ℕ) → cpu.bytes address ≡ core.mem address
+
+-- ## What a core may do at each address, under these rights
+
+abbrev pub may_write : Rights → (address : ℕ) → Bool
+may_write (plain _ writable) = writable
+may_write (atomic (reads _)) = λ _. false
+may_write (atomic (writes word)) = in_range word
+may_write (atomic (updates word)) = in_range word
+
+abbrev pub may_read : Rights → (address : ℕ) → Bool
+may_read (plain readable _) = readable
+may_read (atomic (reads word)) = in_range word
+may_read (atomic _) = λ _. false
+
+abbrev pub permissions : Rights → ℕ → Permission
+permissions rights address =
+    cond (may_write rights address) Permission.writable
+      (cond (may_read rights address) Permission.readable Permission.unmapped)
+
+abbrev pub under : Rights → Core → Core
+under rights core = record core { perm = permissions rights }
+
+-- ## Code
+
+mod _ (image : Image) where
+  -- At least one word runs under these rights, and this holds after the last.
+  abbrev pub Goes : Rights → (Then : Cpu Registers → Type 0) → Cpu Registers → Type 0
+  Goes rights Then cpu =
+      arm64_chip.MayRun image rights cpu
+      × ((later : Cpu Registers)
+          → arm64_chip.Step image rights cpu later
+          → Runs arm64_chip image rights Then later)
+
+  -- The code at this address has this effect.
+  abbrev pub From : (address : ℕ) (effect : Core → Option State) → Type 0
+  From address effect =
+      (readable writable : ℕ → Bool) (core : Core) (cpu : Cpu Registers) (after : State)
+      → IsWellFormed core
+      → Stands core address cpu
+      → effect (under (plain readable writable) core) ≡ some after
+      → Goes (plain readable writable) (Stands after.core after.pc) cpu

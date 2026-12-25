@@ -1,0 +1,461 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- How macOS starts an executable, as far as our files need. **This file is trusted.**
+--
+-- macOS's kernel maps dyld, and dyld maps the file's segments where it chooses, binds each pointer that the file
+-- asks for to its function in libSystem, and calls the entry with the program's arguments and environment. This
+-- describes that for the files that `backend/arm64/macho/src/lib.rt` writes: arm64, an executable that may slide, segments
+-- with no sections, chained fixups that only bind, of libSystem's functions only, and an entry. Any other file is
+-- refused here, which isn't to say that macOS refuses it, so a theorem that rests on this is about such files.
+--
+-- **Assumed:** macOS accepts the file's signature. Checking it needs SHA-256, and this doesn't check it.
+
+from Arm64.Execute use Bytes, load
+from Arm64Process.Process use Activity, Callee, Own, Pages, Process, Readable, Rights, Writable, page_bytes
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.String use String
+from Prim.Native.Char use code
+from RattleMacos.Calls use Row, every_row
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_or, length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- ## Reading the file
+
+abbrev pub File : Type 0
+File = List ℕ
+
+abbrev pub byte_at : File → ℕ → ℕ
+byte_at file at = get_or file at 0 % 256
+
+unfoldable pub little : (count : ℕ) → File → (at : ℕ) → ℕ
+little zero _ _ = 0
+little (suc count) file at = byte_at file at + 256 * little count file (at + 1)
+
+abbrev pub u16_at : File → ℕ → ℕ
+u16_at file at = little 2 file at
+
+abbrev pub u32_at : File → ℕ → ℕ
+u32_at file at = little 4 file at
+
+abbrev pub u64_at : File → ℕ → ℕ
+u64_at file at = little 8 file at
+
+-- The bytes from `at` up to the first zero, not counting it, within `room`.
+unfoldable pub name_at : (room : ℕ) → File → (at : ℕ) → Option (List ℕ)
+name_at zero _ _ = none
+name_at (suc room) file at =
+    cond (eqb (byte_at file at) 0) (some []) (
+      elim (name_at room file (at + 1)) [
+        | some rest ↦ some (byte_at file at ∷ rest)
+        | none ↦ none
+      ])
+
+-- ## Its commands
+
+pub record Segment : Type 0 where
+  pub address : ℕ
+  pub size : ℕ
+  pub offset : ℕ  -- in the file
+  pub stored : ℕ  -- bytes from the file; the rest of `size` is zeros
+  pub rights : ℕ  -- 1 to read, 2 to write, 4 to run
+  pub flags : ℕ  -- 0x10: read-only once dyld has bound its pointers
+
+pub data Command : Type 0 where
+  segment_command : Segment → Command
+  fixups_command : (offset size : ℕ) → Command
+  entry_command : (offset : ℕ) → Command
+  library_command : (path : List ℕ) → Command
+  -- One that changes nothing here: the symbols and their table, the loader's path, the version, the UUID and
+  -- the signature.
+  quiet : Command
+
+-- The command at the start of these bytes.
+unfoldable pub command_here : File → Option Command
+command_here bytes =
+    let kind = u32_at bytes 0 in
+    let size = u32_at bytes 4 in
+    cond (eqb kind 0x19) (
+      cond (eqb size 72 && eqb (u32_at bytes 64) 0 && eqb (u32_at bytes 56) (u32_at bytes 60))
+        (some (segment_command (record {
+          address = u64_at bytes 24;
+          size = u64_at bytes 32;
+          offset = u64_at bytes 40;
+          stored = u64_at bytes 48;
+          rights = u32_at bytes 60;
+          flags = u32_at bytes 68;
+        })))
+        none) (
+    cond (eqb kind 0x8000_0034) (cond (eqb size 16) (some (fixups_command (u32_at bytes 8) (u32_at bytes 12))) none) (
+    cond (eqb kind 0x8000_0028) (cond (eqb size 24) (some (entry_command (u64_at bytes 8))) none) (
+    cond (eqb kind 0xc) (
+      -- The path ends with its zero inside the command.
+      elim (name_at (size - u32_at bytes 8) bytes (u32_at bytes 8)) [
+        | some path ↦ cond (ltb (u32_at bytes 8) size) (some (library_command path)) none
+        | none ↦ none
+      ]) (
+    cond (eqb kind 2 || eqb kind 0xb || eqb kind 0xe || eqb kind 0x32 || eqb kind 0x1b || eqb kind 0x1d)
+      (some quiet) none))))
+
+-- The commands from the start of these bytes, each after the last, `count` of them.
+unfoldable pub commands_here : (count : ℕ) → File → Option (List Command)
+commands_here zero _ = some []
+commands_here (suc count) bytes =
+    let size = u32_at bytes 4 in
+    cond (ltb size 8 || not (eqb (size % 8) 0)) none (
+      elim (command_here bytes) [
+        | some it ↦
+            elim (commands_here count (drop size bytes)) [
+              | some rest ↦ some (it ∷ rest)
+              | none ↦ none
+            ]
+        | none ↦ none
+      ])
+
+-- How many bytes they take.
+unfoldable pub commands_size : (count : ℕ) → File → ℕ
+commands_size zero _ = 0
+commands_size (suc count) bytes = u32_at bytes 4 + commands_size count (drop (u32_at bytes 4) bytes)
+
+-- The magic number of a 64-bit file, arm64, an executable, and flags that let it slide and bind by library.
+abbrev pub has_header : File → Bool
+has_header file =
+    eqb (u32_at file 0) 0xfeed_facf && eqb (u32_at file 4) 0x0100_000c && eqb (u32_at file 12) 2
+    && eqb (u32_at file 24) 0x20_0085
+
+unfoldable pub segments_in : List Command → List Segment
+segments_in [] = []
+segments_in (segment_command it ∷ rest) = it ∷ segments_in rest
+segments_in (_ ∷ rest) = segments_in rest
+
+unfoldable pub entries_in : List Command → List ℕ
+entries_in [] = []
+entries_in (entry_command it ∷ rest) = it ∷ entries_in rest
+entries_in (_ ∷ rest) = entries_in rest
+
+unfoldable pub fixups_in : List Command → List (ℕ × ℕ)
+fixups_in [] = []
+fixups_in (fixups_command at size ∷ rest) = (at, size) ∷ fixups_in rest
+fixups_in (_ ∷ rest) = fixups_in rest
+
+unfoldable pub libraries_in : List Command → List (List ℕ)
+libraries_in [] = []
+libraries_in (library_command path ∷ rest) = path ∷ libraries_in rest
+libraries_in (_ ∷ rest) = libraries_in rest
+
+-- "/usr/lib/libSystem.B.dylib"
+abbrev pub lib_system : List ℕ
+lib_system = [ 47, 117, 115, 114, 47, 108, 105, 98, 47, 108, 105, 98, 83, 121, 115, 116, 101, 109, 46, 66, 46, 100, 121, 108, 105, 98 ]
+
+unfoldable pub same_bytes : List ℕ → List ℕ → Bool
+same_bytes [] [] = true
+same_bytes (a ∷ more) (b ∷ rest) = eqb a b && same_bytes more rest
+same_bytes _ _ = false
+
+-- ## Segments
+
+-- The first is `__PAGEZERO`: nothing from the file, no rights, from address 0. Each other lies in whole pages,
+-- after the last, holds no more of the file than its size, and is never both written and run.
+unfoldable pub are_laid_out : (after : ℕ) → (file_size : ℕ) → List Segment → Bool
+are_laid_out _ _ [] = true
+are_laid_out after file_size (it ∷ rest) =
+    eqb (it.address % page_bytes) 0 && eqb (it.size % page_bytes) 0 && eqb (it.offset % page_bytes) 0
+    && leb after it.address && ltb 0 it.size && leb it.stored it.size && leb (it.offset + it.stored) file_size
+    && ltb it.rights 8 && not (eqb (bit_and it.rights 6) 6)
+    && are_laid_out (it.address + it.size) file_size rest
+
+abbrev pub are_segments : File → List Segment → Bool
+are_segments file [] = false
+are_segments file (zero_page ∷ rest) =
+    eqb zero_page.address 0 && eqb zero_page.stored 0 && eqb zero_page.rights 0 && ltb 0 zero_page.size
+    && are_laid_out zero_page.size (length file) rest
+    && elim rest [ first ∷ _ ↦ eqb first.offset 0 && eqb (bit_and first.rights 5) 5 | [] ↦ false ]
+
+-- ## Fixups
+
+-- A bind of the slot at this offset from the header's address to a function of libSystem.
+pub record Bind : Type 0 where
+  pub slot : ℕ
+  pub name : List ℕ
+
+-- Where a segment's bytes at this offset from the header's address lie in the file.
+unfoldable pub file_offset_of : (base : ℕ) → List Segment → (offset : ℕ) → Option ℕ
+file_offset_of _ [] _ = none
+file_offset_of base (it ∷ rest) offset =
+    cond (leb (it.address - base) offset && ltb offset (it.address - base + it.stored)) (some (it.offset + (offset - (it.address - base))))
+      (file_offset_of base rest offset)
+
+-- An import's name, with its library. Only libSystem's, number 1, is accepted.
+abbrev pub import_name : File → (fixups imports names index : ℕ) → Option (List ℕ)
+import_name file fixups imports names index =
+    let word = u32_at file (fixups + imports + 4 * index) in
+    cond (eqb (word % 512) 1) (name_at 4096 file (fixups + names + word / 512)) none
+
+-- The chain from this pointer on: each is a bind, with the number of its import in its low 24 bits and how many
+-- 4-byte steps there are to the next in bits 51 to 62, or 0 at the end. A page has at most 4096 of them.
+unfoldable pub chain_from : (room : ℕ) → File → (base fixups imports names count : ℕ) → List Segment → (offset : ℕ)
+    → Option (List Bind)
+chain_from zero _ _ _ _ _ _ _ _ = none
+chain_from (suc room) file base fixups imports names count segments offset =
+    elim (file_offset_of base segments offset) [
+      | some at ↦
+          let pointer = u64_at file at in
+          let index = pointer % 2 ^ 24 in
+          let next = pointer / 2 ^ 51 % 2 ^ 12 in
+          cond (ltb pointer (2 ^ 63) || not (eqb (pointer / 2 ^ 24 % 2 ^ 27) 0) || not (ltb index count)) none (
+            elim (import_name file fixups imports names index) [
+              | some name ↦
+                  let this : Bind = record { slot = offset; name = name } in
+                  cond (eqb next 0) (some [ this ]) (
+                    elim (chain_from room file base fixups imports names count segments (offset + 4 * next)) [
+                      | some rest ↦ some (this ∷ rest)
+                      | none ↦ none
+                    ])
+              | none ↦ none
+            ])
+      | none ↦ none
+    ]
+
+-- The chains of one segment's pages. `at` is where its page starts are.
+unfoldable pub pages_from : (pages : ℕ) → File → (base fixups imports names count : ℕ) → List Segment
+    → (segment_offset at page : ℕ) → Option (List Bind)
+pages_from zero _ _ _ _ _ _ _ _ _ _ = some []
+pages_from (suc pages) file base fixups imports names count segments segment_offset at page =
+    let start = u16_at file at in
+    let rest = pages_from pages file base fixups imports names count segments segment_offset (at + 2) (suc page) in
+    cond (eqb start 0xffff) rest (
+      elim (chain_from 4096 file base fixups imports names count segments (segment_offset + page * page_bytes + start)) [
+        | some binds ↦ elim rest [ some more ↦ some (binds ++ more) | none ↦ none ]
+        | none ↦ none
+      ])
+
+-- Each segment's chains, from the start of its entry in `dyld_chained_starts_in_image`.
+unfoldable pub segments_from : (left : ℕ) → File → (base fixups imports names count starts : ℕ) → List Segment
+    → (index : ℕ) → Option (List Bind)
+segments_from zero _ _ _ _ _ _ _ _ _ = some []
+segments_from (suc left) file base fixups imports names count starts segments index =
+    let info = u32_at file (fixups + starts + 4 + 4 * index) in
+    let rest = segments_from left file base fixups imports names count starts segments (suc index) in
+    cond (eqb info 0) rest (
+      let at = fixups + starts + info in
+      cond (not (eqb (u16_at file (at + 4)) page_bytes) || not (eqb (u16_at file (at + 6)) 6)) none (
+        elim (pages_from (u16_at file (at + 20)) file base fixups imports names count segments (u64_at file (at + 8)) (at + 22) 0) [
+          | some binds ↦ elim rest [ some more ↦ some (binds ++ more) | none ↦ none ]
+          | none ↦ none
+        ]))
+
+-- A header of version 0, imports of the plain form, names that aren't compressed, and starts for each segment, all
+-- of it in the file and the starts, the imports and where the names start in its `size` bytes.
+abbrev pub binds_of : File → (base : ℕ) → List Segment → (fixups size : ℕ) → Option (List Bind)
+binds_of file base segments fixups size =
+    let starts = u32_at file (fixups + 4) in
+    let imports = u32_at file (fixups + 8) in
+    let names = u32_at file (fixups + 12) in
+    let count = u32_at file (fixups + 16) in
+    cond (not (eqb (u32_at file fixups) 0) || not (eqb (u32_at file (fixups + 20)) 1) || not (eqb (u32_at file (fixups + 24)) 0)
+        || not (eqb (u32_at file (fixups + starts)) (length segments))
+        || not (leb (fixups + size) (length file)) || not (leb 28 size) || not (leb (starts + 4) size)
+        || not (leb (imports + 4 * count) size) || not (leb names size))
+      none
+      (segments_from (length segments) file base fixups imports names count starts segments 0)
+
+-- ## What a file is
+
+-- The list's one item, if it has exactly one.
+abbrev pub the_one : {A : Type 0} → List A → Option A
+the_one [] = none
+the_one (it ∷ []) = some it
+the_one (_ ∷ _ ∷ _) = none
+
+abbrev pub second : {A : Type 0} → List A → Option A
+second (_ ∷ it ∷ _) = some it
+second _ = none
+
+
+pub record Executable : Type 0 where
+  pub segments : List Segment  -- the first is `__PAGEZERO`
+  pub base : ℕ  -- where the header is, before the slide: the second segment's address
+  pub entry : ℕ  -- from the header
+  pub binds : List Bind
+
+abbrev pub executable_of : File → Option Executable
+executable_of file =
+    cond (not (has_header file)) none (
+      elim (commands_here (u32_at file 16) (drop 32 file)) [
+        | some commands ↦
+            let segments = segments_in commands in
+            cond (not (eqb (commands_size (u32_at file 16) (drop 32 file)) (u32_at file 20)) || not (are_segments file segments)
+                || not (leb (32 + u32_at file 20) (length file)))
+              none (
+              elim (the_one (entries_in commands)) [
+                | some entry_at ↦
+                    elim (the_one (fixups_in commands)) [
+                      | some fixups_at ↦
+                          elim (the_one (libraries_in commands)) [
+                            | some path ↦
+                                elim (second segments) [
+                                  | some first ↦
+                                      -- The headers are in `__TEXT`, which they start.
+                                      cond (not (same_bytes path lib_system) || not (leb (32 + u32_at file 20) first.stored)) none (
+                                        elim (binds_of file first.address segments fixups_at.0 fixups_at.1) [
+                                          | some binds ↦
+                                              some (record { segments = segments; base = first.address; entry = entry_at; binds = binds })
+                                          | none ↦ none
+                                        ])
+                                  | none ↦ none
+                                ]
+                            | none ↦ none
+                          ]
+                      | none ↦ none
+                    ]
+                | none ↦ none
+              ])
+        | none ↦ none
+      ])
+
+-- ## The functions that it binds
+
+abbrev pub codes : String → List ℕ
+codes Prim.Native.String.[] = []
+codes (Prim.Native.String.◌∷◌ first rest) = Prim.Native.Char.code first ∷ codes rest
+
+-- The runtime's own, by their names in C. It reports through `write$NOCANCEL`, which no program calls, as a
+-- program's `write` would be the same function.
+abbrev pub own_names : List (String × Own)
+own_names = [
+  ("__error", Own.error_address), ("mmap", Own.map), ("munmap", Own.unmap),
+  ("os_sync_wait_on_address", Own.wait), ("os_sync_wait_on_address_with_timeout", Own.wait_at_most),
+  ("os_sync_wake_by_address_any", Own.wake_one), ("os_sync_wake_by_address_all", Own.wake_all),
+  ("sched_yield", Own.yield), ("_exit", Own.exit), ("pthread_create", Own.spawn), ("pthread_detach", Own.detach),
+  ("pthread_exit", Own.end_thread), ("signal", Own.handle), ("write$NOCANCEL", Own.write), ("getrlimit", Own.stack_limit)
+]
+
+unfoldable pub own_in : List (String × Own) → List ℕ → Option Own
+own_in [] _ = none
+own_in ((symbol, it) ∷ rest) name = cond (same_bytes (codes symbol) name) (some it) (own_in rest name)
+
+unfoldable pub symbol_in : List Row → List ℕ → Option String
+symbol_in [] _ = none
+symbol_in (r ∷ rest) name = cond (same_bytes (codes r.symbol) name) (some r.symbol) (symbol_in rest name)
+
+-- What a name in the file binds. A C function's name has `_` before it.
+abbrev pub callee_named : List ℕ → Option Callee
+callee_named [] = none
+callee_named (first ∷ name) =
+    cond (not (eqb first 95)) none (
+      elim (own_in own_names name) [
+        | some it ↦ some (Callee.own it)
+        | none ↦ elim (symbol_in every_row name) [ some symbol ↦ some (Callee.system symbol) | none ↦ none ]
+      ])
+
+unfoldable pub all_named : List Bind → Bool
+all_named [] = true
+all_named (b ∷ rest) = elim (callee_named b.name) [ some _ ↦ all_named rest | none ↦ false ]
+
+-- ## The start
+
+pub record Launch : Type 0 where
+  pub arguments : List (List ℕ)  -- each without its zero, and with none inside
+  pub environment : List (List ℕ)
+  pub stack_limit : ℕ × ℕ  -- RLIMIT_STACK
+
+-- A string at `at`: its bytes, then a zero, all of it readable.
+abbrev pub HoldsString : Bytes → Pages → (at : ℕ) → List ℕ → Type 0
+HoldsString bytes pages at string =
+    ((i : ℕ) → i < length string → bytes (at + i) % 256 ≡ get_or string i 0)
+    × (bytes (at + length string) % 256 ≡ 0)
+    × Readable pages (record { start = at; size = length string + 1 })
+
+-- A list at `at`: the address of each string, 8 bytes each, and then 0.
+pub data HoldsStrings (bytes : Bytes) (pages : Pages) : (at : ℕ) → List (List ℕ) → Type 0 where
+  ends : {at : ℕ} → load 8 at bytes ≡ 0 → Readable pages (record { start = at; size = 8 }) → HoldsStrings bytes pages at []
+  next : {at : ℕ} {string : List ℕ} {rest : List (List ℕ)}
+      → HoldsString bytes pages (load 8 at bytes) string
+      → Readable pages (record { start = at; size = 8 })
+      → HoldsStrings bytes pages (at + 8) rest
+      → HoldsStrings bytes pages at (string ∷ rest)
+
+-- The rights of a segment once dyld has bound its pointers.
+abbrev pub rights_of : Segment → Rights
+rights_of it = record {
+  read = not (eqb (bit_and it.rights 1) 0);
+  write = not (eqb (bit_and it.rights 2) 0) && eqb (bit_and it.flags 0x10) 0;
+  execute = not (eqb (bit_and it.rights 4) 0);
+}
+
+-- Whether the address is in one of the 8-byte slots that a bind fills, before the slide.
+abbrev pub IsBoundIn : List Bind → (base slide address : ℕ) → Bool
+IsBoundIn [] _ _ _ = false
+IsBoundIn (b ∷ rest) base slide address =
+    (leb (base + b.slot) address && ltb address (base + b.slot + 8)) || IsBoundIn rest base slide address
+
+-- Where the last segment ends, before the slide.
+unfoldable pub end_of : List Segment → ℕ
+end_of [] = 0
+end_of (it ∷ []) = it.address + it.size
+end_of (_ ∷ rest) = end_of rest
+
+abbrev pub drop_first : {A : Type 0} → List A → List A
+drop_first [] = []
+drop_first (_ ∷ rest) = rest
+
+-- A segment's place in memory: its pages have its rights, and its bytes are the file's, then zeros, but where a
+-- pointer is bound.
+pub record Places (file : File) (slide : ℕ) (p : Process) (binds : List Bind) (base : ℕ) (it : Segment) : Type 0 where
+  pub pages : (page : ℕ) → (it.address + slide) / page_bytes ≤ page → page < (it.address + slide + it.size) / page_bytes
+      → p.pages page ≡ some (rights_of it)
+  pub bytes : (i : ℕ) → i < it.size → IsBoundIn binds base slide (it.address + i) ≡ false
+      → p.bytes (it.address + slide + i) % 256 ≡ cond (ltb i it.stored) (byte_at file (it.offset + i)) 0
+
+pub data PlacesAll (file : File) (slide : ℕ) (p : Process) (binds : List Bind) (base : ℕ) : List Segment → Type 0 where
+  none_left : PlacesAll file slide p binds base []
+  one_more : {it : Segment} {rest : List Segment} → Places file slide p binds base it → PlacesAll file slide p binds base rest
+      → PlacesAll file slide p binds base (it ∷ rest)
+
+-- Each slot holds the address of its function, which is in the system's pages.
+pub data BindsAll (p : Process) (base slide : ℕ) : List Bind → Type 0 where
+  none_left : BindsAll p base slide []
+  one_more : {b : Bind} {rest : List Bind} (function : ℕ) (callee : Callee)
+      → callee_named b.name ≡ some callee
+      → p.bound function ≡ some callee
+      → p.system (function / page_bytes) ≡ true
+      → load 8 (base + slide + b.slot) p.bytes ≡ function
+      → BindsAll p base slide rest
+      → BindsAll p base slide (b ∷ rest)
+
+-- macOS leaves at least this much of the first stack below SP. **Assumed**: the default is 8 MiB.
+abbrev pub first_stack_room : ℕ
+first_stack_room = 65536
+
+-- The process as dyld calls the entry: the segments where it put them, the slots bound, the arguments and the
+-- environment on the first stack, and X0 to X2 as `main(argc, argv, envp)` has them. Returning goes to dyld,
+-- which nothing here describes.
+pub record Starts (file : File) (launch : Launch) (frame_room : ℕ) (p : Process) : Type 0 where
+  pub executable : Executable
+  pub parses : executable_of file ≡ some executable
+  pub names_all : all_named executable.binds ≡ true
+  pub slide : ℕ
+  pub slides_by_pages : slide % page_bytes ≡ 0
+  pub fits : (end_of executable.segments + slide) < 2 ^ 47  -- **assumed** of dyld's choice
+  pub places : PlacesAll file slide p executable.binds executable.base (drop_first executable.segments)
+  -- Memory holds bytes. **Assumed**, as of any machine.
+  pub holds_bytes : (address : ℕ) → p.bytes address < 256
+  pub zero_page : (page : ℕ) → page < (executable.base + slide) / page_bytes → p.pages page ≡ none
+  pub binds : BindsAll p executable.base slide executable.binds
+  pub system_apart : (page : ℕ) → p.system page ≡ true → p.pages page ≡ none
+  pub entry : p.registers.pc ≡ executable.base + slide + executable.entry
+  pub stack_aligned : p.registers.sp % 16 ≡ 0
+  pub stack_room : Writable p.pages (record { start = p.registers.sp - first_stack_room; size = first_stack_room })
+  pub counts : p.registers.x 0 % 2 ^ 32 ≡ length launch.arguments
+  pub arguments : HoldsStrings p.bytes p.pages (p.registers.x 1 % 2 ^ 64) launch.arguments
+  pub environment : HoldsStrings p.bytes p.pages (p.registers.x 2 % 2 ^ 64) launch.environment
+  pub returns_to_dyld : (p.system ((p.registers.x 30 % 2 ^ 64) / page_bytes) ≡ true) × (p.bound (p.registers.x 30 % 2 ^ 64) ≡ none)
+  pub errno_apart : p.system (p.errno_at / page_bytes) ≡ true
+  pub has_room : p.frame_room ≡ frame_room
+  pub has_limit : p.stack_limit ≡ launch.stack_limit
+  pub is_new : (p.activity ≡ Activity.running) × (p.killed ≡ false) × (p.trace ≡ []) × (p.ignores_broken_pipes ≡ false)
+      × (p.mapped ≡ 0) × (p.unmappings ≡ 0) × (p.refused ≡ [])

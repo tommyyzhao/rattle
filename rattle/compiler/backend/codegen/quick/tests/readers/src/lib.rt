@@ -3,7 +3,7 @@
 
 //! The reader of the specializer's instructions takes these, so they aren't read twice.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 #![dialect(Rust)]
 
 #[cfg(test)]

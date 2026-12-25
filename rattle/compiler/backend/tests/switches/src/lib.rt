@@ -3,7 +3,7 @@
 
 //! O3 compiles matches whose jump tables would not all fit its table of cases.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 #![dialect(Rust)]
 
 #[cfg(test)]

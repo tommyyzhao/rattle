@@ -1,0 +1,337 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+-- Modified for macOS, 2026-12-23
+
+-- What the tactic leaves of `signal`, on macOS. The set is Linux's, but for the numbers of two signals.
+from RattleGenerated.Prelude use ThisTarget
+mod Signals {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use bit_or, ℕ, ◌%◌, ◌*◌, ◌-◌, ◌<◌, ◌^◌
+use Rattle.std.crate.needs {𝓁} as needs
+from Rattle.std.specs.System.Io use Exchange, count_of, decode, described
+from Rattle.std.specs.System.Macos use Appends, Gave
+from Rattle.std.specs.System.Signals use
+    Answers, Gives, IsWaiting, Skipped, Tells, Waits, as_bytes, backed_out, bits, has_added, has_asked,
+    has_backed_out, no_wait_yet, not_opened, number, once_more
+from Rattle.std.types use io-Errno, signal-Signal as Signal
+from RattleDenotation.Platform use SystemRequest
+from RattleGenerated.Prelude use Err, Ok, Result
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from RattleStatements.Proofs.OwnCalls use own_steps
+from native.Bits use bit_or-zero, bit_or_assoc, zero-bit_or
+from native.List use drop, get_elem?, get_or, length, take
+from std.List use List, [], ◌∷◌
+from std.Option use some
+from std.Logic use inl, inr
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- The set
+
+fits : (signal : Signal) → 1 * 2 ^ (number signal - 1) % 2 ^ 32 ≡ 2 ^ (number signal - 1)
+fits Signal.Hangup = refl
+fits Signal.Interrupt = refl
+fits Signal.Quit = refl
+fits Signal.User1 = refl
+fits Signal.User2 = refl
+fits Signal.Terminate = refl
+fits Signal.WindowChange = refl
+
+pub signal-set_of-loop-signal-init : needs.signal-set_of-loop-signal-init-goal
+signal-set_of-loop-signal-init it = zero-bit_or _ ∙ ap bits it.into_iter.ensures.value
+
+pub signal-set_of-loop-signal-preserved : needs.signal-set_of-loop-signal-preserved-goal
+signal-set_of-loop-signal-preserved it =
+    let signal = it.in-Some.field-0.now in
+    let rest = it.borrow-next.new in
+    let is_next : it.loop-signal.signal-iterator ≡ signal ∷ rest =
+      (rw it.in-Some.is at it.next.ensures.value).lower in
+    let is_added : it.set.result ≡ bit_or it.loop-signal.set (2 ^ (number signal - 1)) =
+      it.set.is ∙ ap (bit_or it.loop-signal.set) (rw it.number.ensures.value (fits signal)) in
+    ap (λ set. bit_or set (bits rest)) is_added
+    ∙ bit_or_assoc _ _ (bits rest)
+    ∙ ap (λ left. bit_or it.loop-signal.set (bits left)) (sym is_next)
+    ∙ it.loop-signal.invariant
+
+all_added : (set : ℕ) {left all : List Signal}
+    → left ≡ []
+    → bit_or set (bits left) ≡ bits all
+    → set ≡ bits all
+all_added set is_empty so_far =
+    sym (bit_or-zero set) ∙ ap (λ left. bit_or set (bits left)) (sym is_empty) ∙ so_far
+
+pub signal-set_of-returns : needs.signal-set_of-returns-goal
+signal-set_of-returns it = ap as_bytes (all_added it.loop-signal.set grind it.loop-signal.invariant)
+
+-- ---- The calls
+
+abbrev as_result : ℤ → Result ℕ io-Errno
+as_result = decode Ok λ error. Err (record { field-0 = error })
+
+same_answer : (answer : ℤ) → described (as_result answer) (λ it. it.field-0) ≡ decode Ok Err answer
+same_answer (pos _) = refl
+same_answer (negsuc _) = refl
+
+answers :
+    {asked : SystemRequest} {before after : List Exchange} {answer : ℤ} {middle : Result ℕ io-Errno}
+    {result : Result ℕ ℕ}
+    → (it : Appends asked before after) × Gave it.call [] answer
+    → middle ≡ as_result answer
+    → result ≡ described middle (λ it. it.field-0)
+    → Answers asked before after result
+answers (it, (is, _)) decoded told = (it,
+    told
+      ∙ ap (λ middle. described middle λ it. it.field-0) (decoded ∙ ap as_result is)
+      ∙ same_answer it.call.result)
+
+is_zero : (answer : ℤ) (count : ℕ)
+    → ((n : ℕ) → answer ≡ pos n → n < 1)
+    → Ok count ≡ decode {A = Result ℕ ℕ} Ok Err answer
+    → count ≡ 0
+is_zero (pos n) _ small is = grind only (small n refl, is)
+is_zero (negsuc _) _ _ is = absurd (cc only is)
+
+pub signal-impl-Signals-close-io-returns : needs.signal-impl-Signals-close-io-returns-goal
+signal-impl-Signals-close-io-returns it =
+    let is_own : it.args.self ≡ it.fields_of-value.file.descriptor = grind in
+    record {
+      plain = tt;
+      io =
+          rw is_own
+            (answers it.close.ensures.io it.decode.ensures.value it.described.ensures.value);
+    }
+
+pub signal-impl-Signals-new-io-kevent_change-always :
+    needs.signal-impl-Signals-new-io-kevent_change-always-goal
+signal-impl-Signals-new-io-kevent_change-always it =
+    let opened =
+      answers it.kqueue.ensures.io it.decode.ensures.value
+        (sym it.in_ok-described.is ∙ it.described.ensures.value) in
+    own_steps λ _ asked. has_added _ _ (_, rw (← it.descriptor.is) at opened, (asked, refl))
+
+pub signal-impl-Signals-new-io-close-always : needs.signal-impl-Signals-new-io-close-always-goal
+signal-impl-Signals-new-io-close-always it =
+    let opened =
+      answers it.kqueue.ensures.io it.decode.ensures.value
+        (sym it.in_ok-described.is ∙ it.described.ensures.value) in
+    let refused =
+      answers it.kevent_change.ensures.io it.decode-2.ensures.value
+        (sym it.in-Err.is ∙ it.described-2.ensures.value) in
+    own_steps λ _ closed.
+      has_backed_out _ (_, _, inl (_, rw (← it.descriptor.is) at opened, refused), closed)
+
+pub signal-impl-Signals-new-io-sigprocmask_block-always :
+    needs.signal-impl-Signals-new-io-sigprocmask_block-always-goal
+signal-impl-Signals-new-io-sigprocmask_block-always it =
+    let opened =
+      answers it.kqueue.ensures.io it.decode.ensures.value
+        (sym it.in_ok-described.is ∙ it.described.ensures.value) in
+    let added =
+      answers it.kevent_change.ensures.io it.decode-2.ensures.value
+        (sym it.in-Ok.is ∙ it.described-2.ensures.value) in
+    let zero = is_zero added.0.call.result _ (λ _ is. (rw is at added.0.is_call.1).0) added.1 in
+    let is_set = it.set_of-set.ensures.value in
+    own_steps λ _ asked.
+      has_asked _ _ (_, (_, rw (← it.descriptor.is) at opened, rw zero at added), (rw is_set at asked, refl))
+
+pub signal-impl-Signals-new-io-close-in-Err-always :
+    needs.signal-impl-Signals-new-io-close-in-Err-always-goal
+signal-impl-Signals-new-io-close-in-Err-always it =
+    let opened =
+      answers it.kqueue.ensures.io it.decode.ensures.value
+        (sym it.in_ok-described.is ∙ it.described.ensures.value) in
+    let added =
+      answers it.kevent_change.ensures.io it.decode-2.ensures.value
+        (sym it.in-Ok.is ∙ it.described-2.ensures.value) in
+    let zero = is_zero added.0.call.result _ (λ _ is. (rw is at added.0.is_call.1).0) added.1 in
+    let refused =
+      answers it.sigprocmask_block.ensures.io it.decode-3.ensures.value
+        (sym it.in-Err-described.is ∙ it.described-3.ensures.value) in
+    let is_set = it.set_of-set.ensures.value in
+    own_steps λ _ closed.
+      has_backed_out _
+        (_, _, inr (_, (_, rw (← it.descriptor.is) at opened, rw zero at added), rw is_set at refused), closed)
+
+pub signal-impl-Signals-new-io-returns-in-Err-2 : needs.signal-impl-Signals-new-io-returns-in-Err-2-goal
+signal-impl-Signals-new-io-returns-in-Err-2 it =
+    let opened =
+      answers it.kqueue.ensures.io it.decode.ensures.value
+        (sym it.in_ok-described.is ∙ it.described.ensures.value) in
+    let added =
+      answers it.kevent_change.ensures.io it.decode-2.ensures.value
+        (sym it.in-Ok.is ∙ it.described-2.ensures.value) in
+    let zero = is_zero added.0.call.result _ (λ _ is. (rw is at added.0.is_call.1).0) added.1 in
+    let refused =
+      answers it.sigprocmask_block.ensures.io it.decode-3.ensures.value
+        (sym it.in-Err-described.is ∙ it.described-3.ensures.value) in
+    let is_set = it.set_of-set.ensures.value in
+    record {
+      plain = tt;
+      io =
+          backed_out
+            (_, _, inr (_, (_, rw (← it.descriptor.is) at opened, rw zero at added), rw is_set at refused),
+              it.close-in-Err.ensures.io.0);
+    }
+
+pub signal-impl-Signals-new-io-returns : needs.signal-impl-Signals-new-io-returns-goal
+signal-impl-Signals-new-io-returns it =
+    let opened =
+      answers it.kqueue.ensures.io it.decode.ensures.value
+        (sym it.in_ok-described.is ∙ it.described.ensures.value) in
+    let added =
+      answers it.kevent_change.ensures.io it.decode-2.ensures.value
+        (sym it.in-Ok.is ∙ it.described-2.ensures.value) in
+    let zero = is_zero added.0.call.result _ (λ _ is. (rw is at added.0.is_call.1).0) added.1 in
+    let blocked =
+      answers it.sigprocmask_block.ensures.io it.decode-3.ensures.value
+        (sym it.in-Ok-described.is ∙ it.described-3.ensures.value) in
+    let none = is_zero blocked.0.call.result _ (λ _ is. (rw is at blocked.0.is_call.1).0) blocked.1 in
+    let is_set = it.set_of-set.ensures.value in
+    record {
+      plain = tt;
+      io = (_, (_, rw (← it.descriptor.is) at opened, rw zero at added), rw (is_set, none) at blocked);
+    }
+
+-- ---- Waiting
+
+abbrev waiting : {own file : ℕ} {before middle after : List Exchange}
+    → own ≡ file
+    → Skipped own before middle
+    → Waits file middle after
+    → IsWaiting own before after
+waiting {middle} is_own earlier it = record {
+  middle = middle;
+  earlier = earlier;
+  last = record { call = it.call; is_call = (rw (← is_own) at it.is_call.0, it.is_call.1); is_next = it.is_next };
+}
+
+mod _ (call : Exchange) where
+  -- It gave so many events, and its error had this number.
+  abbrev Took : ℤ → (count error : ℕ) → Type 0
+  Took answer count error =
+      (count_of (record call { result = answer }) ≡ count)
+      × (error ≡ decode (λ _. 0) (λ number. number) answer)
+
+  succeeded : (answer : ℤ) (count : ℕ) → as_result answer ≡ Ok count → Took answer count 0
+  succeeded (pos _) _ is = (cc only is, refl)
+  succeeded (negsuc _) _ is = absurd (cc only is)
+
+  failed : (answer : ℤ) (it : io-Errno) → as_result answer ≡ Err it → Took answer 0 it.field-0
+  failed (pos _) _ is = absurd (cc only is)
+  failed (negsuc _) _ is = (refl, grind only is)
+
+was_interrupted : (answer : ℤ) → 4 ≡ decode (λ _. 0) (λ number. number) answer → answer ≡ negsuc 3
+was_interrupted (pos _) is = absurd (omega only is)
+was_interrupted (negsuc n) is = ap negsuc (omega only is)
+
+-- The buffer started as zeros, and no signal is 0, so a number there is what the call sent.
+told_by : (old new got : List ℕ) (value : ℕ)
+    → take (length got) new ≡ got
+    → drop (length got) new ≡ drop (length got) old
+    → get_elem? old 0 ≡ some 0
+    → get_elem? new 0 ≡ some value
+    → ¬ (value ≡ 0)
+    → take 1 got ≡ [ value ]
+told_by old new [] value _ same was is nonzero = absurd (nonzero (grind only (same, was, is)))
+told_by _ [] (_ ∷ _) _ _ _ _ is _ = absurd (cc only is)
+told_by _ (_ ∷ _) (_ ∷ _) _ taken _ _ is _ = grind only (taken, is)
+
+-- What it sent starts the buffer.
+names : (new got : List ℕ) (value n : ℕ)
+    → take (length got) new ≡ got
+    → get_elem? new 0 ≡ some value
+    → take 1 got ≡ [ n ]
+    → value ≡ n
+names _ [] _ _ _ _ told = absurd (cc only told)
+names [] (_ ∷ _) _ _ taken _ _ = absurd (cc only taken)
+names (_ ∷ _) (_ ∷ _) _ _ taken is told = grind only (taken, is, told)
+
+pub signal-impl-Signals-wait-io-loop-self-init : needs.signal-impl-Signals-wait-io-loop-self-init-goal
+signal-impl-Signals-wait-io-loop-self-init _ = no_wait_yet
+
+pub signal-impl-Signals-wait-io-returns-in_0 : needs.signal-impl-Signals-wait-io-returns-in_0-goal
+signal-impl-Signals-wait-io-returns-in_0 it =
+    let (asked, gave) = it.kevent.ensures.io in
+    let now = waiting it.fields_of-self.is it.loop-self.invariant asked in
+    let took =
+      succeeded asked.call asked.call.result _ (rw gave.0 at (sym it.decode.ensures.value ∙ it.in-Ok.is)) in
+    let is_zero : it.from.result ≡ 0 = grind in
+    record {
+      plain = tt;
+      io = (now, (is_zero ∙ took.1, omega only is_zero, λ _ told. omega only (told.0, took.0, it.in_0.is)));
+    }
+
+pub signal-impl-Signals-wait-io-returns-else-from_number :
+    needs.signal-impl-Signals-wait-io-returns-else-from_number-goal
+signal-impl-Signals-wait-io-returns-else-from_number it =
+    let (asked, gave) = it.kevent.ensures.io in
+    let now = waiting it.fields_of-self.is it.loop-self.invariant asked in
+    let took =
+      succeeded asked.call asked.call.result _ (rw gave.0 at (sym it.decode.ensures.value ∙ it.in-Ok.is)) in
+    let is_zero : it.from-else-from_number.result ≡ 0 = grind in
+    record {
+      plain = tt;
+      io = (now, (is_zero ∙ took.1, omega only is_zero, λ signal told.
+          let same =
+            names it.borrow-kevent.new (get_or asked.call.received 0 []) _ _ ((gave.1).0).1 it.element-event.is
+              told.1 in
+          let found = (it.from_number-signal.ensures.value signal).1 (sym same) in
+          cc only (found, it.in-None.is)));
+    }
+
+pub signal-impl-Signals-wait-io-returns-then-set-eq1 :
+    needs.signal-impl-Signals-wait-io-returns-then-set-eq1-goal
+unfolding native.List.replicate
+signal-impl-Signals-wait-io-returns-then-set-eq1 it =
+    let (asked, gave) = it.kevent.ensures.io in
+    let now = waiting it.fields_of-self.is it.loop-self.invariant asked in
+    let took =
+      succeeded asked.call asked.call.result _ (rw gave.0 at (sym it.decode.ensures.value ∙ it.in-Ok.is)) in
+    let signal = it.in-Some.field-0 in
+    let is_number : number signal ≡ it.element-event.value =
+      (it.from_number-signal.ensures.value signal).0 it.in-Some.is in
+    let nonzero : ¬ (it.element-event.value ≡ 0) =
+      λ zero. omega only (zero, is_number, it.number.ensures.value, it.number.ensures.range) in
+    let told =
+      told_by _ it.borrow-kevent.new (get_or asked.call.received 0 []) _ ((gave.1).0).1 ((gave.1).1).0 refl
+        it.element-event.is nonzero in
+    let some : 0 < count_of asked.call = grind (took.0, it.in_default.is) in
+    record { plain = tt; io = (now, (some, told ∙ ap (◌∷ []) (sym is_number))) }
+
+pub signal-impl-Signals-wait-io-returns-in_err-unless_interrupted :
+    needs.signal-impl-Signals-wait-io-returns-in_err-unless_interrupted-goal
+signal-impl-Signals-wait-io-returns-in_err-unless_interrupted it =
+    let (asked, gave) = it.kevent.ensures.io in
+    let now = waiting it.fields_of-self.is it.loop-self.invariant asked in
+    let took =
+      failed asked.call asked.call.result _ (rw gave.0 at (sym it.decode.ensures.value ∙ it.in-Err.is)) in
+    let same : it.in_err-unless_interrupted.field-0 ≡ it.in-Err.field-0.field-0 = grind in
+    record {
+      plain = tt;
+      io = (now, (same ∙ took.1, grind, λ _ told. omega only (told.0, took.0)));
+    }
+
+pub signal-impl-Signals-wait-io-loop-self-preserved :
+    needs.signal-impl-Signals-wait-io-loop-self-preserved-goal
+unfolding native.List.replicate
+signal-impl-Signals-wait-io-loop-self-preserved it =
+    let (asked, gave) = it.kevent.ensures.io in
+    let now = waiting it.fields_of-self.is it.loop-self.invariant asked in
+    elim it.match-decode.branch [
+      | inl way ↦
+          let took =
+            succeeded asked.call asked.call.result _ (rw gave.0 at (sym it.decode.ensures.value ∙ way.in-Ok.is)) in
+          let signal = way.in-Some.field-0 in
+          let is_number : number signal ≡ way.element-event.value =
+            (way.from_number-signal.ensures.value signal).0 way.in-Some.is in
+          let nonzero : ¬ (way.element-event.value ≡ 0) =
+            λ zero. omega only (zero, is_number, way.number.ensures.value, way.number.ensures.range) in
+          let told =
+            told_by _ it.borrow-kevent.new (get_or asked.call.received 0 []) _ ((gave.1).0).1 ((gave.1).1).0 refl
+              way.element-event.is nonzero in
+          let some : 0 < count_of asked.call = grind (took.0, way.in_default.is) in
+          once_more _ _ now.earlier now.last (inr (signal, (some, told ∙ ap (◌∷ []) (sym is_number))))
+      | inr way ↦
+          let took =
+            failed asked.call asked.call.result _ (rw gave.0 at (sym it.decode.ensures.value ∙ way.in-Err.is)) in
+          let is_four : 4 ≡ way.in-Err.field-0.field-0 = grind in
+          once_more _ _ now.earlier now.last (inl (was_interrupted _ (is_four ∙ took.1)))
+    ]

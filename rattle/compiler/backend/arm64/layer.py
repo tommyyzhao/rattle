@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""layer.py [FOLDER]: lays the compiler's sources out as links, for the target that TARGET names: by default arm64
+macOS, in port-macos/build/arm64, or x86-64 Linux, in port-macos/build/x86.
+
+For arm64, a file under `over/` stands in for the one at the same path in `rattle/`, or beside it, and `over/absent`
+names those that it doesn't have. x86-64 Linux has `rattle/` as it is. FOLDER/rattle is then a whole tree of sources,
+with what else a build or a proof reads beside it."""
+import os, subprocess, sys
+import logic
+here = os.path.dirname(os.path.realpath(__file__))
+repo = os.path.realpath(f"{here}/../../../..")
+over = f"{here}/over"
+
+def files(folder, skipping=()):
+    for at, folders, names in os.walk(folder):
+        folders[:] = [f for f in folders if os.path.join(at, f) not in skipping]
+        for name in names: yield os.path.relpath(os.path.join(at, name), folder)
+
+def wanted(target):
+    overlays = target == "aarch64-macos"
+    absent = set(open(f"{over}/absent").read().split()) if overlays else set()
+    links = {f"rattle/compiler/{f}": f"{repo}/rattle/compiler/{f}" for f in files(f"{repo}/rattle/compiler", (over,))}
+    for f in files(over) if overlays else ():
+        if f != "absent": links[f"rattle/{f}"] = f"{over}/{f}"
+    # `tests` is one link. `library` and `logic` have a link for each file, since their projects reach what the build
+    # generates, which only this tree has, by relative paths.
+    for name in ("library", "logic", "tests"):
+        if name == "tests" and not (overlays and os.path.isdir(f"{over}/{name}")):
+            links[f"rattle/{name}"] = f"{repo}/rattle/{name}"; continue
+        for f in files(f"{repo}/rattle/{name}"): links.setdefault(f"rattle/{name}/{f}", f"{repo}/rattle/{name}/{f}")
+    for f in absent:  # upstream's own, or this fails
+        assert links[f"rattle/{f}"].startswith(f"{repo}/rattle/"), f; del links[f"rattle/{f}"]
+    links["rattle/compiler/cli/src/launcher.hex"] = make_launcher()
+    # What Rattle's own build generates, but for the hashes of the logic, which are of this tree's.
+    for f in files(f"{repo}/port-macos/seed/generated/build"):
+        links[f"rattle/build/{f}"] = f"{repo}/port-macos/seed/generated/build/{f}"
+    links[f"rattle/{HASHES}"] = f"{repo}/port-macos/build/logic-hashes.rt"
+    links["rattle/antt"] = f"{repo}/rattle/antt"  # where a project file looks for the library of antt
+    links["antt"] = f"{repo}/antt"; links["x86-model"] = f"{repo}/x86-model"
+    return links
+
+HASHES = "build/compiler/proving/logic-hashes/src/lib.rt"
+
+def make_launcher():
+    """The compiler puts this in each executable. Making it takes a C compiler, so a compiler that is built has it."""
+    to = f"{repo}/port-macos/build/launcher.hex"
+    sources = [f"{here}/gate/{f}" for f in ("gate.c", "make_calls.py", "build.sh")] + [f"{repo}/port-macos/rattle-arm64/src/runtime.c"]
+    if not os.path.exists(to) or any(os.path.getmtime(f) > os.path.getmtime(to) for f in sources):
+        os.makedirs(os.path.dirname(to), exist_ok=True)
+        subprocess.run([f"{here}/gate/build.sh", "--launcher", to], check=True)
+    return to
+
+FOLDERS = {"aarch64-macos": "arm64", "x86_64-linux": "x86"}
+
+def lay_out(to=None, target=logic.TARGET):
+    """Changes only the links that differ, so that whoever goes by a file's time sees what is new."""
+    to = to or f"{repo}/port-macos/build/{FOLDERS[target]}"
+    links = wanted(target)
+    for at, folders, names in os.walk(to, topdown=False):
+        for name in folders + names:
+            path = os.path.join(at, name); rel = os.path.relpath(path, to)
+            if os.path.islink(path):
+                if links.get(rel) == os.readlink(path): del links[rel]
+                else: os.remove(path)
+            elif os.path.isdir(path):
+                if not os.listdir(path): os.rmdir(path)
+            else: sys.exit(f"{path} is not a link, and is not from here")
+    for rel, target in links.items():
+        os.makedirs(os.path.dirname(f"{to}/{rel}"), exist_ok=True); os.symlink(target, f"{to}/{rel}")
+    # Written only when it differs, as the links are.
+    hashes = logic.built(f"{to}/rattle"); at = os.path.realpath(f"{to}/rattle/{HASHES}")
+    if not os.path.exists(at) or open(at).read() != hashes: open(at, "w").write(hashes)
+    return f"{to}/rattle"
+
+if __name__ == "__main__": print(lay_out(*map(os.path.abspath, sys.argv[1:2])))

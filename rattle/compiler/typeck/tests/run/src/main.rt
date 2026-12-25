@@ -4,7 +4,7 @@
 //! Checks that each function of the last crate has just the error that a one-word comment above it names,
 //! or none. Each argument is `NAME=FOLDER`, and depends on all those before it.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 #![total(derives)]
 
 use crate_loader::rest_of_line;

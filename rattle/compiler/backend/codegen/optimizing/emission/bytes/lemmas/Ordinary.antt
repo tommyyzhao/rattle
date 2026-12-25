@@ -44,13 +44,15 @@ can_run host it version allowed =
       enables host it version)
 
 -- The clauses only split the cases.
-valid_is_ordinary : (it : Inst) → Valid it → ¬ (it ≡ Inst.Ud2) → is_special it ≡ false
-valid_is_ordinary Inst.Ud2 _ runs_on = absurd (runs_on refl)
-valid_is_ordinary (Inst.Op Coding.Plain (Op.Vector (Whole.Lanes LaneOp.Add _) _ _ _)) _ _ = refl
+-- x86 has no bytes for arm64's forms.
+valid_is_ordinary : (it : Inst) → Encodable it → Valid it → ¬ (it ≡ Inst.Ud2) → is_special it ≡ false
+valid_is_ordinary (Inst.A64 _) never _ _ = absurd never
+valid_is_ordinary Inst.Ud2 _ _ runs_on = absurd (runs_on refl)
+valid_is_ordinary (Inst.Op Coding.Plain (Op.Vector (Whole.Lanes LaneOp.Add _) _ _ _)) _ _ _ = refl
 valid_is_ordinary (Inst.Op Coding.Vex (Op.Long (Long.Vector (Whole.Lanes LaneOp.Add _) _ _ _))) _
-      _ =
+      _ _ =
     refl
-valid_is_ordinary it is_valid _ = grind_qf
+valid_is_ordinary it _ is_valid _ = grind_qf
 
 pub is_ordinary : (it : Inst) → Fit it → Encodable it → ¬ (it ≡ Inst.Ud2) → is_special it ≡ false
-is_ordinary it fit real = valid_is_ordinary it (valid it fit real)
+is_ordinary it fit real = valid_is_ordinary it real (valid it fit real)

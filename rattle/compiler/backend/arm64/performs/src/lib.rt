@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! An arm64 processor does what the optimizer's instructions say, by the model in `../model`.
+//!
+//! This crate has only specs and proofs.
+
+#![targets("x86_64-linux", "aarch64-macos")]
+#![total]

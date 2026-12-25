@@ -4,13 +4,13 @@
 -- An instruction keeps every permission, and keeps each number within what holds it.
 from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
 from Rattle.machine.specs.Sizes use width
-from Rattle.x64.specs.Exec use distance, exec, goto, pop, push, synced
+from Rattle.x64.specs.Exec use distance, exec, goto, pop, push, released, synced
 from Rattle.x64.specs.Meaning use exec_op, meaning
 from Rattle.x64.specs.Places use Micro
 from Rattle.x64.specs.State use Core, State, address, rsp
 from Rattle.x64.specs.Values use holds
-from Rattle.x64.types use Coding, Inst, Mem-Type as Mem, Op-Type as Op
-from Rattle.x64_theory.specs.Lemmas.Rows use sound, synced-sound
+from Rattle.x64.types use A64-Type as A64, Coding, Inst, Mem-Type as Mem, Op-Type as Op
+from Rattle.x64_theory.specs.Lemmas.Rows use released-sound, sound, synced-sound
 from RattleLanguage.Options use only_if, ◌>>=◌
 from RattleLemmas.Instructions use KeepsRanges, perform
 from RattleLemmas.Memory use allowed, can_read
@@ -103,6 +103,14 @@ kept (Inst.Push r) next c h =
 kept (Inst.Pop r) next c h =
     IfSome-bind (λ p. (p.0 < 2 ^ 64) × Kept c p.1) (λ s. Kept c s.core) (pop c) _ (pop-Kept c h)
       λ p k. (k.1.0, IsWellFormed-set_gpr p.1 r.n p.0 k.1.1 k.0)
+kept (Inst.A64 (A64.Coded k o)) next c h =
+    IfSome-bind (Kept c) (λ s. Kept c s.core) (exec_op o c) _
+      (perform-Kept (meaning o) c (sound o) h) λ d k. k
+kept (Inst.A64 (A64.Store w m r)) next c h =
+    Every-aligned (eqb (address c.gpr m % bytes (width w)) 0) c _ (λ s. Kept c s.core)
+      (IfSome-bind (Kept c) (λ s. Kept c s.core) (perform (released (width w) m r) c) _
+        (perform-Kept (released (width w) m r) c (released-sound w m r) h) λ d k. k)
+kept (Inst.A64 (A64.Far r)) next c h = tt
 
 pub exec-Kept : (i : Inst) (next : ℕ) (c : Core) (s : State)
     → IsWellFormed c

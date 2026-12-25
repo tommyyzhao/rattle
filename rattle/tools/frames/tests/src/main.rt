@@ -3,7 +3,7 @@
 
 //! Each function has a constant of its own, and `stacks` lists where each has to be found.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 #![dialect(Rust)]
 
 use std::hint::black_box;

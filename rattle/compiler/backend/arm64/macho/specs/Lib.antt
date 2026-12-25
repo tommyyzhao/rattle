@@ -1,0 +1,389 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What the writer puts in a file.
+
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.core.specs.Numbers.Bits use big_endian, little_endian
+from native.List use length, replicate, take
+pub from native.List use get_or
+pub from Rattle.core.specs.Sequences.Slice use between
+from Prim.Native.Nat use bit_or, max, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, not, true, ◌&&◌, ◌||◌
+from RattleOwnership.References use RefValue
+from Rattle.arm64_macho.types use Placed
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+from std.List use List, [], ◌++◌, ◌∷◌
+
+pub mod Allows
+
+-- So many zeros.
+abbrev pub zeros : ℕ → List ℕ
+zeros n = replicate n 0
+
+-- Numbers of 32 bits, each low byte first, as the headers have them.
+abbrev pub words : List ℕ → List ℕ
+words [] = []
+words (n ∷ rest) = little_endian 4 n ++ words rest
+
+-- Numbers of 64 bits, the same way.
+abbrev pub wides : List ℕ → List ℕ
+wides [] = []
+wides (n ∷ rest) = little_endian 8 n ++ wides rest
+
+-- Numbers of 32 bits, each high byte first, as the signature has them.
+abbrev pub big_words : List ℕ → List ℕ
+big_words [] = []
+big_words (n ∷ rest) = big_endian 4 n ++ big_words rest
+
+-- A name in a field of `room` bytes: as much of it as fits, then zeros.
+abbrev pub named : (room : ℕ) → List ℕ → List ℕ
+named room name = take room name ++ zeros (room - length name)
+
+-- `LC_SEGMENT_64` of a segment with no sections: its name, where it lies in memory and in the file, and its rights.
+abbrev pub segment_command : (name : List ℕ) (address size offset stored rights flags : ℕ) → List ℕ
+segment_command name address size offset stored rights flags =
+    words [ 0x19, 72 ] ++ named 16 name ++ wides [ address, size, offset, stored ] ++ words [ rights, rights, 0, flags ]
+
+-- ## The chain of binds
+
+-- Entry `i` of `count`: a bind of import `i`, with 2 units of 4 bytes to the next, or 0 for the last.
+abbrev pub chain_word : (count i : ℕ) → ℕ
+chain_word count i = bit_or (bit_or (2 ^ 63) (cond (eqb (i + 1) count) 0 2 * 2 ^ 51 % 2 ^ 64)) i
+
+-- Entries `first` to `first + left - 1`.
+abbrev pub chain_words : (count first left : ℕ) → List ℕ
+chain_words _ _ zero = []
+chain_words count first (suc left) = chain_word count first ∷ chain_words count (suc first) left
+
+-- ## Fixups
+
+-- The bytes of each text that a list refers to.
+abbrev pub texts : List (RefValue (List ℕ)) → List (List ℕ)
+texts [] = []
+texts (it ∷ rest) = it.now ∷ texts rest
+
+-- The names of the imports, each with C's `_` before it and a zero after.
+abbrev pub import_names : List (List ℕ) → List ℕ
+import_names [] = []
+import_names (name ∷ rest) = (95 ∷ name ++ [ 0 ]) ++ import_names rest
+
+-- A name's bytes: each is a byte, and none is zero, which would end the name early.
+abbrev pub name_bytes : List ℕ → Bool
+name_bytes [] = true
+name_bytes (b ∷ rest) = not (eqb b 0) && ltb b 256 && name_bytes rest
+
+-- The loader reads each name back from `at`: it starts in the 23 bits that its word holds, and has no zero byte,
+-- which would end it early. The model of dyld reads at most 4096 bytes of a name, `_` and the zero with it, so a name
+-- has fewer than 4095; dyld itself has no such limit.
+abbrev pub names_fit : (at : ℕ) → List (List ℕ) → Bool
+names_fit _ [] = true
+names_fit at (name ∷ rest) =
+    ltb at (2 ^ 23) && ltb (length name) 4095 && name_bytes name && names_fit (at + length name + 2) rest
+
+-- Each import's word: its library, and where its name starts in the names, from `at`.
+abbrev pub import_words : (library at : ℕ) → List (List ℕ) → List ℕ
+import_words _ _ [] = []
+import_words library at (name ∷ rest) =
+    bit_or library (at * 2 ^ 9 % 2 ^ 32) ∷ import_words library (at + length name + 2) rest
+
+-- Where the table's pointers start: `dyld_chained_starts_in_image` for the seven segments, then the table's
+-- `dyld_chained_starts_in_segment`, of one page of 16 KiB whose pointers are `DYLD_CHAINED_PTR_64_OFFSET`.
+abbrev pub starts_of : (table : ℕ) → List ℕ
+starts_of table =
+    words [ 7, 0, 0, 0, 0, 0, 32, 0 ] ++ words [ 24, bit_or 16384 (6 * 2 ^ 16 % 2 ^ 32) ] ++ wides [ table ]
+    ++ words [ 0, 1 ]
+
+-- The functions' words, and their names, after the zero that the names start with.
+abbrev pub functions_of : (imports foreign : List (List ℕ)) → List ℕ
+functions_of imports foreign =
+    words (import_words 1 1 imports) ++ words (import_words 2 (1 + length (import_names imports)) foreign)
+
+abbrev pub names_of : (imports foreign : List (List ℕ)) → List ℕ
+names_of imports foreign = 0 ∷ import_names imports ++ import_names foreign
+
+-- `dyld_chained_fixups_header`, then the starts, the functions and their names.
+abbrev pub fixups_body : (imports foreign : List (List ℕ)) (table : ℕ) → List ℕ
+fixups_body imports foreign table =
+    words [ 0, 32, 88, 88 + length (functions_of imports foreign), length imports + length foreign, 1, 0, 0 ]
+    ++ starts_of table ++ functions_of imports foreign ++ names_of imports foreign
+
+-- So many bytes, rounded up to whole units.
+abbrev pub rounded : (size unit : ℕ) → ℕ
+rounded size unit = (size + unit - 1) / unit * unit
+
+abbrev pub fixups_of : (imports foreign : List (List ℕ)) (table : ℕ) → List ℕ
+fixups_of imports foreign table =
+    fixups_body imports foreign table
+    ++ zeros (rounded (length (fixups_body imports foreign table)) 8 - length (fixups_body imports foreign table))
+
+-- ## The headers
+
+abbrev pub page_zero_name : List ℕ
+page_zero_name = [ 95, 95, 80, 65, 71, 69, 90, 69, 82, 79 ]
+
+abbrev pub text_name : List ℕ
+text_name = [ 95, 95, 84, 69, 88, 84 ]
+
+abbrev pub constants_name : List ℕ
+constants_name = [ 95, 95, 82, 65, 84, 84, 76, 69, 95, 67, 79, 78, 83, 84 ]
+
+abbrev pub code_name : List ℕ
+code_name = [ 95, 95, 82, 65, 84, 84, 76, 69, 95, 84, 69, 88, 84 ]
+
+abbrev pub variables_name : List ℕ
+variables_name = [ 95, 95, 82, 65, 84, 84, 76, 69, 95, 68, 65, 84, 65 ]
+
+abbrev pub table_name : List ℕ
+table_name = [ 95, 95, 68, 65, 84, 65, 95, 67, 79, 78, 83, 84 ]
+
+abbrev pub link_name : List ℕ
+link_name = [ 95, 95, 76, 73, 78, 75, 69, 68, 73, 84 ]
+
+-- "/usr/lib/dyld" and "/usr/lib/libSystem.B.dylib"
+abbrev pub dyld_path : List ℕ
+dyld_path = [ 47, 117, 115, 114, 47, 108, 105, 98, 47, 100, 121, 108, 100 ]
+
+abbrev pub lib_system_path : List ℕ
+lib_system_path =
+    [ 47, 117, 115, 114, 47, 108, 105, 98, 47, 108, 105, 98, 83, 121, 115, 116, 101, 109, 46, 66, 46, 100, 121, 108, 105, 98 ]
+
+-- The bytes of a text that may be absent.
+abbrev pub text_of : Option (RefValue (List ℕ)) → Option (List ℕ)
+text_of none = none
+text_of (some it) = some it.now
+
+-- The signature's size: its headers, the name, and a hash of 32 bytes for each piece of 4 KiB of what it signs.
+abbrev pub signature_bytes : (signed name : ℕ) → ℕ
+signature_bytes signed name = 20 + 88 + 1 + name + (signed + 4095) / 4096 * 32
+
+-- A segment, from where `write` placed it.
+abbrev pub placed_command : (name : List ℕ) → Placed → (rights flags : ℕ) → List ℕ
+placed_command name at rights flags = segment_command name (2 ^ 32 + at.address) at.size at.offset at.stored rights flags
+
+abbrev pub segments_of : (constants code variables table link : Placed) → List ℕ
+segments_of constants code variables table link =
+    words [ 0x19, 72 ] ++ named 16 page_zero_name ++ wides [ 0, 2 ^ 32, 0, 0 ] ++ words [ 0, 0, 0, 0 ]
+    ++ segment_command text_name (2 ^ 32 + 0) 16384 0 16384 5 0
+    ++ placed_command constants_name constants 1 0
+    ++ placed_command code_name code 5 0
+    ++ placed_command variables_name variables 3 0
+    ++ placed_command table_name table 3 16
+    ++ placed_command link_name link 1 0
+
+-- Another library's command, if there is one.
+abbrev pub library_command : Option (List ℕ) → List ℕ
+library_command none = []
+library_command (some path) =
+    words [ 0xc, rounded (length path + 1) 8 + 24, 24, 2, 0, 0 ] ++ named (rounded (length path + 1) 8) path
+
+abbrev pub command_count : Option (List ℕ) → ℕ
+command_count none = 16
+command_count (some _) = 17
+
+-- Up to libSystem: the fixups, the symbols and their table, the loader, the version and the entry.
+abbrev pub others_head : (link : Placed) (fixups entry : ℕ) → List ℕ
+others_head link fixups entry =
+    words [ 0x8000_0034, 16, link.offset, fixups ] ++ words [ 2, 24, link.offset, 0, link.offset, 0 ]
+    ++ words [ 0xb, 80 ] ++ zeros 72
+    ++ words [ 0xe, 32, 12 ] ++ named 20 dyld_path
+    ++ words [ 0x32, 24, 1, 918528, 918528, 0 ]
+    ++ words [ 0x8000_0028, 24 ] ++ wides [ 16384 + entry, 0 ]
+    ++ words [ 0xc, 56, 24, 2, 88539136, 65536 ] ++ named 32 lib_system_path
+
+-- The other commands: the fixups, the symbols and their table, the loader, the version, the entry, libSystem,
+-- another library, the UUID and the signature.
+abbrev pub others_of : (link : Placed) (fixups signature size entry : ℕ) (library : Option (List ℕ)) (id : List ℕ)
+    → List ℕ
+others_of link fixups signature size entry library id =
+    others_head link fixups entry ++ library_command library ++ words [ 0x1b, 24 ] ++ id ++ words [ 0x1d, 16, signature, size ]
+
+abbrev pub commands_of : (constants code variables table link : Placed) (fixups signature size entry : ℕ)
+    (library : Option (List ℕ)) (id : List ℕ) → List ℕ
+commands_of constants code variables table link fixups signature size entry library id =
+    segments_of constants code variables table link ++ others_of link fixups signature size entry library id
+
+-- `mach_header_64`, then the commands.
+abbrev pub headers_of : (constants code variables table link : Placed) (fixups signature size entry : ℕ)
+    (library : Option (List ℕ)) (id : List ℕ) → List ℕ
+headers_of constants code variables table link fixups signature size entry library id =
+    words [
+      0xfeed_facf, 0x0100_000c, 0, 2, command_count library,
+      length (commands_of constants code variables table link fixups signature size entry library id), 0x20_0085, 0
+    ]
+    ++ commands_of constants code variables table link fixups signature size entry library id
+
+-- ## The file
+
+-- So many bytes in whole pages of 16 KiB.
+abbrev pub pages : ℕ → ℕ
+pages n = rounded n 16384
+
+-- A segment of so many bytes, and so many in memory, from these places in memory and in the file.
+abbrev pub segment_at : (address offset bytes size : ℕ) → Placed
+segment_at address offset bytes size = record {
+  address = address;
+  size = pages (max size 1);
+  offset = offset;
+  stored = pages bytes;
+}
+
+-- The next one, after this one's pages.
+abbrev pub segment_after : Placed → (bytes size : ℕ) → Placed
+segment_after it bytes size = segment_at (it.address + it.size) (it.offset + it.stored) bytes size
+
+-- The table's page, after the variables.
+abbrev pub table_after : Placed → Placed
+table_after it = record { address = it.address + it.size; size = 16384; offset = it.offset + it.stored; stored = 16384 }
+
+-- Where `__LINKEDIT` starts in the file, after the table.
+abbrev pub link_start : Placed → ℕ
+link_start table = table.offset + 16384
+
+-- Where the signature starts: after the fixups, in units of 16 bytes.
+abbrev pub signature_start : (table : Placed) (fixups : ℕ) → ℕ
+signature_start table fixups = rounded (link_start table + fixups) 16
+
+-- Where the file ends: after the signature's room, in units of 16 bytes.
+abbrev pub file_end : (table : Placed) (fixups name : ℕ) → ℕ
+file_end table fixups name =
+    signature_start table fixups + rounded (signature_bytes (signature_start table fixups) name) 16
+
+abbrev pub link_after : (table : Placed) (fixups name : ℕ) → Placed
+link_after table fixups name = record {
+  address = table.address + 16384;
+  size = pages (file_end table fixups name - link_start table);
+  offset = link_start table;
+  stored = file_end table fixups name - link_start table;
+}
+
+-- How many bytes each of the image's segments has, and how many in memory.
+pub record Sizes : Type 0 where
+  pub constants : ℕ
+  pub constants_size : ℕ
+  pub code : ℕ
+  pub code_size : ℕ
+  pub variables : ℕ
+  pub variables_size : ℕ
+
+abbrev pub sizes_of : (constants constants_size code code_size variables variables_size : ℕ) → Sizes
+sizes_of constants constants_size code code_size variables variables_size = record {
+  constants = constants;
+  constants_size = constants_size;
+  code = code;
+  code_size = code_size;
+  variables = variables;
+  variables_size = variables_size;
+}
+
+abbrev pub constants_place : Sizes → Placed
+constants_place s = segment_at 16384 16384 s.constants s.constants_size
+
+abbrev pub code_place : Sizes → Placed
+code_place s = segment_after (constants_place s) s.code s.code_size
+
+abbrev pub variables_place : Sizes → Placed
+variables_place s = segment_after (code_place s) s.variables s.variables_size
+
+abbrev pub table_place : Sizes → Placed
+table_place s = table_after (variables_place s)
+
+abbrev pub file_fixups : Sizes → (imports foreign : List (List ℕ)) → List ℕ
+file_fixups s imports foreign = fixups_of imports foreign (table_place s).address
+
+abbrev pub file_headers : Sizes → (entry : ℕ) (imports foreign : List (List ℕ)) (library : Option (List ℕ)) (name : ℕ)
+    (id : List ℕ) → List ℕ
+file_headers s entry imports foreign library name id =
+    headers_of (constants_place s) (code_place s) (variables_place s) (table_place s)
+      (link_after (table_place s) (length (file_fixups s imports foreign)) name)
+      (length (file_fixups s imports foreign))
+      (signature_start (table_place s) (length (file_fixups s imports foreign)))
+      (signature_bytes (signature_start (table_place s) (length (file_fixups s imports foreign))) name)
+      entry library id
+
+abbrev pub binds_of : (count : ℕ) → List ℕ
+binds_of count = wides (chain_words count 0 count)
+
+-- The whole file: the headers in their page, each segment in its pages, the table, the fixups, and then what is
+-- past where the signature starts, `tail`, which has the signature.
+abbrev pub file_of : Sizes → (constants code variables : List ℕ) (entry : ℕ) (imports foreign : List (List ℕ))
+    (library : Option (List ℕ)) (name : ℕ) (id tail : List ℕ) → List ℕ
+file_of s constants code variables entry imports foreign library name id tail =
+    file_headers s entry imports foreign library name id
+    ++ zeros (16384 - length (file_headers s entry imports foreign library name id))
+    ++ constants ++ zeros ((constants_place s).stored - length constants)
+    ++ code ++ zeros ((code_place s).stored - length code)
+    ++ variables ++ zeros ((variables_place s).stored - length variables)
+    ++ binds_of (length imports + length foreign)
+    ++ zeros (16384 - length (binds_of (length imports + length foreign)))
+    ++ file_fixups s imports foreign
+    ++ zeros (signature_start (table_place s) (length (file_fixups s imports foreign))
+        - (link_start (table_place s) + length (file_fixups s imports foreign)))
+    ++ tail
+
+-- ## The linker's file
+
+-- A number of so many bytes from `at`, low byte first.
+abbrev pub read_le : List ℕ → (at count : ℕ) → ℕ
+read_le _ _ zero = 0
+read_le bytes at (suc count) = get_or bytes at 0 + 256 * read_le bytes (at + 1) count
+
+-- The program header at `at`: where its bytes are, where it goes, and how much of it the file has and memory takes.
+abbrev pub part_at : List ℕ → ℕ → Placed
+part_at bytes at = record {
+  address = read_le bytes (at + 16) 8;
+  size = read_le bytes (at + 40) 8;
+  offset = read_le bytes (at + 8) 8;
+  stored = read_le bytes (at + 32) 8;
+}
+
+-- The headers of kind `PT_LOAD`, from the `k`th of the table at `table`, with `left` more after it.
+abbrev pub loads_of : List ℕ → (table k left : ℕ) → List Placed
+loads_of _ _ _ zero = []
+loads_of bytes table k (suc left) =
+    cond (eqb (read_le bytes (table + 56 * k) 4) 1) (part_at bytes (table + 56 * k) ∷ loads_of bytes table (suc k) left)
+      (loads_of bytes table (suc k) left)
+
+-- What `write` promises of the file it gives, from an image with these segments, entry, imports, library and a name
+-- of `name` bytes: the file's bytes, and what it checked.
+abbrev pub Writes : (constants : List ℕ) (constants_size : ℕ) (code : List ℕ) (code_size : ℕ) (variables : List ℕ)
+    (variables_size entry : ℕ) (imports foreign : List (List ℕ)) (library : Option (List ℕ)) (name : ℕ) (file : List ℕ)
+    → Type 0
+Writes constants constants_size code code_size variables variables_size entry imports foreign library name file =
+    let s = sizes_of (length constants) constants_size (length code) code_size (length variables) variables_size in
+    (id tail : List ℕ) × (length id ≡ 16)
+    × (length tail
+      ≡ file_end (table_place s) (length (file_fixups s imports foreign)) name
+        - signature_start (table_place s) (length (file_fixups s imports foreign)))
+    × (file
+      ≡ file_of s constants code variables
+          entry imports foreign library name id tail)
+    -- What it checked: each segment's bytes fit its memory, and the file and memory end in 64 bits.
+    × ((constants_place s).stored ≤ (constants_place s).size)
+    × ((code_place s).stored ≤ (code_place s).size)
+    × ((variables_place s).stored ≤ (variables_place s).size)
+    × (file_end (table_place s) (length (file_fixups s imports foreign)) name
+      < 2 ^ 64)
+    × (2 ^ 32
+        + (link_after (table_place s) (length (file_fixups s imports foreign)) name).address
+        + (link_after (table_place s) (length (file_fixups s imports foreign)) name).size
+      < 2 ^ 64)
+    -- and the headers hold __LINKEDIT's offset and the fixups' size in 32 bits.
+    × ((link_after (table_place s) (length (file_fixups s imports foreign)) name).offset
+      < 2 ^ 32)
+    × (length (file_fixups s imports foreign) < 2 ^ 32)
+    -- and that there are imports, at most 2048 of them, and other libraries' only with a library.
+    × (0 < length imports) × (length imports + length foreign ≤ 2048)
+    × (library ≡ none → length foreign ≡ 0)
+    -- and that the loader reads each import's name back.
+    × (names_fit 1 imports ≡ true)
+
+-- Whether each header of kind `PT_LOAD` among them asks for an alignment of at most a page, which macOS keeps, as
+-- it slides an executable by whole pages.
+abbrev pub aligns_fit : List ℕ → (table k left : ℕ) → Bool
+aligns_fit _ _ _ zero = true
+aligns_fit bytes table k (suc left) =
+    (not (eqb (read_le bytes (table + 56 * k) 4) 1) || leb (read_le bytes (table + 56 * k + 48) 8) 16384)
+    && aligns_fit bytes table (suc k) left

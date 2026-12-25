@@ -1,0 +1,33 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+// Modified for macOS, 2026-12-23
+
+//! `fstatat`, on a path that may be relative to a directory. macOS's `struct stat` says when a file was created,
+//! so this is the whole status, as `statx` is on Linux.
+
+use crate::fs::Metadata;
+use crate::fs::status::STATUS_BYTES;
+use crate::io::{self, Errno, Error};
+use crate::os::macos;
+
+pub(super) const AT_SYMLINK_NOFOLLOW: u32 = 0x20;
+
+#[partial]
+#[unconfined]
+pub(super) fn status(directory: u32, path: &[u8], flags: u32) -> Result<Metadata, Errno>
+    requires { specs.macos.is_string path.now ≡ true }
+    panics_only_if { ⊥ }
+{
+    let mut status = [0; STATUS_BYTES];
+    match io::decode(macos::fstatat(directory, path, &mut status, flags)) {
+        Ok(_) => Ok(Metadata::of(&status)),
+        Err(errno) => Err(errno),
+    }
+}
+
+pub(super) fn described(answer: Result<Metadata, Errno>) -> io::Result<Metadata> {
+    match answer {
+        Ok(status) => Ok(status),
+        Err(errno) => Err(Error::from_errno(errno)),
+    }
+}

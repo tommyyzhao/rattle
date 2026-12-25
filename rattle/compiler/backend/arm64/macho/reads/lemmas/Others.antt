@@ -1,0 +1,85 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The commands of the headers after the segments, as the loader reads them. Each says its size, as `step` needs.
+
+from Arm64Process.Loading use Command, command_here, little, u32_at
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌^◌
+from Rattle.arm64_macho.specs use dyld_path, lib_system_path, named, wides, words, zeros
+from native.List use length, length-append
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, ◌≡◌
+
+mod _ (rest : List ℕ) where
+  pub fixups-here : (offset size : ℕ)
+      → (u32_at (words [ 0x8000_0034, 16, offset, size ] ++ rest) 4 ≡ 16)
+        × (length (words [ 0x8000_0034, 16, offset, size ]) ≡ 16)
+        × (command_here (words [ 0x8000_0034, 16, offset, size ] ++ rest)
+          ≡ some (Command.fixups_command (offset % 2 ^ 32) (size % 2 ^ 32)))
+  unfolding command_here little native.List.get_or native.List.length native.List.replicate native.List.take
+  fixups-here offset size =
+      let at : little 4 (words [ 0x8000_0034, 16, offset, size ] ++ rest) 8 ≡ offset % 2 ^ 32 = omega in
+      let sized : little 4 (words [ 0x8000_0034, 16, offset, size ] ++ rest) 12 ≡ size % 2 ^ 32 = omega in
+      (refl, refl, rw (at, sized) refl)
+
+  pub symbols-here : (offset : ℕ)
+      → (u32_at (words [ 2, 24, offset, 0, offset, 0 ] ++ rest) 4 ≡ 24)
+        × (length (words [ 2, 24, offset, 0, offset, 0 ]) ≡ 24)
+        × (command_here (words [ 2, 24, offset, 0, offset, 0 ] ++ rest) ≡ some Command.quiet)
+  unfolding command_here little native.List.get_or native.List.length native.List.replicate native.List.take
+  symbols-here offset = (refl, refl, refl)
+
+  pub dynamic-here :
+      (u32_at ((words [ 0xb, 80 ] ++ zeros 72) ++ rest) 4 ≡ 80)
+        × (length ((words [ 0xb, 80 ] ++ zeros 72)) ≡ 80)
+      × (command_here ((words [ 0xb, 80 ] ++ zeros 72) ++ rest) ≡ some Command.quiet)
+  unfolding command_here little native.List.get_or native.List.length native.List.replicate native.List.take
+  dynamic-here = (refl, refl, refl)
+
+  pub loader-here :
+      (u32_at ((words [ 0xe, 32, 12 ] ++ named 20 dyld_path) ++ rest) 4 ≡ 32)
+        × (length ((words [ 0xe, 32, 12 ] ++ named 20 dyld_path)) ≡ 32)
+      × (command_here ((words [ 0xe, 32, 12 ] ++ named 20 dyld_path) ++ rest) ≡ some Command.quiet)
+  unfolding command_here little native.List.get_or native.List.length native.List.replicate native.List.take
+  loader-here = (refl, refl, refl)
+
+  pub version-here :
+      (u32_at (words [ 0x32, 24, 1, 918528, 918528, 0 ] ++ rest) 4 ≡ 24)
+        × (length (words [ 0x32, 24, 1, 918528, 918528, 0 ]) ≡ 24)
+      × (command_here (words [ 0x32, 24, 1, 918528, 918528, 0 ] ++ rest) ≡ some Command.quiet)
+  unfolding command_here little native.List.get_or native.List.length native.List.replicate native.List.take
+  version-here = (refl, refl, refl)
+
+  pub entry-here : (entry : ℕ)
+      → (u32_at ((words [ 0x8000_0028, 24 ] ++ wides [ entry, 0 ]) ++ rest) 4 ≡ 24)
+        × (length ((words [ 0x8000_0028, 24 ] ++ wides [ entry, 0 ])) ≡ 24)
+        × (command_here ((words [ 0x8000_0028, 24 ] ++ wides [ entry, 0 ]) ++ rest)
+          ≡ some (Command.entry_command (entry % 2 ^ 64)))
+  unfolding command_here little native.List.get_or native.List.length native.List.replicate native.List.take
+  entry-here entry =
+      let at : little 8 ((words [ 0x8000_0028, 24 ] ++ wides [ entry, 0 ]) ++ rest) 8 ≡ entry % 2 ^ 64 = omega in
+      (refl, refl, rw at refl)
+
+  pub system-here :
+      (u32_at ((words [ 0xc, 56, 24, 2, 88539136, 65536 ] ++ named 32 lib_system_path) ++ rest) 4 ≡ 56)
+        × (length ((words [ 0xc, 56, 24, 2, 88539136, 65536 ] ++ named 32 lib_system_path)) ≡ 56)
+      × (command_here ((words [ 0xc, 56, 24, 2, 88539136, 65536 ] ++ named 32 lib_system_path) ++ rest)
+        ≡ some (Command.library_command lib_system_path))
+  unfolding command_here little native.List.get_or Arm64Process.Loading.name_at native.List.replicate native.List.length native.List.take
+  system-here = (refl, refl, refl)
+
+  pub signature-here : (offset size : ℕ)
+      → (u32_at (words [ 0x1d, 16, offset, size ] ++ rest) 4 ≡ 16)
+        × (length (words [ 0x1d, 16, offset, size ]) ≡ 16)
+        × (command_here (words [ 0x1d, 16, offset, size ] ++ rest) ≡ some Command.quiet)
+  unfolding command_here little native.List.get_or native.List.length native.List.replicate native.List.take
+  signature-here offset size = (refl, refl, refl)
+
+  -- Only its kind and its size are read, which come before the UUID.
+  pub uuid-here : (id : List ℕ) → length id ≡ 16
+      → (u32_at ((words [ 0x1b, 24 ] ++ id) ++ rest) 4 ≡ 24)
+        × (length ((words [ 0x1b, 24 ] ++ id)) ≡ 24)
+        × (command_here ((words [ 0x1b, 24 ] ++ id) ++ rest) ≡ some Command.quiet)
+  unfolding command_here little native.List.get_or native.List.length native.List.replicate native.List.take
+  uuid-here id id_size = (refl, rw (length-append (words [ 0x1b, 24 ]) id, id_size) refl, refl)

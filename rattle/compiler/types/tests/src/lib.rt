@@ -3,7 +3,7 @@
 
 //! What the contracts leave out, and examples of what they mean.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 #![dialect(Rust)]
 
 #[cfg(test)]

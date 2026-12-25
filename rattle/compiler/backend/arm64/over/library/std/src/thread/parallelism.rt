@@ -1,0 +1,27 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+use core::num::NonZero;
+use crate::io::{self, Error, ErrorKind};
+use crate::os::macos;
+
+/// `_SC_NPROCESSORS_ONLN`
+const ONLINE_PROCESSORS: u32 = 58;
+
+/// How many processors are online, as Rust's std has it on macOS.
+#[partial]
+#[never_panics]
+#[unconfined]
+pub fn available_parallelism() -> io::Result<NonZero<usize>>
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "sysconf" [ 58 ] []) io.old) io.log }
+    ensures io { specs.macos.Appends (specs.macos.request "sysconf" [ 58 ] []) io.old io.new }
+{
+    let answer = macos::sysconf(ONLINE_PROCESSORS);
+    if answer >= -4095 && answer < 0 {
+        return Err(Error::from_raw_os_error(-answer as i32));
+    }
+    if answer <= 0 {
+        return Err(Error::from(ErrorKind::NotFound));
+    }
+    NonZero::new(answer as usize).ok_or(Error::from(ErrorKind::NotFound))
+}

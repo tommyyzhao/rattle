@@ -15,7 +15,7 @@
 //! These can decide which rule matches: a fragment ends where the parser's grammar ends it, a derive
 //! sees no `#[derive]` or ghost field, and a variable named by a keyword has no mark.
 
-#![targets("x86_64-linux", "x86_64-windows")]
+#![targets("x86_64-linux", "x86_64-windows", "aarch64-macos")]
 #![total(derives)]
 #![never_panics]
 
@@ -41,7 +41,7 @@ mod trace;
 mod transcribe;
 mod writers;
 
-pub use conditions::{Conditions, Configuration, TestBelow, Tests};
+pub use conditions::{Conditions, Configuration, Platform, TestBelow, Tests};
 pub use contracts::{Binding, Constant};
 pub use derive::{Projection, projections_in};
 pub use erase::{ErasedFile, erase_in_file};

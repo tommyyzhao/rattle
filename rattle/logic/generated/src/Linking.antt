@@ -30,7 +30,7 @@ from RattleGuarantees.Crates use CrateCode
 from RattleLanguage.Syntax use Function, ThreadLocal
 from RattleLanguage.Target use is_report, x86_64
 from RattleLanguage.Types use Declarations
-from RattleLinuxSignatures.Signatures use signature_of
+from RattleSystem.Calls use signature_of
 from RattleOwnership.Formula {𝓁} use Definition
 from RattleOwnership.Name {𝓁} use Name
 from RattleOwnership.Setting {𝓁} use Setting

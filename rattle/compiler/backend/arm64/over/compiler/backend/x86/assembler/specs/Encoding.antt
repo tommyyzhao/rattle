@@ -1,0 +1,448 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The A64 words of each instruction. Most take a few, and may change X16 and X17, which stand for no register of
+-- ours. X0 to X15 are `rax` to `r15`, by their numbers.
+--
+-- `supports` says which instructions have words yet. The assembler refuses code that has another.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.assembler.specs.Instructions use
+    Above, AboveOrEqual, Adc, Add, Address, Alu, AluOp, And, Below, BelowOrEqual, Bits, Bits16,
+    Bits32, Bits64, Bits8, BitsOp, Call, CallIndirect, ClearHighHalves, Cmov, Cmp, Condition, Cqo,
+    Div, Double, Equal, EqualWide, Float, FloatOp, FloatToFloat, FloatToInt, FromXmm, Greater,
+    GreaterOrEqual, Idiv, Imm, Imul, Instruction, IntToFloat, Jump, JumpIf, JumpIndirect, Lea,
+    LeaWide, Less, LessOrEqual, Load, LoadAddress, LoadWide, Locked, LockedOp, Lzcnt, Mem, Mov,
+    MovAbs, Mul, MulAdd, NoParity, NotEqual, Or, Parity, Pause, Popcnt, Precision, R10, R11, R12,
+    R13, R14, R15, R8, R9, Rax, Rbp, Rbx, Rcx, Rdi, Rdx, Reg, Register, Relative, RelativeOp, Ret,
+    Rorx, Rounding, Rsi, Rsp, Sar, Sbb, Set, Shift, ShiftImm, ShiftOp, Shl, Shr, SignExtend,
+    SignsWide, Single, Source, SpreadWide, Store, StoreWide, Sub, Syscall, TiesEven, ToXmm,
+    TowardNegative, TowardPositive, TowardZero, Tzcnt, Ucomis, Ud2, Width, Xmm, Xmm0, Xmm1, Xmm2,
+    Xmm3, Xmm4, Xmm5, Xmm6, Xmm7, Xor, ZeroExtend
+from Rattle.base.specs.Text use Bytes
+from Rattle.object.specs.Code use little_endian
+from RattleIntegers.Integer use ℤ
+from RattleLemmas.Tests use if◌then◌else◌
+from RattleLemmas.Widths use FitsSigned, of_ℤ, w32
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ◌≡◌
+
+-- ## Operands
+
+abbrev pub IsI32 : ℤ → Type 0
+IsI32 n = FitsSigned w32 n
+
+abbrev pub SourceFitsTypes : Source → Type 0
+SourceFitsTypes (Reg _) = Unit
+SourceFitsTypes (Mem a) = IsI32 a.offset
+SourceFitsTypes (Imm n) = IsI32 n
+
+-- ## Fields
+
+abbrev pub number : Register → ℕ
+number Rax = 0
+number Rcx = 1
+number Rdx = 2
+number Rbx = 3
+number Rsp = 4
+number Rbp = 5
+number Rsi = 6
+number Rdi = 7
+number R8 = 8
+number R9 = 9
+number R10 = 10
+number R11 = 11
+number R12 = 12
+number R13 = 13
+number R14 = 14
+number R15 = 15
+
+-- An `i32` in two's complement.
+abbrev pub low_bits : ℤ → ℕ
+low_bits n = of_ℤ w32 n
+
+abbrev pub sign_extended : ℤ → ℕ
+sign_extended n = if ltb (low_bits n) (2 ^ 31) then low_bits n else low_bits n + (2 ^ 64 - 2 ^ 32)
+
+-- ## Words
+
+-- A register operation with no shift.
+abbrev pub three_registers : (opcode d n m : ℕ) → ℕ
+three_registers opcode d n m = opcode + m * 2 ^ 16 + n * 2 ^ 5 + d
+
+abbrev pub move_word : (d m : ℕ) → ℕ
+move_word d m = three_registers 0xAA000000 d 31 m
+
+abbrev pub part_word : (opcode d n part : ℕ) → ℕ
+part_word opcode d n part = opcode + part * 2 ^ 21 + n / 2 ^ (16 * part) % 2 ^ 16 * 2 ^ 5 + d
+
+abbrev pub constant_words : (d n : ℕ) → List ℕ
+constant_words d n = [ part_word 0xD2800000 d n 0, part_word 0xF2800000 d n 1,
+    part_word 0xF2800000 d n 2, part_word 0xF2800000 d n 3 ]
+
+abbrev pub size_code : Width → ℕ
+size_code Bits8 = 0
+size_code Bits16 = 1
+size_code Bits32 = 2
+size_code Bits64 = 3
+
+-- `opcode` is for bytes. The offset has 9 bits and a sign.
+abbrev pub memory_word : (opcode : ℕ) → Width → (t : ℕ) → Address → ℕ
+memory_word opcode width t a =
+    opcode + size_code width * 2 ^ 30 + low_bits a.offset % 2 ^ 9 * 2 ^ 12 + number a.base * 2 ^ 5 + t
+
+abbrev pub load_word : Width → (t : ℕ) → Address → ℕ
+load_word = memory_word 0x38400000
+
+abbrev pub store_word : Width → (t : ℕ) → Address → ℕ
+store_word = memory_word 0x38000000
+
+abbrev pub last_bit : Width → ℕ
+last_bit Bits8 = 7
+last_bit Bits16 = 15
+last_bit Bits32 = 31
+last_bit Bits64 = 63
+
+abbrev pub extension_word : (opcode : ℕ) → Width → (r : ℕ) → ℕ
+extension_word opcode width r = opcode + last_bit width * 2 ^ 10 + r * 2 ^ 5 + r
+
+-- The number that tests the same thing after a comparison of words.
+abbrev pub condition_code : Condition → ℕ
+condition_code Equal = 0
+condition_code NotEqual = 1
+condition_code AboveOrEqual = 2
+condition_code Below = 3
+condition_code Parity = 6
+condition_code NoParity = 7
+condition_code Above = 8
+condition_code BelowOrEqual = 9
+condition_code GreaterOrEqual = 10
+condition_code Less = 11
+condition_code Greater = 12
+condition_code LessOrEqual = 13
+
+abbrev pub inverted_code : Condition → ℕ
+inverted_code Equal = 1
+inverted_code NotEqual = 0
+inverted_code AboveOrEqual = 3
+inverted_code Below = 2
+inverted_code Parity = 7
+inverted_code NoParity = 6
+inverted_code Above = 9
+inverted_code BelowOrEqual = 8
+inverted_code GreaterOrEqual = 11
+inverted_code Less = 10
+inverted_code Greater = 13
+inverted_code LessOrEqual = 12
+
+abbrev pub shift_opcode : ShiftOp → ℕ
+shift_opcode Shl = 0x9AC02000
+shift_opcode Shr = 0x9AC02400
+shift_opcode Sar = 0x9AC02800
+
+-- The second half of 32 bytes.
+abbrev pub wide_word : (opcode : ℕ) → (t ahead : ℕ) → Address → ℕ
+wide_word opcode t ahead a =
+    opcode + (low_bits a.offset + ahead) % 2 ^ 9 * 2 ^ 12 + number a.base * 2 ^ 5 + t
+
+abbrev pub small_word : (n : ℕ) → ℕ
+small_word n = part_word 0xD2800000 17 n 0
+
+abbrev pub xmm_number : Xmm → ℕ
+xmm_number Xmm0 = 0
+xmm_number Xmm1 = 1
+xmm_number Xmm2 = 2
+xmm_number Xmm3 = 3
+xmm_number Xmm4 = 4
+xmm_number Xmm5 = 5
+xmm_number Xmm6 = 6
+xmm_number Xmm7 = 7
+
+-- An atomic update of what X16 points at.
+abbrev pub atomic_word : (opcode : ℕ) → Width → (own t : ℕ) → ℕ
+atomic_word opcode width own t = opcode + size_code width * 2 ^ 30 + own * 2 ^ 16 + 16 * 2 ^ 5 + t
+
+-- Puts an address in X16.
+abbrev pub address_words : Address → List ℕ
+address_words a =
+    constant_words 16 (sign_extended a.offset) ++ [ three_registers 0x8B000000 16 (number a.base) 16 ]
+
+abbrev pub is_near_base : Address → Bool
+is_near_base a = ltb (low_bits a.offset) 256 || leb (2 ^ 32 - 256) (low_bits a.offset)
+
+abbrev pub is_near_wide : Address → Bool
+is_near_wide a = ltb (low_bits a.offset) 240 || leb (2 ^ 32 - 256) (low_bits a.offset)
+
+-- The same loads and stores, from the address in X16.
+abbrev pub place_word : (opcode : ℕ) → Width → (t : ℕ) → ℕ
+place_word opcode width t = opcode + size_code width * 2 ^ 30 + 16 * 2 ^ 5 + t
+
+abbrev pub wide_place : (opcode : ℕ) → (t ahead : ℕ) → ℕ
+wide_place opcode t ahead = opcode + ahead * 2 ^ 12 + 16 * 2 ^ 5 + t
+
+-- An offset that has no room in a load or a store is added in X16 first.
+abbrev pub access_words : (opcode : ℕ) → Width → (t : ℕ) → Address → List ℕ
+access_words opcode width t a =
+    cond (is_near_base a) [ memory_word opcode width t a ] (address_words a ++ [ place_word opcode width t ])
+
+abbrev pub wide_access : (opcode : ℕ) → (first second : ℕ) → Address → List ℕ
+wide_access opcode first second a =
+    cond (is_near_wide a) [ wide_word opcode first 0 a, wide_word opcode second 16 a ]
+      (address_words a ++ [ wide_place opcode first 0, wide_place opcode second 16 ])
+
+-- What to add to a float instruction's opcode for doubles.
+abbrev pub double_bit : Precision → ℕ
+double_bit Single = 0
+double_bit Double = 2 ^ 22
+
+abbrev pub float_words : FloatOp → (kind x y : ℕ) → List ℕ
+float_words FloatOp.Add kind x y = [ three_registers (0x1E202800 + kind) x x y ]
+float_words FloatOp.Sub kind x y = [ three_registers (0x1E203800 + kind) x x y ]
+float_words FloatOp.Mul kind x y = [ three_registers (0x1E200800 + kind) x x y ]
+float_words FloatOp.Div kind x y = [ three_registers (0x1E201800 + kind) x x y ]
+float_words FloatOp.Sqrt kind x y = [ three_registers (0x1E21C000 + kind) x y 0 ]
+float_words (FloatOp.Round TiesEven) kind x y = [ three_registers (0x1E244000 + kind) x y 0 ]
+float_words (FloatOp.Round TowardNegative) kind x y = [ three_registers (0x1E254000 + kind) x y 0 ]
+float_words (FloatOp.Round TowardPositive) kind x y = [ three_registers (0x1E24C000 + kind) x y 0 ]
+float_words (FloatOp.Round TowardZero) kind x y = [ three_registers (0x1E25C000 + kind) x y 0 ]
+
+-- 2 ^ 63, as the top 16 bits of a float, and where in a word they go.
+abbrev pub limit_word : Precision → ℕ
+limit_word Single = 0xD2ABE010
+limit_word Double = 0xD2E87C10
+
+-- `EXTR`, which doubles a register and adds the top bit of X16.
+abbrev pub top_word : (r : ℕ) → ℕ
+top_word r = three_registers 0x93C0FC00 r r 16
+
+-- ## Instructions
+
+-- Puts an operand in X17.
+abbrev pub source_words : Source → List ℕ
+source_words (Reg r) = [ move_word 17 (number r) ]
+source_words (Mem a) = access_words 0x38400000 Bits64 17 a
+source_words (Imm n) = constant_words 17 (sign_extended n)
+
+-- Takes its right operand from X17. `ADDS` leaves the carry as `add` does, and `CFINV` turns it into a borrow, so
+-- that each condition tests the same flags after either. `ORR` has no form that sets flags.
+abbrev pub alu_words : AluOp → (r : ℕ) → List ℕ
+alu_words Add r = [ three_registers 0xAB000000 r r 17, 0xD500401F ]
+alu_words Sub r = [ three_registers 0xEB000000 r r 17 ]
+alu_words Cmp r = [ three_registers 0xEB000000 31 r 17 ]
+alu_words And r = [ three_registers 0xEA000000 r r 17 ]
+alu_words Or r = [ three_registers 0xAA000000 r r 17, three_registers 0xEA000000 31 r r ]
+alu_words Xor r = [ three_registers 0xCA000000 r r 17 ]
+alu_words Adc r = [ 0xD500401F, three_registers 0xBA000000 r r 17, 0xD500401F ]
+alu_words Sbb r = [ three_registers 0xFA000000 r r 17 ]
+
+-- `ADR X16, next`, for a sequence that ends this many words later.
+abbrev pub next_word : (words : ℕ) → ℕ
+next_word words = 0x10000010 + words * 2 ^ 5
+
+-- `LDRSW X17`, of the word that is three after it, and the sum of X16 and X17 in a register.
+abbrev pub distance_words : (d : ℕ) → List ℕ
+distance_words d = [ 0x98000071, three_registers 0x8B000000 d 16 17 ]
+
+-- `BR X16`
+abbrev pub jump_word : ℕ
+jump_word = 0xD61F0200
+
+-- `STR X16, [X4, #-8]!`
+abbrev pub push_word : ℕ
+push_word = 0xF81F8C90
+
+-- `LDR X16, [X4], #8`
+abbrev pub pop_word : ℕ
+pop_word = 0xF8408490
+
+-- All but its last word, which is the distance from the end. A linker fills that in, so it is data, which the code
+-- loads.
+abbrev pub relative_words : RelativeOp → List ℕ
+relative_words Jump = next_word 5 ∷ distance_words 16 ++ [ jump_word ]
+relative_words (JumpIf c) =
+    (0x540000C0 + inverted_code c) ∷ next_word 5 ∷ distance_words 16 ++ [ jump_word ]
+-- The distance is loaded before the push, which could be thought to change it.
+relative_words Call =
+    [ next_word 6, 0x98000091, three_registers 0x8B000000 17 16 17, push_word, 0xD61F0220 ]
+relative_words (LoadAddress r) = next_word 5 ∷ distance_words (number r) ++ [ 0x14000002 ]
+
+abbrev pub words_of : Instruction → List ℕ
+words_of (Mov r (Reg from)) = [ move_word (number r) (number from) ]
+words_of (Mov r (Mem a)) = access_words 0x38400000 Bits64 (number r) a
+words_of (Mov r (Imm n)) = constant_words (number r) (sign_extended n)
+words_of (MovAbs r n) = constant_words (number r) n
+words_of (Lea r a) =
+    constant_words 16 (sign_extended a.offset)
+    ++ [ three_registers 0x8B000000 (number r) (number a.base) 16 ]
+words_of (Load r w a) = access_words 0x38400000 w (number r) a
+words_of (Store w a r) = access_words 0x38000000 w (number r) a
+words_of (ZeroExtend r width) = [ extension_word 0xD3400000 width (number r) ]
+words_of (SignExtend r width) = [ extension_word 0x93400000 width (number r) ]
+words_of (Alu op r from) = source_words from ++ alu_words op (number r)
+words_of (Imul r from) = source_words from ++ [ three_registers 0x9B007C00 (number r) (number r) 17 ]
+words_of (Shift op r) = [ three_registers (shift_opcode op) (number r) (number r) 1 ]
+words_of (Cmov c r from) =
+    [ three_registers 0x9A800000 (number r) (number from) (number r) + condition_code c * 2 ^ 12 ]
+words_of (LeaWide r n) =
+    constant_words 16 (if ltb n (2 ^ 31) then n else n + (2 ^ 64 - 2 ^ 32))
+    ++ [ three_registers 0x8B000000 (number r) (number r) 16 ]
+words_of (ShiftImm op r count) =
+    [ small_word count, three_registers (shift_opcode op) (number r) (number r) 17 ]
+words_of (Rorx r count) =
+    [ small_word count, three_registers 0x9AC02C00 (number r) (number r) 17 ]
+words_of (Set c r) =
+    [ three_registers 0x9A800400 17 31 31 + inverted_code c * 2 ^ 12,
+      three_registers 0xB3401C00 (number r) 17 0 ]
+words_of Cqo = [ small_word 63, three_registers 0x9AC02800 2 0 17 ]
+words_of (Mul r) =
+    [ three_registers 0x9BC07C00 17 0 (number r), three_registers 0x9B007C00 0 0 (number r),
+      move_word 2 17 ]
+words_of (Idiv r) =
+    [ three_registers 0x9AC00C00 17 0 (number r), three_registers 0x9B008000 2 17 (number r),
+      move_word 0 17 ]
+words_of (Bits Lzcnt r from) = [ three_registers 0xDAC01000 (number r) (number from) 0 ]
+words_of (Bits Tzcnt r from) =
+    [ three_registers 0xDAC00000 17 (number from) 0, three_registers 0xDAC01000 (number r) 17 0 ]
+words_of (ToXmm x r) = [ three_registers 0x9E670000 (xmm_number x) (number r) 0 ]
+words_of (FromXmm Single r x) = [ three_registers 0x1E260000 (number r) (xmm_number x) 0 ]
+words_of (FromXmm Double r x) = [ three_registers 0x9E660000 (number r) (xmm_number x) 0 ]
+words_of (LoadWide a) = wide_access 0x3CC00000 16 17 a
+words_of (StoreWide a) = wide_access 0x3C800000 16 17 a
+words_of (EqualWide a) =
+    wide_access 0x3CC00000 18 19 a ++ [ three_registers 0x6EE08C00 16 16 18, three_registers 0x6EE08C00 17 17 19 ]
+words_of (SignsWide r) = [ part_word 0xD2800000 (number r) 0 0, three_registers 0x4E183C00 16 17 0,
+    top_word (number r), three_registers 0x4E083C00 16 17 0, top_word (number r),
+    three_registers 0x4E183C00 16 16 0, top_word (number r), three_registers 0x4E083C00 16 16 0,
+    top_word (number r) ]
+words_of (SpreadWide x) =
+    [ three_registers 0x4E080400 16 (xmm_number x) 0, three_registers 0x4E080400 17 (xmm_number x) 0 ]
+words_of ClearHighHalves = [ 0xD503201F ]
+words_of Pause = [ 0xD503203F ]
+words_of (Locked LockedOp.Swap w a r) =
+    address_words a ++ [ atomic_word 0x38E08000 w (number r) (number r) ]
+words_of (Locked LockedOp.Add w a r) =
+    address_words a ++ [ atomic_word 0x38E00000 w (number r) (number r) ]
+-- `CASAL` sets no flags, so X17 keeps what was expected.
+words_of (Locked LockedOp.CompareSwap w a r) =
+    address_words a
+    ++ [ 0xD3400011 + last_bit w * 2 ^ 10, atomic_word 0x08E0FC00 w 0 (number r),
+      three_registers 0xEB000000 31 0 17 ]
+words_of (Float op p x y) = float_words op (double_bit p) (xmm_number x) (xmm_number y)
+words_of (MulAdd p sum x y) =
+    [ three_registers (0x1F000000 + double_bit p) (xmm_number sum) (xmm_number x) (xmm_number y)
+      + xmm_number sum * 2 ^ 10 ]
+-- `FCMP` leaves other flags than `ucomis` where one is less, or a NaN: none, and all but the carry.
+words_of (Ucomis p x y) =
+    [ three_registers (0x1E202000 + double_bit p) 0 (xmm_number x) (xmm_number y), 0xD53B4210,
+      0xD2BA0011, three_registers 0x9A804000 16 31 16, three_registers 0x9A806000 16 17 16, 0xD51B4210 ]
+words_of (IntToFloat p x r) = [ three_registers (0x9E220000 + double_bit p) (xmm_number x) (number r) 0 ]
+-- `FCVTZS` gives the nearest word where the number is out of range, and 0 for a NaN. Both are not below 2 ^ 63, and
+-- then the result is 2 ^ 63. X17 keeps the flags.
+words_of (FloatToInt p r x) =
+    [ 0xD53B4211, three_registers (0x9E380000 + double_bit p) (number r) (xmm_number x) 0, limit_word p,
+      0x9E670214, three_registers (0x1E202000 + double_bit p) 0 (xmm_number x) 20, 0xD2F00010,
+      three_registers 0x9A802000 (number r) 16 (number r), 0xD51B4211 ]
+words_of (FloatToFloat Single x y) = [ three_registers 0x1E624000 (xmm_number x) (xmm_number y) 0 ]
+words_of (FloatToFloat Double x y) = [ three_registers 0x1E22C000 (xmm_number x) (xmm_number y) 0 ]
+-- Where the high half is zero, `UDIV` does. Otherwise X16 counts 64 steps, each of which moves a bit of the quotient
+-- in and one of the dividend out, and takes the divisor, which is in X17, from what is left if that fits.
+words_of (Div r) =
+    let n = number r in
+    [ 0xB50000A2, three_registers 0x9AC00800 16 0 n, three_registers 0x9B008000 2 16 n, 0xAA1003E0, 0x1400000B,
+      three_registers 0xAA000000 17 31 n, 0xD2800810, 0xBA000000, 0xBA020042, 0xFA513042, 0x54000043,
+      0xCB110042, 0xD1000610, 0xB5FFFF50, 0xBA000000 ]
+words_of (Bits Popcnt r from) =
+    [ three_registers 0x9E670000 18 (number from) 0, 0x0E205A52, 0x0E31BA52, three_registers 0x9E660000 (number r) 18 0 ]
+words_of (Relative op distance) = relative_words op ++ [ distance ]
+words_of (CallIndirect r) = [ move_word 17 (number r), next_word 3, push_word, 0xD61F0220 ]
+words_of (JumpIndirect r) = [ 0xD61F0000 + number r * 2 ^ 5 ]
+words_of Ret = [ pop_word, jump_word ]
+-- `BLR X28`. Whoever starts the program or a thread leaves the kernel's address there, or that of what stands in
+-- for it. No other instruction has this register.
+words_of Syscall = [ 0xD63F0380 ]
+words_of _ = [ 0 ]  -- `UDF`
+
+unfoldable pub code_bytes : List ℕ → Bytes
+code_bytes [] = []
+code_bytes (word ∷ rest) = little_endian 4 word ++ code_bytes rest
+
+unfoldable pub relative_opcode : RelativeOp → Bytes
+relative_opcode op = code_bytes (relative_words op)
+
+abbrev pub relative : RelativeOp → (distance : ℕ) → Bytes
+relative op distance = relative_opcode op ++ little_endian 4 distance
+
+unfoldable pub encode : Instruction → Bytes
+encode i = code_bytes (words_of i)
+
+-- ## What has an encoding
+
+abbrev pub supports : Instruction → Bool
+supports (Mov _ _) = true
+supports (MovAbs _ _) = true
+supports (Lea _ _) = true
+supports (Load _ _ _) = true
+supports (Store _ _ _) = true
+supports (ZeroExtend _ _) = true
+supports (SignExtend _ _) = true
+supports (Alu _ _ _) = true
+supports (Imul _ _) = true
+supports (Shift _ _) = true
+supports (Cmov _ _ _) = true
+supports (LeaWide _ _) = true
+supports (ShiftImm _ _ _) = true
+supports (Rorx _ _) = true
+supports (Set _ _) = true
+supports Cqo = true
+supports (Mul _) = true
+supports (Idiv _) = true
+supports (Bits Lzcnt _ _) = true
+supports (Bits Tzcnt _ _) = true
+supports (ToXmm _ _) = true
+supports (FromXmm _ _ _) = true
+supports (LoadWide _) = true
+supports (StoreWide _) = true
+supports (EqualWide _) = true
+supports (SignsWide _) = true
+supports (SpreadWide _) = true
+supports ClearHighHalves = true
+supports Pause = true
+supports (Locked _ _ _ _) = true
+supports (Div _) = true
+supports (Bits _ _ _) = true
+supports (Float _ _ _ _) = true
+supports (MulAdd _ _ _ _) = true
+supports (Ucomis _ _ _) = true
+supports (IntToFloat _ _ _) = true
+supports (FloatToInt _ _ _) = true
+supports (FloatToFloat _ _ _) = true
+supports (Relative _ _) = true
+supports (CallIndirect _) = true
+supports (JumpIndirect _) = true
+supports Ret = true
+supports Ud2 = true
+supports Syscall = true
+
+-- Each number fits its Rattle type.
+abbrev pub FitsTypes : Instruction → Type 0
+FitsTypes (Mov _ from) = SourceFitsTypes from
+FitsTypes (MovAbs _ n) = n < 2 ^ 64
+FitsTypes (Lea _ a) = IsI32 a.offset
+FitsTypes (LeaWide _ n) = n < 2 ^ 32
+FitsTypes (Load _ _ a) = IsI32 a.offset
+FitsTypes (Store _ a _) = IsI32 a.offset
+FitsTypes (LoadWide a) = IsI32 a.offset
+FitsTypes (EqualWide a) = IsI32 a.offset
+FitsTypes (StoreWide a) = IsI32 a.offset
+FitsTypes (Alu _ _ from) = SourceFitsTypes from
+FitsTypes (Imul _ from) = SourceFitsTypes from
+FitsTypes (ShiftImm _ _ count) = count < 256
+FitsTypes (Rorx _ count) = count < 256
+FitsTypes (Locked _ _ a _) = IsI32 a.offset
+FitsTypes (Relative _ distance) = distance < 2 ^ 32
+FitsTypes _ = Unit
+
+abbrev pub InRange : Instruction → Type 0
+InRange i = FitsTypes i × (supports i ≡ true)

@@ -5,7 +5,8 @@
 
 ghost { from Rattle.encoding.specs.Format use ◌>>=◌ };
 ghost {
-  from Rattle.object.specs.Code use field_value, fill, has_near, is_close, is_near, overwrite, width
+  from Rattle.object.specs.Code use
+      branches_to, field_value, fill, has_near, is_close, is_near, overwrite, to_stub, width
 };
 ghost { from Rattle.object.specs.Formats.Relocation use format as format_of_Relocation };
 ghost { from Rattle.object.specs.Formats.RelocationField use format as format_of_Field };
@@ -36,6 +37,16 @@ pub enum Field {
     WordLow,
     /// The high half of that distance. It comes right after the `WordLow`.
     WordHigh,
+    /// A whole word: `BL`, or `B`.
+    Call,
+    Jump,
+    /// The words that put an address in this register: `ADRP`, and then `ADD`.
+    PageHigh(u8),
+    PageLow(u8),
+    /// A `Call` or a `Jump` that reaches 128 MiB, with a stub this far after its end, for a target that isn't so
+    /// close. The stub reaches 4 GiB.
+    CallOrStub(u32),
+    JumpOrStub(u32),
 }
 
 impl Field {
@@ -64,6 +75,13 @@ impl Field {
             Field::FarHigh => distance.wrapping_add(10) / (1 << 31),
             Field::WordLow => distance,
             Field::WordHigh => distance.wrapping_add(4) / (1 << 32),
+            Field::Call | Field::CallOrStub(_) => 0x9400_0000 + distance / 4 % (1 << 26),
+            Field::Jump | Field::JumpOrStub(_) => 0x1400_0000 + distance / 4 % (1 << 26),
+            Field::PageHigh(register) => {
+                let pages = (target / 4096).wrapping_sub(place / 4096) % (1 << 21);
+                0x9000_0000 + pages % 4 * (1 << 29) + pages / 4 * 32 + register as u64 % 32
+            }
+            Field::PageLow(register) => 0x9100_0000 + target % 4096 * 1024 + register as u64 % 32 * 33,
         };
         (value % (1 << 32)) as u32
     }
@@ -91,6 +109,24 @@ impl Encode for Field {
                 7u8.encode(out);
                 gap.encode(out);
             }
+            Field::Call => 8u8.encode(out),
+            Field::Jump => 9u8.encode(out),
+            Field::PageHigh(register) => {
+                10u8.encode(out);
+                register.encode(out);
+            }
+            Field::PageLow(register) => {
+                11u8.encode(out);
+                register.encode(out);
+            }
+            Field::CallOrStub(gap) => {
+                12u8.encode(out);
+                gap.encode(out);
+            }
+            Field::JumpOrStub(gap) => {
+                13u8.encode(out);
+                gap.encode(out);
+            }
         }
     }
 
@@ -104,6 +140,12 @@ impl Encode for Field {
             5 => Ok(Field::Address(u8::decode(input)?)),
             6 => Ok(Field::NearOrStub(u32::decode(input)?)),
             7 => Ok(Field::AddressOrStub(u32::decode(input)?)),
+            8 => Ok(Field::Call),
+            9 => Ok(Field::Jump),
+            10 => Ok(Field::PageHigh(u8::decode(input)?)),
+            11 => Ok(Field::PageLow(u8::decode(input)?)),
+            12 => Ok(Field::CallOrStub(u32::decode(input)?)),
+            13 => Ok(Field::JumpOrStub(u32::decode(input)?)),
             _ => Err(input.error(DecodeErrorKind::InvalidValue)),
         }
     }
@@ -228,8 +270,31 @@ fn fill(bytes: &mut [u8], field: Field, offset: usize, place: u64, target: u64)
                 overwrite(bytes, offset + 1, gap);
             }
         }
+        Field::CallOrStub(gap) => {
+            let word = if branches_to(place, target) { value } else { to_stub(0x9400_0000, gap) };
+            overwrite(bytes, offset, word);
+        }
+        Field::JumpOrStub(gap) => {
+            let word = if branches_to(place, target) { value } else { to_stub(0x1400_0000, gap) };
+            overwrite(bytes, offset, word);
+        }
         _ => overwrite(bytes, offset, value),
     }
+}
+
+/// Whether a `BL` or a `B` at `place` reaches `target`.
+fn branches_to(place: u64, target: u64) -> bool
+    ensures { result ≡ branches_to place target }
+{
+    target.wrapping_sub(place).wrapping_add(1 << 27) < 1 << 28
+}
+
+/// A `BL` or a `B` to the stub that starts `gap` bytes after the end of its word.
+fn to_stub(opcode: u32, gap: u32) -> u32
+    requires { opcode ≤ 0x94000000 }
+    ensures { result ≡ to_stub opcode gap }
+{
+    opcode + (gap / 4 + 1) % (1 << 26)
 }
 
 fn is_close(place: u64, width: u64, target: u64) -> bool

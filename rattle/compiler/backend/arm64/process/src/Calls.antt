@@ -1,0 +1,207 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A call of one of libSystem's functions, as a thread makes it. **This file is trusted.**
+--
+-- A thread calls a function by branching to the address that dyld left in its slot, with the address to return to
+-- in X30. Apple's convention has the arguments in X0 to X7, and those that C declares with `...` on the stack, at
+-- SP, 8 bytes each. A function reads its arguments as its row's kinds say, and its buffers from the thread's memory.
+-- It makes a request of the world in MIR's own terms, and the world's reply is MIR's too. The function writes what
+-- the reply received at the start of each buffer that it fills, and returns with its result in X0, in C's way: -1 on
+-- a failure, with the error's number in the thread's `errno`.
+--
+-- This covers the rows of `logic/macos/calls`. The calls that `macos_calls` gives apart from its rows, those of a
+-- list of buffers and of a message, aren't covered yet: `request_for` has nothing for them.
+
+from Arm64.Execute use Bytes, load, stored, wrap
+from Arm64.State use Registers, reg
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
+from RattleCallTable.Linux.External.Signature use Extent, Result
+from RattleDenotation.Platform use Exchange, SystemRequest
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from RattleLinux.Translation use Kind, may_be_null
+from RattleMacos.Calls use Row
+from native.Bool use eqb, ltb
+from native.List use length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- ## Arguments
+
+-- Argument `index`, where Apple's convention puts it. Only those after a `...` are on the stack.
+abbrev pub argument : (fixed : Option ℕ) → Registers → Bytes → (index : ℕ) → ℕ
+argument (some count) s bytes index =
+    cond (ltb index count) (reg s index) (load 8 (wrap (s.sp + 8 * (index - count))) bytes)
+argument none s bytes index = reg s index
+
+-- The bytes from `address` on, up to the first zero and with it. A path has at most 4096, so a longer one
+-- isn't read here.
+unfoldable pub string_at : (room address : ℕ) → Bytes → Option (List ℕ)
+string_at zero _ _ = none
+string_at (suc room) address bytes =
+    cond (eqb (bytes address % 256) 0) (some [ 0 ]) (
+      elim (string_at room (wrap (address + 1)) bytes) [
+        | some rest ↦ some (bytes address % 256 ∷ rest)
+        | none ↦ none
+      ])
+
+unfoldable pub bytes_at : (count address : ℕ) → Bytes → List ℕ
+bytes_at zero _ _ = []
+bytes_at (suc count) address bytes = bytes address % 256 ∷ bytes_at count (wrap (address + 1)) bytes
+
+-- How many bytes a buffer has. An argument gives the number of its items.
+abbrev pub size_in : Extent → (argument : ℕ → ℕ) → Option ℕ
+size_in (Extent.fixed size) _ = some size
+size_in (Extent.items index item) argument = some (argument index * item)
+size_in (Extent.nodes _) _ = none
+
+-- ## The request
+
+-- A buffer of the thread's memory, from `start`.
+pub record Range : Type 0 where
+  pub start : ℕ
+  pub size : ℕ
+
+-- What a call reads of the thread, and what it may write.
+pub record Reading : Type 0 where
+  pub arguments : List ℕ
+  pub sent : List (List ℕ)
+  pub reads : List Range  -- the memory that it reads, for its buffers
+  pub fills : List Range  -- each buffer that it may fill, in order
+
+abbrev pub nothing_read : Reading
+nothing_read = record { arguments = []; sent = []; reads = []; fills = [] }
+
+abbrev pub with_argument : ℕ → Reading → Reading
+with_argument word it = record it { arguments = it.arguments ++ [ word ] }
+
+abbrev pub with_sent : Range → Bytes → Reading → Reading
+with_sent range bytes it =
+    record it { sent = it.sent ++ [ bytes_at range.size range.start bytes ]; reads = it.reads ++ [ range ] }
+
+abbrev pub with_filled : Range → Reading → Reading
+with_filled range it = record it { fills = it.fills ++ [ range ] }
+
+-- What MIR sees of one argument. A pointer that may be null shows as 0 if it is, and then has no buffer, and as 1
+-- if not. A C `int` is the low half of its register.
+abbrev pub read_one : Kind → (word : ℕ) → (argument : ℕ → ℕ) → Bytes → Reading → Option Reading
+read_one Kind.narrow word _ _ it = some (with_argument (word % 2 ^ 32) it)
+read_one Kind.wide word _ _ it = some (with_argument word it)
+read_one Kind.path word _ bytes it =
+    elim (string_at 4096 word bytes) [
+      | some string ↦ some (with_sent (record { start = word; size = length string }) bytes it)
+      | none ↦ none
+    ]
+read_one Kind.unknown _ _ _ _ = none
+read_one kind word argument bytes it =
+    cond (may_be_null kind && eqb word 0) (some (with_argument 0 it)) (
+      let shown = cond (may_be_null kind) (with_argument 1 it) it in
+      elim kind [
+        | Kind.input extent _ ↦
+            elim (size_in extent argument) [
+              | some size ↦ some (with_sent (record { start = word; size = size }) bytes shown)
+              | none ↦ none
+            ]
+        | Kind.output extent _ ↦
+            elim (size_in extent argument) [
+              | some size ↦ some (with_filled (record { start = word; size = size }) shown)
+              | none ↦ none
+            ]
+        | Kind.updated extent _ ↦
+            elim (size_in extent argument) [
+              | some size ↦
+                  let range : Range = record { start = word; size = size } in
+                  some (with_filled range (with_sent range bytes shown))
+              | none ↦ none
+            ]
+        | _ ↦ none
+      ])
+
+unfoldable pub read_all : (index : ℕ) → List Kind → (argument : ℕ → ℕ) → Bytes → Reading → Option Reading
+read_all _ [] _ _ it = some it
+read_all index (kind ∷ kinds) argument bytes it =
+    elim (read_one kind (argument index) argument bytes it) [
+      | some next ↦ read_all (suc index) kinds argument bytes next
+      | none ↦ none
+    ]
+
+-- What the thread asks, if it calls this row's function now.
+abbrev pub reading_of : Row → Registers → Bytes → Option Reading
+reading_of row s bytes = read_all 0 row.kinds (argument row.fixed s bytes) bytes nothing_read
+
+abbrev pub request_of : Row → Reading → SystemRequest
+request_of row it = record { name = row.name; arguments = it.arguments; sent = it.sent }
+
+-- ## The reply
+
+-- How C gives a function's result.
+pub data Answer : Type 0 where
+  long : Answer  -- 64 bits, and -1 on a failure
+  int : Answer  -- the low 32 bits, and -1 on a failure
+  unsigned : Answer  -- the low 32 bits, and it never fails
+
+-- `logic/macos/calls/tests/headers.py` checks that each function's result has this size.
+abbrev pub answer_of : Result → Answer
+answer_of Result.wide = long
+answer_of Result.unsigned = unsigned
+answer_of _ = int
+
+-- What X0 holds of a result. An `int`'s upper half is the function's to choose.
+abbrev pub Returns : Answer → ℤ → (x0 : ℕ) → Type 0
+Returns long (pos n) x0 = x0 ≡ n % 2 ^ 64
+Returns long (negsuc _) x0 = x0 ≡ 2 ^ 64 - 1
+Returns int (pos n) x0 = x0 % 2 ^ 32 ≡ n % 2 ^ 32
+Returns int (negsuc _) x0 = x0 % 2 ^ 32 ≡ 2 ^ 32 - 1
+Returns unsigned (pos n) x0 = x0 % 2 ^ 32 ≡ n % 2 ^ 32
+Returns unsigned (negsuc _) _ = ⊥
+
+-- The error's number, in `errno`, if the call failed.
+abbrev pub error_of : ℤ → Option ℕ
+error_of (negsuc error) = some (suc error)
+error_of (pos _) = none
+
+unfoldable pub written : List ℕ → (address : ℕ) → Bytes → Bytes
+written [] _ bytes = bytes
+written (byte ∷ more) address bytes = written more (wrap (address + 1)) (stored 1 address byte bytes)
+
+-- The memory after the reply: each buffer that the call may fill starts with what it received, and nothing else
+-- changed but `errno`, on a failure. Nothing is written past a buffer's end.
+unfoldable pub filled_in : List Range → List (List ℕ) → Bytes → Option Bytes
+filled_in [] _ bytes = some bytes
+filled_in (range ∷ ranges) [] bytes = filled_in ranges [] bytes
+filled_in (range ∷ ranges) (got ∷ rest) bytes =
+    cond (ltb range.size (length got)) none (filled_in ranges rest (written got range.start bytes))
+
+abbrev pub with_error : (errno_at : ℕ) → Option ℕ → Bytes → Bytes
+with_error errno_at (some error) bytes = stored 4 errno_at error bytes
+with_error _ none bytes = bytes
+
+-- The bytes just below SP, which a function may use for its own frame, `room` of them.
+abbrev pub in_frame : (sp room address : ℕ) → Bool
+in_frame sp room address = ltb address sp && not (ltb address (sp - room))
+
+-- The memory is as expected, but in the function's frame, which may hold anything.
+abbrev pub AgreesOutside : (sp room : ℕ) (now expected : Bytes) → Type 0
+AgreesOutside sp room now expected = (address : ℕ) → in_frame sp room address ≡ false → now address ≡ expected address
+
+-- A function keeps X19 to X29, SP and X18, which is Apple's own, and the low 64 bits of V8 to V15. It returns to
+-- the address that was in X30. It may leave anything in the other registers, and in the flags.
+pub record Keeps (before after : Registers) : Type 0 where
+  pub saved : (number : ℕ) → (ltb 17 number && ltb number 30) ≡ true → after.x number % 2 ^ 64 ≡ before.x number % 2 ^ 64
+  pub stack : after.sp % 2 ^ 64 ≡ before.sp % 2 ^ 64
+  pub vectors : (number : ℕ) → (ltb 7 number && ltb number 16) ≡ true → after.q number % 2 ^ 64 ≡ before.q number % 2 ^ 64
+  pub returns_to : after.pc ≡ before.x 30 % 2 ^ 64
+
+-- The thread after the function has returned with this reply.
+pub record Answers (row : Row) (it : Reading) (reply : Exchange) (errno_at room : ℕ)
+    (before : Registers) (bytes : Bytes) (after : Registers) (now : Bytes) : Type 0 where
+  pub is_its_reply : reply.request ≡ request_of row it
+  pub keeps : Keeps before after
+  pub result : Returns (answer_of row.result) reply.result (after.x 0)
+  pub filled : Bytes
+  pub fills : filled_in it.fills reply.received bytes ≡ some filled
+  pub memory : AgreesOutside (before.sp % 2 ^ 64) room now (with_error errno_at (error_of reply.result) filled)
+  -- Memory holds bytes, whatever the function wrote and the world sent. **Assumed**, as of any machine.
+  pub are_bytes : (address : ℕ) → now address < 256

@@ -3,7 +3,7 @@
 
 //! Writes a file as the compiler writes an executable: under another name, with a hole, and then it renames it.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 #![never_panics]
 
 use object::{Rope, Run};

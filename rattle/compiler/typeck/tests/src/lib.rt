@@ -3,7 +3,7 @@
 
 //! Checks each function of a crate, for `cases/`.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 
 use base::{ItemId, Span};
 use crate_loader::Crate;

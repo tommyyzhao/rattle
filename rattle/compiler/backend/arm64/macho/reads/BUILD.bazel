@@ -1,0 +1,19 @@
+# Copyright 2026 Anthropic PBC
+# SPDX-License-Identifier: Apache-2.0
+
+load("//bazel:rules.bzl", "rattle_library")
+
+# That macOS's loader reads the file of `arm64_macho` as the linker's image. Only arm64 macOS builds it: `prove.py`
+# lists it beside the other arm64 crates.
+rattle_library(
+    name = "arm64_macho_reads",
+    proves_on_build = False,
+    logic = "//compiler:backend_logic",
+    deps = [
+        "//compiler/backend/arm64/macho:arm64_macho",
+        "//compiler/backend/link",
+        "//compiler/lemmas/goals:goal_lemmas",
+        "//compiler/lemmas/std:std_lemmas",
+        "//library/std",
+    ],
+)

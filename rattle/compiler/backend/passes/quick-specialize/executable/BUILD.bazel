@@ -11,6 +11,7 @@ rattle_library(
     logic = "//compiler:logic",
     threads = 4,
     deps = [
+        "//compiler/backend/codegen/common/linked",
         "//compiler/backend/abi/tables",
         "//compiler/backend/abi/tables/linking:table_linking",
         "//compiler/backend/abi/tables/recipes",

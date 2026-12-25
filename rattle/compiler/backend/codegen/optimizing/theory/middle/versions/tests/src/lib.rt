@@ -2,5 +2,5 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Examples of the facts of second versions.
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 #![total]

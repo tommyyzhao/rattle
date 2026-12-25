@@ -1,0 +1,93 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Sleeping and waking, with macOS's `os_sync` functions, which wait on a word as Linux's futexes do. The proofs
+//! of these are still Linux's, and don't hold of them.
+
+ghost { from Rattle.assembler.specs.Assembler use Meets };
+ghost { use Rattle.runtime.specs.Routines as spec };
+
+use crate::macos::{self, Host};
+use assembler::Instruction::{Alu, Mov, Ret, ZeroExtend};
+use assembler::Register::{R8, R9, R10, Rcx, Rdx, Rsi};
+use assembler::RelativeOp::JumpIf;
+use assembler::Source::{Imm, Reg};
+use assembler::{AluOp, Assembler, Condition, Width};
+use object::Code;
+
+/// The size of the word.
+const WORD_BYTES: i32 = 4;
+
+/// `OS_SYNC_WAIT_ON_ADDRESS_NONE` and `OS_SYNC_WAKE_BY_ADDRESS_NONE`: the word isn't shared with another process.
+const NO_FLAGS: i32 = 0;
+
+/// `OS_CLOCK_MACH_ABSOLUTE_TIME`, which a timeout counts on.
+const CLOCK: i32 = 32;
+
+/// `fn(word: *const u32, expected: u32, has_timeout: bool, nanoseconds: u64)`. The timeout counts from now, and the
+/// wait may end early. A timeout of zero only lets other threads run, and macOS would refuse it.
+pub fn wait() -> Code
+    ensures { Meets result spec.WaitCode }
+{
+    let mut asm = Assembler::new();
+    let sleep = asm.new_label();
+    let to_sleep = sleep.label();
+    let no_time = asm.new_label();
+    let to_no_time = no_time.label();
+
+    asm.emit(ZeroExtend(Rsi, Width::Bits32));
+    asm.emit(ZeroExtend(Rdx, Width::Bits8));
+    asm.emit(Alu(AluOp::Cmp, Rdx, Imm(0)));
+    asm.jump(JumpIf(Condition::Equal), to_sleep);
+    asm.emit(Alu(AluOp::Cmp, Rcx, Imm(0)));
+    asm.jump(JumpIf(Condition::Equal), to_no_time);
+
+    asm.emit(Mov(R9, Reg(Rcx)));
+    asm.emit(Mov(R8, Imm(CLOCK)));
+    asm.emit(Mov(R10, Imm(NO_FLAGS)));
+    asm.emit(Mov(Rdx, Imm(WORD_BYTES)));
+    macos::call(&mut asm, Host::WaitAtMost);
+    asm.emit(Ret);
+
+    asm.bind(sleep);
+    asm.emit(Mov(R10, Imm(NO_FLAGS)));
+    asm.emit(Mov(Rdx, Imm(WORD_BYTES)));
+    macos::call(&mut asm, Host::Wait);
+    asm.emit(Ret);
+
+    asm.bind(no_time);
+    macos::call(&mut asm, Host::Yield);
+    asm.emit(Ret);
+
+    asm.finish_short()
+}
+
+/// `fn(address: u64, count: u32)`. macOS wakes one thread or all of them, so a count above one wakes all. A wait may
+/// end early anyway.
+pub fn wake() -> Code
+    ensures { Meets result spec.WakeCode }
+{
+    let mut asm = Assembler::new();
+    let one = asm.new_label();
+    let to_one = one.label();
+    let done = asm.new_label();
+    let to_done = done.label();
+
+    asm.emit(ZeroExtend(Rsi, Width::Bits32));
+    asm.emit(Alu(AluOp::Cmp, Rsi, Imm(0)));
+    asm.jump(JumpIf(Condition::Equal), to_done);
+    asm.emit(Alu(AluOp::Cmp, Rsi, Imm(1)));
+    asm.emit(Mov(Rsi, Imm(WORD_BYTES)));
+    asm.emit(Mov(Rdx, Imm(NO_FLAGS)));
+    asm.jump(JumpIf(Condition::Equal), to_one);
+    macos::call(&mut asm, Host::WakeAll);
+    asm.emit(Ret);
+
+    asm.bind(one);
+    macos::call(&mut asm, Host::WakeOne);
+
+    asm.bind(done);
+    asm.emit(Ret);
+
+    asm.finish_short()
+}

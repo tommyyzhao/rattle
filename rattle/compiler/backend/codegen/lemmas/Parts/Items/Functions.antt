@@ -49,7 +49,7 @@ from Rattle.x64_backend.specs.Inputs use signature_for
 from Rattle.x64_backend.specs.Lemmas.Functions use is_plan_for, keeps_header
 from Rattle.x64_backend.specs.Thunks use AreCovered, IsThunkFor
 from Rattle.x64_backend.types use function-Compiled as Compiled, signature-Signatures as Signatures
-from Rattle.x64_linking.specs.Objects use
+from Rattle.linked.specs.Objects use
     Defines, DefinesCode, DefinesLabel, HasOwnTables, system_call_id
 use Rattle.x64_refinement.specs.Convention
 from Rattle.x64_refinement.specs.Internal.Frame use Nest, Plan

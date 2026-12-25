@@ -1,0 +1,567 @@
+// SPDX-License-Identifier: Apache-2.0
+
+#![targets("x86_64-linux", "aarch64-macos")]
+
+//! Writes an executable for macOS, which macOS's own loader starts. `cli`'s `mac` makes one of the linker's file.
+//!
+//! Each function is total, and the crate only allocates (`specs/Allows.antt`). That the file is what
+//! `process/src/Loading.antt` reads as the image is step 3 of `../PROCESS.md`.
+//!
+//! | Segment          | Rights        | What it has                                              |
+//! |------------------|---------------|----------------------------------------------------------|
+//! | `__TEXT`         | Read, execute | A page of headers                                        |
+//! | `__RATTLE_CONST` | Read          | The image's first segment                                |
+//! | `__RATTLE_TEXT`  | Read, execute | Its code                                                 |
+//! | `__RATTLE_DATA`  | Read, write   | Its variables, and zeros up to where the image ends      |
+//! | `__DATA_CONST`   | Read          | A pointer to each foreign function that it may call      |
+//! | `__LINKEDIT`     | Read          | The functions' names, and the signature                  |
+//!
+//! The image lies in memory as the linker laid it out, a page above the headers. The table of pointers starts where the
+//! image ends, so code finds it at `Marker::LocalsEnd`. macOS fills it in and then makes it read-only. Its slots are
+//! for macOS's functions first, and then for those of one other library, if the program calls foreign code. The
+//! signature has no identity, as Apple's linker's hasn't.
+
+/// macOS's pages.
+mod sha256;
+
+pub const PAGE: u64 = 0x4000;
+
+/// Where macOS puts an executable before it slides it. All below is left unmapped.
+const BASE: u64 = 1 << 32;
+
+const SEGMENT: u32 = 0x19;
+const LIBRARY: &[u8] = b"/usr/lib/libSystem.B.dylib";
+const LOADER: &[u8] = b"/usr/lib/dyld";
+const MAGIC: u32 = 0xFEED_FACF;
+const ARM64: u32 = 0x0100_000C;
+const EXECUTE: u32 = 2;
+
+/// All symbols are found, by library, and the image may go anywhere.
+const FLAGS: u32 = 0x20_0085;
+
+/// macOS 14.4, the first with `os_sync_wait_on_address`.
+const OLDEST: u32 = 14 << 16 | 4 << 8;
+
+/// `DYLD_CHAINED_PTR_64_OFFSET`
+const POINTER_FORMAT: u16 = 6;
+
+const SEGMENTS: usize = 7;
+
+/// A signature has a hash for each piece of this size.
+const HASHED: usize = 4096;
+const HASH_BYTES: usize = 32;
+const DIRECTORY_BYTES: usize = 88;
+
+/// One of the image's segments. Its place in memory is where the last one's memory ends, in whole pages.
+#[derive(Drop)]
+pub struct Segment<'a> {
+    pub bytes: &'a [u8],
+    /// How many bytes it has in memory. Those past its own are zero.
+    pub size: u64,
+}
+
+#[derive(Drop)]
+pub struct Image<'a> {
+    pub constants: Segment<'a>,
+    pub code: Segment<'a>,
+    pub variables: Segment<'a>,
+    /// Where the program starts, from the image's start.
+    pub entry: u64,
+    /// The names in C of macOS's functions, in the order of the table.
+    pub imports: &'a [&'a str],
+    /// The path that macOS's loader finds another library at, and the names of its functions, which come next.
+    pub library: Option<&'a str>,
+    pub foreign: &'a [&'a str],
+    /// It names the signature.
+    pub name: &'a str,
+}
+
+/// Gives nothing if the table takes more than a page, or a size is more than a file can hold.
+#[total]
+pub fn write(image: &Image<'_>) -> Option<Vec<u8>>
+    ensures {
+        (file : List ℕ) → result ≡ Some file
+        → specs.Writes image.now.constants.bytes.now image.now.constants.size image.now.code.bytes.now image.now.code.size
+            image.now.variables.bytes.now image.now.variables.size image.now.entry (specs.texts image.now.imports.now)
+            (specs.texts image.now.foreign.now) (specs.text_of image.now.library) (length image.now.name.now) file
+    }
+{
+    let all = image.imports.len().checked_add(image.foreign.len())?;
+    if image.imports.is_empty() || all as u64 > PAGE / 8 || image.foreign.is_empty() != image.library.is_none() {
+        return None;
+    }
+    let (constants, memory, stored) = place(&image.constants, PAGE, PAGE)?;
+    let (code, memory, stored) = place(&image.code, memory, stored)?;
+    let (variables, memory, stored) = place(&image.variables, memory, stored)?;
+    let table = Placed { address: memory, size: PAGE, offset: stored, stored: PAGE };
+    let memory = memory.checked_add(PAGE)?;
+    // A `usize` has 64 bits on every target of this crate's.
+    let stored = stored.checked_add(PAGE)? as usize;
+
+    let fixups = fixups(image.imports, image.foreign, table.address)?;
+    let signature = round_up(stored.checked_add(fixups.len())?, 16)?;
+    let room = round_up(signature_size(signature, image.name)?, 16)?;
+    let end = signature.checked_add(room)?;
+    let last = end.checked_sub(stored)? as u64;
+    let link = Placed { address: memory, size: in_pages(last)?, offset: stored as u64, stored: last };
+    // Memory ends in 64 bits too, from `BASE`, so that macOS's loader reads each segment as it is.
+    BASE.checked_add(memory)?.checked_add(link.size)?;
+
+    let mut file = Vec::new();
+    write_commands(&mut file, image, constants, code, variables, table, link, fixups.len(), signature)?;
+    if file.len() as u64 > PAGE {
+        return None;
+    }
+    fill(&mut file, PAGE as usize);
+    put_part(&mut file, image.constants.bytes, constants)?;
+    put_part(&mut file, image.code.bytes, code)?;
+    put_part(&mut file, image.variables.bytes, variables)?;
+    file.extend_from_slice(&chain(all));
+    fill(&mut file, stored);
+    file.extend_from_slice(&fixups);
+    fill(&mut file, signature);
+    sign(&mut file, image.name)?;
+    fill(&mut file, end);
+    Some(file)
+}
+
+/// A segment's bytes, then zeros up to its pages in the file.
+#[total]
+fn put_part(file: &mut Vec<u8>, bytes: &[u8], at: Placed) -> Option<()>
+    ensures {
+        result ≡ Some tt → length file.old ≡ at.offset → length bytes.now ≤ at.stored
+        → file.new ≡ file.old ++ bytes.now ++ specs.zeros (at.stored - length bytes.now)
+    }
+{
+    file.extend_from_slice(bytes);
+    // A `usize` has 64 bits on every target of this crate's.
+    fill(file, at.offset.checked_add(at.stored)? as usize);
+    Some(())
+}
+
+/// Where a segment goes, after what the file and memory have so far, and how far each then reaches.
+#[total]
+fn place(part: &Segment<'_>, memory: u64, stored: u64) -> Option<(Placed, u64, u64)>
+    ensures {
+        (it : _) → result ≡ Some it
+        → (it.0.address ≡ memory) × (it.0.size ≡ specs.pages (max part.now.size 1)) × (it.0.offset ≡ stored)
+          × (it.0.stored ≡ specs.pages (length part.now.bytes.now)) × (it.0.stored ≤ it.0.size)
+          × (it.1 ≡ memory + it.0.size) × (it.2 ≡ stored + it.0.stored)
+    }
+{
+    let own = in_pages(part.bytes.len() as u64)?;
+    let size = in_pages(part.size.max(1))?;
+    if own > size {
+        return None;
+    }
+    let at = Placed { address: memory, size, offset: stored, stored: own };
+    Some((at, memory.checked_add(size)?, stored.checked_add(own)?))
+}
+
+/// Where a segment lies. The address counts from `BASE`.
+#[derive(Clone, Copy)]
+pub struct Placed {
+    pub address: u64,
+    pub size: u64,
+    pub offset: u64,
+    pub stored: u64,
+}
+
+#[total]
+fn in_pages(size: u64) -> Option<u64>
+    ensures { (m : ℕ) → result ≡ Some m → m ≡ specs.pages size }
+{
+    size.div_ceil(PAGE).checked_mul(PAGE)
+}
+
+#[total]
+fn round_up(size: usize, unit: usize) -> Option<usize>
+    requires { 0 < unit }
+    ensures { (m : ℕ) → result ≡ Some m → m ≡ (size + unit - 1) / unit * unit }
+{
+    size.div_ceil(unit).checked_mul(unit)
+}
+
+#[total]
+fn fill(out: &mut Vec<u8>, len: usize)
+    ensures { out.new ≡ take len out.old ++ specs.zeros (len - length out.old) }
+{
+    out.resize(len, 0);
+}
+
+#[total]
+fn put(out: &mut Vec<u8>, numbers: &[u32])
+    ensures { out.new ≡ out.old ++ specs.words numbers.now }
+{
+    for n in numbers {
+        out.extend_from_slice(&n.to_le_bytes());
+    }
+}
+
+#[total]
+fn put_wide(out: &mut Vec<u8>, numbers: &[u64])
+    ensures { out.new ≡ out.old ++ specs.wides numbers.now }
+{
+    for n in numbers {
+        out.extend_from_slice(&n.to_le_bytes());
+    }
+}
+
+/// The signature's numbers have their high bytes first.
+#[total]
+fn put_big(out: &mut Vec<u8>, numbers: &[u32])
+    ensures { out.new ≡ out.old ++ specs.big_words numbers.now }
+{
+    for n in numbers {
+        out.extend_from_slice(&n.to_be_bytes());
+    }
+}
+
+/// The same, of a number of 64 bits.
+#[total]
+fn narrow_wide(n: u64) -> Option<u32>
+    ensures { (m : ℕ) → result ≡ Some m → (m ≡ n) × (n < 2 ^ 32) }
+{
+    u32::try_from(n).ok()
+}
+
+/// A number that a header holds in 32 bits.
+#[total]
+fn narrow(n: usize) -> Option<u32>
+    ensures { (m : ℕ) → result ≡ Some m → (m ≡ n) × (n < 2 ^ 32) }
+{
+    u32::try_from(n).ok()
+}
+
+// ## Commands
+
+const READ: u32 = 1;
+const WRITE: u32 = 2;
+const RUN: u32 = 4;
+
+/// Its pointers are read-only once they are filled in.
+const FIXED_LATER: u32 = 0x10;
+
+#[total]
+fn put_segment(out: &mut Vec<u8>, name: &[u8], at: Placed, rights: u32, flags: u32) -> Option<()>
+    ensures {
+        result ≡ Some tt
+        → out.new ≡ out.old ++ specs.segment_command name.now (2 ^ 32 + at.address) at.size at.offset at.stored rights flags
+    }
+{
+    put(out, &[SEGMENT, 72]);
+    put_name(out, name, 16)?;
+    put_wide(out, &[BASE.checked_add(at.address)?, at.size, at.offset, at.stored]);
+    put(out, &[rights, rights, 0, flags]);
+    Some(())
+}
+
+#[total]
+fn put_name(out: &mut Vec<u8>, name: &[u8], room: usize) -> Option<()>
+    ensures { result ≡ Some tt → out.new ≡ out.old ++ specs.named room name.now }
+{
+    let end = out.len().checked_add(room)?;
+    out.extend_from_slice(name);
+    fill(out, end);
+    Some(())
+}
+
+/// The commands that `write_commands` writes: `__PAGEZERO` and six segments, the fixups, the symbols and their
+/// table, the loader, the version, the entry, libSystem, the UUID and the signature. Another library is one more.
+const COMMANDS: u32 = 16;
+
+#[total]
+fn write_commands(
+    out: &mut Vec<u8>,
+    image: &Image<'_>,
+    constants: Placed,
+    code: Placed,
+    variables: Placed,
+    table: Placed,
+    link: Placed,
+    fixups: usize,
+    signature: usize,
+) -> Option<()>
+    ensures {
+        result ≡ Some tt
+        → (id : List ℕ) × (length id ≡ 16)
+          × (out.new
+            ≡ out.old
+              ++ specs.headers_of constants code variables table link fixups signature
+                (specs.signature_bytes signature (length image.now.name.now)) image.now.entry
+                (specs.text_of image.now.library) id)
+          × (link.offset < 2 ^ 32) × (fixups < 2 ^ 32)
+    }
+{
+    let mut all = Vec::new();
+    let headers = Placed { address: 0, size: PAGE, offset: 0, stored: PAGE };
+    put(&mut all, &[SEGMENT, 72]);
+    put_name(&mut all, b"__PAGEZERO", 16)?;
+    put_wide(&mut all, &[0, BASE, 0, 0]);
+    put(&mut all, &[0, 0, 0, 0]);
+    put_segment(&mut all, b"__TEXT", headers, READ | RUN, 0)?;
+    put_segment(&mut all, b"__RATTLE_CONST", constants, READ, 0)?;
+    put_segment(&mut all, b"__RATTLE_TEXT", code, READ | RUN, 0)?;
+    put_segment(&mut all, b"__RATTLE_DATA", variables, READ | WRITE, 0)?;
+    put_segment(&mut all, b"__DATA_CONST", table, READ | WRITE, FIXED_LATER)?;
+    put_segment(&mut all, b"__LINKEDIT", link, READ, 0)?;
+
+    let link_offset = narrow_wide(link.offset)?;
+    put(&mut all, &[0x8000_0034, 16, link_offset, narrow(fixups)?]);
+    // macOS's loader wants these two, though there are no symbols.
+    put(&mut all, &[2, 24, link_offset, 0, link_offset, 0]);
+    put(&mut all, &[0xB, 80]);
+    let end = all.len().checked_add(72)?;
+    fill(&mut all, end);
+    put(&mut all, &[0xE, 32, 12]);
+    put_name(&mut all, LOADER, 20)?;
+    put(&mut all, &[0x32, 24, 1, OLDEST, OLDEST, 0]);
+    put(&mut all, &[0x8000_0028, 24]);
+    put_wide(&mut all, &[PAGE.checked_add(image.entry)?, 0]);
+    put(&mut all, &[0xC, 56, 24, 2, 1351 << 16, 1 << 16]);
+    put_name(&mut all, LIBRARY, 32)?;
+    let mut commands = COMMANDS;
+    if let Some(path) = image.library {
+        // Any version will do.
+        let room = round_up(path.len().checked_add(1)?, 8)?;
+        put(&mut all, &[0xC, narrow(room.checked_add(24)?)?, 24, 2, 0, 0]);
+        put_name(&mut all, path.as_bytes(), room)?;
+        commands = COMMANDS + 1;
+    }
+    put(&mut all, &[0x1B, 24]);
+    all.extend_from_slice(&uuid(image));
+    let size = narrow(signature_size(signature, image.name)?)?;
+    put(&mut all, &[0x1D, 16, narrow(signature)?, size]);
+
+    put(out, &[MAGIC, ARM64, 0, EXECUTE, commands, narrow(all.len())?, FLAGS, 0]);
+    out.extend_from_slice(&all);
+    Some(())
+}
+
+// ## Functions of macOS's
+
+/// Each entry has its function's number, and how many units of 4 bytes there are to the next. The last has 0.
+#[total]
+fn chain(count: usize) -> Vec<u8>
+    ensures { result ≡ specs.wides (specs.chain_words count 0 count) }
+{
+    let mut out = Vec::new();
+    for i in 0..count {
+        let next = if i + 1 == count { 0 } else { 2 };
+        put_wide(&mut out, &[1 << 63 | next << 51 | i as u64]);
+    }
+    out
+}
+
+/// Whether the bytes have a zero.
+#[total]
+fn has_zero(bytes: &[u8]) -> bool
+    ensures { result ≡ false → specs.name_bytes bytes.now ≡ true }
+{
+    for b in bytes {
+        if *b == 0 {
+            return true;
+        }
+    }
+    false
+}
+
+/// Each import's word, with its library and where its name is, and its name, with C's `_` before it and a zero after.
+#[total]
+fn add_imports(names: &mut Vec<u8>, functions: &mut Vec<u8>, library: u32, list: &[&str]) -> Option<()>
+    ensures {
+        result ≡ Some tt
+        → (names.new ≡ names.old ++ specs.import_names (specs.texts list.now))
+          × (functions.new ≡ functions.old ++ specs.words (specs.import_words library (length names.old) (specs.texts list.now)))
+          × (specs.names_fit (length names.old) (specs.texts list.now) ≡ true)
+    }
+{
+    for import in list {
+        let at = narrow(names.len())?;
+        let bytes = import.as_bytes();
+        // dyld reads a name to its first zero, so a zero inside one would bind the wrong function. The model of dyld
+        // reads no further than 4096 bytes from its `_`, which dyld itself doesn't limit.
+        if at >= 1 << 23 || bytes.len() >= 4095 || has_zero(bytes) {
+            return None;
+        }
+        put(functions, &[library | at << 9]);
+        names.push(b'_');
+        names.extend_from_slice(import.as_bytes());
+        names.push(0);
+    }
+    Some(())
+}
+
+/// A header, where each segment's pointers start, the functions, and their names.
+#[total]
+fn fixups(imports: &[&str], foreign: &[&str], table: u64) -> Option<Vec<u8>>
+    ensures {
+        (out : List ℕ) → result ≡ Some out
+        → (out ≡ specs.fixups_of (specs.texts imports.now) (specs.texts foreign.now) table)
+          × (specs.names_fit 1 (specs.texts imports.now) ≡ true)
+    }
+{
+    let mut names = vec![0];
+    let mut functions = Vec::new();
+    add_imports(&mut names, &mut functions, 1, imports)?;
+    add_imports(&mut names, &mut functions, 2, foreign)?;
+    // How many segments there are, and where each one's starts are, from here. Only the table's, the sixth, has
+    // pointers, and its starts follow these 32 bytes.
+    let mut starts = Vec::new();
+    put(&mut starts, &[SEGMENTS as u32, 0, 0, 0, 0, 0, 32, 0]);
+    put(&mut starts, &[24, PAGE as u32 | (POINTER_FORMAT as u32) << 16]);
+    put_wide(&mut starts, &[table]);
+    put(&mut starts, &[0, 1]); // One page, whose first pointer is at its start.
+
+    let first = starts.len().checked_add(32)?;
+    let mut out = Vec::new();
+    let at_names = first.checked_add(functions.len())?;
+    let count = narrow(imports.len().checked_add(foreign.len())?)?;
+    put(&mut out, &[0, 32, narrow(first)?, narrow(at_names)?, count, 1, 0, 0]);
+    out.extend_from_slice(&starts);
+    out.extend_from_slice(&functions);
+    out.extend_from_slice(&names);
+    let len = round_up(out.len(), 8)?;
+    fill(&mut out, len);
+    Some(out)
+}
+
+/// The file's UUID, which tells builds apart as Apple's linker's does: AnTT's cache, in the compiler, keys on it. It is
+/// a hash of the segments' hashes, of the other library's path, of the functions' names, and of the entry.
+#[total]
+fn uuid(image: &Image<'_>) -> [u8; 16] {
+    let mut all = Vec::new();
+    for part in [&image.constants, &image.code, &image.variables] {
+        all.extend_from_slice(&sha256::hash(part.bytes));
+        all.extend_from_slice(&part.size.to_le_bytes());
+    }
+    all.extend_from_slice(image.library.unwrap_or("").as_bytes());
+    for name in image.imports.iter().chain(image.foreign.iter()) {
+        all.push(0);
+        all.extend_from_slice(name.as_bytes());
+    }
+    all.extend_from_slice(&image.entry.to_le_bytes());
+    let whole = sha256::hash(&all);
+    let mut out = [0u8; 16];
+    for (at, byte) in out.iter_mut().zip(whole.iter()) {
+        *at = *byte;
+    }
+    out
+}
+
+// ## The signature
+
+#[total]
+fn signature_size(signed: usize, name: &str) -> Option<usize>
+    ensures { (m : ℕ) → result ≡ Some m → m ≡ specs.signature_bytes signed (length name.now) }
+{
+    let hashes = signed.div_ceil(HASHED).checked_mul(HASH_BYTES)?;
+    (20 + DIRECTORY_BYTES + 1).checked_add(name.len())?.checked_add(hashes)
+}
+
+/// A list of one item: a directory with a hash of each piece of the file so far.
+#[total]
+fn sign(file: &mut Vec<u8>, name: &str) -> Option<()>
+    ensures { result ≡ Some tt → (signature : List ℕ) × (file.new ≡ file.old ++ signature) }
+{
+    let signed = file.len();
+    let whole = narrow(signature_size(signed, name)?)?;
+    let hashes = narrow((DIRECTORY_BYTES + 1).checked_add(name.len())?)?;
+    let mut out = Vec::new();
+    put_big(&mut out, &[0xFADE_0CC0, whole, 1, 0, 20]);
+    // Signed by a linker, with no identity.
+    put_big(&mut out, &[0xFADE_0C02, whole.checked_sub(20)?, 0x2_0400, 0x2_0002]);
+    put_big(&mut out, &[hashes, DIRECTORY_BYTES as u32, 0, narrow(signed.div_ceil(HASHED))?, narrow(signed)?]);
+    out.extend_from_slice(&[32, 2, 0, 12]); // SHA-256, of pieces of 2^12 bytes.
+    put_big(&mut out, &[0, 0, 0, 0]);
+    // The segment with the headers, of an executable.
+    for n in [0, 0, PAGE, 1] {
+        out.extend_from_slice(&n.to_be_bytes());
+    }
+    out.extend_from_slice(name.as_bytes());
+    out.push(0);
+    for piece in file.chunks(HASHED) {
+        out.extend_from_slice(&sha256::hash(piece));
+    }
+    file.extend_from_slice(&out);
+    Some(())
+}
+
+// ## The linker's file
+
+/// A byte of the file.
+#[total]
+fn byte_at(bytes: &[u8], at: usize) -> Option<u64>
+    ensures { (x : ℕ) → result ≡ Some x → (at < length bytes.now) × (x ≡ specs.get_or bytes.now at 0) × (x < 256) }
+{
+    let it = bytes.get(at)?;
+    Some(*it as u64)
+}
+
+/// A number of 32 bits, low byte first.
+#[total]
+pub fn u32_at(bytes: &[u8], at: usize) -> Option<u64>
+    ensures { (x : ℕ) → result ≡ Some x → (x ≡ specs.read_le bytes.now at 4) × (x < 2 ^ 32) }
+{
+    let a = byte_at(bytes, at)?;
+    let b = byte_at(bytes, at.checked_add(1)?)?;
+    let c = byte_at(bytes, at.checked_add(2)?)?;
+    let d = byte_at(bytes, at.checked_add(3)?)?;
+    Some(a + 256 * (b + 256 * (c + 256 * d)))
+}
+
+/// A number of 64 bits, low byte first.
+#[total]
+pub fn u64_at(bytes: &[u8], at: usize) -> Option<u64>
+    ensures { (x : ℕ) → result ≡ Some x → x ≡ specs.read_le bytes.now at 8 }
+{
+    let low = u32_at(bytes, at)?;
+    let high = u32_at(bytes, at.checked_add(4)?)?;
+    Some(low + (1 << 32) * high)
+}
+
+/// What the file holds of a segment, if it has all of it.
+#[total]
+pub fn bytes_of(program: &[u8], part: Placed) -> Option<&[u8]>
+    ensures {
+        (some : _) → result ≡ Some some
+        → some.now ≡ specs.between program.now part.offset (part.offset + part.stored)
+    }
+{
+    let start = usize::try_from(part.offset).ok()?;
+    let end = start.checked_add(usize::try_from(part.stored).ok()?)?;
+    program.get(start..end)
+}
+
+/// The segments that are loaded, in the file's order: each program header of kind `PT_LOAD`, with where its bytes
+/// are, where it goes, how many bytes the file has of it and how many it takes in memory. Nothing, if one asks for an
+/// alignment larger than a page.
+#[total]
+pub fn loads_of(program: &[u8]) -> Option<Vec<Placed>>
+    ensures {
+        (some : _) → result ≡ Some some
+        → (some ≡ specs.loads_of program.now (specs.read_le program.now 32 8) 0 (specs.read_le program.now 56 4 % 65536))
+          × (specs.aligns_fit program.now (specs.read_le program.now 32 8) 0 (specs.read_le program.now 56 4 % 65536) ≡ true)
+    }
+{
+    let table = usize::try_from(u64_at(program, 32)?).ok()?;
+    let count = u32_at(program, 56)? as usize % 0x10000;
+    let mut parts = Vec::new();
+    for k in 0..count {
+        let at = table.checked_add(k.checked_mul(56)?)?;
+        if u32_at(program, at)? != 1 {
+            continue;
+        }
+        // macOS slides an executable by whole pages, so it keeps no larger alignment.
+        if u64_at(program, at.checked_add(48)?)? > PAGE {
+            return None;
+        }
+        parts.push(Placed {
+            offset: u64_at(program, at.checked_add(8)?)?,
+            address: u64_at(program, at.checked_add(16)?)?,
+            stored: u64_at(program, at.checked_add(32)?)?,
+            size: u64_at(program, at.checked_add(40)?)?,
+        });
+    }
+    Some(parts)
+}

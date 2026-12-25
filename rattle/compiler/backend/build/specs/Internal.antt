@@ -17,7 +17,7 @@ from Rattle.one_thread.specs.Pass use ArePlainCrates
 from Rattle.pruned.specs.Hollowed use Hollows
 from Rattle.rewrite.specs.Internal.Applied use all_changed, all_exposed
 from Rattle.rewrite.specs.Rewrite use Rewrite
-from Rattle.x64_linking.specs.Foreign use HoldsForeign
+from Rattle.linked.specs.Foreign use HoldsForeign
 from RattleBehavior.Budget use RuntimeConfig
 from RattleLanguage.Limits use CompilationConfig
 from RattleMirOptimizer.Foreign use Foreign, IsTame

@@ -5,7 +5,7 @@
 from Prim.Native.Nat use ◌<◌, ◌^◌
 from Rattle.machine.types use FloatUn, Reg, Vreg, Width
 from Rattle.x64.types use
-    Coding, FloatOp, Imm, Inst, Mem-Type as Mem, Op-Type as Op, Rel, Rm, ShiftOp, UnaryOp, Xm,
+    A64-Type as A64, Coding, FloatOp, Imm, Inst, Mem-Type as Mem, Op-Type as Op, Rel, Rm, ShiftOp, UnaryOp, Xm,
     vector-FloatLaneOp as FloatLaneOp, vector-Lane as Lane, vector-LaneOp as LaneOp,
     vector-Long as Long, vector-PackedOp as PackedOp, vector-Whole as Whole
 from RattleLemmas.Widths use FitsSigned, w32, w8
@@ -216,4 +216,8 @@ Valid (Inst.LeaRip d z) = Gpr d × FitsSigned w32 z
 Valid (Inst.Sync o w m r) = RealMem m × Gpr r
 Valid (Inst.Push r) = Gpr r
 Valid (Inst.Pop r) = Gpr r
+-- arm64's forms have what the plain ones have.
+Valid (Inst.A64 (A64.Coded k o)) = (has_op Coding.Plain o ≡ true) × RealOp Coding.Plain o
+Valid (Inst.A64 (A64.Store w m r)) = RealMem m × Gpr r
+Valid (Inst.A64 (A64.Far r)) = Gpr r
 Valid _ = Unit {0}

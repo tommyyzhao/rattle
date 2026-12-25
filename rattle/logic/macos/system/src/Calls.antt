@@ -1,0 +1,7 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- macOS's calls, as the prelude asks of a system: each one's signature, and whether a command picks its row. `calls`
+-- is the table that a program on this system calls through.
+
+pub from RattleMacos.SystemCalls use macos_calls as calls
+pub from RattleMacosSignatures.Signatures use signature_of, starts_with_command

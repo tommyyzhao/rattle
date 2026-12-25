@@ -8,7 +8,7 @@ from Rattle.beside.specs.Beside use program_beside
 from Rattle.codegen.specs.Closed use IsClosed
 from Rattle.object.specs.Object use Object
 from Rattle.specialized.specs.Specializes use KeepsDeclared, Specializes, only_kept, running
-from Rattle.x64_linking.specs.Program use HoldsProgram
+from Rattle.linked.specs.Program use HoldsProgram
 from RattleBehavior.Budget use RuntimeConfig
 from RattleGuarantees.Crates use CrateCode
 from RattleInstances.Program use Instances

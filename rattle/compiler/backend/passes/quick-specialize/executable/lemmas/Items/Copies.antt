@@ -12,7 +12,7 @@ from Rattle.codegen.specs.Lemmas.Parts.Dropping use before_dropping
 from Rattle.mir.specs.Types.Items.ItemFunction use Function as Written-Function
 from Rattle.object.specs.Object use Definition
 from Rattle.object.types use symbol-Symbol as Symbol
-from Rattle.runtime_theory.specs.Built use entry_of
+from Rattle.object.specs.Symbol use entry_of
 from Rattle.specialized.specs.Internal.Shares use Body, Version
 from Rattle.specialized.specs.Internal.Verdict use CanDeclare, copies_in, copy_in, is_changed
 from Rattle.specialized.specs.Lemmas.Items.Specializing use Scene, versions

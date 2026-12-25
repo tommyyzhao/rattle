@@ -18,16 +18,16 @@ from Rattle.object.specs.Object use Definition, Object
 from Rattle.runtime_theory.specs.Lemmas.Runs use ◌◁◌
 from Rattle.runtime_theory.specs.Lemmas.Theorem use compiled_is_executable
 from Rattle.runtime_theory.specs.Lemmas.Theorem.Compiled use IsCompiled
-from Rattle.x64_linking.specs.Fills use HoldsFills, holes_of
-from Rattle.x64_linking.specs.Foreign use HoldsForeign
+from Rattle.linked.specs.Fills use HoldsFills, holes_of
+from Rattle.linked.specs.Foreign use HoldsForeign
 from Rattle.x64_linking.specs.Lemmas.Compiled use is_compiled
 from Rattle.x64_linking.specs.Lemmas.Loads use as_indexed
 from Rattle.x64_linking.specs.Lemmas.Locals use locals_fit
 from Rattle.x64_linking.specs.Lemmas.Serving use growth_for, serves_tables
 from Rattle.x64_linking.specs.Lemmas.Stubs use still_holds_program
-from Rattle.x64_linking.specs.Objects use Choices, FitsBackend, HoldsCode
-from Rattle.x64_linking.specs.Program use HoldsProgram
-from Rattle.x64_linking.specs.Statics use HoldsStatics
+from Rattle.linked.specs.Objects use Choices, FitsBackend, HoldsCode
+from Rattle.linked.specs.Program use HoldsProgram
+from Rattle.linked.specs.Statics use HoldsStatics
 use RattleBehavior.Behavior
 from RattleInstances.Declaring use declaring
 from RattleInstances.Program use no_instances

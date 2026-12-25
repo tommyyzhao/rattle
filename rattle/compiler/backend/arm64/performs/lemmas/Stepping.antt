@@ -1,0 +1,128 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- One word, and the state that it leaves.
+
+from Arm64.Decode use Instr, decode
+from Arm64.Execute use access_of, execute, is_predictable, next_pc, set_bytes, set_registers, wrap
+from Arm64.State use Registers, reg, with_reg
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_performs.specs.Shown use Goes, HasFlags, Stands
+from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip, cpu_of, machine_of, wanted
+from Rattle.arm64_theory.specs.Lemmas.Steps use first_step, word_at
+from Rattle.assembler.specs.Follows use Allows, Runs, advances, arrives
+from Rattle.x64.specs.Flags use undefined
+from Rattle.x64.specs.State use Core
+from RattleFunction.Processor use Cpu, Image, Rights, plain
+from RattleLemmas.Memory use Permission, update
+from RattleLemmas.Processor use set_flags, set_gpr
+from native.Bool use eqb
+from std.Bool use Bool, false, true
+from std.Option use none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Where a word lies, and that it is this instruction.
+pub record Lies (image : Image) (pc : ℕ) (i : Instr) : Type 0 where
+  pub word : ℕ
+  pub has_word : HasWord image pc word
+  pub is_aligned : pc % 4 ≡ 0
+  pub means : decode word ≡ some i
+  pub is_predictable : is_predictable i ≡ true
+  -- The next address is one too.
+  pub is_low : pc + 4 < 2 ^ 47
+
+-- The state that the instruction leaves.
+abbrev pub left : Instr → Cpu Registers → Cpu Registers
+left i now = cpu_of (execute i (machine_of now))
+
+mod _ {image : Image} {readable writable : ℕ → Bool} {pc : ℕ} {i : Instr} {now : Cpu Registers} where
+  -- An instruction with no access runs, and what is left to show is about the state after it.
+  pub goes : {Then : Cpu Registers → Type 0}
+      → Lies image pc i
+      → now.registers.pc ≡ pc
+      → access_of i now.registers ≡ none
+      → Runs arm64_chip image (plain readable writable) Then (left i now)
+      → Goes image (plain readable writable) Then now
+  goes it is_at touches_none rest =
+      first_step (word_at is_at it.has_word) (ap (λ (n : ℕ). n % 4) is_at ∙ it.is_aligned) it.means
+        it.is_predictable (rw touches_none tt) rest
+
+pub runs : {image : Image} {rights : Rights} {Then : Cpu Registers → Type 0} {now : Cpu Registers}
+    → Goes image rights Then now
+    → Runs arm64_chip image rights Then now
+runs (may, does) = advances may does
+
+pub moves_on : {image : Image} {core : Core} {pc : ℕ} {i : Instr} {now : Cpu Registers}
+    → Lies image pc i
+    → Stands core pc now
+    → wrap (now.registers.pc + 4) ≡ pc + 4
+moves_on it stands = omega only (it.is_low, stands.is_at)
+
+-- ## States
+
+-- X16 to X30 stand for nothing, so a write there leaves the core as it was.
+pub aside : {core : Core} {pc went next d word : ℕ} {now : Cpu Registers}
+    → went ≡ next
+    → 16 ≤ d
+    → Stands core pc now
+    → Stands core next
+        (record { registers = record (with_reg d word now.registers) { pc = went }; bytes = now.bytes })
+aside {d} is_next is_spare old = record {
+  is_at = is_next;
+  gpr = λ n is_ours.
+      let differs : eqb n d ≡ false = grind_qf only (is_spare, is_ours) in
+      rw differs (old.gpr n is_ours);
+  vec = old.vec;
+  flags = old.flags;
+  bytes = old.bytes;
+}
+
+pub sets : {core : Core} {pc went next d word value : ℕ} {now : Cpu Registers}
+    → went ≡ next
+    → word % 2 ^ 64 ≡ value
+    → Stands core pc now
+    → Stands (set_gpr core d value) next
+        (record { registers = record (with_reg d word now.registers) { pc = went }; bytes = now.bytes })
+unfolding update
+sets {core} {d = d} {word = word} {value = value} {now = now} is_next is_value old = record {
+  is_at = is_next;
+  gpr = λ n is_ours. by_same n is_ours (eqb n d) refl;
+  vec = old.vec;
+  flags = old.flags;
+  bytes = old.bytes;
+}
+  where
+    by_same : (n : ℕ) → n < 16 → (same : Bool) → eqb n d ≡ same
+        → (with_reg d word now.registers).x n % 2 ^ 64 ≡ (set_gpr core d value).gpr n
+    by_same n is_ours true is_same = rw is_same is_value
+    by_same n is_ours false differs = rw differs (old.gpr n is_ours)
+
+-- What is read from a register of ours.
+pub reads : {core : Core} {pc : ℕ} {now : Cpu Registers} (n : ℕ)
+    → n < 16
+    → Stands core pc now
+    → reg now.registers n ≡ core.gpr n
+reads n is_ours old =
+    let is_no_zero : eqb n 31 ≡ false = grind_qf only is_ours in rw is_no_zero (old.gpr n is_ours)
+
+pub forgets : {core : Core} {pc : ℕ} {now : Cpu Registers}
+    → Stands core pc now
+    → Stands (set_flags core undefined) pc now
+forgets old = record {
+  is_at = old.is_at;
+  gpr = old.gpr;
+  vec = old.vec;
+  flags = record { cf = tt; pf = tt; zf = tt; sf = tt; of = tt };
+  bytes = old.bytes;
+}
+
+-- What a core may touch doesn't show.
+pub granted : {core : Core} {pc : ℕ} {now : Cpu Registers} (perm : ℕ → Permission)
+    → Stands core pc now
+    → Stands (record core { perm = perm }) pc now
+granted _ old = record {
+  is_at = old.is_at;
+  gpr = old.gpr;
+  vec = old.vec;
+  flags = old.flags;
+  bytes = old.bytes;
+}

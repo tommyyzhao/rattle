@@ -140,6 +140,7 @@ CodedInst Machine.Pause = Unit {0}
 CodedInst (Machine.Sync o w m r) = Unit {0}
 CodedInst (Machine.Push r) = Unit {0}
 CodedInst (Machine.Pop r) = Unit {0}
+CodedInst (Machine.A64 f) = Unit {0}
 
 abbrev pub CodedItems : List Item → Type 0
 CodedItems items = (i : ℕ) (x : Machine) → get_elem? items i ≡ some (Item.Inst x) → CodedInst x

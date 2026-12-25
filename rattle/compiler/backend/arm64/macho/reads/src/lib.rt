@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The proof that macOS's loader, as `../../process/src/Loading.antt` has it, reads the file that `arm64_macho`
+//! writes as the image that the linker laid out. It has no Rattle code, and only arm64 macOS needs it.
+
+#![targets("aarch64-macos")]

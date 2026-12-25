@@ -1,0 +1,242 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The functions of macOS's library, libSystem, that a program may call. Apple keeps these the same
+-- from one macOS to the next, and not the kernel's own numbers.
+--
+-- **This file is trusted.** It says what macOS does with a program's memory, and what it may answer.
+-- `tests/headers.py` compares each row with Apple's headers.
+
+from Prim.Native.Nat use ℕ
+from Prim.Native.String use String
+from RattleCallTable.Linux.External.Signature use Extent, Result
+from RattleLinux.Translation use Kind, poll_entries, size_of_room
+from std.Bool use false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+-- Which numbers a call may have. Any other is undefined.
+pub data Test : Type 0 where
+  anything : Test
+  -- `openat`'s flags are at this index, and its mode is after them.
+  opens : (index : ℕ) → Test
+  plain_socket : Test
+  -- The arguments from this one on start with these.
+  has_command : (index : ℕ) → List ℕ → Test
+  -- The argument has no bits but these.
+  has_only_bits : (index mask : ℕ) → Test
+  at_least : (index least : ℕ) → Test
+  at_most : (index most : ℕ) → Test
+  both : Test → Test → Test
+
+pub record Row : Type 0 where
+  pub name : String  -- what a program calls it
+  pub symbol : String  -- what libSystem calls it
+  -- If C declares the function with `...`, this many arguments come before that. Apple's convention
+  -- has the others on the stack, and not in registers.
+  pub fixed : Option ℕ
+  pub result : Result
+  pub kinds : List Kind
+  pub test : Test
+
+-- This is enough for any socket's address.
+abbrev pub socket_room : ℕ
+socket_room = 128
+
+-- The size of `struct stat`.
+abbrev pub status_bytes : ℕ
+status_bytes = 144
+
+abbrev bytes_by : (index : ℕ) → Extent
+bytes_by index = Extent.items index 1
+
+abbrev int : Kind
+int = Kind.narrow
+
+abbrev long : Kind
+long = Kind.wide
+
+abbrev path : Kind
+path = Kind.path
+
+-- It uses as many bytes as the result says.
+abbrev reads : (size : ℕ) → Kind
+reads size = Kind.input (bytes_by size) true
+
+abbrev fills : (size : ℕ) → Kind
+fills size = Kind.output (bytes_by size) true
+
+-- It uses them whatever the result is, and the pointer may be null.
+abbrev takes : (size : ℕ) → Kind
+takes size = Kind.input (bytes_by size) false
+
+abbrev gives : (size : ℕ) → Kind
+gives size = Kind.output (bytes_by size) false
+
+abbrev takes_struct : (size : ℕ) → Kind
+takes_struct size = Kind.input (Extent.fixed size) false
+
+abbrev gives_struct : (size : ℕ) → Kind
+gives_struct size = Kind.output (Extent.fixed size) true
+
+abbrev address_room : Kind
+address_room = Kind.output (Extent.fixed socket_room) false
+
+abbrev address_size : Kind
+address_size = Kind.updated (Extent.fixed 4) (size_of_room socket_room)
+
+abbrev is : String → Result → List Kind → Test → Row
+is name result kinds test = record {
+  name = name;
+  symbol = name;
+  fixed = none;
+  result = result;
+  kinds = kinds;
+  test = test;
+}
+
+abbrev simple : String → Result → List Kind → Row
+simple name result kinds = is name result kinds Test.anything
+
+-- C declares these two with `...` after the command. `ioctl`'s command is a `long`.
+abbrev control : (name : String) (code : ℕ) → Result → List Kind → Row
+control name code result kinds = record (is name result (int ∷ int ∷ kinds) (
+    Test.has_command 1 [ code ])) { symbol = "fcntl"; fixed = some 2 }
+
+abbrev device : (name : String) (code : ℕ) → Result → List Kind → Row
+device name code result kinds = record (is name result (int ∷ long ∷ kinds) (
+    Test.has_command 1 [ code ])) { symbol = "ioctl"; fixed = some 2 }
+
+-- Socket options, by the level and the option.
+abbrev sets : (name : String) (level option size : ℕ) → Row
+sets name level option size = record (is name Result.zero
+    [ int, int, int, takes_struct size, int ] (
+      Test.has_command 1 [ level, option, 1, size ])) {
+  symbol = "setsockopt";
+}
+
+abbrev gets : (name : String) (level option : ℕ) → Row
+gets name level option = record (is name Result.zero [ int, int, int, address_room, address_size ] (
+    Test.has_command 1 [ level, option, 1 ])) { symbol = "getsockopt" }
+
+abbrev pub rows : List Row
+rows = [
+  -- Files
+  simple "read" Result.wide [ int, fills 2, long ],
+  simple "write" Result.wide [ int, reads 2, long ],
+  simple "pread" Result.wide [ int, fills 2, long, long ],
+  simple "pwrite" Result.wide [ int, reads 2, long, long ],
+  record (is "openat" Result.small [ int, path, int, int ] (Test.opens 1)) { fixed = some 3 },
+  simple "close" Result.zero [ int ],
+  simple "lseek" Result.wide [ int, long, int ],
+  simple "fstat" Result.zero [ int, gives_struct status_bytes ],
+  simple "fstatat" Result.zero [ int, path, gives_struct status_bytes, int ],
+  simple "fsync" Result.zero [ int ],
+  simple "ftruncate" Result.zero [ int, long ],
+  is "flock" Result.zero [ int, int ] (Test.has_only_bits 1 15),
+  simple "fchmod" Result.zero [ int, int ],
+  simple "fchmodat" Result.zero [ int, path, int, int ],
+  simple "fchown" Result.zero [ int, int, int ],
+  simple "fchownat" Result.zero [ int, path, int, int, int ],
+  simple "futimens" Result.zero [ int, takes_struct 32 ],
+  simple "utimensat" Result.zero [ int, path, takes_struct 32, int ],
+  -- Directories
+  simple "mkdirat" Result.zero [ int, path, int ],
+  simple "unlinkat" Result.zero [ int, path, int ],
+  simple "renameat" Result.zero [ int, path, int, path ],
+  -- RENAME_SWAP and RENAME_EXCL
+  is "renameatx_np" Result.zero [ int, path, int, path, int ] (Test.has_only_bits 2 6),
+  simple "linkat" Result.zero [ int, path, int, path, int ],
+  simple "symlinkat" Result.zero [ path, int, path ],
+  simple "readlinkat" Result.wide [ int, path, fills 3, long ],
+  simple "fchdir" Result.zero [ int ],
+  simple "chdir" Result.zero [ path ],
+  -- The result counts entries, and not bytes.
+  simple "getattrlistbulk" Result.small [ int, takes_struct 24, gives 3, long, long ],
+  -- Descriptors
+  control "fcntl_getfd" 1 Result.small [],
+  control "fcntl_setfd" 2 Result.zero [ int ],
+  control "fcntl_getfl" 3 Result.small [],
+  control "fcntl_setfl" 4 Result.zero [ int ],
+  control "fcntl_getpath" 50 Result.zero [ gives_struct 1024 ],
+  control "fcntl_fullfsync" 51 Result.zero [],
+  control "fcntl_dupfd_cloexec" 67 Result.small [ int ],
+  device "ioctl_tiocgeta" 0x4048_7413 Result.zero [ gives_struct 72 ],
+  device "ioctl_fionbio" 0x8004_667e Result.zero [ takes_struct 4 ],
+  simple "pipe" Result.zero [ gives_struct 8 ],
+  -- `COPYFILE_DATA` with no state, which copies the data from the first file's position on.
+  record (is "fcopyfile_data" Result.zero [ int, int, long, int ] (Test.has_command 2 [ 0, 8 ])) {
+    symbol = "fcopyfile";
+  },
+  is "poll" Result.small [ Kind.updated (Extent.items 1 8) poll_entries, int, int ] (Test.at_most 0 1024),
+  simple "kqueue" Result.small [],
+  simple "kevent" Result.small [ int, Kind.input (Extent.items 2 32) false, int,
+      Kind.output (Extent.items 4 32) true, int, takes_struct 16 ],
+  -- Changes alone, with no list of events and no timeout. It answers -1 at the first change that fails.
+  record (is "kevent_change" Result.zero [ int, Kind.input (Extent.items 2 32) false, int, long, int, long ] (
+      Test.has_command 3 [ 0, 0, 0 ])) { symbol = "kevent" },
+  -- Sockets
+  is "socket" Result.small [ int, int, int ] Test.plain_socket,
+  is "socketpair" Result.zero [ int, int, int, gives_struct 8 ] Test.plain_socket,
+  simple "bind" Result.zero [ int, takes 2, int ],
+  simple "connect" Result.zero [ int, takes 2, int ],
+  simple "listen" Result.zero [ int, int ],
+  is "accept" Result.small [ int, address_room, address_size ] (Test.at_least 1 1),
+  is "getsockname" Result.zero [ int, address_room, address_size ] (Test.at_least 1 1),
+  is "getpeername" Result.zero [ int, address_room, address_size ] (Test.at_least 1 1),
+  simple "shutdown" Result.zero [ int, int ],
+  is "recvfrom" Result.wide [ int, fills 2, long, int, address_room, address_size ]
+      (Test.both (Test.at_least 3 1) (Test.has_only_bits 2 0xc2)),
+  is "sendto" Result.wide [ int, reads 2, long, int, takes 5, int ] (Test.has_only_bits 2 0x8_0080),
+  gets "getsockopt_error" 0xffff 0x1007,
+  gets "getsockopt_broadcast" 0xffff 0x20,
+  gets "getsockopt_rcvtimeo" 0xffff 0x1006,
+  gets "getsockopt_sndtimeo" 0xffff 0x1005,
+  gets "getsockopt_nodelay" 6 1,
+  gets "getsockopt_ip_ttl" 0 4,
+  gets "getsockopt_ip_multicast_ttl" 0 10,
+  gets "getsockopt_ip_multicast_loop" 0 11,
+  gets "getsockopt_ipv6_multicast_loop" 41 11,
+  sets "setsockopt_reuseaddr" 0xffff 4 4,
+  sets "setsockopt_broadcast" 0xffff 0x20 4,
+  sets "setsockopt_nosigpipe" 0xffff 0x1022 4,
+  sets "setsockopt_rcvtimeo" 0xffff 0x1006 16,
+  sets "setsockopt_sndtimeo" 0xffff 0x1005 16,
+  sets "setsockopt_nodelay" 6 1 4,
+  sets "setsockopt_ip_ttl" 0 4 4,
+  sets "setsockopt_ip_multicast_ttl" 0 10 4,
+  sets "setsockopt_ip_multicast_loop" 0 11 4,
+  sets "setsockopt_ip_add_membership" 0 12 8,
+  sets "setsockopt_ip_drop_membership" 0 13 8,
+  sets "setsockopt_ipv6_v6only" 41 27 4,
+  sets "setsockopt_ipv6_multicast_loop" 41 11 4,
+  sets "setsockopt_ipv6_add_membership" 41 12 20,
+  sets "setsockopt_ipv6_drop_membership" 41 13 20,
+  -- The system
+  is "getentropy" Result.zero [ gives 1, long ] (Test.at_most 1 256),
+  is "clock_gettime" Result.zero [ int, gives_struct 16 ] (Test.at_most 0 16),
+  is "nanosleep" Result.zero [ takes_struct 16, gives_struct 16 ] (Test.at_least 0 1),
+  simple "getpid" Result.small [],
+  simple "getuid" Result.unsigned [],
+  is "sysconf" Result.wide [ int ] (Test.has_command 0 [ 58 ]),
+  -- The path of a process's executable. It answers 0 if it fails.
+  simple "proc_pidpath" Result.small [ int, fills 2, int ],
+  -- `SIG_BLOCK`, with no old set. macOS's `sigset_t` is 32 bits.
+  record (is "sigprocmask_block" Result.zero [ int, takes_struct 4, long ] (
+      Test.both (Test.has_command 0 [ 1 ]) (Test.at_most 2 0))) { symbol = "sigprocmask" },
+]
+
+-- These take a list of buffers or a message's header, and `SystemCalls` says what they mean. They are here for their
+-- slots, and for `tests/headers.py`. A `struct iovec` is 16 bytes, and macOS's `struct msghdr` 48.
+abbrev pub listing : List Row
+listing = [
+  simple "readv" Result.wide [ int, Kind.input (Extent.items 2 16) false, int ],
+  simple "writev" Result.wide [ int, Kind.input (Extent.items 2 16) false, int ],
+  simple "preadv" Result.wide [ int, Kind.input (Extent.items 2 16) false, int, long ],
+  simple "pwritev" Result.wide [ int, Kind.input (Extent.items 2 16) false, int, long ],
+  simple "sendmsg" Result.wide [ int, takes_struct 48, int ],
+  simple "recvmsg" Result.wide [ int, Kind.output (Extent.fixed 48) false, int ],
+]
+
+-- Every function that a program may call, but `report` and `exit`, which the runtime makes itself.
+abbrev pub every_row : List Row
+every_row = rows ++ listing

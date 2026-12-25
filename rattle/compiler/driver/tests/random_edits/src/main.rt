@@ -5,7 +5,7 @@
 //! build's. No test runs it: give it `library`, the root that `tests/generate` writes, a seed and a
 //! number of steps.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 #![total(derives)]
 
 mod crates;

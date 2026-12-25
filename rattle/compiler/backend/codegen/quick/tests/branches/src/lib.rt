@@ -3,7 +3,7 @@
 
 //! No theorem says that branches go away, or where their arms lie, so these tests do.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 #![dialect(Rust)]
 
 #[cfg(test)]

@@ -1,0 +1,21 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod Names {𝓁} ⦃this_target : ThisTarget⦄ where
+from Rattle.arm64_macho.crate.proofs use name_bytes-snoc
+use Rattle.arm64_macho.crate.needs as goal
+from std.List use ◌∷◌
+from std.Path use refl, ◌≡◌
+from native.Bool use eqb-eq-false_iff, ltb-eq-true_iff
+use Rattle.goal_lemmas.specs.Loops as loops
+
+-- A byte more, which isn't zero.
+pub has_zero-loop-b-preserved : goal.has_zero-loop-b-preserved-goal {𝓁}
+has_zero-loop-b-preserved known =
+    let it = known.loop-b.invariant in
+    let item = known.in-Some.field-0.now in
+    let steps : known.loop-b.b-iterator ≡ item ∷ known.borrow-next.new =
+        rw known.in-Some.is at known.next.ensures.value.lower in
+    loops.yielded_step it steps (name_bytes-snoc it.yielded item it.holds (rw ((eqb-eq-false_iff item 0).1 known.if-b-eq0.is) refl)
+      ((ltb-eq-true_iff _ _).1 (known.next.range-variants.Some known.in-Some.field-0 known.in-Some.is)))

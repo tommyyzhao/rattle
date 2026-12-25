@@ -1,0 +1,277 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Where each convention puts each value of a call, on arm64. Rattle's is x86-64's, with its registers numbered as
+//! arm64's: `rdi`, `rsi`, `rdx`, `rcx`, `r8` and `r9` are X7, X6, X2, X1, X8 and X9, `xmm0` to `xmm7` are V0 to V7,
+//! and its stack is at X4. C's is Apple's for arm64.
+//!
+//! | Value | Rattle | C |
+//! | --- | --- | --- |
+//! | A float | A float register, or else the next word | One of V0 to V7, or else the stack |
+//! | Up to four floats of one size, with nothing else | The next one or two words, or its address past 16 bytes | That many of V0 to V7, or else the stack |
+//! | Up to 16 bytes | The next one or two words | One or two of X0 to X7, or else the stack |
+//! | More | Its address, in the next word | The address of a copy, as a word |
+//! | A result of up to 16 bytes | X0 and X2, or V0 for a float | X0 and X1, or V0 to V3 |
+//! | A result of up to 56 bytes | X0, X2, X1, X6, X7, X8 and X9 | In memory at X8, past 16 bytes |
+//! | A larger result | Its address, in X11 | In memory at X8 |
+//!
+//! Once a value goes on C's stack, no later one goes in a register of its kind. On the stack a number takes its own
+//! size and alignment, and anything else a multiple of 8 bytes.
+
+use crate::classes::Value;
+use foreign::{Crossing, Role};
+use layout::{Concrete, Environment, Types};
+use limits::MAX_TYPE_BYTES;
+use mir::{Generics, Ty};
+
+/// Rattle's.
+pub const WORD_REGISTERS: u8 = 6;
+
+pub const FLOAT_REGISTERS: u8 = 8;
+
+/// C's.
+pub const C_WORD_REGISTERS: u8 = 8;
+
+pub const C_FLOAT_REGISTERS: u8 = 8;
+
+/// Rattle gives a result of up to this many bytes back in its registers.
+pub const MAX_RETURNED: u64 = 56;
+
+/// Where Rattle has a word. Registers are numbered in the order that they are handed out.
+#[derive(Clone, Copy)]
+pub enum Slot {
+    Word(u8),
+    Float(u8),
+    /// This many bytes into the arguments on the stack.
+    Stack(u64),
+}
+
+/// Where C has a value.
+#[derive(Clone, Copy)]
+pub enum Place {
+    /// The first of X0 to X7, and how many.
+    Words(u8, u8),
+    /// The first of V0 to V7, how many, and the size of each float.
+    Floats(u8, u8, u64),
+    /// This many bytes past SP.
+    Stack(u64),
+}
+
+/// One of a call's values. A large one is a copy that C gets the address of, in `theirs`.
+#[derive(Clone, Copy)]
+pub struct Argument {
+    pub(crate) value: Value,
+    /// Its first word, and its second if it has one in registers.
+    pub(crate) ours: (Slot, Option<Slot>),
+    pub(crate) theirs: Place,
+    pub(crate) is_copied: bool,
+}
+
+#[derive(Drop)]
+pub struct Plan {
+    pub(crate) arguments: Vec<Argument>,
+    pub(crate) returned: Value,
+    /// Where C gives the result, unless it is in memory.
+    pub(crate) result: Option<Place>,
+    /// The bytes of C's stack arguments.
+    pub(crate) stack_bytes: u64,
+}
+
+impl Plan {
+    #[partial]
+    pub fn new(types: &mut Types<'_>, crossing: &Crossing) -> Option<Plan> {
+        let (parameters, returned) = values(types, crossing)?;
+        if returned.size > MAX_TYPE_BYTES {
+            return None;
+        }
+        let (mut ours, mut theirs) = (Rattle::new(), C::new());
+        let mut arguments = Vec::new();
+        for index in 0..parameters.len() {
+            if index == 0 && matches!(crossing.role(), Role::CallOfPointer) {
+                ours.next_word();
+                continue;
+            }
+            let value = parameters.get(index)?;
+            if value.size > MAX_TYPE_BYTES {
+                return None;
+            }
+            if value.size > 0 {
+                arguments.push(argument(&mut ours, &mut theirs, *value)?);
+            }
+            if value.starts_slice {
+                arguments.push(argument(&mut ours, &mut theirs, Value::word())?);
+            }
+        }
+        Some(Plan {
+            arguments,
+            returned,
+            result: result_place(returned)?,
+            stack_bytes: theirs.stack,
+        })
+    }
+}
+
+#[partial]
+fn argument(ours: &mut Rattle, theirs: &mut C, value: Value) -> Option<Argument> {
+    let is_copied = value.homogeneous().is_none() && value.is_large();
+    let first = if value.is_float && !value.is_large() { ours.next_float() } else { ours.next_word() };
+    let second = if value.size > 8 && !value.is_large() { Some(ours.next_word()) } else { None };
+    let place = if is_copied { theirs.place(Value::word())? } else { theirs.place(value)? };
+    Some(Argument {
+        value,
+        ours: (first, second),
+        theirs: place,
+        is_copied,
+    })
+}
+
+/// C's result, which is in memory if this gives `Some(None)`. It gives nothing for one that C can't return.
+fn result_place(value: Value) -> Option<Option<Place>> {
+    if value.size == 0 {
+        return Some(None);
+    }
+    if let Some((width, count)) = value.homogeneous() {
+        return Some(Some(Place::Floats(0, count, width)));
+    }
+    if value.is_float {
+        return None;
+    }
+    if value.is_large() {
+        return Some(None);
+    }
+    Some(Some(Place::Words(0, if value.size > 8 { 2 } else { 1 })))
+}
+
+/// The parameters and the result. Only a slice's elements can depend on a generic argument, and they
+/// don't matter, so any arguments will do.
+#[partial]
+fn values(types: &mut Types<'_>, crossing: &Crossing) -> Option<(Vec<Value>, Value)> {
+    let header = crossing.header().get();
+    let generic_args = vec![Concrete::scalar(Ty::Unit); header.generics.parameter_count as usize];
+    let environment = instantiate(types, &header.generics, &generic_args)?;
+
+    let mut parameters = Vec::new();
+    for ty in header.parameters.clone() {
+        let value = if crossing.is_slice(parameters.len()) {
+            Value {
+                starts_slice: true,
+                ..Value::word()
+            }
+        } else {
+            Value::of(types, environment.resolve(ty).ok()?)?
+        };
+        parameters.push(value);
+    }
+    Some((
+        parameters,
+        Value::of(types, environment.resolve(header.result).ok()?)?,
+    ))
+}
+
+#[partial]
+fn instantiate(
+    types: &mut Types<'_>,
+    generics: &Generics<'_>,
+    arguments: &[Concrete],
+) -> Option<Environment> {
+    if types.owns_all(arguments) {
+        types.instantiate(generics, arguments).ok()
+    } else {
+        None
+    }
+}
+
+/// How many of Rattle's slots of each kind are taken.
+#[derive(Clone, Copy)]
+struct Rattle {
+    words: u8,
+    floats: u8,
+    stack: u64,
+}
+
+impl Rattle {
+    fn new() -> Rattle {
+        Rattle { words: 0, floats: 0, stack: 0 }
+    }
+
+    fn next_float(&mut self) -> Slot {
+        let index = self.floats;
+        if index >= FLOAT_REGISTERS {
+            return self.next_word();
+        }
+        self.floats = index + 1;
+        Slot::Float(index)
+    }
+
+    fn next_word(&mut self) -> Slot {
+        let index = self.words;
+        if index >= WORD_REGISTERS {
+            let offset = self.stack;
+            self.stack = offset.saturating_add(8);
+            return Slot::Stack(offset);
+        }
+        self.words = index + 1;
+        Slot::Word(index)
+    }
+}
+
+/// How many of C's slots of each kind are taken.
+#[derive(Clone, Copy)]
+struct C {
+    words: u8,
+    floats: u8,
+    stack: u64,
+}
+
+impl C {
+    fn new() -> C {
+        C { words: 0, floats: 0, stack: 0 }
+    }
+
+    /// Gives nothing for a float that C can't pass, of 2 or 16 bytes.
+    fn place(&mut self, value: Value) -> Option<Place> {
+        if let Some((width, count)) = value.homogeneous() {
+            if self.floats.saturating_add(count) <= C_FLOAT_REGISTERS {
+                let first = self.floats;
+                self.floats = first.saturating_add(count);
+                return Some(Place::Floats(first, count, width));
+            }
+            self.floats = C_FLOAT_REGISTERS;
+            return Some(self.on_stack(value));
+        }
+        if value.is_float {
+            return None;
+        }
+        let wanted: u8 = if value.size > 8 { 2 } else { 1 };
+        let mut first = self.words;
+        if wanted == 2 && value.align == 16 {
+            first = first.saturating_add(first % 2);
+        }
+        if first <= C_WORD_REGISTERS - wanted {
+            self.words = first.saturating_add(wanted);
+            return Some(Place::Words(first, wanted));
+        }
+        self.words = C_WORD_REGISTERS;
+        Some(self.on_stack(value))
+    }
+
+    fn on_stack(&mut self, value: Value) -> Place {
+        let (size, align) = if value.is_scalar {
+            (value.size, value.align.max(1))
+        } else {
+            (value.size.saturating_add(7) & !7, value.align.max(8))
+        };
+        let offset = round_up(self.stack, align);
+        self.stack = offset.saturating_add(size);
+        Place::Stack(offset)
+    }
+}
+
+fn round_up(bytes: u64, align: u64) -> u64 {
+    let mask = align.saturating_sub(1);
+    bytes.saturating_add(mask) & !mask
+}
+
+/// Rounds up to the stack's alignment.
+pub fn aligned(bytes: u64) -> u64 {
+    bytes.saturating_add(15) & !15
+}

@@ -387,6 +387,7 @@ instr (Inst.CallTo r) = S.branch (S.callIndirect S.tracked Z.b64 (O.reg (low r))
 instr Inst.Ret = S.branch (S.ret Z.b64 (Bits.ofNat 16 0))
 instr (Inst.LeaRip d z) = S.move (S.lea Z.b64 (gpr d) (located Seg.ds O.rip z))
 instr Inst.Ud2 = ud2
+instr (Inst.A64 _) = ud2  -- x86 has none
 instr Inst.Vzeroupper = S.Instr.state S.vzeroupper
 instr Inst.Pause = S.cache S.pause
 instr (Inst.Sync o w m r) = sync o w m r

@@ -3,7 +3,7 @@
 
 //! Checks which callees are inlined: leaves, marked ones, members of a cycle, and large values.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 #![dialect(Rust)]
 
 #[cfg(test)]

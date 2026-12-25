@@ -2,5 +2,5 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Executables that the theorem rejects.
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 #![total]

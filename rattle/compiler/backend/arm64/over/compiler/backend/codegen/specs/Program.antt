@@ -1,0 +1,88 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What a proved build ensures: `IsBuiltFrom`. `runtime_config` makes the `RuntimeConfig`, and its
+-- contract says what the overhead is.
+
+from Prim.Native.Nat use ℕ
+from Rattle.arm64_loading.specs.Runs use HasCodeOf
+use Rattle.codegen.specs.Closed
+from Rattle.codegen.specs.Crate use Crate
+from Rattle.codegen.types use unit-Named as Named
+from Rattle.mir.specs.Items use function_of, impl_of, static_of, thread_local_of, type_definition_of
+from Rattle.mir.specs.Types.Items.ItemDeclaration use Declaration
+from Rattle.mir.specs.Types.Items.ItemFunction use Function
+from Rattle.mir.types use item-Declaration as Kinds
+from RattleBehavior.Budget use RuntimeConfig
+from RattleDenotation.Program use Program
+from RattleGuarantees.Crates use CrateCode, link
+from RattleGuarantees.Guarantee use main_call
+from RattleInstances.Program use no_instances
+from RattleLanguage.Limits use CompilationConfig
+use RattleLanguage.Syntax as Mir
+from RattleLanguage.Target use x86_64
+from RattleMacos.SystemCalls use macos_calls
+from std.List use List, [], map, ◌∷◌
+from std.Option use Option, none, some
+
+-- ## The program that some MIR makes up
+
+abbrev pub as_type : Declaration → Option Mir.TypeDefinition
+as_type (Kinds.«Type» it) = some (type_definition_of it)
+as_type _ = none
+
+abbrev pub as_impl : Declaration → Option Mir.Impl
+as_impl (Kinds.Impl it) = some (impl_of it)
+as_impl _ = none
+
+abbrev pub as_static : Declaration → Option Mir.Static
+as_static (Kinds.Static it) = some (static_of it)
+as_static _ = none
+
+abbrev pub as_thread_local : Declaration → Option Mir.ThreadLocal
+as_thread_local (Kinds.ThreadLocal it) = some (thread_local_of it)
+as_thread_local _ = none
+
+abbrev pub with_entry : {X : Type 0} (id : ℕ) → Option X → List (ℕ × X) → List (ℕ × X)
+with_entry id (some it) rest = (id, it) ∷ rest
+with_entry _ none rest = rest
+
+abbrev pub selected :
+    {X : Type 0} → (Declaration → Option X) → List (Named Declaration) → List (ℕ × X)
+selected _ [] = []
+selected pick (it ∷ rest) = with_entry it.id (pick it.item) (selected pick rest)
+
+abbrev pub function_entry : Named Function → ℕ × Mir.Function
+function_entry it = (it.id, function_of it.item)
+
+abbrev pub without_id : ℕ × Mir.Static → Mir.Static
+without_id it = it.1
+
+abbrev pub code_of : Crate → CrateCode
+code_of it = record {
+  types = selected as_type it.declarations;
+  impls = selected as_impl it.declarations;
+  functions = map function_entry it.functions;
+  statics = map without_id (selected as_static it.declarations);
+  thread_locals = selected as_thread_local it.declarations;
+}
+
+abbrev pub program_of : CompilationConfig → List CrateCode → Program
+program_of limits = link x86_64 limits macos_calls
+
+-- ## The theorem
+
+-- Upstream says here what the process does, and so that `main`'s contract holds of it. For arm64 no process
+-- is modelled yet, so this says what each function's code does. `HasCodeOf` has the details.
+pub record IsBuiltFrom (limits : CompilationConfig) (config : RuntimeConfig)
+    (crates : List CrateCode) (main : ℕ) (bytes : List ℕ) : Type 1 where
+  -- If the program is closed, as every verified one is, each function's code does only what its MIR allows.
+  pub is_compiled :
+      Closed.IsClosed (program_of limits crates)
+      → HasCodeOf
+          (record {
+            program = program_of limits crates;
+            main = main_call main;
+            config = config;
+          })
+          no_instances bytes

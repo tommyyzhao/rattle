@@ -12,6 +12,7 @@ from Rattle.assembler.specs.Machine use load
 from Rattle.assembler.specs.Running use processor_of
 from Rattle.assembler.types use Ud2
 from Rattle.linux.specs.Lemmas.Clock use Clock
+pub from Rattle.object.specs.Symbol use entry_of
 from Rattle.object.types use
     FirstLocal, LoadAddress, LocalsAlign, LocalsEnd, LocalsStart, symbol-Runtime as Runtime,
     symbol-Symbol as Symbol, symbol-Symbol as Symbols
@@ -205,7 +206,3 @@ mod _ (chip : Chip) (interface : Interface) (linked : Linked)
         (build.slots ≡ settings_address linked + 112)
         × (build.slots % 8 ≡ 0)
         × IsUserAddress (build.slots + 16)
-
-abbrev pub entry_of : (by_thunk : Bool) → FunctionId → Symbols
-entry_of true main = Symbols.Thunk main
-entry_of false main = Symbols.Function main

@@ -288,6 +288,7 @@ mod _ (red_zone : ℕ) (graph : Graph) (items : List Item) (size : ℕ) (plan : 
       fits _ (Item.Inst Inst.Ud2) _ _ = tt
       fits _ (Item.Inst (Inst.Push _)) never _ = never
       fits _ (Item.Inst (Inst.Pop _)) never _ = never
+      fits _ (Item.Inst (Inst.A64 _)) never _ = never
       fits i (Item.Inst _) onward passes = flows_by i (suc i) onward passes
 
 mod _ (red_zone : ℕ) (graph : Graph) (items : List Item) (frame : Frame) (plan : Plan) where
@@ -416,6 +417,7 @@ mod _ (red_zone : ℕ) (graph : Graph) (items : List Item) (frame : Frame) (plan
       fits_evenly _ (Item.Inst Inst.Ud2) _ _ = tt
       fits_evenly _ (Item.Inst (Inst.Push _)) (_, never) _ = never
       fits_evenly _ (Item.Inst (Inst.Pop _)) (_, never) _ = never
+      fits_evenly _ (Item.Inst (Inst.A64 _)) (_, never) _ = never
       fits_evenly i (Item.Inst _) _ passes = flowing i (suc i) passes
 
     pub prompt_is_planned :

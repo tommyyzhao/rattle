@@ -1,0 +1,331 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Calls to macOS's library, which stands where Linux's kernel did.
+//!
+//! macOS keeps the numbers of its kernel's calls private, and changes them. A program reaches the kernel through the
+//! functions of `libSystem` instead, which macOS's loader binds in a table of pointers when the process starts. The
+//! table lies at `Marker::LocalsEnd`, the first page after the program's own, and has a slot for each name of
+//! [`IMPORTS`]. The compiler writes the file that asks for those, in `cli/src/mac/macho.rt`.
+//!
+//! A program's own calls come through a routine for each, which `foreign` makes. The runtime's code instead uses
+//! [`call`], which does what Linux's `syscall` instruction did for it: it takes the arguments in `rdi`, `rsi`, `rdx`,
+//! `r10`, `r8` and `r9`, leaves the result in `rax`, as a negative error number on a failure, and overwrites `rcx`
+//! and `r11` but no other register or flag of the runtime's. It runs on the thread's own stack at SP, which a program
+//! never uses, and so it doesn't touch the program's stack: it works where there is none yet, and after a thread has
+//! unmapped its own.
+
+ghost { from Rattle.assembler.specs.Assembler use Appends, Meets };
+ghost { from Rattle.assembler.specs.Labels use SettlesWithin };
+ghost { from Rattle.assembler.specs.Encoding use code_bytes };
+ghost { use Rattle.runtime.specs.Macos as spec };
+
+mod calls;
+
+use assembler::Assembler;
+use assembler::Register::R11;
+use assembler::RelativeOp::LoadAddress;
+use object::{Code, Field, Marker, Relocation, Symbol};
+
+pub use calls::{CALLS, IMPORTS};
+
+/// The functions that the runtime calls.
+#[derive(Clone, Copy)]
+pub enum Host {
+    /// `mmap(address, size, protection, flags, file, offset)`
+    Map,
+    /// `munmap(address, size)`
+    Unmap,
+    /// `os_sync_wait_on_address(address, value, size, flags)`
+    Wait,
+    /// `os_sync_wait_on_address_with_timeout(address, value, size, flags, clock, nanoseconds)`
+    WaitAtMost,
+    /// `os_sync_wake_by_address_any(address, size, flags)`
+    WakeOne,
+    /// `os_sync_wake_by_address_all(address, size, flags)`
+    WakeAll,
+    /// `sched_yield()`
+    Yield,
+    /// `_exit(status)`, which ends the process and runs nothing first.
+    Exit,
+    /// `pthread_create(thread, attributes, start, argument)`
+    Spawn,
+    /// `pthread_detach(thread)`
+    Detach,
+    /// `pthread_exit(value)`
+    EndThread,
+    /// `signal(number, handler)`
+    Signal,
+    /// `write$NOCANCEL(file, bytes, size)`, for a panic's message. It is `write`, which a program calls by its own
+    /// name, so a process tells the two apart.
+    Write,
+    /// `getrlimit(resource, limits)`
+    Limit,
+}
+
+/// How a function's result says that it failed.
+#[derive(Clone, Copy)]
+pub enum Kind {
+    /// A 64-bit -1, with the error in `errno`.
+    Wide,
+    /// The same as a C `int`.
+    Narrow,
+    /// An `int` error number, or 0.
+    Status,
+    /// It doesn't return, or its result doesn't matter.
+    Ignored,
+}
+
+/// `__error` gives the address of a thread's `errno`.
+const ERROR_SLOT: u32 = 0;
+
+/// The slot of `_exit`, which ends a process.
+pub const EXIT_SLOT: u32 = 8;
+
+/// Each function's slot in [`IMPORTS`], where the runtime's own come first, and how its result says that it failed.
+/// `logic/macos/calls/tests/table.py --check` compares these slots with the list.
+fn slot_of(host: Host) -> (u32, Kind)
+    ensures { result ≡ (spec.host_slot host, spec.host_kind host) }
+{
+    match host {
+        Host::Map => (1, Kind::Wide),
+        Host::Unmap => (2, Kind::Narrow),
+        Host::Wait => (3, Kind::Narrow),
+        Host::WaitAtMost => (4, Kind::Narrow),
+        Host::WakeOne => (5, Kind::Narrow),
+        Host::WakeAll => (6, Kind::Narrow),
+        Host::Yield => (7, Kind::Narrow),
+        Host::Exit => (8, Kind::Ignored),
+        Host::Spawn => (9, Kind::Status),
+        Host::Detach => (10, Kind::Status),
+        Host::EndThread => (11, Kind::Ignored),
+        Host::Signal => (12, Kind::Ignored),
+        Host::Write => (13, Kind::Wide),
+        Host::Limit => (14, Kind::Narrow),
+    }
+}
+
+/// Stores X2 to X10, X12 to X15, X30 and the flags below SP, which are those that the runtime keeps and a C function
+/// may not. One register a word, since the model of A64 that the proofs read has no pairs and no `add` or `sub` of
+/// SP: the first store moves SP, and the last load moves it back.
+const SAVE: &[u32] = &[
+    0xF818_0FE2, // str x2, [sp, #-128]!
+    0xF900_07E3, // str x3, [sp, #8]
+    0xF900_0BE4, // str x4, [sp, #16]
+    0xF900_0FE5, // str x5, [sp, #24]
+    0xF900_13E6, // str x6, [sp, #32]
+    0xF900_17E7, // str x7, [sp, #40]
+    0xF900_1BE8, // str x8, [sp, #48]
+    0xF900_1FE9, // str x9, [sp, #56]
+    0xF900_23EA, // str x10, [sp, #64]
+    0xF900_27EC, // str x12, [sp, #72]
+    0xF900_2BED, // str x13, [sp, #80]
+    0xF900_2FEE, // str x14, [sp, #88]
+    0xF900_33EF, // str x15, [sp, #96]
+    0xF900_37FE, // str x30, [sp, #104]
+    0xD53B_4210, // mrs x16, nzcv
+    0xF900_3BF0, // str x16, [sp, #112]
+];
+
+/// Linux's argument registers to Apple's: `rdi`, `rsi`, `r10`, `r8` and `r9` are X7, X6, X10, X8 and X9, and go to
+/// X0, X1, X3, X4 and X5. `rdx` is X2 already.
+const ARGUMENTS: &[u32] = &[
+    0xAA07_03E0, // mov x0, x7
+    0xAA06_03E1, // mov x1, x6
+    0xAA0A_03E3, // mov x3, x10
+    0xAA08_03E4, // mov x4, x8
+    0xAA09_03E5, // mov x5, x9
+];
+
+const RESTORE: &[u32] = &[
+    0xF940_3BF0, // ldr x16, [sp, #112]
+    0xD51B_4210, // msr nzcv, x16
+    0xF940_07E3, // ldr x3, [sp, #8]
+    0xF940_0BE4, // ldr x4, [sp, #16]
+    0xF940_0FE5, // ldr x5, [sp, #24]
+    0xF940_13E6, // ldr x6, [sp, #32]
+    0xF940_17E7, // ldr x7, [sp, #40]
+    0xF940_1BE8, // ldr x8, [sp, #48]
+    0xF940_1FE9, // ldr x9, [sp, #56]
+    0xF940_23EA, // ldr x10, [sp, #64]
+    0xF940_27EC, // ldr x12, [sp, #72]
+    0xF940_2BED, // ldr x13, [sp, #80]
+    0xF940_2FEE, // ldr x14, [sp, #88]
+    0xF940_33EF, // ldr x15, [sp, #96]
+    0xF940_37FE, // ldr x30, [sp, #104]
+    0xF848_07E2, // ldr x2, [sp], #128
+];
+
+/// `cmn x0, #1`, then `b.ne` past the nine words that read `errno`.
+const IF_FAILED: &[u32] = &[0xB100_041F, 0x5400_0141];
+
+/// `ldrsw x0, [x0]; neg x0, x0`
+const READ_ERROR: &[u32] = &[0xB980_0000, 0xCB00_03E0];
+
+/// `sxtw x0, w0`
+const SIGN_EXTEND: &[u32] = &[0x9340_7C00];
+
+/// `sxtw x0, w0; neg x0, x0`
+const NEGATE_STATUS: &[u32] = &[0x9340_7C00, 0xCB00_03E0];
+
+/// Calls one of the runtime's functions.
+pub fn call(asm: &mut Assembler, host: Host)
+    ensures appends { Appends asm.old asm.new (spec.CallsHost host) }
+    ensures settles { SettlesWithin asm.old asm.new 320 }
+{
+    let (slot, kind) = slot_of(host);
+    raw(asm, SAVE);
+    raw(asm, ARGUMENTS);
+    call_slot(asm, slot);
+    answer(asm, kind);
+    raw(asm, RESTORE);
+}
+
+fn answer(asm: &mut Assembler, kind: Kind)
+    ensures appends { Appends asm.old asm.new (spec.Answers kind) }
+    ensures settles { SettlesWithin asm.old asm.new 88 }
+{
+    match kind {
+        Kind::Wide => read_error_if_failed(asm),
+        Kind::Narrow => {
+            raw(asm, SIGN_EXTEND);
+            read_error_if_failed(asm);
+        }
+        Kind::Status => raw(asm, NEGATE_STATUS),
+        Kind::Ignored => {}
+    }
+}
+
+/// Turns -1 into minus the error number.
+fn read_error_if_failed(asm: &mut Assembler)
+    ensures appends { Appends asm.old asm.new spec.ReadsErrorIfFailed }
+    ensures settles { SettlesWithin asm.old asm.new 84 }
+{
+    raw(asm, IF_FAILED);
+    call_slot(asm, ERROR_SLOT);
+    raw(asm, READ_ERROR);
+}
+
+/// The table's address in R11 by the machine's own `LoadAddress`, then `ldr x16, [x11, #8 * slot]; blr x16`. R11 is
+/// one that a call may change, and `LoadAddress` is the machine's, which `adrp` isn't.
+fn call_slot(asm: &mut Assembler, slot: u32)
+    requires { slot < 4096 }
+    ensures appends { Appends asm.old asm.new (spec.CallsSlot slot) }
+    ensures settles { SettlesWithin asm.old asm.new 68 }
+{
+    asm.refer(LoadAddress(R11), Symbol::Marker(Marker::LocalsEnd));
+    raw(asm, &[0xF940_0170 + slot * 1024, 0xD63F_0200]);
+}
+
+/// Appends words that the runtime's code can't say in its own instructions.
+pub fn raw(asm: &mut Assembler, words: &[u32])
+    requires { length words.now ≤ 64 }
+    ensures appends { Appends asm.old asm.new (spec.Words words.now) }
+    ensures settles { SettlesWithin asm.old asm.new (4 * length words.now) }
+{
+    asm.append(&Code::new(bytes_of(words), Vec::new()));
+}
+
+fn bytes_of(words: &[u32]) -> Vec<u8>
+    ensures { result ≡ code_bytes words.now }
+{
+    let mut bytes = Vec::new();
+    for word in words {
+        bytes.extend_from_slice(&word.to_le_bytes());
+    }
+    bytes
+}
+
+// ## A program's calls
+//
+// A program's code keeps its values where x86-64's convention has them: arguments in X7, X6, X2, X1, X8 and X9, a
+// result in X0, its own stack at X4 and the address to return to on that stack. Apple's convention has arguments in
+// X0 to X5, and those that C declares with `...` on the stack at SP. A function of macOS's keeps X19 to X28 and no
+// others of ours, so a routine saves the six that our callers count on, and X4.
+
+/// What a function's result is in C. Each but the last is -1 on an error.
+#[derive(Clone, Copy)]
+pub enum Answer {
+    Long,
+    Int,
+    /// It never fails, and any number is an answer. A user's is one, and that of `nobody` is 2^32 - 2.
+    Unsigned,
+}
+
+/// Makes room, saves what the caller keeps, and moves the arguments.
+const ENTER: &[u32] = &[
+    0xF81A_0FF0, // str x16, [sp, #-96]!, which makes the room
+    0xF900_13E3, // str x3, [sp, #32]
+    0xF900_17E4, // str x4, [sp, #40]
+    0xF900_1BE5, // str x5, [sp, #48]
+    0xF900_1FEC, // str x12, [sp, #56]
+    0xF900_23ED, // str x13, [sp, #64]
+    0xF900_27EE, // str x14, [sp, #72]
+    0xF900_2BEF, // str x15, [sp, #80]
+    0xAA01_03E3, // mov x3, x1
+    0xAA07_03E0, // mov x0, x7
+    0xAA06_03E1, // mov x1, x6
+    0xAA08_03E4, // mov x4, x8
+    0xAA09_03E5, // mov x5, x9
+];
+
+/// The arguments after C's `...` go to the stack. No function here has more than two of them.
+const AFTER_TWO: &[u32] = &[0xF900_03E2, 0xF900_07E3]; // str x2, [sp]; str x3, [sp, #8]
+
+const AFTER_THREE: &[u32] = &[0xF900_03E3, 0xF900_07E4]; // str x3, [sp]; str x4, [sp, #8]
+
+/// `mov w0, w0`
+const ZERO_EXTEND: &[u32] = &[0x2A00_03E0];
+
+/// Restores, and returns to the address on the program's stack.
+const LEAVE: &[u32] = &[
+    0xF940_13E3, // ldr x3, [sp, #32]
+    0xF940_17E4, // ldr x4, [sp, #40]
+    0xF940_1BE5, // ldr x5, [sp, #48]
+    0xF940_1FEC, // ldr x12, [sp, #56]
+    0xF940_23ED, // ldr x13, [sp, #64]
+    0xF940_27EE, // ldr x14, [sp, #72]
+    0xF940_2BEF, // ldr x15, [sp, #80]
+    0xF846_07F0, // ldr x16, [sp], #96, which frees it
+    0xF840_849E, // ldr x30, [x4], #8
+    0xD65F_03C0, // ret
+];
+
+/// The routine through which a program calls one of the functions of [`CALLS`], which is in `slot`. `fixed` is how
+/// many arguments come before C's `...`, or 0 if it has none.
+pub fn routine(slot: u32, fixed: u32, answer: Answer) -> Code
+    requires { slot < 4096 }
+    ensures { Meets result (spec.ForeignCode slot fixed answer) }
+{
+    let mut asm = Assembler::new();
+    raw(&mut asm, ENTER);
+    after_fixed(&mut asm, fixed);
+    call_slot(&mut asm, slot);
+    foreign_answer(&mut asm, answer);
+    raw(&mut asm, LEAVE);
+    asm.finish_short()
+}
+
+fn after_fixed(asm: &mut Assembler, fixed: u32)
+    ensures appends { Appends asm.old asm.new (spec.AfterFixed fixed) }
+    ensures settles { SettlesWithin asm.old asm.new 8 }
+{
+    if fixed == 2 {
+        raw(asm, AFTER_TWO);
+    } else if fixed == 3 {
+        raw(asm, AFTER_THREE);
+    }
+}
+
+fn foreign_answer(asm: &mut Assembler, answer: Answer)
+    ensures appends { Appends asm.old asm.new (spec.ForeignAnswer answer) }
+    ensures settles { SettlesWithin asm.old asm.new 88 }
+{
+    match answer {
+        Answer::Long => read_error_if_failed(asm),
+        Answer::Int => {
+            raw(asm, SIGN_EXTEND);
+            read_error_if_failed(asm);
+        }
+        Answer::Unsigned => raw(asm, ZERO_EXTEND),
+    }
+}

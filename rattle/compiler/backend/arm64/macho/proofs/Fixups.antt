@@ -1,0 +1,65 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod Fixups {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ◌+◌
+from Rattle.arm64_macho.crate.proofs use texts-length
+from Rattle.arm64_macho.specs use fixups_body, fixups_of, functions_of, import_names, import_words, names_of, rounded, starts_of, texts, words
+from Prim.Native.Nat use ◌≤◌
+from Rattle.goal_lemmas.specs.Bridge {𝓁} use appended
+from native.List use length, length-append, take_of_length-le
+from std.List use [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+use Rattle.arm64_macho.crate.needs as goal
+
+-- The file is its header, the starts, the functions and their names, padded to 8 bytes.
+pub fixups-returns : goal.fixups-returns-goal {𝓁}
+fixups-returns known out found =
+    let imports = texts known.args.imports.now in
+    let foreign = texts known.args.foreign.now in
+    let one = known.add_imports.ensures.value known.in_ok-add_imports.is in
+    let two = known.add_imports-2.ensures.value known.in_ok-add_imports-2.is in
+    let names0 : known.vec!from_array-names.result ≡ [ 0 ] = known.vec!from_array-names.ensures.value in
+    let names : known.borrow-add_imports-3.new ≡ names_of imports foreign =
+        rw (two.0, one.0, names0) (simp (append_assoc) refl) in
+    let functions : known.borrow-add_imports-4.new ≡ functions_of imports foreign =
+        rw (two.1, one.1, known.new-functions.ensures.value, one.0, names0, length-append [ 0 ] (import_names imports))
+          refl in
+    let starts : known.borrow-put-3.new ≡ starts_of known.args.table =
+        rw (known.put-3.ensures.value, known.put_wide.ensures.value, known.put-2.ensures.value, known.put.ensures.value,
+            known.new-starts.ensures.value)
+          (simp (append_assoc) refl) in
+    let starts_size : known.len.result ≡ 56 = known.len.ensures.value ∙ ap length starts in
+    let first : known.in_ok-first.field-0 ≡ 88 =
+        (rw known.in_ok-first.is at known.checked_add-first.ensures.value).1 ∙ ap (λ n. n + 32) starts_size in
+    let functions_size : known.len-2.result ≡ length (functions_of imports foreign) =
+        known.len-2.ensures.value ∙ ap length functions in
+    let at_names : known.in_ok-at_names.field-0 ≡ 88 + length (functions_of imports foreign) =
+        (rw known.in_ok-at_names.is at known.checked_add-at_names.ensures.value).1
+        ∙ ap (λ n. n + known.len-2.result) first ∙ ap (λ n. 88 + n) functions_size in
+    let count : known.in_ok-checked_add.field-0 ≡ length imports + length foreign =
+        (rw known.in_ok-checked_add.is at known.checked_add.ensures.value).1
+        ∙ ap (λ n. n + known.len-4.result) (known.len-3.ensures.value ∙ sym (texts-length known.args.imports.now))
+        ∙ ap (λ n. length imports + n) (known.len-4.ensures.value ∙ sym (texts-length known.args.foreign.now)) in
+    let header_first : known.in_ok-narrow.field-0 ≡ 88 =
+        (known.narrow.ensures.value known.in_ok-narrow.field-0 known.in_ok-narrow.is).0 ∙ first in
+    let header_names : known.in_ok-narrow-2.field-0 ≡ 88 + length (functions_of imports foreign) =
+        (known.narrow-2.ensures.value known.in_ok-narrow-2.field-0 known.in_ok-narrow-2.is).0 ∙ at_names in
+    let header_count : known.in_ok-count.field-0 ≡ length imports + length foreign =
+        (known.narrow-count.ensures.value known.in_ok-count.field-0 known.in_ok-count.is).0 ∙ count in
+    let body : known.borrow-extend_from_slice-3.new ≡ fixups_body imports foreign known.args.table =
+        rw (appended known.extend_from_slice-3.ensures.value, known.deref-3.ensures.value, names,
+            appended known.extend_from_slice-2.ensures.value, known.deref-2.ensures.value, functions,
+            appended known.extend_from_slice.ensures.value, known.deref.ensures.value, starts,
+            known.put-4.ensures.value, known.new-out.ensures.value, header_first, header_names, header_count)
+          (simp (append_assoc) refl) in
+    let size : known.len-5.result ≡ length (fixups_body imports foreign known.args.table) =
+        known.len-5.ensures.value ∙ ap length body in
+    let room : known.in_ok-len.field-0 ≡ rounded (length (fixups_body imports foreign known.args.table)) 8 =
+        known.round_up-len.ensures.value known.in_ok-len.field-0 known.in_ok-len.is ∙ ap (λ n. rounded n 8) size in
+    let whole : length (fixups_body imports foreign known.args.table) ≤ rounded (length (fixups_body imports foreign known.args.table)) 8 =
+        omega in
+    let filled : known.borrow-fill.new ≡ fixups_of imports foreign known.args.table =
+        rw (known.fill.ensures.value, room, body, take_of_length-le (fixups_body imports foreign known.args.table) whole) refl in
+    (sym (cc only found) ∙ filled, rw names0 at one.2)

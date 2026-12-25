@@ -1,0 +1,175 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Which flags something may read after each line. Setting them costs arm64 more words.
+
+use crate::line::Line;
+use x64::{A64, AluOp, Coding, Cond, Inst, Keeps, Op, ShiftOp, SyncOp, ThreeOp, UnaryOp};
+use x64_asm::Item;
+
+const ZERO: u8 = 1;
+/// SF and OF.
+const SIGNS: u8 = 2;
+const PARITY: u8 = 4;
+const CARRY: u8 = 8;
+const ALL: u8 = 15;
+
+fn tested(cond: Cond) -> u8 {
+    match cond {
+        Cond::B | Cond::Ae => CARRY,
+        Cond::A | Cond::Be => CARRY | ZERO,
+        Cond::E | Cond::Ne => ZERO,
+        Cond::P | Cond::Np => PARITY,
+        Cond::G | Cond::Le => ZERO | SIGNS,
+        Cond::O | Cond::No | Cond::S | Cond::Ns | Cond::L | Cond::Ge => SIGNS,
+    }
+}
+
+fn takes_carry(op: AluOp) -> u8 {
+    match op {
+        AluOp::Adc | AluOp::Sbb => CARRY,
+        _ => 0,
+    }
+}
+
+/// What the operation reads, and what it always writes.
+fn effect(op: Op) -> (u8, u8) {
+    match op {
+        Op::Set { cond, .. } | Op::Cmov { cond, .. } => (tested(cond), 0),
+        Op::Alu { op, .. } | Op::AluTo { op, .. } | Op::AluImm { op, .. } => (takes_carry(op), ALL),
+        Op::Test { .. }
+        | Op::TestImm { .. }
+        | Op::Imul { .. }
+        | Op::ImulImm { .. }
+        | Op::Wide { .. }
+        | Op::Bits { .. }
+        | Op::Bit { .. }
+        | Op::Ucomis { .. }
+        | Op::Three {
+            op: ThreeOp::Andn, ..
+        } => (0, ALL),
+        Op::Unary { op, .. } => match op {
+            UnaryOp::Neg => (0, ALL),
+            UnaryOp::Inc | UnaryOp::Dec => (0, ALL - CARRY),
+            UnaryOp::Not | UnaryOp::Swap => (0, 0),
+        },
+        Op::Shift { op, count, .. } => {
+            if count == 0 {
+                (0, 0)
+            } else if op == ShiftOp::Rol {
+                (0, CARRY)
+            } else {
+                (0, ALL)
+            }
+        }
+        _ => (0, 0),
+    }
+}
+
+/// What is read from just before the line on, given what is from just after it.
+fn before(line: Line, after: u8, labels: &mut [u8], changed: &mut bool) -> u8 {
+    match line {
+        Line::CallTo(_) | Line::JumpTo(_) => 0,
+        Line::BranchTo(cond, _) => after | tested(cond),
+        Line::AddressOf(_, _) => after,
+        Line::Item(item) => match item {
+            Item::Here { label } => {
+                let old = labels[label.id as usize];
+                if old | after != old {
+                    labels[label.id as usize] = old | after;
+                    *changed = true;
+                }
+                after
+            }
+            Item::Jmp { to } => labels[to.id as usize],
+            Item::Jcc { cond, to } => after | tested(cond) | labels[to.id as usize],
+            Item::Inst { inst } => match inst {
+                Inst::Op { op, .. } => {
+                    let (reads, writes) = effect(op);
+                    reads | after & !writes
+                }
+                Inst::Ret | Inst::Ud2 | Inst::Call { .. } | Inst::CallTo { .. } => 0,
+                // It goes to a row of a table.
+                Inst::JmpTo { .. } => labels[labels.len() - 1],
+                Inst::Sync { op, .. } => match op {
+                    SyncOp::Add | SyncOp::CompareSwap => 0,
+                    _ => after,
+                },
+                _ => after,
+            },
+            Item::Entry { to, .. } => {
+                let rows = labels.len() - 1;
+                let old = labels[rows];
+                let own = labels[to.id as usize];
+                if old | own != old {
+                    labels[rows] = old | own;
+                    *changed = true;
+                }
+                after
+            }
+            _ => after,
+        },
+    }
+}
+
+/// For each line, what is read after it. The last of `labels` is for all rows of tables.
+pub fn needs(lines: &[Line], count: usize) -> Vec<u8> {
+    let mut labels: Vec<u8> = vec![0; count + 1];
+    let mut needs: Vec<u8> = vec![0; lines.len()];
+    let mut changed = true;
+    while changed {
+        changed = false;
+        let mut after = 0;
+        for back in 0..lines.len() {
+            let position = lines.len() - 1 - back;
+            needs[position] = after;
+            after = before(lines[position], after, &mut labels, &mut changed);
+        }
+    }
+    needs
+}
+
+/// The flags that the operation may set, and that arm64 doesn't leave as x86 does.
+fn lost(op: Op) -> u8 {
+    match op {
+        Op::Ucomis { .. } => SIGNS,
+        Op::Alu { .. }
+        | Op::AluTo { .. }
+        | Op::AluImm { .. }
+        | Op::Test { .. }
+        | Op::TestImm { .. }
+        | Op::Unary { .. }
+        | Op::Shift { .. }
+        | Op::ShiftCl { .. }
+        | Op::Imul { .. }
+        | Op::ImulImm { .. }
+        | Op::Wide { .. }
+        | Op::Bits { .. }
+        | Op::Three { .. }
+        | Op::Bit { .. } => PARITY,
+        _ => 0,
+    }
+}
+
+/// The item with a form that arm64 has. There is none where something reads a flag that arm64
+/// doesn't leave: PF, unless the operation compares floats, and SF or OF if it does.
+pub fn coded(item: Item, need: u8) -> Option<Item> {
+    let Item::Inst {
+        inst: Inst::Op { op, .. },
+    } = item
+    else {
+        return Some(item);
+    };
+    if need & lost(op) != 0 {
+        return None;
+    }
+    let keeps = if need & CARRY != 0 {
+        Keeps::Full
+    } else if need != 0 {
+        Keeps::Signs
+    } else {
+        Keeps::Quiet
+    };
+    Some(Item::Inst {
+        inst: Inst::A64 { form: A64::Coded { keeps, op } },
+    })
+}

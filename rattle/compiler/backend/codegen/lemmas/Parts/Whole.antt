@@ -49,9 +49,9 @@ from Rattle.runtime.specs.Routines use Hole
 from Rattle.table_linking.specs.Objects use IsKnown
 from Rattle.table_linking.specs.Written use Use, copy_needs
 from Rattle.tables.specs.Object use DefinesRuntime
-from Rattle.x64_linking.specs.Fills use HoldsFills
-from Rattle.x64_linking.specs.Objects use Choices, HoldsCode
-from Rattle.x64_linking.specs.Statics use HoldsStatics
+from Rattle.linked.specs.Fills use HoldsFills
+from Rattle.linked.specs.Objects use Choices, HoldsCode
+from Rattle.linked.specs.Statics use HoldsStatics
 use Rattle.x64_refinement.specs.Internal.Frame
 from Rattle.x64_refinement.specs.Internal.Startup use AlwaysFills, IsLikeMain
 from RattleDenotation.Program use Program

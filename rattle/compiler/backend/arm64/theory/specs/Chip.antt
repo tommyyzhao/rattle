@@ -1,0 +1,61 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- An arm64 processor, by the model in `../model`, as a `Chip`.
+--
+-- X0 to X15 are `rax` to `r15`, and V0 to V7 have `xmm0` to `xmm7`. V16 and V17 stand for `ymm15`.
+
+from Arm64.Decode use Instr, decode
+from Arm64.Execute use Access, Machine, access_of, execute, holds, is_predictable, reads, updates, writes
+from Arm64.State use Registers
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.assembler.specs.Encoding use condition_code, number, xmm_number
+from Rattle.assembler.specs.Follows use Allows, Chip
+from Rattle.assembler.specs.Machine use Flags, is_known, test
+from Rattle.assembler.types use instruction-Condition as Condition
+use RattleFunction.Processor as Processor
+from RattleFunction.Processor use Cpu, Image, Rights
+from RattleLanguage.Bytes use in_range, range
+from std.Bool use true
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- The image has this word of code, low byte first.
+pub record HasWord (image : Image) (address word : ℕ) : Type 0 where
+  pub is_word : word < 2 ^ 32
+  pub byte : (i : ℕ) → i < 4 → image.bytes (address + i) ≡ some (word / 256 ^ i % 256)
+  pub is_code : (i : ℕ) → i < 4 → in_range image.code (address + i) ≡ true
+
+-- What the processor does next.
+pub record IsNext (image : Image) (registers : Registers) (i : Instr) : Type 0 where
+  pub word : ℕ
+  pub is_aligned : registers.pc % 4 ≡ 0
+  pub has_word : HasWord image registers.pc word
+  pub means : decode word ≡ some i
+  pub is_predictable : is_predictable i ≡ true
+
+abbrev pub wanted : Option Access → Option Processor.Access
+wanted none = none
+wanted (some (reads address size)) = some (Processor.reads (range address size))
+wanted (some (writes address size)) = some (Processor.writes (range address size))
+wanted (some (updates address size)) = some (Processor.updates (range address size))
+
+abbrev pub machine_of : Cpu Registers → Machine
+machine_of cpu = record { registers = cpu.registers; bytes = cpu.bytes }
+
+abbrev pub cpu_of : Machine → Cpu Registers
+cpu_of now = record { registers = now.registers; bytes = now.bytes }
+
+abbrev pub arm64_chip : Chip
+arm64_chip = record {
+  Registers = Registers;
+  program_counter = λ registers. registers.pc;
+  MayRun = λ image rights cpu.
+      (i : Instr) × IsNext image cpu.registers i × Allows rights (wanted (access_of i cpu.registers));
+  Step = λ image _ before after.
+      (i : Instr) × IsNext image before.registers i × (after ≡ cpu_of (execute i (machine_of before)));
+  register = λ registers r. registers.x (number r) % 2 ^ 64;
+  xmm = λ registers x. registers.q (xmm_number x) % 2 ^ 64;
+  wide = λ registers. registers.q 16 % 2 ^ 128 + 2 ^ 128 * (registers.q 17 % 2 ^ 128);
+  HasFlags = λ registers flags.
+      (c : Condition) → is_known c flags ≡ true → holds (condition_code c) registers ≡ test c flags;
+}

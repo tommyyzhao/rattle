@@ -1,0 +1,152 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Makes an executable for macOS of what the linker wrote.
+//!
+//! The linker lays a program out as an ELF file of three segments, and its proof is about those. Here they become
+//! the same three segments of a Mach-O file, with the same bytes at the same distances, which `macho` writes. macOS's
+//! own loader starts it. `made_of` promises that the file is what `arm64_macho::write` gives of the ELF's three loaded
+//! segments; that those are what the linker laid out is step 3 of `backend/arm64/PROCESS.md`.
+
+use arm64_macho::{bytes_of, loads_of, u32_at, u64_at, Image, Placed, Segment};
+
+ghost { use Rattle.arm64_macho.specs as macho };
+ghost { from Rattle.arm64_macho.types use Placed };
+ghost { from Prim.Native.Nat use max };
+use object::{Code, Field, Marker, Relocation, Symbol};
+
+pub fn is_program(file: &[u8]) -> bool {
+    file.starts_with(b"\x7FELF")
+}
+
+/// A library that a program calls functions of: the path that macOS's loader finds it at, and their names in C.
+#[derive(Drop)]
+pub struct Foreign<'a> {
+    pub library: &'a str,
+    pub names: Vec<&'a str>,
+}
+
+/// What the linker's file has, beyond its own code.
+#[derive(Drop)]
+pub struct Linked<'a> {
+    pub foreign: Option<&'a Foreign<'a>>,
+    /// Each `BL` and `B` of optimized code has a stub, so the code may take 2 GiB. Otherwise they reach 128 MiB.
+    pub has_stubs: bool,
+}
+
+/// Gives nothing if the file isn't laid out as the linker does it.
+pub fn executable(program: &[u8], name: &str, linked: &Linked<'_>) -> Option<Vec<u8>> {
+    match linked.foreign {
+        Some(it) => made_of(program, name, runtime::MACOS_IMPORTS, Some(it.library), &it.names, linked.has_stubs),
+        None => made_of(program, name, runtime::MACOS_IMPORTS, None, &[], linked.has_stubs),
+    }
+}
+
+/// The Mach-O file of the linker's three segments, with these imports and other library: what `write` gives of the
+/// same bytes, at the same distances from the first segment, which goes a page past the headers.
+pub fn made_of(
+    program: &[u8],
+    name: &str,
+    imports: &[&str],
+    library: Option<&str>,
+    foreign: &[&str],
+    has_stubs: bool,
+) -> Option<Vec<u8>>
+    ensures {
+        (file : List ℕ) → result ≡ Some file
+        → (c k v : Placed)
+          × (macho.loads_of program.now (macho.read_le program.now 32 8) 0 (macho.read_le program.now 56 4 % 65536)
+            ≡ [ c, k, v ])
+          × macho.Writes (macho.between program.now c.offset (c.offset + c.stored)) c.size
+              (macho.between program.now k.offset (k.offset + k.stored)) k.size
+              (macho.between program.now v.offset (v.offset + v.stored)) v.size
+              (macho.read_le program.now 24 8 - c.address) (macho.texts imports.now) (macho.texts foreign.now)
+              (macho.text_of library) (length name.now) file
+          -- and each segment starts where the last one's memory ends, in whole pages, and the entry is in the image.
+          × (k.address ≡ c.address + macho.pages (max c.size 1)) × (v.address ≡ k.address + macho.pages (max k.size 1))
+          × (c.address ≤ macho.read_le program.now 24 8)
+          × (macho.aligns_fit program.now (macho.read_le program.now 32 8) 0 (macho.read_le program.now 56 4 % 65536) ≡ true)
+    }
+{
+    let parts = loads_of(program)?;
+    if parts.len() != 3 {
+        return None;
+    }
+    let c = *parts.get(0)?;
+    let k = *parts.get(1)?;
+    let v = *parts.get(2)?;
+    if !is_whole(c) || !is_whole(k) || !is_whole(v) {
+        return None;
+    }
+    // A call in optimized code reaches this far, unless it has a stub, and all of its targets are code.
+    if k.size >= if has_stubs { 1 << 31 } else { 1 << 27 } {
+        return None;
+    }
+    // Each segment has to start where the last one's memory ends, in whole pages, as the Mach-O file has them.
+    if k.address != c.address.checked_add(in_pages(c.size.max(1))?)? || v.address != k.address.checked_add(in_pages(k.size.max(1))?)? {
+        return None;
+    }
+    v.address.checked_add(in_pages(v.size.max(1))?)?;
+    let entry = u64_at(program, 24)?.checked_sub(c.address)?;
+    let image = Image {
+        constants: Segment { bytes: bytes_of(program, c)?, size: c.size },
+        code: Segment { bytes: bytes_of(program, k)?, size: k.size },
+        variables: Segment { bytes: bytes_of(program, v)?, size: v.size },
+        entry,
+        imports,
+        library,
+        foreign,
+        name,
+    };
+    arm64_macho::write(&image)
+}
+
+/// The path that a library's own header says that macOS's loader finds it at, if it is a library for arm64.
+pub fn library_path(file: &[u8]) -> Option<&str> {
+    if u32_at(file, 0)? != 0xFEED_FACF || u32_at(file, 4)? != 0x0100_000C || u32_at(file, 12)? != 6 {
+        return None;
+    }
+    let (count, mut at) = (u32_at(file, 16)?, 32usize);
+    for _ in 0..count {
+        let (command, size) = (u32_at(file, at)?, u32_at(file, at.checked_add(4)?)?);
+        if command == 0xD {
+            // `LC_ID_DYLIB`: where its name starts, from the command's start.
+            let start = at.checked_add(usize::try_from(u32_at(file, at.checked_add(8)?)?).ok()?)?;
+            let end = at.checked_add(usize::try_from(size).ok()?)?;
+            let name = file.get(start..end)?;
+            let length = name.iter().position(|&byte| byte == 0)?;
+            return std::str::from_utf8(name.get(..length)?).ok();
+        }
+        at = at.checked_add(usize::try_from(size).ok()?)?;
+    }
+    None
+}
+
+/// A function of the other library, whose pointer is in the table's slot after macOS's functions and the library's
+/// before it: `adrp x16, table; add x16, x16, table; ldr x16, [x16, #8 * slot]; br x16`.
+pub fn stub(index: usize) -> Option<Code> {
+    let slot = u32::try_from(runtime::MACOS_IMPORTS.len().checked_add(index)?).ok()?;
+    if slot >= 4096 {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    for word in [0x9000_0010u32, 0x9100_0210, 0xF940_0210 | slot << 10, 0xD61F_0200] {
+        bytes.extend_from_slice(&word.to_le_bytes());
+    }
+    let table = Symbol::Marker(Marker::LocalsEnd);
+    let relocations = vec![
+        Relocation::new(0, Field::PageHigh(16), table),
+        Relocation::new(4, Field::PageLow(16), table),
+    ];
+    Code::checked(&bytes, relocations)
+}
+
+/// A segment that starts at a page in the file and in memory, with no more bytes than memory.
+fn is_whole(part: Placed) -> bool {
+    part.offset % arm64_macho::PAGE == 0 && part.address % arm64_macho::PAGE == 0 && part.stored <= part.size
+}
+
+fn in_pages(n: u64) -> Option<u64>
+    ensures { (x : ℕ) → result ≡ Some x → x ≡ macho.pages n }
+{
+    Some(n.checked_add(arm64_macho::PAGE - 1)? / arm64_macho::PAGE * arm64_macho::PAGE)
+}

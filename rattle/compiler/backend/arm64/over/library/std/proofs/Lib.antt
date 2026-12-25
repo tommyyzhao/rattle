@@ -1,0 +1,507 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+mod proofs {𝓁} where
+pub mod Agreeing
+pub mod System
+pub mod Shared
+pub mod Rc
+pub mod Concurrency
+pub mod Collections
+pub mod Integer
+pub mod Float
+pub mod Exponent
+pub mod Joining
+pub mod Laws
+pub mod Splicing
+pub mod Text
+pub from Rattle.std.crate.proofs.Collections.Rows.Holding {𝓁} use
+    in_rows as collections-btree_map-row-impl-default_tactic
+pub from Rattle.std.crate.proofs.Agreeing {𝓁} use
+    rc-weak-Weak-agrees-by_hand, sync-arc-weak-Weak-agrees-by_hand, sync-mutex-Mutex-agrees-by_hand,
+    sync-rw_lock-RwLock-agrees-by_hand, thread-JoinHandle-agrees-by_hand
+pub from Rattle.std.crate.proofs.Collections.Rows.Block.Access {𝓁} use
+    collections-btree_map-block-impl-Block-K-V-2-slots-by_hand,
+    collections-btree_map-block-impl-Block-K-V-shortcut-by_hand,
+    collections-btree_map-block-impl-Block-K-V-move_start-by_hand,
+    collections-btree_map-block-impl-Block-K-V-slots_mut_by-by_hand,
+    collections-btree_map-shifting-take_all-by_hand
+pub from Rattle.std.crate.proofs.Collections.Rows.Block.Making {𝓁} use
+    collections-btree_map-block-impl-Block-K-V-empty-by_hand,
+    collections-btree_map-block-impl-Block-K-V-free-by_hand,
+    collections-btree_map-block-impl-Block-K-V-try_new-by_hand,
+    collections-btree_map-block-impl-Drop-for-Block-K-V-drop-by_hand
+pub from Rattle.std.crate.proofs.Collections.Rows.Block.Markers {𝓁} use
+    collections-btree_map-block-Block-agrees-by_hand,
+    collections-btree_map-block-Block-threads-by_hand
+pub from Rattle.std.crate.proofs.Concurrency.Threads {𝓁} use
+    collections-linked_list-blocks-Blocks-threads-by_hand,
+    collections-linked_list-blocks-Lent-threads-by_hand
+pub from Rattle.std.crate.proofs.Concurrency.Threads {𝓁} use
+    fs-file-File-threads-by_hand, io-session-StdoutSession-threads-by_hand,
+    io-session-StdinSession-threads-by_hand, io-vectored-IoSlice-threads-by_hand,
+    sync-arc-Arc-threads-by_hand, sync-arc-object-counts-Owner-threads-by_hand,
+    sync-arc-object-counts-Observer-threads-by_hand, sync-arc-weak-Weak-threads-by_hand,
+    sync-arc-counts-Observer-threads-by_hand, sync-mutex-Mutex-threads-by_hand,
+    sync-mutex-MutexGuard-threads-by_hand, thread-JoinHandle-threads-by_hand,
+    thread-Joiner-threads-by_hand, thread-scoped-Scope-threads-by_hand,
+    thread-scoped-deferred-Deferred-threads-by_hand
+pub from Rattle.std.crate.proofs.System.CStrings {𝓁} use
+    ffi-c_string-impl-RefCStr-a-from_bytes_with_nul-overflow_add-find_byte,
+    ffi-c_string-impl-RefCStr-a-from_bytes_with_nul-invariant_of-result,
+    ffi-c_string-impl-RefCStr-a-from_bytes_with_nul-returns,
+    ffi-c_string-impl-RefCStr-a-2-to_bytes-returns, ffi-c_string-impl-CString-into_bytes-returns,
+    ffi-c_string-impl-RefCStr-a-from_bytes_until_nul-index-requires,
+    ffi-c_string-impl-RefCStr-a-from_bytes_until_nul-invariant_of-result,
+    ffi-c_string-impl-CString-new-invariant_of-result-2
+pub from Rattle.std.crate.proofs.System.CStrings.Pointers {𝓁} use
+    ffi-c_string-impl-CString-from_raw-by_hand, ffi-c_string-impl-CString-into_raw-by_hand,
+    ffi-c_string-impl-RefCStr-a-from_ptr-by_hand
+pub from Rattle.std.crate.proofs.Collections.Shapes {𝓁} use
+    collections-binary_heap-BinaryHeap-first-invariants,
+    collections-btree_map-BTreeMap-first-invariants,
+    collections-btree_set-BTreeSet-first-invariants,
+    collections-linked_list-LinkedList-first-invariants,
+    lang-rust-collections-btree_map-BTreeMap-first-invariants,
+    lang-rust-collections-btree_set-BTreeSet-first-invariants,
+    collections-vec_deque-VecDeque-first-invariants, string-String-first-invariants
+pub from Rattle.std.crate.proofs.System.Fs.Answers {𝓁} use
+    fs-file-calls-errno, fs-options-impl-OpenOptions-open-io-open-requires,
+    fs-options-impl-OpenOptions-open-io-returns
+pub from Rattle.std.crate.proofs.Collections.Sorted.Focus.Functions {𝓁} use
+    collections-focus-Focus-threads-by_hand, collections-focus-Unshared-threads-by_hand,
+    collections-focus-impl-Focus-a-T-K-V-get-by_hand,
+    collections-focus-impl-Focus-a-T-K-V-get_mut-by_hand,
+    collections-focus-impl-Focus-a-T-K-V-into_mut-by_hand,
+    collections-focus-impl-Focus-a-T-K-V-into_whole-by_hand,
+    collections-focus-impl-Focus-a-T-K-V-new-by_hand,
+    collections-focus-impl-Unshared-a-K-new-by_hand
+pub from Rattle.std.crate.proofs.Collections.Sorted.Focus.Dropping use
+    collections-focus-impl-Drop-for-Focus-a-T-K-V-drop-by_hand,
+    collections-focus-impl-Drop-for-Unshared-a-K-drop-by_hand
+pub from Rattle.std.crate.proofs.Collections.Ordered.Walks.Lending.Functions {𝓁} use
+    collections-btree_map-lending-EntriesMut-threads-by_hand,
+    collections-btree_map-lending-impl-EntriesMut-a-K-V-between-by_hand,
+    collections-btree_map-lending-impl-EntriesMut-a-K-V-new-by_hand,
+    collections-btree_map-lending-impl-EntriesMut-a-K-V-next-by_hand,
+    collections-btree_map-lending-impl-EntriesMut-a-K-V-next_back-by_hand
+pub from Rattle.std.crate.proofs.Collections.Ordered.Walks.Lending.Dropping use
+    collections-btree_map-lending-impl-Drop-for-EntriesMut-a-K-V-drop-by_hand
+pub from Rattle.std.crate.proofs.Collections.HashTable.Headed {𝓁} use
+    collections-hash_table-headed-Headed-threads-by_hand,
+    collections-hash_table-headed-impl-Drop-for-Headed-H-drop-by_hand,
+    collections-hash_table-headed-impl-Headed-H-bytes-by_hand,
+    collections-hash_table-headed-impl-Headed-H-free-by_hand,
+    collections-hash_table-headed-impl-Headed-H-header-by_hand,
+    collections-hash_table-headed-impl-Headed-H-is_none-by_hand,
+    collections-hash_table-headed-impl-Headed-H-none-by_hand,
+    collections-hash_table-headed-impl-Headed-H-parts_mut-by_hand,
+    collections-hash_table-headed-impl-Headed-H-zeroed-by_hand
+pub from Rattle.std.crate.proofs.Collections.HashTable.Dropping use
+    collections-hash_map-lent-impl-Drop-for-Lent-a-T-K-V-drop-by_hand
+pub from Rattle.std.crate.proofs.Collections.HashTable.Picked {𝓁} use
+    collections-hash_map-iter-impl-RawMap-K-V-iter
+pub from Rattle.std.crate.proofs.Collections.HashTable.Lent {𝓁} use
+    collections-hash_map-forget-by_hand, collections-hash_map-lent-Lent-threads-by_hand,
+    collections-hash_map-lent-impl-Lent-a-K-V-K-V-new-by_hand,
+    collections-hash_map-lent-impl-Lent-a-K-V-K-V-take-by_hand
+pub from Rattle.std.crate.proofs.System.Fs.Describing {𝓁} use
+    fs-metadata-impl-File-call_status_of-by_hand, fs-metadata-impl-File-call_status_of-io-by_hand
+pub from Rattle.std.crate.proofs.System.Fs.Directories {𝓁} use fs-directory-close-by_hand
+pub from Rattle.std.crate.proofs.System.Fs.Adopting {𝓁} use fs-file-calls-impl-File-adopt-by_hand
+pub from Rattle.std.crate.proofs.System.Fs.Opening {𝓁} use
+    fs-file-calls-open_with-by_hand, fs-file-calls-open_with-io-by_hand
+pub from Rattle.std.crate.proofs.System.Fs.OtherCalls {𝓁} use
+    fs-file-other_calls-impl-File-call_data_sync-by_hand,
+    fs-file-other_calls-impl-File-call_read_at-by_hand,
+    fs-file-other_calls-impl-File-call_resize-by_hand,
+    fs-file-other_calls-impl-File-call_read_entries-by_hand,
+    fs-file-other_calls-impl-File-call_seek-by_hand,
+    fs-file-other_calls-impl-File-call_sync-by_hand,
+    fs-file-other_calls-impl-File-call_write_at-by_hand
+pub from Rattle.std.crate.proofs.System.Time {𝓁} use
+    time-clock-impl-Reading-now-io-returns, time-clock-impl-Reading-try_realtime-io-returns,
+    time-clock-impl-Reading-try_realtime-io-returns-in_err-checked,
+    time-instant-impl-Instant-elapsed-io-returns, time-system-impl-SystemTime-elapsed-io-returns,
+    time-system-impl-SystemTime-try_elapsed-io-returns,
+    time-system-impl-SystemTime-try_elapsed-io-returns-in_err-try_realtime
+pub from Rattle.std.crate.proofs.System.Path.Components {𝓁} use
+    path-impl-RefPath-a-2-strip_prefix, path-split_at_first
+pub from Rattle.std.crate.proofs.System.Fs.Paths {𝓁} use
+    fs-file-impl-File-create-io-by_hand, fs-file-impl-File-open-io-by_hand, fs-file-open-io-by_hand
+pub from Rattle.std.crate.proofs.System.Fs.Access {𝓁} use
+    fs-file-access-AnyAccess-threads-by_hand, fs-file-access-impl-AnyAccess-into_file-by_hand,
+    fs-file-access-impl-AnyAccess-new-by_hand, fs-file-access-impl-Drop-for-AnyAccess-drop-by_hand
+pub from Rattle.std.crate.proofs.System.Fs.Permits {𝓁} use
+    fs-file-permits-AnyRead-threads-by_hand, fs-file-permits-AnyWrite-threads-by_hand,
+    fs-file-permits-AnyPrint-threads-by_hand, fs-file-permits-AnyScan-threads-by_hand,
+    fs-file-permits-impl-AnyScan-into_session-by_hand, fs-file-permits-impl-AnyScan-new-by_hand,
+    fs-file-permits-impl-Drop-for-AnyScan-drop-by_hand,
+    fs-file-permits-impl-AnyRead-into_file-by_hand, fs-file-permits-impl-AnyRead-new-by_hand,
+    fs-file-permits-impl-AnyWrite-into_file-by_hand, fs-file-permits-impl-AnyWrite-new-by_hand,
+    fs-file-permits-impl-Drop-for-AnyRead-drop-by_hand,
+    fs-file-permits-impl-Drop-for-AnyWrite-drop-by_hand,
+    fs-file-permits-impl-AnyPrint-into_session-by_hand, fs-file-permits-impl-AnyPrint-new-by_hand,
+    fs-file-permits-impl-Drop-for-AnyPrint-drop-by_hand
+pub from Rattle.std.crate.proofs.System.Fs.Removing {𝓁} use
+    fs-create-impl-File-call_create_dir-io-by_hand, fs-remove-impl-File-call_remove-by_hand,
+    fs-remove-impl-File-call_remove-io-by_hand
+pub from Rattle.std.crate.proofs.System.Fs.Renaming {𝓁} use
+    fs-rename-impl-File-call_rename-by_hand, fs-rename-impl-File-call_rename-io-by_hand
+pub from Rattle.std.crate.proofs.System.Fs.Sharing {𝓁} use
+    fs-file-calls-impl-File-descriptor-by_hand
+pub from Rattle.std.crate.proofs.System.Fs.Status {𝓁} use
+    fs-file-calls-impl-File-call_status-by_hand, fs-status-u16_at-returns, fs-status-u32_at-returns
+pub from Rattle.std.crate.proofs.System.Fs.Streams {𝓁} use
+    io-session-impl-Drop-for-StdoutSession-drop-by_hand,
+    io-session-impl-StdoutSession-call_write-by_hand, io-session-stdout_session-io-by_hand,
+    io-session-impl-StdoutSession-end-by_hand, io-session-impl-StdinSession-end-by_hand,
+    io-session-impl-Drop-for-StdinSession-drop-by_hand,
+    io-session-impl-StdinSession-call_read-by_hand, io-session-stdin_session-io-by_hand
+pub from Rattle.std.crate.proofs.Concurrency.Guard {𝓁} use
+    guard-impl-Drop-for-Guard-T-drop-by_hand, guard-impl-Guard-T-into_field-by_hand
+pub from Rattle.std.crate.proofs.Collections.HeapFacts {𝓁} use
+    collections-binary_heap-BinaryHeap-facts-by_hand
+pub from Rattle.std.crate.proofs.Collections.Deque.Facts {𝓁} use
+    collections-vec_deque-VecDeque-facts-by_hand
+pub from Rattle.std.crate.proofs.Text.Facts {𝓁} use string-String-facts-by_hand
+pub from Rattle.std.crate.proofs.System.Fs.Strings {𝓁} use
+    fs-path-impl-Terminated-of-loop-rest-preserved,
+    fs-path-impl-Terminated-of-returns-clause-if_valid,
+    fs-path-impl-Terminated-of-returns-then-rest-eq0-clause-if_valid
+pub from Rattle.std.crate.proofs.System.Fs.Transfers {𝓁} use
+    fs-file-calls-impl-File-call_close-by_hand, fs-file-calls-impl-File-call_read-by_hand,
+    fs-file-calls-impl-File-call_write-by_hand, fs-file-impl-Drop-for-File-drop-by_hand
+pub from Rattle.std.crate.proofs.System.Io.Answers {𝓁} use io-decode
+pub from Rattle.std.crate.proofs.System.Io.Standard {𝓁} use
+    io-shared_stream-ERROR-invariants, io-shared_stream-OUTPUT-invariants
+pub from Rattle.std.crate.proofs.System.Macos.Wrappers {𝓁} use
+    os-macos-exit-by_hand, os-macos-read-by_hand, os-macos-read-io-by_hand, os-macos-write-by_hand,
+    os-macos-write-io-by_hand, os-macos-pread-by_hand, os-macos-pread-io-by_hand,
+    os-macos-pwrite-by_hand, os-macos-pwrite-io-by_hand, os-macos-openat-by_hand,
+    os-macos-openat-io-by_hand, os-macos-close-by_hand, os-macos-close-io-by_hand,
+    os-macos-lseek-by_hand, os-macos-lseek-io-by_hand, os-macos-fstat-by_hand,
+    os-macos-fstat-io-by_hand, os-macos-fstatat-by_hand, os-macos-fstatat-io-by_hand,
+    os-macos-fsync-by_hand, os-macos-fsync-io-by_hand, os-macos-ftruncate-by_hand,
+    os-macos-ftruncate-io-by_hand, os-macos-flock-by_hand, os-macos-flock-io-by_hand,
+    os-macos-fchmod-by_hand, os-macos-fchmod-io-by_hand, os-macos-fchmodat-by_hand,
+    os-macos-fchmodat-io-by_hand, os-macos-fchown-by_hand, os-macos-fchown-io-by_hand,
+    os-macos-fchownat-by_hand, os-macos-fchownat-io-by_hand, os-macos-futimens-by_hand,
+    os-macos-futimens-io-by_hand, os-macos-utimensat-by_hand, os-macos-utimensat-io-by_hand,
+    os-macos-mkdirat-by_hand, os-macos-mkdirat-io-by_hand, os-macos-unlinkat-by_hand,
+    os-macos-unlinkat-io-by_hand, os-macos-renameat-by_hand, os-macos-renameat-io-by_hand,
+    os-macos-renameatx_np-by_hand, os-macos-renameatx_np-io-by_hand, os-macos-linkat-by_hand,
+    os-macos-linkat-io-by_hand, os-macos-symlinkat-by_hand, os-macos-symlinkat-io-by_hand,
+    os-macos-readlinkat-by_hand, os-macos-readlinkat-io-by_hand, os-macos-fchdir-by_hand,
+    os-macos-fchdir-io-by_hand, os-macos-chdir-by_hand, os-macos-chdir-io-by_hand,
+    os-macos-getattrlistbulk-by_hand, os-macos-getattrlistbulk-io-by_hand,
+    os-macos-fcntl_getfd-by_hand, os-macos-fcntl_getfd-io-by_hand, os-macos-fcntl_setfd-by_hand,
+    os-macos-fcntl_setfd-io-by_hand, os-macos-fcntl_getfl-by_hand, os-macos-fcntl_getfl-io-by_hand,
+    os-macos-fcntl_setfl-by_hand, os-macos-fcntl_setfl-io-by_hand, os-macos-fcntl_getpath-by_hand,
+    os-macos-fcntl_getpath-io-by_hand, os-macos-fcntl_fullfsync-by_hand,
+    os-macos-fcntl_fullfsync-io-by_hand, os-macos-fcntl_dupfd_cloexec-by_hand,
+    os-macos-fcntl_dupfd_cloexec-io-by_hand, os-macos-ioctl_tiocgeta-by_hand,
+    os-macos-ioctl_tiocgeta-io-by_hand, os-macos-ioctl_fionbio-by_hand,
+    os-macos-ioctl_fionbio-io-by_hand, os-macos-pipe-by_hand, os-macos-pipe-io-by_hand,
+    os-macos-fcopyfile_data-by_hand, os-macos-fcopyfile_data-io-by_hand, os-macos-poll-by_hand,
+    os-macos-poll-io-by_hand, os-macos-kqueue-by_hand, os-macos-kqueue-io-by_hand,
+    os-macos-kevent-by_hand, os-macos-kevent-io-by_hand, os-macos-kevent_change-by_hand,
+    os-macos-kevent_change-io-by_hand, os-macos-socket-by_hand, os-macos-socket-io-by_hand,
+    os-macos-socketpair-by_hand, os-macos-socketpair-io-by_hand, os-macos-bind-by_hand,
+    os-macos-bind-io-by_hand, os-macos-connect-by_hand, os-macos-connect-io-by_hand,
+    os-macos-listen-by_hand, os-macos-listen-io-by_hand, os-macos-accept-by_hand,
+    os-macos-accept-io-by_hand, os-macos-getsockname-by_hand, os-macos-getsockname-io-by_hand,
+    os-macos-getpeername-by_hand, os-macos-getpeername-io-by_hand, os-macos-shutdown-by_hand,
+    os-macos-shutdown-io-by_hand, os-macos-recvfrom-by_hand, os-macos-recvfrom-io-by_hand,
+    os-macos-sendto-by_hand, os-macos-sendto-io-by_hand, os-macos-getsockopt_error-by_hand,
+    os-macos-getsockopt_error-io-by_hand, os-macos-getsockopt_broadcast-by_hand,
+    os-macos-getsockopt_broadcast-io-by_hand, os-macos-getsockopt_rcvtimeo-by_hand,
+    os-macos-getsockopt_rcvtimeo-io-by_hand, os-macos-getsockopt_sndtimeo-by_hand,
+    os-macos-getsockopt_sndtimeo-io-by_hand, os-macos-getsockopt_nodelay-by_hand,
+    os-macos-getsockopt_nodelay-io-by_hand, os-macos-getsockopt_ip_ttl-by_hand,
+    os-macos-getsockopt_ip_ttl-io-by_hand, os-macos-getsockopt_ip_multicast_ttl-by_hand,
+    os-macos-getsockopt_ip_multicast_ttl-io-by_hand, os-macos-getsockopt_ip_multicast_loop-by_hand,
+    os-macos-getsockopt_ip_multicast_loop-io-by_hand,
+    os-macos-getsockopt_ipv6_multicast_loop-by_hand,
+    os-macos-getsockopt_ipv6_multicast_loop-io-by_hand, os-macos-setsockopt_reuseaddr-by_hand,
+    os-macos-setsockopt_reuseaddr-io-by_hand, os-macos-setsockopt_broadcast-by_hand,
+    os-macos-setsockopt_broadcast-io-by_hand, os-macos-setsockopt_nosigpipe-by_hand,
+    os-macos-setsockopt_nosigpipe-io-by_hand, os-macos-setsockopt_rcvtimeo-by_hand,
+    os-macos-setsockopt_rcvtimeo-io-by_hand, os-macos-setsockopt_sndtimeo-by_hand,
+    os-macos-setsockopt_sndtimeo-io-by_hand, os-macos-setsockopt_nodelay-by_hand,
+    os-macos-setsockopt_nodelay-io-by_hand, os-macos-setsockopt_ip_ttl-by_hand,
+    os-macos-setsockopt_ip_ttl-io-by_hand, os-macos-setsockopt_ip_multicast_ttl-by_hand,
+    os-macos-setsockopt_ip_multicast_ttl-io-by_hand, os-macos-setsockopt_ip_multicast_loop-by_hand,
+    os-macos-setsockopt_ip_multicast_loop-io-by_hand, os-macos-setsockopt_ip_add_membership-by_hand,
+    os-macos-setsockopt_ip_add_membership-io-by_hand,
+    os-macos-setsockopt_ip_drop_membership-by_hand,
+    os-macos-setsockopt_ip_drop_membership-io-by_hand, os-macos-setsockopt_ipv6_v6only-by_hand,
+    os-macos-setsockopt_ipv6_v6only-io-by_hand, os-macos-setsockopt_ipv6_multicast_loop-by_hand,
+    os-macos-setsockopt_ipv6_multicast_loop-io-by_hand,
+    os-macos-setsockopt_ipv6_add_membership-by_hand,
+    os-macos-setsockopt_ipv6_add_membership-io-by_hand,
+    os-macos-setsockopt_ipv6_drop_membership-by_hand,
+    os-macos-setsockopt_ipv6_drop_membership-io-by_hand, os-macos-getentropy-by_hand,
+    os-macos-getentropy-io-by_hand, os-macos-clock_gettime-by_hand,
+    os-macos-clock_gettime-io-by_hand, os-macos-nanosleep-by_hand, os-macos-nanosleep-io-by_hand,
+    os-macos-getpid-by_hand, os-macos-getpid-io-by_hand, os-macos-getuid-by_hand,
+    os-macos-getuid-io-by_hand, os-macos-sysconf-by_hand, os-macos-sysconf-io-by_hand,
+    os-macos-proc_pidpath-by_hand, os-macos-proc_pidpath-io-by_hand,
+    os-macos-sigprocmask_block-by_hand, os-macos-sigprocmask_block-io-by_hand
+pub from Rattle.std.crate.proofs.System.Io.Start {𝓁} use io-start_for-by_hand
+pub from Rattle.std.crate.proofs.Concurrency.RwLock.Taking {𝓁} use
+    sync-rw_lock-impl-RwLock-T-Leveled-read-by_hand,
+    sync-rw_lock-impl-RwLock-T-Leveled-write-by_hand, sync-rw_lock-impl-RwLock-T-read-by_hand,
+    sync-rw_lock-impl-RwLock-T-try_read_guard-by_hand,
+    sync-rw_lock-impl-RwLock-T-try_write_guard-by_hand, sync-rw_lock-impl-RwLock-T-write-by_hand
+pub from Rattle.std.crate.proofs.Concurrency.RwLock.Releasing {𝓁} use
+    sync-rw_lock-guards-impl-Deref-for-RwLockReadGuard-T-deref-by_hand,
+    sync-rw_lock-guards-impl-Deref-for-RwLockWriteGuard-T-deref-by_hand,
+    sync-rw_lock-guards-impl-RwLockWriteGuard-a-T-downgrade-by_hand,
+    sync-rw_lock-guards-impl-DerefMut-for-RwLockWriteGuard-T-deref_mut-by_hand,
+    sync-rw_lock-guards-impl-Drop-for-RwLockReadGuard-T-drop-by_hand,
+    sync-rw_lock-guards-impl-Drop-for-RwLockReadGuard-T-drop-releasing-by_hand,
+    sync-rw_lock-guards-impl-Drop-for-RwLockWriteGuard-T-drop-by_hand,
+    sync-rw_lock-guards-impl-Drop-for-RwLockWriteGuard-T-drop-releasing-by_hand
+pub from Rattle.std.crate.proofs.Concurrency.RwLock.Owned {𝓁} use
+    sync-rw_lock-impl-Drop-for-RwLock-T-L-drop-by_hand,
+    sync-rw_lock-impl-RwLock-T-L-get_mut-by_hand, sync-rw_lock-impl-RwLock-T-L-into_inner-by_hand,
+    sync-rw_lock-impl-RwLock-T-Leveled-with_level-by_hand, sync-rw_lock-impl-RwLock-T-new-by_hand
+pub from Rattle.std.crate.proofs.Concurrency.RwLock.Markers {𝓁} use
+    sync-rw_lock-RwLock-threads-by_hand, sync-rw_lock-guards-RwLockReadGuard-threads-by_hand,
+    sync-rw_lock-guards-RwLockWriteGuard-threads-by_hand
+pub from Rattle.std.crate.proofs.Concurrency.Sync.PromiseThreads {𝓁} use
+    sync-promise-Flag-threads-by_hand, sync-promise-Promise-threads-by_hand,
+    sync-promise-Waiter-threads-by_hand
+pub from Rattle.std.crate.proofs.Concurrency.RwLock.Tails {𝓁} use
+    sync-tails-impl-FromSizedCell-RwLock-T-for-RwLock-D-tail-by_hand
+pub from Rattle.std.crate.proofs.Concurrency.RwLock.Object {𝓁} use
+    sync-rw_lock-object-read_guard-by_hand, sync-rw_lock-object-try_read_guard-by_hand,
+    sync-rw_lock-object-impl-DerefUnsized-a-for-RwLockReadGuardDyn-b-D-deref-by_hand,
+    sync-rw_lock-object-impl-Drop-for-RwLockReadGuardDyn-D-drop-by_hand
+pub from Rattle.std.crate.proofs.Concurrency.RwLock.ObjectWriter {𝓁} use
+    sync-rw_lock-object-write_guard-by_hand, sync-rw_lock-object-try_write_guard-by_hand,
+    sync-rw_lock-object-impl-DerefUnsized-a-for-RwLockWriteGuardDyn-b-D-deref-by_hand,
+    sync-rw_lock-object-impl-DerefUnsizedMut-a-for-RwLockWriteGuardDyn-b-D-deref_mut-by_hand,
+    sync-rw_lock-object-impl-Drop-for-RwLockWriteGuardDyn-D-drop-by_hand
+pub from Rattle.std.crate.proofs.Concurrency.Sync.Condvar {𝓁} use
+    sync-mutex-impl-MutexGuard-T-wait-by_hand
+pub from Rattle.std.crate.proofs.Concurrency.Sync.Promises {𝓁} use
+    sync-promise-impl-Brand-B-with_level-by_hand, sync-promise-impl-Condvar-promise-by_hand,
+    sync-promise-impl-Promise-B-notify_all-by_hand, sync-promise-impl-Waiter-B-split-by_hand,
+    sync-promise-impl-Waiter-B-finds_set-by_hand, sync-promise-impl-Waiter-B-sleep_in_debt-by_hand
+pub from Rattle.std.crate.proofs.Concurrency.Sync.Handing {𝓁} use
+    sync-promise-impl-Promise-static-B-spawn-by_hand, thread-run_owing-rows-by_hand
+pub from Rattle.std.crate.proofs.Concurrency.Sync.Waiters {𝓁} use
+    hints as sync-promise-impl-Waiter-B-sleep-default_tactic,
+    hints as sync-promise-impl-Waiter-B-wait-default_tactic,
+    sync-promise-impl-Waiter-B-wait-lock-ends
+pub from Rattle.std.crate.proofs.Concurrency.Sync.PromiseTypes {𝓁} use
+    sync-promise-impl-Drop-for-Flag-B-drop-by_hand, sync-promise-impl-Drop-for-Waiter-B-drop-by_hand
+pub from Rattle.std.crate.proofs.Concurrency.Sync.Brands {𝓁} use sync-promise-with_brand-by_hand
+pub from Rattle.std.crate.proofs.Concurrency.Sync.AtOnce {𝓁} use
+    sync-mutex-at_once-impl-Mutex-T-L-get_mut-by_hand,
+    sync-mutex-at_once-impl-Mutex-T-try_guard-by_hand
+pub from Rattle.std.crate.proofs.Concurrency.Sync.Futex {𝓁} use
+    sync-futex-timed_wait-by_hand, sync-futex-wait-by_hand, sync-futex-wake_all-by_hand,
+    sync-futex-wake_one-by_hand
+pub from Rattle.std.crate.proofs.Concurrency.Sync.Keyed {𝓁} use
+    sync-keyed_mutex-EntryMutex-agrees-by_hand, sync-keyed_mutex-EntryMutex-threads-by_hand,
+    sync-keyed_mutex-impl-Drop-for-EntryMutex-E-drop-by_hand,
+    sync-keyed_mutex-impl-EntryMutex-E-new-by_hand,
+    sync-keyed_mutex-impl-EntryMutex-Entry-T-with-by_hand
+pub from Rattle.std.crate.proofs.Concurrency.Sync.Visits use
+    sync-keyed_mutex-impl-Entry-T-visit-returns-clause-ran,
+    sync-keyed_mutex-impl-Entry-T-visit-work-allowed,
+    sync-keyed_mutex-impl-KeyedMutex-T-with-returns-clause-ran
+pub from Rattle.std.crate.proofs.Concurrency.Sync.MutexDrop {𝓁} use
+    sync-mutex-impl-Drop-for-Mutex-T-L-drop-by_hand
+pub from Rattle.std.crate.proofs.Concurrency.Sync.Mutex {𝓁} use
+    sync-mutex-impl-Deref-for-MutexGuard-T-deref-by_hand,
+    sync-mutex-impl-DerefMut-for-MutexGuard-T-deref_mut-by_hand,
+    sync-mutex-impl-Drop-for-MutexGuard-T-drop-by_hand,
+    sync-mutex-impl-Drop-for-MutexGuard-T-drop-releasing-by_hand,
+    sync-mutex-impl-Mutex-T-L-into_inner-by_hand, sync-mutex-impl-Mutex-T-Leveled-lock-by_hand,
+    sync-mutex-impl-Mutex-T-Leveled-with_level-by_hand, sync-mutex-impl-Mutex-T-lock-by_hand,
+    sync-mutex-impl-Mutex-T-new-by_hand, sync-mutex-impl-MutexGuard-T-unlock-by_hand
+pub from Rattle.std.crate.proofs.Concurrency.Sync.Relocking {𝓁} use
+    sync-mutex-impl-Mutex-T-relock-by_hand
+pub from Rattle.std.crate.proofs.Concurrency.Sync.Object {𝓁} use
+    sync-mutex-object-guard-by_hand, sync-mutex-object-try_guard-by_hand,
+    sync-mutex-object-impl-DerefUnsized-a-for-MutexGuardDyn-b-D-deref-by_hand,
+    sync-mutex-object-impl-DerefUnsizedMut-a-for-MutexGuardDyn-b-D-deref_mut-by_hand,
+    sync-mutex-object-impl-Drop-for-MutexGuardDyn-D-drop-by_hand
+pub from Rattle.std.crate.proofs.Concurrency.Sync.Tails {𝓁} use
+    sync-tails-impl-FromSizedCell-Mutex-T-for-Mutex-D-tail-by_hand
+pub from Rattle.std.crate.proofs.Concurrency.Sync.DialectTails {𝓁} use
+    lang-rust-sync-mutex-object-impl-FromSizedCell-Mutex-T-for-Mutex-D-tail-by_hand,
+    lang-rust-sync-mutex-object-wrapped-by_hand,
+    lang-rust-sync-rw_lock-object-impl-FromSizedCell-RwLock-T-for-RwLock-D-tail-by_hand,
+    lang-rust-sync-rw_lock-object-wrapped-by_hand
+pub from Rattle.std.crate.proofs.Concurrency.Thread.Builder {𝓁} use
+    thread-builder-impl-Builder-spawn-by_hand, thread-builder-impl-Builder-spawn_scoped-by_hand,
+    thread-scoped-handle-impl-ScopedJoinHandle-env-T-join-by_hand,
+    thread-scoped-impl-Scope-env-spawn-by_hand,
+    thread-scoped-impl-Scope-env-spawn_with_stack-by_hand
+pub from Rattle.std.crate.proofs.Concurrency.Thread.Deferred {𝓁} use
+    thread-scoped-deferred-impl-Drop-for-Deferred-drop-by_hand,
+    thread-scoped-deferred-prepare-by_hand, thread-scoped-deferred-run-rows-by_hand,
+    thread-scoped-impl-Scope-env-defer, thread-scoped-impl-Scope-env-defer_without_panics
+pub from Rattle.std.crate.proofs.Concurrency.Thread.Detached {𝓁} use
+    thread-run_detached-rows-by_hand, thread-spawn_detached,
+    thread-spawn_detached_with_stack-by_hand, thread-spawn_endless-by_hand
+pub from Rattle.std.crate.proofs.Concurrency.Thread.Dropping {𝓁} use
+    thread-impl-Drop-for-JoinHandle-T-drop-by_hand, thread-impl-Drop-for-Joiner-T-drop-by_hand,
+    thread-orphans-forget-by_hand
+pub from Rattle.std.crate.proofs.Concurrency.Thread.Functions {𝓁} use
+    thread-finish-rows-by_hand, thread-join_task-by_hand, thread-take_result-rows-by_hand,
+    thread-start-rows-by_hand, thread-try_start-rows-by_hand
+pub from Rattle.std.crate.proofs.Concurrency.Thread.Handles {𝓁} use
+    thread-spawn-by_hand, thread-spawn-rows-by_hand, thread-spawn_with_stack-by_hand,
+    thread-spawn_with_stack-rows-by_hand, thread-try_spawn-by_hand
+pub from Rattle.std.crate.proofs.Concurrency.Thread.Joining {𝓁} use
+    thread-impl-JoinHandle-T-into_held-by_hand, thread-impl-JoinHandle-T-join-by_hand,
+    thread-impl-JoinHandle-T-new-by_hand, thread-impl-Joiner-T-join-by_hand,
+    thread-impl-Joiner-T-try_join-by_hand
+pub from Rattle.std.crate.proofs.Concurrency.Thread.Running {𝓁} use thread-run-rows-by_hand
+pub from Rattle.std.crate.proofs.Concurrency.Thread.ScopedStart {𝓁} use
+    thread-scoped-impl-Scope-env-try_start-by_hand
+pub from Rattle.std.crate.proofs.Concurrency.Thread.Scoped {𝓁} use
+    thread-scoped-impl-Scope-env-enter-by_hand, thread-scoped-run-rows-by_hand,
+    thread-scoped-scope-by_hand, thread-scoped-wait_for_all-by_hand
+pub from Rattle.std.crate.proofs.Concurrency.Thread.ScopedDialect {𝓁} use
+    lang-rust-thread-scope-by_hand
+pub from Rattle.std.crate.proofs.Concurrency.Thread.Spawning {𝓁} use start_rule
+pub from Rattle.std.crate.proofs.Concurrency.Thread.Waiting {𝓁} use thread-wait_for-rows-by_hand
+pub from Rattle.std.crate.proofs.Collections.Vec.Answers {𝓁} use slice-impl-ToVec-for-a-T-to_vec
+pub from Rattle.alloc.specs.Lemmas.Rules use
+    joining as slice-copies-default_tactic, joining as slice-impl-Concat-default_tactic,
+    zeroing as vec-reusing-default_tactic
+pub from Rattle.std.crate.proofs.System.Io.Filling {𝓁} use
+    io-filling-read-by_hand, io-filling-read-io-by_hand
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+pub from Rattle.std.crate.proofs.Collections.Deque.Elements use
+    on_positions as collections-vec_deque-ring-default_tactic,
+    on_rings as collections-vec_deque-default_tactic
+pub from Rattle.std.crate.proofs.Collections.Ordered.Walks.Ranges {𝓁} use
+    on_walks as collections-btree_map-iter-default_tactic,
+    on_walks as collections-btree_map-ranges-default_tactic,
+    on_walks as collections-btree_map-walks-default_tactic
+pub from Rattle.std.crate.proofs.Collections.Linked.Nodes use
+    on_nodes as collections-linked_list-default_tactic
+pub from Rattle.std.crate.proofs.Collections.Linked.Functions {𝓁} use
+    collections-linked_list-blocks-Blocks-agrees-by_hand,
+    collections-linked_list-blocks-impl-Blocks-Node-L-T-lend-by_hand,
+    collections-linked_list-blocks-impl-Blocks-Node-Links-T-insert-by_hand,
+    collections-linked_list-blocks-impl-Blocks-T-get-by_hand,
+    collections-linked_list-blocks-impl-Blocks-T-get_mut-by_hand,
+    collections-linked_list-blocks-impl-Blocks-T-new-by_hand,
+    collections-linked_list-blocks-impl-Blocks-T-2-remove-by_hand,
+    collections-linked_list-blocks-impl-Blocks-T-take_from-by_hand,
+    collections-linked_list-blocks-impl-Drop-for-Blocks-T-drop-by_hand,
+    collections-linked_list-blocks-impl-Lent-a-L-T-take-by_hand
+pub from Rattle.std.crate.proofs.Collections.Linked.Dropping use
+    collections-linked_list-blocks-impl-Drop-for-Lent-a-L-T-drop-by_hand
+pub from Rattle.std.specs.Lemmas.Streams use bytes as io-default_tactic
+pub from Rattle.std.crate.proofs.Rc.Empty {𝓁} use
+    rc-weak-impl-Weak-T-new-by_hand, rc-weak-impl-Weak-T-of-by_hand,
+    rc-weak-impl-Weak-T-into_observer-by_hand, rc-weak-impl-Weak-T-counts-by_hand,
+    rc-weak-impl-Drop-for-Weak-T-drop-by_hand
+pub from Rattle.std.crate.proofs.Rc.Object {𝓁} use
+    rc-object-counts-impl-Owner-D-C-O-new-by_hand, rc-object-counts-hide-by_hand,
+    rc-object-counts-impl-Owner-D-C-O-2-cell-by_hand, rc-object-counts-impl-Owner-D-D-as_ref-by_hand
+pub from Rattle.std.crate.proofs.Rc.ObjectCounts {𝓁} use
+    rc-object-counts-impl-Counts-a-D-C-O-of_owner-by_hand,
+    rc-object-counts-impl-Counts-a-D-C-O-of_observer-by_hand,
+    rc-object-counts-impl-Counts-a-D-C-O-address-by_hand,
+    rc-object-counts-impl-Counts-a-D-C-O-owners-by_hand,
+    rc-object-counts-impl-Counts-a-D-C-O-observers-by_hand,
+    rc-object-counts-impl-Counts-a-D-C-O-try_own-by_hand,
+    rc-object-counts-impl-Counts-a-D-C-O-try_observe-by_hand
+pub from Rattle.std.crate.proofs.Rc.ObjectLast {𝓁} use
+    rc-object-counts-impl-Drop-for-Observer-D-C-O-drop-by_hand,
+    rc-object-counts-impl-Drop-for-Owner-D-C-O-drop-by_hand
+pub from Rattle.std.crate.proofs.Rc.ObjectUnique {𝓁} use
+    rc-object-counts-impl-Owner-D-D-get_mut-by_hand
+pub from Rattle.std.crate.proofs.Rc.Observers {𝓁} use
+    rc-counts-impl-Counts-a-T-as_ptr-by_hand, rc-counts-impl-Counts-a-T-observers-by_hand,
+    rc-counts-impl-Counts-a-T-of_owner-by_hand, rc-counts-impl-Counts-a-T-owners-by_hand,
+    rc-counts-impl-Counts-a-T-try_observe-by_hand, rc-counts-impl-Counts-a-T-try_own-by_hand,
+    rc-counts-impl-Drop-for-Observer-T-drop-by_hand, rc-counts-impl-Observer-T-release-by_hand
+pub from Rattle.std.crate.proofs.Rc.Owners {𝓁} use
+    rc-Rc-agrees-by_hand, rc-abandon-by_hand, rc-impl-Clone-for-Rc-T-clone-by_hand,
+    rc-impl-Deref-for-Rc-T-deref-by_hand, rc-impl-Drop-for-Rc-T-drop-by_hand,
+    rc-impl-Rc-T-new-by_hand, rc-impl-Rc-T-try_unwrap-by_hand
+pub from Rattle.std.crate.proofs.Rc.Same {𝓁} use rc-weak-impl-Rc-T-ptr_eq-by_hand
+pub from Rattle.std.crate.proofs.Rc.Unique {𝓁} use
+    rc-detach-by_hand, rc-impl-Rc-T-get_mut-by_hand, rc-reset-by_hand
+pub from Rattle.std.crate.proofs.Shared.Adding {𝓁} use
+    sync-arc-adding-add_one-by_hand, sync-arc-adding-try_add_one-by_hand
+pub from Rattle.std.crate.proofs.Shared.Arc {𝓁} use
+    sync-arc-Arc-agrees-by_hand, sync-arc-impl-Arc-T-new-by_hand,
+    sync-arc-impl-Clone-for-Arc-T-clone-by_hand, sync-arc-impl-Deref-for-Arc-T-deref-by_hand,
+    sync-arc-with_one_owner-by_hand
+pub from Rattle.std.crate.proofs.Shared.ArcLast {𝓁} use
+    sync-arc-impl-Arc-T-into_inner-by_hand, sync-arc-impl-Arc-T-try_unwrap-by_hand,
+    sync-arc-impl-Drop-for-Arc-T-drop-by_hand
+pub from Rattle.std.crate.proofs.Shared.ArcSame {𝓁} use sync-arc-weak-impl-Arc-T-ptr_eq-by_hand
+pub from Rattle.std.crate.proofs.Shared.ArcUnique {𝓁} use
+    sync-arc-detach-by_hand, sync-arc-impl-Arc-T-get_mut-by_hand, sync-arc-reset-by_hand
+pub from Rattle.std.crate.proofs.Shared.Object {𝓁} use
+    sync-arc-object-counts-impl-Owner-D-C-O-new-by_hand, sync-arc-object-counts-hide-by_hand,
+    sync-arc-object-counts-impl-Owner-D-C-O-2-cell-by_hand,
+    sync-arc-object-counts-impl-Owner-D-D-as_ref-by_hand,
+    sync-arc-object-counts-impl-Clone-for-Owner-D-C-O-clone-by_hand
+pub from Rattle.std.crate.proofs.Shared.ObjectCounts {𝓁} use
+    sync-arc-object-counts-impl-Counts-a-D-C-O-of_owner-by_hand,
+    sync-arc-object-counts-impl-Counts-a-D-C-O-of_observer-by_hand,
+    sync-arc-object-counts-impl-Counts-a-D-C-O-address-by_hand,
+    sync-arc-object-counts-impl-Counts-a-D-C-O-owners-by_hand,
+    sync-arc-object-counts-impl-Counts-a-D-C-O-observers-by_hand,
+    sync-arc-object-counts-impl-Counts-a-D-C-O-try_own-by_hand,
+    sync-arc-object-counts-impl-Counts-a-D-C-O-observe-by_hand
+pub from Rattle.std.crate.proofs.Shared.ObjectLast {𝓁} use
+    sync-arc-object-counts-impl-Drop-for-Observer-D-C-O-drop-by_hand,
+    sync-arc-object-counts-impl-Drop-for-Owner-D-C-O-drop-by_hand
+pub from Rattle.std.crate.proofs.Shared.ObjectUnique {𝓁} use
+    sync-arc-object-counts-impl-Owner-D-D-get_mut-by_hand
+pub from Rattle.std.crate.proofs.Shared.Empty {𝓁} use
+    sync-arc-weak-impl-Weak-T-new-by_hand, sync-arc-weak-impl-Weak-T-of-by_hand,
+    sync-arc-weak-impl-Weak-T-into_observer-by_hand, sync-arc-weak-impl-Weak-T-counts-by_hand,
+    sync-arc-weak-impl-Drop-for-Weak-T-drop-by_hand
+pub from Rattle.std.crate.proofs.Shared.Raw {𝓁} use
+    rc-raw-impl-Rc-T-from_raw-by_hand, rc-raw-impl-Rc-T-into_raw-by_hand,
+    sync-arc-raw-impl-Arc-T-from_raw-by_hand, sync-arc-raw-impl-Arc-T-into_raw-by_hand
+pub from Rattle.std.crate.proofs.Shared.Weak {𝓁} use
+    sync-arc-counts-impl-Counts-a-T-address-by_hand, sync-arc-counts-impl-Counts-a-T-as_ptr-by_hand,
+    sync-arc-counts-impl-Counts-a-T-observers-by_hand,
+    sync-arc-counts-impl-Counts-a-T-of_owner-by_hand,
+    sync-arc-counts-impl-Counts-a-T-owners-by_hand, sync-arc-counts-impl-Counts-a-T-observe-by_hand,
+    sync-arc-counts-impl-Counts-a-T-try_own-by_hand,
+    sync-arc-counts-impl-Drop-for-Observer-T-drop-by_hand,
+    sync-arc-counts-impl-Observer-T-release-by_hand
+pub from Rattle.std.crate.proofs.System.Vectored.Answers {𝓁} use
+    io-messages-decode_message, io-vectored-usable
+pub from Rattle.std.crate.proofs.System.Vectored.Methods {𝓁} use
+    io-vectored-impl-Drop-for-IoSliceMut-a-drop-by_hand, io-vectored-impl-IoSlice-a-new-by_hand,
+    io-vectored-impl-IoSliceMut-a-new-by_hand
+pub from Rattle.std.crate.proofs.System.Vectored.Offsets {𝓁} use
+    io-vectored-read_vectored_at-by_hand, io-vectored-read_vectored_at-io-by_hand,
+    io-vectored-write_vectored_at-by_hand, io-vectored-write_vectored_at-io-by_hand
+pub from Rattle.std.crate.proofs.System.Vectored.Receiving {𝓁} use
+    io-messages-receive_message-by_hand, io-messages-receive_message-io-by_hand
+pub from Rattle.std.crate.proofs.System.Vectored.Sending {𝓁} use
+    io-messages-send_message-by_hand, io-messages-send_message-io-by_hand
+pub from Rattle.std.crate.proofs.System.Vectored.Slices {𝓁} use
+    io-vectored-impl-Copy-for-IoSlice-by_hand, io-vectored-slices-reborrow-by_hand,
+    io-vectored-slices-share-by_hand, io-vectored-slices-size_of-by_hand,
+    io-vectored-slices-to_filled-by_hand, io-vectored-slices-to_filled_mut-by_hand
+pub from Rattle.std.crate.proofs.System.Vectored.Transfers {𝓁} use
+    io-vectored-read_vectored-by_hand, io-vectored-read_vectored-io-by_hand,
+    io-vectored-write_vectored-by_hand, io-vectored-write_vectored-io-by_hand
+pub from Rattle.std.crate.proofs.System.Env.Answers {𝓁} use
+    env-args-returns, env-environment-returns, env-var_text-returns,
+    env-var_text-returns-clause-unnamed-2, env-var_bytes-returns, env-var_bytes-returns-in-Some
+pub from Rattle.std.crate.proofs.System.Env.Block {𝓁} use
+    env-address-by_hand, env-arguments_size-by_hand, env-argv_size-by_hand, env-block-by_hand,
+    env-pointers-by_hand

@@ -1,0 +1,64 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Stubs only add room.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.link.specs.Link use
+    CanLayOut, IsPlaceable, all_relocations, definitions_of, footprint, has_whole_words, image_size, suits
+from Rattle.link.specs.Stubs use as_linked, stubbed, stubbed_contents, stubbed_object
+from Rattle.object.specs.Code use Code, has_near, width
+from Rattle.object.specs.Contents use align_of, relocations_of
+from Rattle.object.specs.Lemmas.Relocate use has_near-append
+from Rattle.object.specs.Lemmas.Stubs use by_stubs, first_suits, length-stub, needs_no_stubs, only_grows
+from Rattle.object.specs.Object use Definition, Object, symbol_of
+from Rattle.object.specs.Stubs use
+    extended, stub, stub_size, stubs, suit_stubs, suits_stub, takes_stubs, way_back, with_stubs
+from Rattle.object.specs.Types.Contents use Contents
+from Rattle.object.types use
+    Address, Near, Recipe, Runtime, Start, contents-Contents as Contents-variants, relocation-Field as Field,
+    relocation-Relocation as Relocation, symbol-Symbol as Symbol
+from RattleLemmas.Lists use flat_map, sum_by
+from RattleLemmas.Proofs.Lists.Sums use sum_by-cons
+from native.Bool use leb
+from native.List use get_or, get_or-map, length, length-append, length-map
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], map, map-append, ◌++◌, ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The link lays out what it is given.
+pub linked_as_they_are : (objects : List Object) → as_linked objects ≡ objects
+unfolding as_linked
+linked_as_they_are _ = refl
+
+pub stubbed_definitions : (objects : List Object)
+    → definitions_of (map stubbed_object objects) ≡ map stubbed (definitions_of objects)
+stubbed_definitions [] = refl
+stubbed_definitions (first ∷ rest) =
+    ap (map stubbed first.definitions ++◌) (stubbed_definitions rest)
+    ∙ sym (map-append stubbed first.definitions (definitions_of rest))
+
+pub stubbed_batches : (batches : List (List Definition))
+    → flat_map (λ it. it) (map (map stubbed) batches) ≡ map stubbed (flat_map (λ it. it) batches)
+stubbed_batches [] = refl
+stubbed_batches (first ∷ rest) =
+    ap (map stubbed first ++◌) (stubbed_batches rest) ∙ sym (map-append stubbed first _)
+
+stays : (it : Contents) → has_near (relocations_of it) ≡ false → stubbed_contents it ≡ it
+stays (Contents-variants.Code code) far = ap Contents-variants.Code (needs_no_stubs code far)
+stays _ _ = refl
+
+pub stay : (definitions : List Definition)
+    → has_near (all_relocations definitions) ≡ false
+    → map stubbed definitions ≡ definitions
+stay [] _ = refl
+stay (it ∷ rest) far =
+    let both = has_near-append (relocations_of it.contents) (all_relocations rest) in
+    let first = stays it.contents (grind_qf only (both, far)) in
+    let later = stay rest (grind_qf only (both, far)) in
+    λ i. record it { contents = first i } ∷ later i
+
+pub can_lay_out_first : (objects : List Object)
+    → CanLayOut (definitions_of (as_linked objects))
+    → CanLayOut (definitions_of objects)
+can_lay_out_first objects = subst (λ it. CanLayOut (definitions_of it)) (linked_as_they_are objects)

@@ -1,0 +1,319 @@
+// Modified by Anthropic, 2026-12-14
+// Modified for macOS, 2026-12-23
+
+//! Listing a directory. No contract describes these calls, so a program with a claim uses `Logged::read_entries`.
+
+use crate::ffi::{OsStr, OsString};
+use crate::fmt::{self, Debug, Formatter};
+use crate::fs::extended::{self, AT_SYMLINK_NOFOLLOW};
+use crate::fs::file::{self, READING};
+use crate::fs::path::Terminated;
+use crate::fs::system::to_string;
+use crate::fs::{AsPath, FileType, Metadata};
+use crate::io::{self, Errno, Error, message};
+use crate::os::fd::checked;
+use crate::os::macos;
+use crate::path::{PathBuf, RefPath};
+use crate::vec::Vec;
+use crate::sync::Arc;
+use crate::{intrinsics, mem};
+
+pub(super) const O_DIRECTORY: u32 = 0x10_0000;
+
+const BUFFER_BYTES: usize = 4096;
+
+/// `specs.control.listing`: a `struct attrlist` that asks for `ATTR_CMN_RETURNED_ATTRS`, `ATTR_CMN_NAME`,
+/// `ATTR_CMN_OBJTYPE` and `ATTR_CMN_FILEID`.
+pub(super) const LISTING: [u8; 24] = [5, 0, 0, 0, 9, 0, 0, 0x82, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
+// An entry starts with its size and then which attributes it has, of those asked for. Its name's offset and size
+// come next. Its kind and then its number follow, if it has them.
+const RETURNED_OFFSET: usize = 4;
+const NAME_OFFSET: usize = 24;
+const AFTER_NAME: usize = 32;
+const HAS_KIND: u32 = 0x8;
+const HAS_NUMBER: u32 = 0x200_0000;
+
+/// Some file systems don't say.
+const UNKNOWN_KIND: u8 = 0;
+
+/// The error for a directory that is gone, and so has no more entries.
+const REMOVED: i32 = 2;
+
+/// The entries other than `.` and `..`, in no particular order.
+#[partial]
+#[never_panics]
+#[unconfined]
+pub fn read_dir<P: AsPath + Drop>(path: P) -> io::Result<ReadDir> {
+    let file = file::open(Terminated::of(path.as_ref().bytes()), READING | O_DIRECTORY, 0)?;
+    let directory = file.descriptor();
+    mem::forget(file);
+    Ok(ReadDir::new(directory, path.as_ref()))
+}
+
+/// An open directory, which its listing shares with each entry.
+struct Directory {
+    descriptor: u32,
+    path: PathBuf,
+}
+
+impl Drop for Directory {
+    #[partial]
+    #[unconfined]
+    fn drop(&mut self)
+        panics_only_if { ⊥ }
+    {
+        let _ = close(self.descriptor);
+    }
+}
+
+pub struct ReadDir {
+    directory: Arc<Directory>,
+    /// The entries that haven't been given yet start at `next`, and there are `left` of them.
+    buffer: Vec<u8>,
+    next: usize,
+    left: usize,
+    /// This is set after the last entry or an error.
+    is_over: bool,
+
+    ghost sized: { length buffer ≡ 4096 },
+}
+
+impl ReadDir {
+    /// It will close the descriptor.
+    pub(super) fn new(descriptor: u32, path: RefPath<'_>) -> ReadDir {
+        let directory = Arc::new(Directory { descriptor, path: path.to_path_buf() });
+        ReadDir { directory, buffer: Vec::zeroed(BUFFER_BYTES), next: 0, left: 0, is_over: false }
+    }
+
+    #[partial]
+    #[unconfined]
+    fn next_entry(&mut self) -> io::Result<Option<DirEntry>>
+        panics_only_if { ⊥ }
+    {
+        loop {
+            if self.left == 0 {
+                let attributes = LISTING;
+                let answer = macos::getattrlistbulk(
+                    self.directory.descriptor, Some(&attributes), Some(self.buffer.as_mut_slice()), BUFFER_BYTES, 0,
+                );
+                self.left = match checked(answer) {
+                    Err(error) if matches!(error.raw_os_error(), Some(REMOVED)) => return Ok(None),
+                    outcome => outcome?,
+                };
+                self.next = 0;
+                // There are none at the end of the directory.
+                if self.left == 0 {
+                    return Ok(None);
+                }
+            }
+
+            let rest = self.buffer.as_slice().get(self.next..).unwrap_or(&[]);
+            let Some(Entry { name, kind, inode, size }) = first_entry(rest) else {
+                return Err(Error::with_message(message!(InvalidData, "a directory's entry is malformed")));
+            };
+            self.next = self.next.saturating_add(size);
+            self.left -= 1;
+
+            if !is_dots(name) {
+                let name = OsStr::from_bytes(name).to_os_string();
+                return Ok(Some(DirEntry { directory: self.directory.clone(), name, kind, inode }));
+            }
+        }
+    }
+}
+
+impl Iterator for ReadDir {
+    type Item = io::Result<DirEntry>;
+
+    #[partial]
+    #[unconfined]
+    fn next(&mut self) -> Option<io::Result<DirEntry>>
+        panics_only_if { ⊥ }
+    {
+        if self.is_over {
+            return None;
+        }
+        let last = match self.next_entry() {
+            Ok(Some(entry)) => return Some(Ok(entry)),
+            Ok(None) => None,
+            Err(error) => Some(Err(error)),
+        };
+        self.is_over = true;
+        last
+    }
+}
+
+impl Drop for ReadDir {
+    #[partial]
+    #[unconfined]
+    fn drop(&mut self)
+        panics_only_if { ⊥ };
+}
+
+impl Debug for ReadDir {
+    #[partial]
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("ReadDir").field(&self.directory.path).finish()
+    }
+}
+
+/// It keeps its directory open.
+pub struct DirEntry {
+    directory: Arc<Directory>,
+    name: OsString,
+    kind: u8,
+    inode: u64,
+}
+
+impl DirEntry {
+    pub fn file_name(&self) -> OsString {
+        self.name.clone()
+    }
+
+    /// The path that was listed, with this name after it.
+    pub fn path(&self) -> PathBuf {
+        self.directory.path.as_path().join(&self.name)
+    }
+
+    /// It looks in the directory that was listed, even if that has moved, and doesn't follow a symbolic link.
+    #[partial]
+    #[never_panics]
+    #[unconfined]
+    pub fn metadata(&self) -> io::Result<Metadata> {
+        let name = to_string(&self.name)?;
+        extended::described(extended::status(self.directory.descriptor, name.as_slice(), AT_SYMLINK_NOFOLLOW))
+    }
+
+    #[partial]
+    #[never_panics]
+    #[unconfined]
+    pub fn file_type(&self) -> io::Result<FileType> {
+        if self.kind == UNKNOWN_KIND {
+            return Ok(self.metadata()?.file_type());
+        }
+        Ok(FileType(self.kind as u32))
+    }
+}
+
+pub trait DirEntryExt {
+    fn ino(&self) -> u64;
+}
+
+impl DirEntryExt for DirEntry {
+    fn ino(&self) -> u64 {
+        self.inode
+    }
+}
+
+impl Drop for DirEntry {
+    #[partial]
+    #[unconfined]
+    fn drop(&mut self)
+        panics_only_if { ⊥ };
+}
+
+impl Debug for DirEntry {
+    #[partial]
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("DirEntry").field(&self.path()).finish()
+    }
+}
+
+/// The names in what `Logged::read_entries` filled, of which it said how many there are: take that many. macOS
+/// gives no `.` or `..`. It ends at a malformed entry.
+#[derive(Drop)]
+pub struct Names<'a> {
+    entries: &'a [u8],
+}
+
+impl<'a> Names<'a> {
+    pub fn new(entries: &'a [u8]) -> Names<'a> {
+        Names { entries }
+    }
+}
+
+impl<'a> Iterator for Names<'a> {
+    type Item = &'a [u8];
+
+    fn next(&mut self) -> Option<&'a [u8]> {
+        let entry = first_entry(self.entries)?;
+        self.entries = self.entries.get(entry.size..)?;
+        Some(entry.name)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Entry<'a> {
+    name: &'a [u8],
+    kind: u8,
+    inode: u64,
+    /// The whole entry's.
+    size: usize,
+}
+
+/// The first entry. Nothing is assumed of what macOS gave.
+fn first_entry(entries: &[u8]) -> Option<Entry<'_>> {
+    let size = u32_at(entries, 0)? as usize;
+    if size < AFTER_NAME {
+        return None;
+    }
+    let entry = entries.get(..size)?;
+    let returned = u32_at(entry, RETURNED_OFFSET)?;
+
+    // The name is counted from its reference, and its size includes its zero.
+    let start = NAME_OFFSET.checked_add(u32_at(entry, NAME_OFFSET)? as usize)?;
+    let with_zero = u32_at(entry, NAME_OFFSET + 4)? as usize;
+    let (zero, name) = entry.get(start..)?.get(..with_zero)?.split_last()?;
+    if *zero != 0 {
+        return None;
+    }
+
+    let mut at = AFTER_NAME;
+    let kind = if returned & HAS_KIND != 0 {
+        at += 4;
+        kind_of(u32_at(entry, AFTER_NAME)?)
+    } else {
+        UNKNOWN_KIND
+    };
+    let inode = if returned & HAS_NUMBER != 0 { u64_at(entry, at)? } else { 0 };
+    Some(Entry { name, kind, inode, size })
+}
+
+/// A `fsobj_type_t` as the four bits of a mode that say a file's kind, which `FileType` holds.
+fn kind_of(kind: u32) -> u8 {
+    match kind {
+        1 => 8,    // VREG
+        2 => 4,    // VDIR
+        3 => 6,    // VBLK
+        4 => 2,    // VCHR
+        5 => 10,   // VLNK
+        6 => 12,   // VSOCK
+        7 => 1,    // VFIFO
+        _ => UNKNOWN_KIND,
+    }
+}
+
+fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
+    let word: &[u8; 4] = bytes.get(at..)?.first_chunk()?;
+    Some(u32::from_le_bytes(*word))
+}
+
+fn u64_at(bytes: &[u8], at: usize) -> Option<u64> {
+    let word: &[u8; 8] = bytes.get(at..)?.first_chunk()?;
+    Some(u64::from_le_bytes(*word))
+}
+
+/// Whether it is `.` or `..`.
+fn is_dots(name: &[u8]) -> bool {
+    matches!(name, [b'.'] | [b'.', b'.'])
+}
+
+/// It is proved by hand.
+#[partial]
+#[unconfined]
+fn close(directory: u32) -> Result<usize, Errno>
+    panics_only_if { ⊥ }
+{
+    io::decode(unsafe { intrinsics::close(directory) })
+}

@@ -1,0 +1,412 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The runtime's routines and constants, a function, a trap and the settings, each in a slot of its own.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_linking.specs.Mapped use
+    AreApart, Holds, IsPlaced, Layout, Mapped, is_cache, is_code
+from Rattle.arm64_linking.specs.Objects use AreAdjacent
+from Rattle.arm64_witness.specs.Lemmas.Listing use
+    AreBytes, FitsSlot, code_of, is_usable, passes, relocated_bytes, slot_size
+from Rattle.arm64_witness.specs.Lemmas.Routines use
+    compare_lines, compare_passes, copy_lines, copy_passes, fill_lines, fill_passes, lines_of,
+    listing_passes, read_variant_passes, remainder_lines, remainder_passes, trap_passes, write_tag_passes
+from Rattle.assembler.specs.Lemmas.Bytes use load_cong
+from Rattle.assembler.specs.Machine use load, stored
+from Rattle.object.specs.Code use Code, relocate
+from Rattle.object.specs.Contents use align_of, size_of
+from Rattle.object.specs.Lemmas.Relocate use length-relocate
+from Rattle.object.specs.Object use Definition, symbol_of
+from Rattle.object.specs.Types.Contents use Contents
+from Rattle.object.types use
+    Compare, Copy, Fill, Function, Overflow, Remainder, Runtime, Settings, Table,
+    contents-Contents as Kinds, symbol-Symbol as Symbol
+from Rattle.table_listings.types use Emit, Line
+from Rattle.tables.specs.Stubs use read_variant_lines, write_tag_lines
+from Rattle.x64_refinement.specs.Instructions use Ud2
+from RattleLanguage.Bytes use range
+from RattleLanguage.Options use all
+from RattleTableAssembly.Listings use listings
+from RattleTables.BuiltIn use built_in_bytes
+from RattleTables.Format use first_power
+from RattleTables.Table use IsIn
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, get_or, length
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ## The slots
+
+-- Slots 1 to 4 have the routines, and those from 5 the 256 that the tables may name.
+abbrev pub constants_slot : ℕ
+constants_slot = 258
+
+abbrev pub function_slot : ℕ
+function_slot = 261
+
+abbrev pub trap_slot : ℕ
+trap_slot = 262
+
+abbrev pub settings_slot : ℕ
+settings_slot = 263
+
+abbrev pub space : ℕ
+space = 4096
+
+abbrev pub symbol_in : (slot : ℕ) → Symbol
+symbol_in slot =
+    cond (eqb slot 1) (Runtime Copy)
+      (cond (eqb slot 2) (Runtime Fill)
+        (cond (eqb slot 3) (Runtime Compare)
+          (cond (eqb slot 4) (Runtime Remainder)
+            (cond (eqb slot function_slot) (Function 0)
+              (cond (eqb slot trap_slot) (Runtime Overflow)
+                (cond (eqb slot settings_slot) (Runtime Settings) (Runtime (Table (slot - 5)))))))))
+
+abbrev pub slot_of : Symbol → ℕ
+slot_of (Runtime Fill) = 2
+slot_of (Runtime Compare) = 3
+slot_of (Runtime Remainder) = 4
+slot_of (Runtime (Table index)) = 5 + index % 256
+slot_of (Function _) = function_slot
+slot_of (Runtime Overflow) = trap_slot
+slot_of (Runtime Settings) = settings_slot
+slot_of _ = 1  -- and all that nothing defines
+
+abbrev pub address_of : Symbol → ℕ
+address_of symbol = slot_size * slot_of symbol
+
+is_own_slot : (slot : ℕ) → (0 < slot) × (slot ≤ settings_slot) → slot_of (symbol_in slot) ≡ slot
+is_own_slot slot inside =
+    let cases : (slot ≡ 1) ⊎ (slot ≡ 2) ⊎ (slot ≡ 3) ⊎ (slot ≡ 4) ⊎ (slot ≡ function_slot)
+        ⊎ (slot ≡ trap_slot) ⊎ (slot ≡ settings_slot) ⊎ ((5 ≤ slot) × (slot < function_slot)) =
+      omega only inside in
+    elim cases [
+      | inl is ↦ rw is
+      | inr (inl is) ↦ rw is
+      | inr (inr (inl is)) ↦ rw is
+      | inr (inr (inr (inl is))) ↦ rw is
+      | inr (inr (inr (inr (inl is)))) ↦ rw is
+      | inr (inr (inr (inr (inr (inl is))))) ↦ rw is
+      | inr (inr (inr (inr (inr (inr (inl is)))))) ↦ rw is
+      | inr (inr (inr (inr (inr (inr (inr between)))))) ↦
+          let (a, b, c, d, e, f, g) : (eqb slot 1 ≡ false) × (eqb slot 2 ≡ false) × (eqb slot 3 ≡ false)
+              × (eqb slot 4 ≡ false) × (eqb slot function_slot ≡ false)
+              × (eqb slot trap_slot ≡ false) × (eqb slot settings_slot ≡ false) =
+            grind_qf only between in
+          rw (a, b, c, d, e, f, g)
+            (omega only between)
+    ]
+
+mod _ (own : Code) (own_fits : FitsSlot own) where
+  abbrev pub table_lines : (index : ℕ) → List Line
+  table_lines index =
+      cond (eqb index 254) read_variant_lines
+        (cond (eqb index 255) write_tag_lines (lines_of (get_elem? listings index)))
+
+  abbrev pub lines_in : (slot : ℕ) → List Line
+  lines_in slot =
+      cond (eqb slot 1) copy_lines
+        (cond (eqb slot 2) fill_lines
+          (cond (eqb slot 3) compare_lines
+            (cond (eqb slot 4) remainder_lines
+              (cond (eqb slot trap_slot) [ Emit Ud2 ] (table_lines (slot - 5))))))
+
+  either : (test : Bool) (first second : List Line)
+      → passes first ≡ true
+      → passes second ≡ true
+      → passes (cond test first second) ≡ true
+  either true _ _ is _ = is
+  either false _ _ _ is = is
+
+  pub each_passes : (slot : ℕ) → passes (lines_in slot) ≡ true
+  each_passes slot =
+      either (eqb slot 1) _ _ copy_passes (
+        either (eqb slot 2) _ _ fill_passes (
+          either (eqb slot 3) _ _ compare_passes (
+            either (eqb slot 4) _ _ remainder_passes (
+              either (eqb slot trap_slot) _ _ trap_passes (
+                either (eqb (slot - 5) 254) _ _ read_variant_passes (
+                  either (eqb (slot - 5) 255) _ _ write_tag_passes (
+                    listing_passes (slot - 5))))))))
+
+  abbrev pub code_in : (slot : ℕ) → Code
+  code_in slot = cond (eqb slot function_slot) own (code_of (lines_in slot))
+
+  code_fits : (slot : ℕ) → FitsSlot (code_in slot)
+  code_fits slot = elim (eqb slot function_slot) as
+      (λ is. FitsSlot (cond is own (code_of (lines_in slot)))) [
+        | true ↦ own_fits
+        | false ↦ (is_usable (lines_in slot) (each_passes slot)).fits
+      ]
+
+  abbrev pub contents_in : (slot : ℕ) → Contents
+  contents_in slot =
+      cond (eqb slot constants_slot)
+        (Kinds.Constant (record { bytes = built_in_bytes; pointers = []; align = 8 }))
+        (cond (eqb slot settings_slot) (Kinds.Zeroed (128 + space) 8)
+          (Kinds.Code (code_in slot)))
+
+  abbrev pub definition_in : (slot : ℕ) → Definition
+  definition_in slot = record {
+    declaration = record { symbol = symbol_in slot; name = []; interface = [] };
+    contents = contents_in slot;
+  }
+
+  abbrev pub up_to : (count : ℕ) → List Definition
+  up_to zero = []
+  up_to (suc count) = definition_in (suc count) ∷ up_to count
+
+  unfoldable pub items : List Definition
+  items = up_to settings_slot
+
+  listed : (count slot : ℕ) → (0 < slot) × (slot ≤ count) → IsIn (definition_in slot) (up_to count)
+  listed zero _ inside = absurd (omega only inside)
+  listed (suc count) slot inside =
+      let cases : (suc count ≡ slot) ⊎ (slot ≤ count) = omega only inside in
+      elim cases [
+        | inl same ↦ inl (ap definition_in (sym same))
+        | inr before ↦ inr (listed count slot (inside.0, before))
+      ]
+
+  from_list : (count : ℕ) (it : Definition)
+      → IsIn it (up_to count)
+      → (slot : ℕ) × ((0 < slot) × (slot ≤ count)) × (definition_in slot ≡ it)
+  from_list zero _ never = absurd never
+  from_list (suc count) _ (inl same) = (suc count, omega only, sym same)
+  from_list (suc count) it (inr later) =
+      let (slot, inside, same) = from_list count it later in (slot, omega only inside, same)
+
+  pub is_listed : (slot : ℕ) → (0 < slot) × (slot ≤ settings_slot) → IsIn (definition_in slot) items
+  unfolding items
+  is_listed = listed settings_slot
+
+  which_slot : (it : Definition)
+      → IsIn it items
+      → (slot : ℕ) × ((0 < slot) × (slot ≤ settings_slot)) × (definition_in slot ≡ it)
+  unfolding items
+  which_slot = from_list settings_slot
+
+  -- ## Memory
+
+  abbrev pub settings_bytes : (offset : ℕ) → ℕ
+  settings_bytes =
+      stored 8 8 space (stored 8 0 (slot_size * settings_slot + 128) (λ _. 0))
+
+  abbrev pub bytes_of : (slot : ℕ) → List ℕ
+  bytes_of slot =
+      let code = code_in slot in
+      relocate address_of (slot_size * slot) code.relocations code.bytes
+
+  abbrev pub held : (slot offset : ℕ) → ℕ
+  held slot offset =
+      cond (eqb slot constants_slot) (get_or built_in_bytes offset 0)
+        (cond (eqb slot settings_slot) (settings_bytes offset) (get_or (bytes_of slot) offset 0))
+
+  unfoldable pub ram : (address : ℕ) → ℕ
+  ram address = held (address / slot_size) (address % slot_size)
+
+  ram_at : (slot i : ℕ) → i < slot_size → ram (slot_size * slot + i) ≡ held slot i
+  unfolding ram
+  ram_at slot i within =
+      let is_slot : (slot_size * slot + i) / slot_size ≡ slot = omega only within in
+      let is_offset : (slot_size * slot + i) % slot_size ≡ i = omega only within in
+      rw (is_slot, is_offset)
+
+  abbrev pub layout : Layout
+  layout = record {
+    items = items;
+    address = address_of;
+    base = slot_size;
+    end = slot_size * 264;
+    text = range slot_size (slot_size * 262);
+    cache = range (slot_size * 264) 0;
+    tables = space;
+    instances = λ _. [];
+    ram = ram;
+  }
+
+  constants_fit : (8 * first_power ≤ length built_in_bytes) × (length built_in_bytes < slot_size)
+  unfolding built_in_bytes
+  constants_fit = (omega only, omega only)
+
+  abbrev IsOrdinary : (slot : ℕ) → Type 0
+  IsOrdinary slot = (eqb slot constants_slot ≡ false) × (eqb slot settings_slot ≡ false)
+
+  which_kind : (slot : ℕ) → (slot ≡ constants_slot) ⊎ (slot ≡ settings_slot) ⊎ IsOrdinary slot
+  which_kind slot =
+      let cases : (slot ≡ constants_slot) ⊎ (slot ≡ settings_slot)
+          ⊎ (¬ (slot ≡ constants_slot) × ¬ (slot ≡ settings_slot)) =
+        omega in
+      elim cases [
+        | inl is ↦ inl is
+        | inr (inl is) ↦ inr (inl is)
+        | inr (inr (a, b)) ↦ inr (inr (grind_qf only a, grind_qf only b))
+      ]
+
+  -- What has to hold of an item whose symbol is at `start`.
+  record Lies (slot start : ℕ) (contents : Contents) : Type 0 where
+    fits : (0 < size_of contents) × (size_of contents ≤ slot_size)
+    is_aligned : start % align_of contents ≡ 0
+    holds : Holds layout start contents
+    is_other : is_cache contents ≡ false
+    if_code : is_code contents ≡ true → (size_of contents % 4 ≡ 0) × (slot < settings_slot)
+
+  lies : (slot : ℕ) → slot ≤ settings_slot → Lies slot (slot_size * slot) (contents_in slot)
+  lies slot inside = elim (which_kind slot) [
+    | inl is ↦ subst⁻¹ (λ n. Lies n (slot_size * n) (contents_in n)) is (record {
+      fits = omega only constants_fit;
+      is_aligned = omega only;
+      holds = λ i within. ram_at constants_slot i (omega only (within, constants_fit.1));
+      is_other = refl;
+      if_code = λ never. absurd (cc only never);
+    })
+    | inr (inl is) ↦ subst⁻¹ (λ n. Lies n (slot_size * n) (contents_in n)) is (record {
+      fits = omega only;
+      is_aligned = omega only;
+      holds = tt;
+      is_other = refl;
+      if_code = λ never. absurd (cc only never);
+    })
+    | inr (inr (not_constants, not_settings)) ↦
+        let it = code_fits slot in
+        let code = code_in slot in
+        let same = length-relocate address_of (slot_size * slot) code.relocations code.bytes
+            it.are_inside in
+        let is_code : contents_in slot ≡ Kinds.Code code = rw (not_constants, not_settings) in
+        subst⁻¹ (Lies slot (slot_size * slot)) is_code (record {
+          fits = omega only it.has_room;
+          is_aligned = omega only;
+          holds = (same, λ i within.
+              ram_at slot i (omega only (within, it.has_room))
+              ∙ rw (not_constants, not_settings));
+          is_other = refl;
+          if_code = λ _. (it.is_whole, grind_qf only (not_settings, inside));
+        })
+  ]
+
+  placed : (slot : ℕ) → (0 < slot) × (slot ≤ settings_slot) → IsPlaced layout (definition_in slot)
+  placed slot inside =
+      let is_at : address_of (symbol_in slot) ≡ slot_size * slot =
+        ap (slot_size *◌) (is_own_slot slot inside) in
+      let it = subst⁻¹ (λ start. Lies slot start (contents_in slot)) is_at (lies slot inside.1) in
+      record {
+        is_inside = omega only (is_at, inside, it.fits);
+        is_aligned = it.is_aligned;
+        starts_a_slot = inr (omega only is_at);
+        holds = it.holds;
+        reaches = λ _. omega only;
+        if_code = λ is. let (words, is_early) = it.if_code is in
+            (omega only is_at, λ _. words, omega only (is_at, inside),
+              omega only (is_at, it.fits, is_early));
+        if_cache = λ is. absurd (cc only (is, it.is_other));
+        if_other = λ _. inl (omega only (is_at, inside, it.fits));
+      }
+
+  -- ## Bytes
+
+  tested : (bytes : List ℕ) → all (λ n. ltb n 256) bytes ≡ true → AreBytes bytes
+  tested [] _ _ = omega only
+  tested (_ ∷ _) passes zero = grind_qf only passes
+  tested (_ ∷ rest) passes (suc i) = tested rest (grind_qf only passes) i
+
+  constants_are_bytes : AreBytes built_in_bytes
+  unfolding built_in_bytes
+  constants_are_bytes = tested built_in_bytes refl
+
+  stored_is_byte : (count address word : ℕ) (bytes : ℕ → ℕ) (other : ℕ)
+      → bytes other < 256
+      → stored count address word bytes other < 256
+  unfolding stored
+  stored_is_byte zero _ _ _ _ is_byte = is_byte
+  stored_is_byte (suc count) address word bytes other is_byte =
+      grind_qf only (stored_is_byte count (address + 1) (word / 256) bytes other is_byte)
+
+  held_is_byte : (slot offset : ℕ) → held slot offset < 256
+  held_is_byte slot offset =
+      let code = code_in slot in
+      grind_qf only (constants_are_bytes offset,
+        stored_is_byte 8 8 space (stored 8 0 (slot_size * settings_slot + 128) (λ _. 0)) offset
+          (stored_is_byte 8 0 (slot_size * settings_slot + 128) (λ _. 0) offset (omega only)),
+        relocated_bytes address_of (slot_size * slot) code.relocations code.bytes
+          (code_fits slot).are_bytes offset)
+
+  settings_hold :
+      (load 8 0 settings_bytes ≡ slot_size * settings_slot + 128)
+      × (load 8 8 settings_bytes ≡ space)
+  unfolding load stored
+  settings_hold = (refl, refl)
+
+  told_at : (offset n : ℕ) → offset ≤ 8
+      → load 8 offset settings_bytes ≡ n
+      → load 8 (slot_size * settings_slot + offset) ram ≡ n
+  told_at offset _ early holds =
+      load_cong 8 offset (slot_size * settings_slot + offset) settings_bytes ram (λ i below.
+          ap (◌% 256)
+            (ap ram {y = slot_size * settings_slot + (offset + i)} (omega only)
+              ∙ ram_at settings_slot (offset + i) (omega only (early, below))))
+      ∙ holds
+
+  adjacent_is_in : (a b : Definition) (all : List Definition) → AreAdjacent a b all → IsIn a all
+  adjacent_is_in _ _ (_ ∷ _ ∷ _) (inl same) = inl (sym same.0)
+  adjacent_is_in a b (_ ∷ c ∷ rest) (inr later) = inr (adjacent_is_in a b (c ∷ rest) later)
+  adjacent_is_in _ _ _ never = absurd never
+
+  apart : (s t : ℕ)
+      → (0 < s) × (s ≤ settings_slot)
+      → (0 < t) × (t ≤ settings_slot)
+      → (definition_in s ≡ definition_in t) ⊎ AreApart layout (definition_in s) (definition_in t)
+  apart s t s_inside t_inside =
+      let cases : (s ≡ t) ⊎ (s < t) ⊎ (t < s) = omega in
+      let s_at = is_own_slot s s_inside in
+      let t_at = is_own_slot t t_inside in
+      let s_fits = (lies s s_inside.1).fits in
+      let t_fits = (lies t t_inside.1).fits in
+      elim cases [
+        | inl same ↦ inl (ap definition_in same)
+        | inr (inl before) ↦ inr (inl (omega only (before, s_at, t_at, s_fits)))
+        | inr (inr after) ↦ inr (inr (omega only (after, s_at, t_at, t_fits)))
+      ]
+
+  symbol_is_inside : (symbol : Symbol) → (0 < slot_of symbol) × (slot_of symbol ≤ settings_slot)
+  symbol_is_inside (Runtime (Table _)) = omega only
+  symbol_is_inside _ = omega only
+
+  are_bytes : (address : ℕ) → ram address < 256
+  unfolding ram
+  are_bytes address = held_is_byte (address / slot_size) (address % slot_size)
+
+  pub mapped : Mapped
+  mapped = record {
+    layout = layout;
+    is_low = omega only;
+    has_symbol = λ symbol. omega only (symbol_is_inside symbol);
+    is_placed = λ it is_item.
+        let (slot, inside, same) = which_slot it is_item in
+        subst (IsPlaced layout) same (placed slot inside);
+    are_apart = λ a b first second.
+        let (s, s_inside, is_a) = which_slot a first in
+        let (t, t_inside, is_b) = which_slot b second in
+        subst (λ it. (it ≡ b) ⊎ AreApart layout it b) is_a (
+          subst (λ it. (definition_in s ≡ it) ⊎ AreApart layout (definition_in s) it) is_b
+            (apart s t s_inside t_inside));
+    has_labels = λ a b adjacent _ is_empty _.
+        let (slot, inside, same) = which_slot a (adjacent_is_in a b items adjacent) in
+        absurd (omega only ((lies slot inside.1).fits, is_empty,
+          ap (λ (it : Definition). size_of it.contents) same));
+    has_cache = omega only;
+    are_bytes = are_bytes;
+    settings = definition_in settings_slot;
+    has_settings = (is_listed settings_slot (omega only), refl, refl);
+    has_room = omega only;
+    told = (
+        ap (λ at. load 8 at ram) {y = slot_size * settings_slot + 0} (omega only)
+          ∙ told_at 0 _ (omega only) settings_hold.0,
+        told_at 8 _ (omega only) settings_hold.1);
+  }
+
+  pub is_laid_out : mapped.layout ≡ layout
+  unfolding mapped
+  is_laid_out = refl

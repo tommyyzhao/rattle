@@ -5,7 +5,7 @@
 //!
 //! It only reads what it is shown, so the compiler writes the same code with it.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 #![dialect(Rust)]
 
 mod generating;

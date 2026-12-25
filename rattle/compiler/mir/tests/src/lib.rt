@@ -5,7 +5,7 @@
 //!
 //! The tests also check which bytes decoding refuses.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 #![dialect(Rust)]
 
 ghost { from Rattle.mir.specs.Bodies use arms_with, body_of };

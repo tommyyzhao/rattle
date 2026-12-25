@@ -4,7 +4,7 @@
 //! The x86-64 instructions that the compiler may emit, as data. `specs/` says what each one does
 //! and which bytes spell it.
 
-#![targets("x86_64-linux", "x86_64-windows")]
+#![targets("x86_64-linux", "x86_64-windows", "aarch64-macos")]
 #![total]
 
 use machine::{Float, FloatUn, Reg, Scale, Size, Vreg, Width};
@@ -412,4 +412,28 @@ pub enum Inst {
     },
     Push { src: Reg },
     Pop { dst: Reg },
+    /// What only arm64's encoder writes. x86 gives it no meaning, and writes `ud2`.
+    A64 { form: A64 },
+}
+
+/// Forms that arm64 has words for and x86 doesn't, which arm64's emitter makes of x86's instructions.
+#[derive(Clone, Copy)]
+pub enum A64 {
+    /// The operation, leaving only the flags that something reads.
+    Coded { keeps: Keeps, op: Op },
+    /// A store that comes after all that is before it.
+    Store { w: Width, mem: Mem, reg: Reg },
+    /// The address of a symbol, which the linker fills in.
+    Far { dst: Reg },
+}
+
+/// Which flags an operation of arm64's leaves as x86's would.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Keeps {
+    /// None: nothing reads them.
+    Quiet,
+    /// All but CF.
+    Signs,
+    /// All but PF, or, if it compares floats, all but SF and OF.
+    Full,
 }

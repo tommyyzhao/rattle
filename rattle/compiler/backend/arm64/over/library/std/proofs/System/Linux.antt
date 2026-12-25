@@ -1,0 +1,11 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What the wrappers of macOS's calls share with Linux's, which hold for any table.
+mod Linux {𝓁} where
+pub mod Options
+pub mod Queues
+pub mod Rule
+pub mod Steps
+pub mod Header
+pub mod Sockets

@@ -3,7 +3,7 @@
 
 //! Tests that long functions and deep loops aren't declined.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 #![dialect(Rust)]
 
 #[cfg(test)]

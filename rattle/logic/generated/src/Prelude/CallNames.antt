@@ -1,16 +1,16 @@
 -- Copyright 2026 Anthropic PBC
 -- SPDX-License-Identifier: Apache-2.0
 
--- Which system call an operation is. These have no level, so `main`'s limit and a function's agree on them.
+-- Which system call an operation is, of the build's system. These have no level, so `main`'s limit and a function's
+-- agree on them.
 
-from Prim.Native.Nat use zero, ℕ
+from Prim.Native.Nat use ℕ
 from Prim.Native.String use String
 from RattleDenotation.Operations use Builtin, system_call
 from RattleIntegers.Integer use pos
 from RattleLanguage.Target use is_report
 from RattleLanguage.Value use Value
-from RattleLinuxSignatures.Commands use commands
-from RattleLinuxSignatures.Signatures use look_up, signature_of
+from RattleSystem.Calls use signature_of, starts_with_command
 from RattleSpecs.SystemCalls use
     CallSignature, Parameter, returns_number, returns_word, starts_as, takes_u32, takes_u8,
     takes_usize
@@ -52,10 +52,6 @@ abbrev pub takes_number_first : CallSignature → Bool
 takes_number_first (returns_number parameters _ _) = starts_with_number parameters
 takes_number_first (returns_word parameters _) = starts_with_number parameters
 takes_number_first _ = true  -- a descriptor, or an exit's status
-
--- The command that picks a row is always the same number.
-abbrev pub starts_with_command : String → Bool
-starts_with_command name = elim (look_up commands name) [ some (zero, _) ↦ true | _ ↦ false ]
 
 abbrev pub IsKnownCallOnANumber : String → Type 0
 IsKnownCallOnANumber name = elim (signature_of name) [

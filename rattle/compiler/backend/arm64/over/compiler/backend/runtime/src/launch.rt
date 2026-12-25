@@ -1,0 +1,143 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! The main thread's stack, which is a mapping of `RLIMIT_STACK` bytes. macOS's own stack for `main`
+//! is only for calls to its library. The proofs of these are still Linux's, and don't hold of them.
+
+ghost { from Rattle.assembler.specs.Assembler use Appends };
+ghost { from Rattle.assembler.specs.Labels use IsMade, SettlesWithin };
+ghost { use Rattle.runtime.specs.Launch as spec };
+
+use crate::macos::{self, Host};
+use crate::{at, pages, thread};
+use assembler::AluOp::{Add, Cmp, Sub};
+use assembler::Instruction::{Alu, Cmov, Lea, Load, Mov, MovAbs, ShiftImm};
+use assembler::Register::{R8, R9, R10, R12, R13, R14, Rax, Rbp, Rbx, Rcx, Rdi, Rdx, Rsi, Rsp};
+use assembler::RelativeOp::{Jump, JumpIf};
+use assembler::Source::{Imm, Mem, Reg};
+use assembler::{Assembler, Condition, Label, ShiftOp, Width};
+
+/// The most room that Linux is sure to leave, about 21 TiB: a sixth of the address space, less
+/// the guard gap, the stack's two random shifts and the heap's.
+pub const MAX_STACK_BYTES: u64 = ((1 << 47) - 4096) / 6
+    - ((1 << 20) + 0x3f_ffff * 4096 + 8192 + (1 << 30));
+
+const RLIMIT_STACK: i32 = 3;
+
+/// At least what lies between the program's path and the top of the stack. The proofs count it loosely.
+const BYTES_ABOVE_PATH: i32 = 9216;
+
+/// Puts in `rbp` an address at or above the top of the stack. `rbx` has the first stack pointer,
+/// where Linux put the number of arguments, their addresses and those of the environment variables.
+/// Each list ends with a null. The program's path follows the last of those strings.
+///
+/// On the way it puts the arguments' start in `rdx`, their end in `rcx`, and the variables' end in
+/// `r8`. The same three for the lists go in `r9`, `r10` and `rdi`.
+pub fn find_top(asm: &mut Assembler)
+    ensures appends { Appends asm.old asm.new spec.FindsTop }
+    ensures settles { SettlesWithin asm.old asm.new 4096 }
+{
+    asm.emit(Lea(Rdi, at(Rbx, 8)));
+    asm.emit(Mov(R9, Reg(Rdi)));
+    asm.emit(Mov(Rdx, Mem(at(Rdi, 0))));
+    asm.emit(Mov(Rsi, Imm(0)));
+    keep_highest(asm);
+    asm.emit(Mov(R8, Reg(Rsi)));
+    skip_string(asm);
+    asm.emit(Mov(Rcx, Reg(Rsi)));
+    asm.emit(Mov(R10, Reg(Rdi)));
+
+    // With no variables, the last argument is the last string.
+    asm.emit(Mov(Rsi, Reg(R8)));
+    keep_highest(asm);
+    skip_string(asm);
+    asm.emit(Mov(R8, Reg(Rsi)));
+
+    skip_string(asm);
+    asm.emit(Alu(Add, Rsi, Imm(BYTES_ABOVE_PATH)));
+    pages::round_down_to_pages(asm);
+    asm.emit(Mov(Rbp, Reg(Rsi)));
+}
+
+/// Moves `rdi` past a list of addresses, and raises `rsi` to the highest.
+fn keep_highest(asm: &mut Assembler)
+    ensures appends { Appends asm.old asm.new spec.KeepsHighest }
+    ensures settles { SettlesWithin asm.old asm.new 512 }
+{
+    let next = asm.label_here();
+    asm.emit(Mov(Rax, Mem(at(Rdi, 0))));
+    asm.emit(Alu(Add, Rdi, Imm(8)));
+    asm.emit(Alu(Cmp, Rax, Reg(Rsi)));
+    asm.emit(Cmov(Condition::Above, Rsi, Rax));
+    asm.emit(Alu(Cmp, Rax, Imm(0)));
+    asm.jump(JumpIf(Condition::NotEqual), next);
+}
+
+/// Moves `rsi` past the next zero byte.
+fn skip_string(asm: &mut Assembler)
+    ensures appends { Appends asm.old asm.new spec.SkipsString }
+    ensures settles { SettlesWithin asm.old asm.new 512 }
+{
+    let next = asm.label_here();
+    asm.emit(Load(Rax, Width::Bits8, at(Rsi, 0)));
+    asm.emit(Alu(Add, Rsi, Imm(1)));
+    asm.emit(Alu(Cmp, Rax, Imm(0)));
+    asm.jump(JumpIf(Condition::NotEqual), next);
+}
+
+/// macOS writes the limit at `rsi`, into the settings, which are filled in later.
+pub fn ask_for_limit(asm: &mut Assembler)
+    ensures appends { Appends asm.old asm.new (spec.AsksForLimit) }
+    ensures settles { SettlesWithin asm.old asm.new 1024 }
+{
+    asm.emit(Mov(Rdi, Imm(RLIMIT_STACK)));
+    thread::load_settings(asm, Rsi);
+    macos::call(asm, Host::Limit);
+}
+
+/// Puts in `r12` the size of each stack: the limit, or the default if there is none or macOS gave none.
+pub fn pick_size(asm: &mut Assembler, default: u64)
+    ensures appends { Appends asm.old asm.new (spec.PicksSize default) }
+    ensures settles { SettlesWithin asm.old asm.new 1024 }
+{
+    asm.emit(Mov(R12, Mem(at(Rsi, 0))));
+    asm.emit(MovAbs(R13, default.min(MAX_STACK_BYTES)));
+    asm.emit(Alu(Cmp, Rax, Imm(0)));
+    asm.emit(Cmov(Condition::NotEqual, R12, R13));
+    asm.emit(MovAbs(Rcx, MAX_STACK_BYTES));
+    asm.emit(Alu(Cmp, R12, Reg(Rcx)));
+    asm.emit(Cmov(Condition::Above, R12, R13));
+}
+
+/// Maps the main thread's region of `r12` bytes, and leaves its lowest address in `r13` and its end in
+/// `rsp`. If macOS refuses, it tries the default size once. It jumps to `failed` if that is refused too,
+/// or leaves no room for a call.
+pub fn claim_stack(asm: &mut Assembler, default: u64, reserve: i32, failed: Label)
+    requires { IsMade asm.old failed }
+    ensures appends { Appends asm.old asm.new (spec.ClaimsStack default reserve failed) }
+    ensures settles { SettlesWithin asm.old asm.new 8192 }
+{
+    let claimed = asm.new_label();
+    let to_claimed = claimed.label();
+
+    let again = asm.label_here();
+    asm.emit(Mov(Rsi, Reg(R12)));
+    pages::round_up_to_pages(asm);
+    pages::map_stack(asm);
+    asm.emit(Alu(Cmp, Rax, Imm(0)));
+    asm.jump(JumpIf(Condition::GreaterOrEqual), to_claimed);
+    asm.emit(MovAbs(Rcx, default.min(MAX_STACK_BYTES)));
+    asm.emit(Alu(Cmp, R12, Reg(Rcx)));
+    asm.jump(JumpIf(Condition::Equal), failed);
+    asm.emit(Mov(R12, Reg(Rcx)));
+    asm.jump(Jump, again);
+
+    asm.bind(claimed);
+    asm.emit(Mov(R13, Reg(Rax)));
+    asm.emit(Mov(Rsp, Reg(Rax)));
+    asm.emit(Alu(Add, Rsp, Reg(Rsi)));
+    asm.emit(Lea(Rcx, at(R13, reserve)));
+    asm.emit(Alu(Add, Rcx, Imm(16)));
+    asm.emit(Alu(Cmp, Rcx, Reg(Rsp)));
+    asm.jump(JumpIf(Condition::Above), failed);
+}

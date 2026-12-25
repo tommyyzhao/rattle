@@ -6,7 +6,7 @@
 //! Its arguments are a cache folder, the name and the folder of each of the logic's libraries, and `--`.
 //! Then `--test CORE CASES` runs every case. Or else `NAME=FOLDER` for each of some crates prints their errors.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 #![total(derives)]
 
 mod cases;

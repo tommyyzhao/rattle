@@ -3,7 +3,7 @@
 
 //! Takes source through the front end and the borrow checker, for tests of what comes after them.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 
 ghost { from Rattle.body.specs.Ranges use CanStart, IsInRange };
 

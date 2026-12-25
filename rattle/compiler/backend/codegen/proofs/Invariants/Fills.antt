@@ -10,7 +10,7 @@ use Rattle.goal_lemmas.specs.Loops as loops
 from Rattle.object.specs.Contents use pointers_of
 from Rattle.object.specs.Object use Definition, Object, symbol_of
 from Rattle.object.types use contents-Pointer as Pointer
-from Rattle.x64_linking.specs.Fills use hole_for, holes_at, holes_of
+from Rattle.linked.specs.Fills use hole_for, holes_at, holes_of
 from RattleLemmas.Lists use flat_map
 from native.List use take
 from std.List use ◌++◌

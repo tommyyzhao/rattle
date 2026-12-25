@@ -3,7 +3,7 @@
 
 //! A table that is filled on first use, proved from `Memo`'s contracts, and a test of a race.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 #![total]
 #![dialect(Rust)]
 

@@ -1,0 +1,209 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+pub mod Imports
+pub mod Fixups
+pub mod Commands
+pub mod Parts
+pub mod Write
+pub mod Names
+pub mod ElfReads
+from Prim.Native.Nat use ℕ
+from Prim.Native.Nat use suc, zero, ◌+◌, ◌-◌
+from Rattle.arm64_macho.specs use big_words, chain_word, chain_words, import_names, import_words, named, rounded, texts, wides, words, zeros
+from Rattle.arm64_macho.types use Placed
+from Prim.Native.Nat use ◌*◌, ◌<◌
+from RattleOwnership.References use RefValue
+from Prim.Native.Nat use bit_or, ◌%◌, ◌*◌, ◌^◌
+from native.List use drop-length, length, length-append, take, take-add, take-append, take-length, take-nil, take_of_length-le
+from Prim.Native.Nat use ◌≤◌
+from Rattle.core.specs.Numbers.Bits use big_endian, little_endian
+from Rattle.goal_lemmas.specs.Bridge use usual
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from std.Bool use Bool, and-eq-true_iff, not, true, ◌&&◌, ◌||◌
+from native.Bool use eqb, leb, ltb
+from Rattle.arm64_macho.specs use aligns_fit, loads_of, names_fit, name_bytes, part_at, read_le
+from std.Bool use cond, false
+
+-- Each number after the others adds its own bytes after theirs.
+pub words-snoc : (xs : List ℕ) (x : ℕ) → words (xs ++ [ x ]) ≡ words xs ++ little_endian 4 x
+words-snoc [] x = sym (append-nil (little_endian 4 x)) ∙ refl
+words-snoc (y ∷ ys) x = ap (λ rest. little_endian 4 y ++ rest) (words-snoc ys x) ∙ sym (append_assoc (little_endian 4 y) (words ys) (little_endian 4 x))
+
+pub wides-snoc : (xs : List ℕ) (x : ℕ) → wides (xs ++ [ x ]) ≡ wides xs ++ little_endian 8 x
+wides-snoc [] x = sym (append-nil (little_endian 8 x)) ∙ refl
+wides-snoc (y ∷ ys) x = ap (λ rest. little_endian 8 y ++ rest) (wides-snoc ys x) ∙ sym (append_assoc (little_endian 8 y) (wides ys) (little_endian 8 x))
+
+pub big_words-snoc : (xs : List ℕ) (x : ℕ) → big_words (xs ++ [ x ]) ≡ big_words xs ++ big_endian 4 x
+big_words-snoc [] x = sym (append-nil (big_endian 4 x)) ∙ refl
+big_words-snoc (y ∷ ys) x = ap (λ rest. big_endian 4 y ++ rest) (big_words-snoc ys x) ∙ sym (append_assoc (big_endian 4 y) (big_words ys) (big_endian 4 x))
+
+-- A name after what is already there, in its field, as `put_name` writes it.
+pub named-after : (old name : List ℕ) (room : ℕ)
+    → take (length old + room) (old ++ name) ++ zeros (length old + room - length (old ++ name)) ≡ old ++ named room name
+named-after old name room =
+    let kept : take (length old + room) old ≡ old =
+        take-add (length old) room old
+        ∙ ap (λ rest. take (length old) old ++ take room rest) (drop-length old)
+        ∙ ap (λ first. first ++ take room []) (take-length old)
+        ∙ ap (λ rest. old ++ rest) (take-nil room)
+        ∙ append-nil old in
+    let past : length old + room - length old ≡ room = omega in
+    let spare : length old + room - length (old ++ name) ≡ room - length name = rw (length-append old name) omega in
+    let taken : take (length old + room) (old ++ name) ≡ old ++ take room name =
+        take-append (length old + room) old name
+        ∙ ap (λ first. first ++ take (length old + room - length old) name) kept
+        ∙ ap (λ count. old ++ take count name) past in
+    ap (λ first. first ++ zeros (length old + room - length (old ++ name))) taken
+    ∙ ap (λ count. (old ++ take room name) ++ zeros count) spare
+    ∙ append_assoc old (take room name) (zeros (room - length name))
+
+-- One more entry at the end.
+pub chain_words-snoc : (count first left : ℕ)
+    → chain_words count first (left + 1) ≡ chain_words count first left ++ [ chain_word count (first + left) ]
+chain_words-snoc count first zero = let same : first + 0 ≡ first = omega in rw same refl
+chain_words-snoc count first (suc left) =
+    let shifted : suc first + left ≡ first + suc left = omega in
+    let one : suc left + 1 ≡ suc (left + 1) = omega in
+    rw (one, chain_words-snoc count (suc first) left, shifted) refl
+
+-- One more import at the end.
+pub import_names-snoc : (names : List (List ℕ)) (name : List ℕ)
+    → import_names (names ++ [ name ]) ≡ import_names names ++ (95 ∷ name ++ [ 0 ])
+import_names-snoc [] name = append-nil (95 ∷ name ++ [ 0 ])
+import_names-snoc (first ∷ rest) name =
+    ap (λ later. (95 ∷ first ++ [ 0 ]) ++ later) (import_names-snoc rest name)
+    ∙ sym (append_assoc (95 ∷ first ++ [ 0 ]) (import_names rest) (95 ∷ name ++ [ 0 ]))
+
+pub import_words-snoc : (library at : ℕ) (names : List (List ℕ)) (name : List ℕ)
+    → import_words library at (names ++ [ name ])
+      ≡ import_words library at names ++ [ bit_or library ((at + length (import_names names)) * 2 ^ 9 % 2 ^ 32) ]
+import_words-snoc library at [] name = let same : at + 0 ≡ at = omega in rw same refl
+import_words-snoc library at (first ∷ rest) name =
+    let later = import_words-snoc library (at + length first + 2) rest name in
+    let moved : at + length first + 2 + length (import_names rest) ≡ at + length ((95 ∷ first ++ [ 0 ]) ++ import_names rest) =
+        rw (length-append (95 ∷ first ++ [ 0 ]) (import_names rest), length-append first [ 0 ]) omega in
+    rw (later, moved) refl
+
+-- The parts of a test that passes.
+pub passes-3 : (a b c : Bool) → (a && b && c) ≡ true → (a ≡ true) × (b ≡ true) × (c ≡ true)
+passes-3 a b c all =
+    let first = (and-eq-true_iff (a && b) c).0 all in
+    let more = (and-eq-true_iff a b).0 first.0 in
+    (more.0, more.1, first.1)
+
+-- A byte more, that isn't zero.
+pub name_bytes-snoc : (bytes : List ℕ) (b : ℕ) → name_bytes bytes ≡ true → not (eqb b 0) ≡ true → ltb b 256 ≡ true
+    → name_bytes (bytes ++ [ b ]) ≡ true
+name_bytes-snoc [] b _ some byte = rw (some, byte) refl
+name_bytes-snoc (first ∷ rest) b all some byte =
+    let parts = passes-3 (not (eqb first 0)) (ltb first 256) (name_bytes rest) all in
+    rw (parts.0, parts.1, name_bytes-snoc rest b parts.2 some byte) refl
+
+-- A name more, that the loader reads back from where it starts.
+pub names_fit-snoc : (at : ℕ) (names : List (List ℕ)) (name : List ℕ) → names_fit at names ≡ true
+    → (ltb (at + length (import_names names)) (2 ^ 23) && ltb (length name) 4095 && name_bytes name) ≡ true
+    → names_fit at (names ++ [ name ]) ≡ true
+names_fit-snoc at [] name _ fits =
+    let same : at + 0 ≡ at = omega in
+    let parts = passes-3 (ltb at (2 ^ 23)) (ltb (length name) 4095) (name_bytes name) (rw same at fits) in
+    rw (parts.0, parts.1, parts.2) refl
+names_fit-snoc at (first ∷ rest) name all fits =
+    let head = (and-eq-true_iff _ _).0 all in
+    let parts = passes-3 (ltb at (2 ^ 23)) (ltb (length first) 4095) (name_bytes first) head.0 in
+    let moved : at + length (import_names (first ∷ rest)) ≡ at + length first + 2 + length (import_names rest) =
+        rw (length-append (95 ∷ first ++ [ 0 ]) (import_names rest), length-append first [ 0 ]) omega in
+    rw (parts.0, parts.1, parts.2, names_fit-snoc (at + length first + 2) rest name head.1 (rw moved at fits)) refl
+
+-- A choice of lists, with more after either.
+pub cond-append : {A : Type 0} (c : Bool) (a b more : List A) → cond c a b ++ more ≡ cond c (a ++ more) (b ++ more)
+cond-append true a b more = refl
+cond-append false a b more = refl
+
+-- The loads among one more header.
+pub loads_of-snoc : (bytes : List ℕ) (table first left : ℕ)
+    → loads_of bytes table first (suc left)
+      ≡ loads_of bytes table first left
+        ++ cond (eqb (read_le bytes (table + 56 * (first + left)) 4) 1) [ part_at bytes (table + 56 * (first + left)) ] []
+loads_of-snoc bytes table first zero =
+    let same : first + 0 ≡ first = omega in
+    rw same refl
+loads_of-snoc bytes table first (suc left) =
+    let later = loads_of-snoc bytes table (suc first) left in
+    let moved : suc first + left ≡ first + suc left = omega in
+    let here = eqb (read_le bytes (table + 56 * first) 4) 1 in
+    let more = cond (eqb (read_le bytes (table + 56 * (first + suc left)) 4) 1) [ part_at bytes (table + 56 * (first + suc left)) ] [] in
+    rw (later, moved, cond-append here (part_at bytes (table + 56 * first) ∷ loads_of bytes table (suc first) left)
+          (loads_of bytes table (suc first) left) more) refl
+
+-- One more header, which fits if it isn't a load or asks for at most a page.
+pub aligns_fit-snoc : (bytes : List ℕ) (table first left : ℕ) → aligns_fit bytes table first left ≡ true
+    → (not (eqb (read_le bytes (table + 56 * (first + left)) 4) 1) || leb (read_le bytes (table + 56 * (first + left) + 48) 8) 16384)
+      ≡ true
+    → aligns_fit bytes table first (suc left) ≡ true
+aligns_fit-snoc bytes table first zero _ last =
+    let same : first + 0 ≡ first = omega in
+    rw (← same, last) refl
+aligns_fit-snoc bytes table first (suc left) all last =
+    let parts = (and-eq-true_iff _ _).0 all in
+    let moved : suc first + left ≡ first + suc left = omega in
+    rw (parts.0, aligns_fit-snoc bytes table (suc first) left parts.1 (rw moved last)) refl
+
+pub texts-snoc : (list : List (RefValue (List ℕ))) (it : RefValue (List ℕ)) → texts (list ++ [ it ]) ≡ texts list ++ [ it.now ]
+texts-snoc [] it = refl
+texts-snoc (first ∷ rest) it = ap (λ later. first.now ∷ later) (texts-snoc rest it)
+
+pub texts-length : (list : List (RefValue (List ℕ))) → length (texts list) ≡ length list
+texts-length [] = refl
+texts-length (_ ∷ rest) = ap suc (texts-length rest)
+
+-- Padding to `n` bytes past the end adds `n` zeros.
+pub padded : (bytes : List ℕ) (n : ℕ) → take (length bytes + n) bytes ++ zeros (length bytes + n - length bytes) ≡ bytes ++ zeros n
+padded bytes n =
+    let fits : length bytes ≤ length bytes + n = omega in
+    let more : length bytes + n - length bytes ≡ n = omega in
+    rw (take_of_length-le bytes fits, more) refl
+
+-- A place is its four numbers.
+pub placed-eq : (it : Placed) {address size offset stored : ℕ}
+    → it.address ≡ address → it.size ≡ size → it.offset ≡ offset → it.stored ≡ stored
+    → it ≡ record { address = address; size = size; offset = offset; stored = stored }
+placed-eq it a s o st = rw (a, s, o, st) refl
+
+-- Rounding up never loses bytes.
+pub rounded-ge : (n unit : ℕ) → 0 < unit → n ≤ rounded n unit
+rounded-ge n unit positive = omega
+
+pub length-zeros : (n : ℕ) → length (zeros n) ≡ n
+unfolding native.List.replicate
+length-zeros zero = refl
+length-zeros (suc n) = ap suc (length-zeros n)
+
+pub length-wides : (xs : List ℕ) → length (wides xs) ≡ 8 * length xs
+length-wides [] = refl
+length-wides (x ∷ rest) = rw (length-append (little_endian 8 x) (wides rest), length-wides rest) omega
+
+pub length-chain_words : (count first left : ℕ) → length (chain_words count first left) ≡ left
+length-chain_words _ _ zero = refl
+length-chain_words count first (suc left) = ap suc (length-chain_words count (suc first) left)
+
+-- A segment's bytes and their padding take its pages.
+pub part-length : (old bytes : List ℕ) (stored : ℕ) → length bytes ≤ stored
+    → length ((old ++ bytes) ++ zeros (stored - length bytes)) ≡ length old + stored
+part-length old bytes stored fits =
+    rw (length-append (old ++ bytes) (zeros (stored - length bytes)), length-append old bytes, length-zeros (stored - length bytes))
+      omega
+
+-- So does any padding up to a length that is no shorter.
+pub padded-length : (bytes : List ℕ) (to : ℕ) → length bytes ≤ to → length (bytes ++ zeros (to - length bytes)) ≡ to
+padded-length bytes to fits = rw (length-append bytes (zeros (to - length bytes)), length-zeros (to - length bytes)) omega
+
+-- Padding up to a length that is no shorter keeps all of the bytes.
+pub padded-to : (bytes : List ℕ) (to : ℕ) → length bytes ≤ to
+    → take to bytes ++ zeros (to - length bytes) ≡ bytes ++ zeros (to - length bytes)
+padded-to bytes to fits = ap (λ first. first ++ zeros (to - length bytes)) (take_of_length-le bytes fits)
+
+pub ruleset default_tactic = (usual, texts-snoc, named-after, chain_words-snoc, import_names-snoc, import_words-snoc, words-snoc, wides-snoc, big_words-snoc, append-nil, append_assoc)

@@ -1,0 +1,692 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The arm64 code that the compiler writes for this function does what its contract says.
+--
+--     fn add_checked(a: u8, b: u8) -> u8
+--         requires { a + b < 256 }
+--         ensures { result ≡ a + b }
+--     { a + b }
+
+from Arm64.State use Registers
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_theory.specs.Chip use arm64_chip
+from Rattle.arm64_theory.specs.Lemmas.Arithmetic use does_add, does_cmp, does_lea
+from Rattle.arm64_theory.specs.Lemmas.Control use does_jump_if, does_return
+from Rattle.arm64_theory.specs.Lemmas.Memory use by_move, by_store, does_access
+from Rattle.arm64_theory.specs.Lemmas.Registers use DoesIn, Site, does_move, does_zero_extend
+from Rattle.arm64_theory.specs.Lemmas.Steps use Goes, HasWords, Stands, ends, no_hole, on, shows, stands, then
+from Rattle.arm64_theory.specs.Lemmas.Follows use few_steps
+from Rattle.assembler.specs.Encoding use
+    IsI32, access_words, address_words, alu_words, is_near_base, memory_word, number, place_word, words_of, xmm_number
+from Rattle.assembler.specs.Follows use
+    AllPass, Allows, HasExecuted, HasImage, ReadsImage, Runs, Shows, advances
+from Rattle.assembler.specs.Instructions use
+    Add, Address, Alu, Bits64, Bits8, Cmp, Instruction, JumpIf, Lea, Less, Mem, Mov, R15, Rax, Rbp, Rdi, Rdx, Reg,
+    Register, Relative, Ret, Rsi, Rsp, Store, Ud2, ZeroExtend
+from Rattle.assembler.specs.Lemmas.Bytes use Writes, load-stored, load_unchanged, stored_writes
+from Rattle.assembler.specs.Loaded use displace
+from Rattle.assembler.specs.Machine use
+    CanExecute, Core, Flags, access_of, compared, destination, effective, execute, immediate_word, load, set_bytes,
+    set_register, stored, test, unknown_flags, wrap
+from RattleFunction.Processor use Cpu, Image, Rights, plain
+from RattleLanguage.Bytes use range
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from native.Bool use eqb
+from native.List use length, length-append
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- The 41 words, as `rattle object --baseline` wrote them. The linker fills in the distance from the code to the
+-- routine that reports a stack overflow.
+abbrev pub add_checked_words : (distance : ℕ) → List ℕ
+add_checked_words distance = [
+    0xF81F8085, 0xD29FFF10, 0xF2BFFFF0, 0xF2DFFFF0, 0xF2FFFFF0, 0x8B100085, 0xD29FF410,
+    0xF2BFFFF0, 0xF2DFFFF0, 0xF2FFFFF0, 0x8B1000A0, 0xAA0F03F1, 0xEB11001F, 0x540000CA,
+    0x100000B0, 0x98000071, 0x8B110210, 0xD61F0200, distance, 0xAA0003E4, 0xAA0703E0, 0xD3401C00,
+    0xF81E80A0, 0xAA0603E0, 0xD3401C00, 0xF81E00A0, 0xF85E80A0, 0xF85E00B1, 0xAB110000,
+    0xD500401F, 0xF81D80A0, 0xF85D80A0, 0xD2800110, 0xF2A00010, 0xF2C00010, 0xF2E00010,
+    0x8B1000A4, 0xF84000A5, 0xF8408490, 0xD61F0200, 0x00000000
+]
+
+-- What the caller promises: the arguments are in X7 and X6, with anything above their low bytes, the stack is in X4
+-- with the address to return to on top, and it is far enough from its limit, which is in X15.
+pub record IsCalled (image : Image) (readable writable : (address : ℕ) → Bool) (a b stack return : ℕ)
+    (now : Cpu Registers) : Type 0 where
+  pub distance : ℕ
+  pub has_code : HasWords image now.registers.pc (add_checked_words distance)
+  pub is_aligned : now.registers.pc % 4 ≡ 0
+  pub code_is_low : now.registers.pc + 164 < 2 ^ 47
+  pub distance_fits : distance < 2 ^ 32
+  pub first : now.registers.x 7 % 2 ^ 8 ≡ a
+  pub second : now.registers.x 6 % 2 ^ 8 ≡ b
+  pub stack_is : now.registers.x 4 % 2 ^ 64 ≡ stack
+  pub has_room : (now.registers.x 15 % 2 ^ 64 + 104 ≤ stack) × (stack + 8 < 2 ^ 47)
+  pub returns_to : (load 8 stack now.bytes ≡ return) × (return < 2 ^ 47)
+  pub overflow_is_low : displace (now.registers.pc + 76) distance < 2 ^ 47
+  -- It may use the 104 bytes below the return address, which are not the code's.
+  pub frame : (address : ℕ)
+      → stack ≤ address + 104
+      → address < stack + 8
+      → (readable address ≡ true) × (writable address ≡ true)
+  pub code_is_apart : (address n : ℕ)
+      → image.bytes address ≡ some n
+      → (address + 104 < stack) ⊎ (stack + 8 ≤ address)
+  pub image_is_in_memory : HasImage image now.bytes
+  pub reads_image : ReadsImage image (plain readable writable)
+
+-- And what it gets.
+pub record HasReturned (sum stack return : ℕ) (start now : Cpu Registers) : Type 0 where
+  pub result : now.registers.x 0 % 2 ^ 64 ≡ sum
+  pub is_at : now.registers.pc ≡ return
+  pub pops : now.registers.x 4 % 2 ^ 64 ≡ stack + 8
+  pub keeps_frame : now.registers.x 5 % 2 ^ 64 ≡ start.registers.x 5 % 2 ^ 64
+  pub keeps_memory : (address : ℕ)
+      → (address + 104 < stack) ⊎ (stack ≤ address)
+      → now.bytes address ≡ start.bytes address
+
+-- ## Running it
+
+bind : {image : Image} {rights : Rights} {Middle Last : Cpu Registers → Type 0} {now : Cpu Registers}
+    → Runs arm64_chip image rights Middle now
+    → ((after : Cpu Registers) → Middle after → Runs arm64_chip image rights Last after)
+    → Runs arm64_chip image rights Last now
+bind (Runs.arrives there) rest = rest _ there
+bind (advances may goes) rest = advances may λ after went. bind (goes after went) rest
+
+split_words : {image : Image} (first : List ℕ) {address : ℕ} {rest : List ℕ}
+    → HasWords image address (first ++ rest)
+    → HasWords image address first × HasWords image (address + 4 * length first) rest
+split_words {image} [] {address} {rest} words =
+    (ends, subst (λ at. HasWords image at rest) {x = address} (omega only) words)
+split_words {image} (word ∷ first) {address} {rest} (then it words) =
+    let (some_words, others) = split_words first words in
+    (then it some_words, subst (λ at. HasWords image at rest) (omega only) others)
+
+-- The code as the assembler's instructions.
+abbrev at : Register → (offset : ℤ) → Address
+at base offset = record { base = base; offset = offset }
+
+abbrev program : (distance : ℕ) → List Instruction
+program distance = [
+  Store Bits64 (at Rsp (negsuc 7)) Rbp,
+  Lea Rbp (at Rsp (negsuc 7)),
+  Lea Rax (at Rbp (negsuc 95)),
+  Alu Cmp Rax (Reg R15),
+  Relative (JumpIf Less) distance,
+  Mov Rsp (Reg Rax),
+  Mov Rax (Reg Rdi),
+  ZeroExtend Rax Bits8,
+  Store Bits64 (at Rbp (negsuc 23)) Rax,
+  Mov Rax (Reg Rsi),
+  ZeroExtend Rax Bits8,
+  Store Bits64 (at Rbp (negsuc 31)) Rax,
+  Mov Rax (Mem (at Rbp (negsuc 23))),
+  Alu Add Rax (Mem (at Rbp (negsuc 31))),
+  Store Bits64 (at Rbp (negsuc 39)) Rax,
+  Mov Rax (Mem (at Rbp (negsuc 39))),
+  Lea Rsp (at Rbp (pos 8)),
+  Mov Rbp (Mem (at Rbp (pos 0))),
+  Ret,
+  Ud2
+]
+
+abbrev words_in : List Instruction → List ℕ
+words_in [] = []
+words_in (i ∷ rest) = words_of i ++ words_in rest
+
+same_code : (distance : ℕ) → add_checked_words distance ≡ words_in (program distance)
+same_code distance = refl
+
+-- ## The states on the way
+
+-- What matters of a core: six registers and the memory.
+record Holds (s : Core) (sp bp ax di si limit : ℕ) (bytes : ℕ → ℕ) : Type 0 where
+  sp_is : s.register Rsp ≡ sp
+  bp_is : s.register Rbp ≡ bp
+  ax_is : s.register Rax ≡ ax
+  di_is : s.register Rdi ≡ di
+  si_is : s.register Rsi ≡ si
+  limit_is : s.register R15 ≡ limit
+  bytes_are : s.bytes ≡ bytes
+
+sets_ax : {s : Core} {sp bp ax di si limit : ℕ} {bytes : ℕ → ℕ} (word : ℕ)
+    → Holds s sp bp ax di si limit bytes
+    → Holds (set_register Rax word s) sp bp word di si limit bytes
+sets_ax word it = record {
+  sp_is = it.sp_is; bp_is = it.bp_is; ax_is = refl; di_is = it.di_is; si_is = it.si_is;
+  limit_is = it.limit_is; bytes_are = it.bytes_are;
+}
+
+sets_bp : {s : Core} {sp bp ax di si limit : ℕ} {bytes : ℕ → ℕ} (word : ℕ)
+    → Holds s sp bp ax di si limit bytes
+    → Holds (set_register Rbp word s) sp word ax di si limit bytes
+sets_bp word it = record {
+  sp_is = it.sp_is; bp_is = refl; ax_is = it.ax_is; di_is = it.di_is; si_is = it.si_is;
+  limit_is = it.limit_is; bytes_are = it.bytes_are;
+}
+
+sets_sp : {s : Core} {sp bp ax di si limit : ℕ} {bytes : ℕ → ℕ} (word : ℕ)
+    → Holds s sp bp ax di si limit bytes
+    → Holds (set_register Rsp word s) word bp ax di si limit bytes
+sets_sp word it = record {
+  sp_is = refl; bp_is = it.bp_is; ax_is = it.ax_is; di_is = it.di_is; si_is = it.si_is;
+  limit_is = it.limit_is; bytes_are = it.bytes_are;
+}
+
+-- The processor is at the start of these instructions.
+record At (image : Image) (pc : ℕ) (rest : List Instruction) (s : Core) (now : Cpu Registers)
+    : Type 0 where
+  words : HasWords image pc (words_in rest)
+  sizes : (pc % 4 ≡ 0) × (pc + 4 * length (words_in rest) < 2 ^ 47)
+  stands : Stands no_hole s pc now
+
+mod _ {image : Image} {readable writable : (address : ℕ) → Bool} where
+  abbrev Goal : Type 1
+  Goal = Cpu Registers → Type 0
+
+  abbrev Runs' : Goal → Cpu Registers → Type 0
+  Runs' = Runs arm64_chip image (plain readable writable)
+
+  stands_with : {s : Core} {pc : ℕ} {next : Cpu Registers}
+      → Shows arm64_chip next.registers pc s
+      → next.bytes ≡ s.bytes
+      → Stands no_hole s pc next
+  stands_with shown same_bytes =
+      let there = stands shown in
+      record {
+        is_at = there.is_at;
+        register = there.register;
+        xmm = there.xmm;
+        wide = there.wide;
+        flags = there.flags;
+        bytes = same_bytes;
+      }
+
+  -- Goes on after an instruction whose result is fixed.
+  after : {i : Instruction} {to : ℕ} {s : Core} {now : Cpu Registers} {Last : Goal}
+      → ((result : ℕ) → execute i to result s ≡ execute i to 0 s)
+      → Runs' (HasExecuted arm64_chip i to s) now
+      → ((next : Cpu Registers)
+          → Stands no_hole (execute i to 0 s) (destination i to s) next
+          → Runs' Last next)
+      → Runs' Last now
+  after {i} {to} {s} {Last = Last} is_fixed runs rest =
+      bind runs λ next (result, _, shown, same_bytes).
+        rest next (
+          subst (λ core. Stands no_hole core (destination i to s) next) (is_fixed result)
+            (stands_with shown same_bytes))
+
+  go : {Last : Goal} {s : Core} {now : Cpu Registers} {pc : ℕ} (i : Instruction) (rest : List Instruction)
+      → ((result : ℕ) → execute i (pc + 4 * length (words_of i)) result s
+          ≡ execute i (pc + 4 * length (words_of i)) 0 s)
+      → destination i (pc + 4 * length (words_of i)) s ≡ pc + 4 * length (words_of i)
+      → CanExecute i (pc + 4 * length (words_of i)) s
+      → Allows (plain readable writable) (access_of i s)
+      → ((to : ℕ) → Site image readable writable i pc to s now
+          → DoesIn image readable writable i to s now)
+      → At image pc (i ∷ rest) s now
+      → ((next : Cpu Registers)
+          → At image (pc + 4 * length (words_of i)) rest (execute i (pc + 4 * length (words_of i)) 0 s) next
+          → Runs' Last next)
+      → Runs' Last now
+  go {s = s} {pc = pc} i rest is_fixed goes_on can allowed does here last =
+      let (own, others) = split_words (words_of i) here.words in
+      let size = length-append (words_of i) (words_in rest) in
+      let to = pc + 4 * length (words_of i) in
+      let (may, steps) = does to (record {
+        words = own;
+        ends = refl;
+        sizes = (here.sizes.0, omega only (here.sizes, size));
+        can_execute = can;
+        allowed = allowed;
+        stands = here.stands;
+      }) in
+      after {i = i} {to = to} is_fixed (advances may λ next went. steps next went) λ next stands.
+        last next (record {
+          words = others;
+          sizes = omega only (here.sizes, size);
+          stands = subst (λ pc. Stands no_hole (execute i to 0 s) pc next) goes_on stands;
+        })
+-- ## Memory
+
+grants : {readable writable : (address : ℕ) → Bool} {stack : ℕ} (address place : ℕ)
+    → ((address : ℕ)
+        → stack ≤ address + 104
+        → address < stack + 8
+        → (readable address ≡ true) × (writable address ≡ true))
+    → address ≡ place
+    → (stack ≤ place + 104) × (place ≤ stack) × (stack + 8 < 2 ^ 47)
+    → AllPass readable (range address 8) × AllPass writable (range address 8)
+grants {readable} {writable} address place frame is_place inside =
+    (record {
+      each = λ at is_start is_end.
+          (frame at (omega only (is_place, inside, is_start)) (omega only (is_place, inside, is_end))).0;
+      is_low = omega only (is_place, inside);
+    },
+      record {
+        each = λ at is_start is_end.
+            (frame at (omega only (is_place, inside, is_start)) (omega only (is_place, inside, is_end))).1;
+        is_low = omega only (is_place, inside);
+      })
+
+same_ax : {s : Core} {sp bp ax other di si limit : ℕ} {bytes : ℕ → ℕ}
+    → ax ≡ other
+    → Holds s sp bp ax di si limit bytes
+    → Holds s sp bp other di si limit bytes
+same_ax {s} {sp} {bp} {di = di} {si} {limit} {bytes} same it =
+    subst (λ ax. Holds s sp bp ax di si limit bytes) same it
+
+with_flags_too : {s : Core} {flags : Flags} {sp bp ax di si limit : ℕ} {bytes : ℕ → ℕ}
+    → Holds s sp bp ax di si limit bytes
+    → Holds (record s { flags = flags }) sp bp ax di si limit bytes
+with_flags_too it = record {
+  sp_is = it.sp_is; bp_is = it.bp_is; ax_is = it.ax_is; di_is = it.di_is; si_is = it.si_is;
+  limit_is = it.limit_is; bytes_are = it.bytes_are;
+}
+
+fits_below : (low high : ℕ)
+    → (high ≤ low) × (low < 2 ^ 47)
+    → test Less (compared low high) ≡ false
+fits_below low high sizes = grind_qf only sizes
+
+-- Our offsets fit in an instruction.
+near : (base : Register) (k : ℕ)
+    → k < 256
+    → IsI32 (negsuc k) × (is_near_base (at base (negsuc k)) ≡ true)
+near base k is_small = (record { fits = omega only is_small }, grind_qf only is_small)
+
+near_size : (opcode t : ℕ) (rest : List ℕ) {a : Address}
+    → is_near_base a ≡ true
+    → 4 * length (access_words opcode Bits64 t a ++ rest) ≡ 4 + 4 * length rest
+near_size opcode t rest {a} is_near =
+    ap
+      (λ (b : Bool).
+        4 * length (cond b [ memory_word opcode Bits64 t a ] (address_words a ++ [ place_word opcode Bits64 t ]) ++ rest))
+      is_near
+    ∙ omega only
+
+one_size : (opcode t : ℕ) {a : Address} → is_near_base a ≡ true → 4 * length (access_words opcode Bits64 t a) ≡ 4
+one_size opcode t {a} is_near =
+    ap (λ (b : Bool). 4 * length (cond b [ memory_word opcode Bits64 t a ] (address_words a ++ [ place_word opcode Bits64 t ])))
+      is_near
+
+at_size : {image : Image} {pc m n : ℕ} {rest : List Instruction} {s : Core} {next : Cpu Registers}
+    → m ≡ n
+    → At image (pc + m) rest s next
+    → At image (pc + n) rest s next
+at_size {image} {pc} {rest = rest} {s} {next} same there = subst (λ size. At image (pc + size) rest s next) same there
+
+below : (n k : ℕ) → (k < 2 ^ 31) × (suc k ≤ n) × (n < 2 ^ 64)
+    → (n + immediate_word (negsuc k)) % 2 ^ 64 ≡ n - suc k
+below n k fits = omega only fits
+
+-- ## The theorem
+
+mod _ (image : Image) (readable writable : (address : ℕ) → Bool) (a b stack return : ℕ)
+    (start : Cpu Registers) (fits : a + b < 256)
+    (called : IsCalled image readable writable a b stack return start) where
+  abbrev Done : Cpu Registers → Type 0
+  Done = HasReturned (a + b) stack return start
+
+  abbrev old_frame : ℕ
+  old_frame = start.registers.x 5 % 2 ^ 64
+
+  abbrev limit : ℕ
+  limit = start.registers.x 15 % 2 ^ 64
+
+  -- The memory after each store.
+  abbrev one : ℕ → ℕ
+  one = stored 8 (stack - 8) old_frame start.bytes
+
+  abbrev two : ℕ → ℕ
+  two = stored 8 (stack - 32) a one
+
+  abbrev three : ℕ → ℕ
+  three = stored 8 (stack - 40) b two
+
+  abbrev four : ℕ → ℕ
+  four = stored 8 (stack - 48) (a + b) three
+
+  room : (104 ≤ stack) × (stack + 8 < 2 ^ 47) × (limit + 104 ≤ stack)
+  room = omega only called.has_room
+
+  first_read : load 8 (stack - 32) three ≡ a
+  first_read =
+      load_unchanged 8 (stack - 32) (stored_writes 8 (stack - 40) b two) (omega only room)
+      ∙ load-stored 8 (stack - 32) a one
+      ∙ omega only fits
+
+  second_read : load 8 (stack - 40) three ≡ b
+  second_read = load-stored 8 (stack - 40) b two ∙ omega only fits
+
+  sum_read : load 8 (stack - 48) four ≡ a + b
+  sum_read = load-stored 8 (stack - 48) (a + b) three ∙ omega only fits
+
+  frame_read : load 8 (stack - 8) four ≡ old_frame
+  frame_read =
+      load_unchanged 8 (stack - 8) (stored_writes 8 (stack - 48) (a + b) three) (omega only room)
+      ∙ load_unchanged 8 (stack - 8) (stored_writes 8 (stack - 40) b two) (omega only room)
+      ∙ load_unchanged 8 (stack - 8) (stored_writes 8 (stack - 32) a one) (omega only room)
+      ∙ load-stored 8 (stack - 8) old_frame start.bytes
+      ∙ omega only
+
+  return_read : load 8 stack four ≡ return
+  return_read =
+      load_unchanged 8 stack (stored_writes 8 (stack - 48) (a + b) three) (omega only room)
+      ∙ load_unchanged 8 stack (stored_writes 8 (stack - 40) b two) (omega only room)
+      ∙ load_unchanged 8 stack (stored_writes 8 (stack - 32) a one) (omega only room)
+      ∙ load_unchanged 8 stack (stored_writes 8 (stack - 8) old_frame start.bytes) (omega only room)
+      ∙ called.returns_to.0
+
+  untouched : (address : ℕ)
+      → (address + 104 < stack) ⊎ (stack ≤ address)
+      → four address ≡ start.bytes address
+  untouched address is_outside =
+      (stored_writes 8 (stack - 48) (a + b) three).keeps address (omega only (room, is_outside))
+      ∙ (stored_writes 8 (stack - 40) b two).keeps address (omega only (room, is_outside))
+      ∙ (stored_writes 8 (stack - 32) a one).keeps address (omega only (room, is_outside))
+      ∙ (stored_writes 8 (stack - 8) old_frame start.bytes).keeps address (omega only (room, is_outside))
+
+  may : (address place : ℕ)
+      → address ≡ place
+      → (stack ≤ place + 104) × (place ≤ stack)
+      → AllPass readable (range address 8) × AllPass writable (range address 8)
+  may address place is_place inside =
+      grants address place called.frame is_place (omega only (inside, room))
+
+  abbrev Ends : Cpu Registers → Type 0
+  Ends = Runs arm64_chip image (plain readable writable) Done
+
+  abbrev known : (s : Core) (sp bp ax : ℕ) (bytes : ℕ → ℕ) → Type 0
+  known s sp bp ax = Holds s sp bp ax (start.registers.x 7 % 2 ^ 64) (start.registers.x 6 % 2 ^ 64) limit
+
+  -- The rest of the code, from some state of which this is known.
+  abbrev Rest : (pc : ℕ) → List Instruction → (sp bp ax : ℕ) (bytes : ℕ → ℕ) → Type 0
+  Rest pc rest sp bp ax bytes =
+      (s : Core) (next : Cpu Registers) → known s sp bp ax bytes → At image pc rest s next → Ends next
+
+  frame_place : {s : Core} {sp bp ax : ℕ} {bytes : ℕ → ℕ} (k place : ℕ)
+      → known s sp bp ax bytes
+      → (bp ≡ place + suc k) × (bp < 2 ^ 47) × (k < 256)
+      → effective (at Rbp (negsuc k)) s ≡ place
+  frame_place k place it sizes = rw it.bp_is (omega only sizes)
+
+  mod _ {sp bp ax : ℕ} {bytes : ℕ → ℕ} {pc : ℕ} (rest : List Instruction) where
+    loads_ax : (k place value : ℕ)
+        → (bp ≡ place + suc k) × (bp < 2 ^ 47) × (k < 256)
+        → (stack ≤ place + 104) × (place ≤ stack)
+        → load 8 place bytes ≡ value
+        → Rest (pc + 4) rest sp bp value bytes
+        → Rest pc (Mov Rax (Mem (at Rbp (negsuc k))) ∷ rest) sp bp ax bytes
+    loads_ax k place value sizes inside is_value others s now it here =
+        let address = frame_place k place it sizes in
+        go (Mov Rax (Mem (at Rbp (negsuc k)))) rest (λ _. refl) refl tt (may _ place address inside).0
+          (λ to site.
+            few_steps (Mov Rax (Mem (at Rbp (negsuc k)))) to s (does_access (Mov Rax (Mem (at Rbp (negsuc k)))) (at Rbp (negsuc k)) pc to s now (by_move Rax (at Rbp (negsuc k))) (near Rbp k (omega only sizes)).0 site))
+          here λ next there.
+            others _ next
+              (same_ax (ap (λ at. load 8 at s.bytes) address ∙ ap (load 8 place) it.bytes_are ∙ is_value)
+                (sets_ax _ it))
+              (at_size (one_size 0x38400000 0 {a = at Rbp (negsuc k)} (near Rbp k (omega only sizes)).1) there)
+
+    adds_ax : (k place value : ℕ)
+        → (bp ≡ place + suc k) × (bp < 2 ^ 47) × (k < 256)
+        → (stack ≤ place + 104) × (place ≤ stack)
+        → wrap (ax + load 8 place bytes + 0) ≡ value
+        → Rest (pc + 12) rest sp bp value bytes
+        → Rest pc (Alu Add Rax (Mem (at Rbp (negsuc k))) ∷ rest) sp bp ax bytes
+    adds_ax k place value sizes inside is_value others s now it here =
+        let address = frame_place k place it sizes in
+        go (Alu Add Rax (Mem (at Rbp (negsuc k)))) rest (λ _. refl) refl tt (may _ place address inside).0
+          (λ to site.
+            few_steps (Alu Add Rax (Mem (at Rbp (negsuc k)))) to s (
+              does_add Rax (Mem (at Rbp (negsuc k))) pc to s now (near Rbp k (omega only sizes)).0 site))
+          here λ next there.
+            others _ next
+              (with_flags_too (same_ax (summed k place address it ∙ is_value) (sets_ax _ it)))
+              (at_size (near_size 0x38400000 17 (alu_words Add 0) {a = at Rbp (negsuc k)} (near Rbp k (omega only sizes)).1) there)
+      where
+        summed : {s : Core} (k place : ℕ)
+            → effective (at Rbp (negsuc k)) s ≡ place
+            → known s sp bp ax bytes
+            → wrap (s.register Rax + load 8 (effective (at Rbp (negsuc k)) s) s.bytes + 0)
+              ≡ wrap (ax + load 8 place bytes + 0)
+        summed k place address it = rw (address, it.ax_is, it.bytes_are) refl
+
+    stores_ax : (k place : ℕ)
+        → (bp ≡ place + suc k) × (bp < 2 ^ 47) × (k < 256)
+        → (stack ≤ place + 104) × (place ≤ stack)
+        → Rest (pc + 4) rest sp bp ax (stored 8 place ax bytes)
+        → Rest pc (Store Bits64 (at Rbp (negsuc k)) Rax ∷ rest) sp bp ax bytes
+    stores_ax k place sizes inside others s now it here =
+        let address = frame_place k place it sizes in
+        go (Store Bits64 (at Rbp (negsuc k)) Rax) rest (λ _. refl) refl tt (may _ place address inside).1
+          (λ to site.
+            few_steps (Store Bits64 (at Rbp (negsuc k)) Rax) to s (does_access (Store Bits64 (at Rbp (negsuc k)) Rax) (at Rbp (negsuc k)) pc to s now (by_store Bits64 (at Rbp (negsuc k)) Rax) (near Rbp k (omega only sizes)).0 site))
+          here λ next there.
+            others _ next
+              (record {
+                sp_is = it.sp_is; bp_is = it.bp_is; ax_is = it.ax_is; di_is = it.di_is; si_is = it.si_is;
+                limit_is = it.limit_is;
+                bytes_are = rw (address, it.ax_is, it.bytes_are) refl;
+              })
+              (at_size (one_size 0x38000000 0 {a = at Rbp (negsuc k)} (near Rbp k (omega only sizes)).1) there)
+
+    extends_ax : Rest (pc + 4) rest sp bp (ax % 2 ^ 8) bytes
+        → Rest pc (ZeroExtend Rax Bits8 ∷ rest) sp bp ax bytes
+    extends_ax others s now it here =
+        go (ZeroExtend Rax Bits8) rest (λ _. refl) refl tt tt
+          (λ to site. few_steps (ZeroExtend Rax Bits8) to s (does_zero_extend Rax Bits8 pc to s now site)) here
+          λ next there. others _ next (same_ax (ap (◌% 2 ^ 8) it.ax_is) (sets_ax _ it)) there
+
+    moves_ax : (r : Register) (value : ℕ)
+        → ((s : Core) → known s sp bp ax bytes → s.register r ≡ value)
+        → Rest (pc + 4) rest sp bp value bytes
+        → Rest pc (Mov Rax (Reg r) ∷ rest) sp bp ax bytes
+    moves_ax r value is_value others s now it here =
+        go (Mov Rax (Reg r)) rest (λ _. refl) refl tt tt
+          (λ to site. few_steps (Mov Rax (Reg r)) to s (does_move Rax r pc to s now site)) here
+          λ next there. others _ next (same_ax (is_value s it) (sets_ax _ it)) there
+
+    moves_sp : Rest (pc + 4) rest ax bp ax bytes → Rest pc (Mov Rsp (Reg Rax) ∷ rest) sp bp ax bytes
+    moves_sp others s now it here =
+        go (Mov Rsp (Reg Rax)) rest (λ _. refl) refl tt tt
+          (λ to site. few_steps (Mov Rsp (Reg Rax)) to s (does_move Rsp Rax pc to s now site)) here
+          λ next there. others _ next
+            (subst (λ new. known (set_register Rsp (s.register Rax) s) new bp ax bytes) it.ax_is (sets_sp _ it))
+            there
+
+    -- The frame is taken down.
+    leaves : (bp + 8 ≡ stack) × (load 8 bp bytes ≡ old_frame)
+        → Rest (pc + 24) rest stack old_frame ax bytes
+        → Rest pc (Lea Rsp (at Rbp (pos 8)) ∷ Mov Rbp (Mem (at Rbp (pos 0))) ∷ rest) sp bp ax bytes
+    leaves (is_top, is_frame) others s now it here =
+        let top : effective (at Rbp (pos 8)) s ≡ stack = rw it.bp_is (omega only (is_top, room)) in
+        go (Lea Rsp (at Rbp (pos 8))) _ (λ _. refl) refl tt tt
+          (λ to site.
+            few_steps (Lea Rsp (at Rbp (pos 8))) to s (does_lea Rsp (at Rbp (pos 8)) pc to s now (record { fits = omega only }) site)) here
+          λ next there.
+            loads_bp _ next
+              (subst (λ new. known (set_register Rsp (effective (at Rbp (pos 8)) s) s) new bp ax bytes) top
+                (sets_sp _ it))
+              there
+      where
+        moved : {s : Core} {next : Cpu Registers} → At image (pc + 20 + 4) rest s next → At image (pc + 24) rest s next
+        moved {s} {next} there = subst (λ pc. At image pc rest s next) {x = pc + 20 + 4} (omega only) there
+
+        loads_bp : (s : Core) (now : Cpu Registers)
+            → known s stack bp ax bytes
+            → At image (pc + 20) (Mov Rbp (Mem (at Rbp (pos 0))) ∷ rest) s now
+            → Ends now
+        loads_bp s now it here =
+            let address : effective (at Rbp (pos 0)) s ≡ bp = rw it.bp_is (omega only (is_top, room)) in
+            go (Mov Rbp (Mem (at Rbp (pos 0)))) rest (λ _. refl) refl tt
+              (may _ bp address (omega only (is_top, room))).0
+              (λ to site.
+                few_steps (Mov Rbp (Mem (at Rbp (pos 0)))) to s (does_access (Mov Rbp (Mem (at Rbp (pos 0)))) (at Rbp (pos 0)) (pc + 20) to s now (by_move Rbp (at Rbp (pos 0))) (record { fits = omega only }) site))
+              here λ next there.
+                others _ next
+                  (subst (λ new. known (set_register Rbp (load 8 (effective (at Rbp (pos 0)) s) s.bytes) s) stack new ax bytes)
+                    (ap (λ at. load 8 at s.bytes) address ∙ ap (load 8 bp) it.bytes_are ∙ is_frame)
+                    (sets_bp _ it))
+                  (moved there)
+
+  returns : (pc : ℕ) → Rest pc [ Ret, Ud2 ] stack old_frame (a + b) four
+  returns pc s now it here =
+      let target : load 8 (s.register Rsp) s.bytes ≡ return =
+        rw (it.sp_is, it.bytes_are) return_read in
+      let (own, _) = split_words (words_of Ret) here.words in
+      let (may, steps) =
+        does_return pc (pc + 8) s now (record {
+          words = own;
+          ends = refl;
+          sizes = (here.sizes.0, omega only here.sizes);
+          can_execute = subst⁻¹ (λ n. n < 2 ^ 47) target called.returns_to.1;
+          allowed = (grants _ stack called.frame it.sp_is (omega only room)).0;
+          stands = here.stands;
+        }) in
+      bind (advances may steps) λ last (_, _, shown, same_bytes). Runs.arrives (record {
+        result = ap (λ (all : Register → ℕ). all Rax) shown.register ∙ it.ax_is;
+        is_at = shown.is_at ∙ target;
+        pops = ap (λ (all : Register → ℕ). all Rsp) shown.register ∙ ap (◌+ 8) it.sp_is;
+        keeps_frame = ap (λ (all : Register → ℕ). all Rbp) shown.register ∙ it.bp_is;
+        keeps_memory = λ address is_outside.
+            ap (λ (bytes : ℕ → ℕ). bytes address) (same_bytes ∙ it.bytes_are) ∙ untouched address is_outside;
+      })
+
+  -- The body, once the stack is known to have room.
+  body : (pc : ℕ)
+      → Rest pc
+          [ Mov Rsp (Reg Rax), Mov Rax (Reg Rdi), ZeroExtend Rax Bits8,
+            Store Bits64 (at Rbp (negsuc 23)) Rax, Mov Rax (Reg Rsi), ZeroExtend Rax Bits8,
+            Store Bits64 (at Rbp (negsuc 31)) Rax, Mov Rax (Mem (at Rbp (negsuc 23))),
+            Alu Add Rax (Mem (at Rbp (negsuc 31))), Store Bits64 (at Rbp (negsuc 39)) Rax,
+            Mov Rax (Mem (at Rbp (negsuc 39))), Lea Rsp (at Rbp (pos 8)),
+            Mov Rbp (Mem (at Rbp (pos 0))), Ret, Ud2 ]
+          stack (stack - 8) (stack - 104) one
+  body pc =
+      moves_sp _ (moves_ax _ Rdi (start.registers.x 7 % 2 ^ 64) (λ _ it. it.di_is) (extends_ax _ (
+        stores_first (stores_ax _ 23 (stack - 32) (omega only room) (omega only room) (
+          moves_ax _ Rsi (start.registers.x 6 % 2 ^ 64) (λ _ it. it.si_is) (extends_ax _ (
+            stores_second (stores_ax _ 31 (stack - 40) (omega only room) (omega only room) (
+              loads_ax _ 23 (stack - 32) a (omega only room) (omega only room) first_read (
+                adds_ax _ 31 (stack - 40) (a + b) (omega only room) (omega only room)
+                  (rw second_read (omega only fits)) (
+                  stores_ax _ 39 (stack - 48) (omega only room) (omega only room) (
+                    loads_ax _ 39 (stack - 48) (a + b) (omega only room) (omega only room) sum_read (
+                      leaves _ (omega only room, frame_read) (returns _))))))))))))))
+    where
+      stores_first : {pc : ℕ} {rest : List Instruction} {sp bp : ℕ} {bytes : ℕ → ℕ}
+          → Rest pc rest sp bp a bytes
+          → Rest pc rest sp bp (start.registers.x 7 % 2 ^ 64 % 2 ^ 8) bytes
+      stores_first {pc} {rest} {sp} {bp} {bytes} it =
+          subst (λ ax. Rest pc rest sp bp ax bytes) (omega only called.first) it
+
+      stores_second : {pc : ℕ} {rest : List Instruction} {sp bp : ℕ} {bytes : ℕ → ℕ}
+          → Rest pc rest sp bp b bytes
+          → Rest pc rest sp bp (start.registers.x 6 % 2 ^ 64 % 2 ^ 8) bytes
+      stores_second {pc} {rest} {sp} {bp} {bytes} it =
+          subst (λ ax. Rest pc rest sp bp ax bytes) (omega only called.second) it
+
+  abbrev first_core : Core
+  first_core = record {
+    register = λ r. start.registers.x (number r) % 2 ^ 64;
+    xmm = λ x. start.registers.q (xmm_number x) % 2 ^ 64;
+    wide = start.registers.q 16 % 2 ^ 128 + 2 ^ 128 * (start.registers.q 17 % 2 ^ 128);
+    flags = unknown_flags;
+    bytes = start.bytes;
+  }
+
+  begins : At image start.registers.pc (program called.distance) first_core start
+  begins = record {
+    words = subst (HasWords image start.registers.pc) (same_code called.distance) called.has_code;
+    sizes = (called.is_aligned, called.code_is_low);
+    stands = record {
+      is_at = refl;
+      register = λ _ _. refl;
+      xmm = λ _. refl;
+      wide = refl;
+      flags = λ _ never. absurd (cc only never);
+      bytes = refl;
+    };
+  }
+
+  image_stays : HasImage image one
+  image_stays address n found =
+      (stored_writes 8 (stack - 8) old_frame start.bytes).keeps address
+        (omega only (called.code_is_apart address n found, room))
+      ∙ called.image_is_in_memory address n found
+
+  -- The frame is made, and the stack is checked.
+  opens : Runs arm64_chip image (plain readable writable) Done start
+  opens =
+      let s = first_core in
+      let place : effective (at Rsp (negsuc 7)) s ≡ stack - 8 = rw called.stack_is (omega only room) in
+      go (Store Bits64 (at Rsp (negsuc 7)) Rbp) _ (λ _. refl) refl tt
+        (may _ (stack - 8) place (omega only room)).1
+        (λ to site.
+          few_steps (Store Bits64 (at Rsp (negsuc 7)) Rbp) to s (does_access (Store Bits64 (at Rsp (negsuc 7)) Rbp) (at Rsp (negsuc 7)) start.registers.pc to s start (by_store Bits64 (at Rsp (negsuc 7)) Rbp) (near Rsp 7 (omega only)).0 site))
+        begins
+        λ after_store there.
+      let s1 = set_bytes 8 (effective (at Rsp (negsuc 7)) s) (s.register Rbp) s in
+      go (Lea Rbp (at Rsp (negsuc 7))) _ (λ _. refl) refl tt tt
+        (λ to site.
+          few_steps (Lea Rbp (at Rsp (negsuc 7))) to s1
+            (does_lea Rbp (at Rsp (negsuc 7)) (start.registers.pc + 4) to s1 after_store (near Rsp 7 (omega only)).0 site))
+        there
+        λ after_frame there.
+      let s2 = set_register Rbp (effective (at Rsp (negsuc 7)) s1) s1 in
+      go (Lea Rax (at Rbp (negsuc 95))) _ (λ _. refl) refl tt tt
+        (λ to site.
+          few_steps (Lea Rax (at Rbp (negsuc 95))) to s2
+            (does_lea Rax (at Rbp (negsuc 95)) (start.registers.pc + 4 + 20) to s2 after_frame
+              (near Rbp 95 (omega only)).0 site))
+        there
+        λ after_end there.
+      let s3 = set_register Rax (effective (at Rbp (negsuc 95)) s2) s2 in
+      let s4 = record s3 { flags = compared (s3.register Rax) (s3.register R15) } in
+      go (Alu Cmp Rax (Reg R15)) _ (λ _. refl) refl tt tt
+        (λ to site.
+          few_steps (Alu Cmp Rax (Reg R15)) to s3
+            (does_cmp Rax (Reg R15) (start.registers.pc + 4 + 20 + 20) to s3 after_end tt site))
+        there
+        λ after_test there.
+      let bp_is : effective (at Rsp (negsuc 7)) s1 ≡ stack - 8 = rw called.stack_is (omega only room) in
+      let ax_is : effective (at Rbp (negsuc 95)) s2 ≡ stack - 104 = rw bp_is (omega only room) in
+      let has_space : test Less s4.flags ≡ false = rw ax_is (fits_below (stack - 104) limit (omega only room)) in
+      let memory : s4.bytes ≡ one = ap (λ at. stored 8 at old_frame start.bytes) place in
+      let jump_at = start.registers.pc + 4 + 20 + 20 + 8 in
+      go (Relative (JumpIf Less) called.distance) _ (λ _. refl)
+        (rw has_space refl)
+        (subst (λ at. displace at called.distance < 2 ^ 47) (omega only) called.overflow_is_low, refl) tt
+        (λ to site.
+          few_steps (Relative (JumpIf Less) called.distance) to s4
+            (does_jump_if Less called.distance jump_at to s4 after_test
+              (subst⁻¹ (HasImage image) memory image_stays, called.reads_image) site))
+        there
+        λ after_jump there.
+      body (jump_at + 24) s4 after_jump
+        (record {
+          sp_is = called.stack_is;
+          bp_is = bp_is;
+          ax_is = ax_is;
+          di_is = refl;
+          si_is = refl;
+          limit_is = refl;
+          bytes_are = memory;
+        })
+        there
+
+-- Whatever the two numbers are, the code returns their sum.
+pub add_checked_returns :
+    (image : Image) (readable writable : (address : ℕ) → Bool) (a b stack return : ℕ)
+    (start : Cpu Registers)
+    → a + b < 256
+    → IsCalled image readable writable a b stack return start
+    → Runs arm64_chip image (plain readable writable) (HasReturned (a + b) stack return start) start
+add_checked_returns image readable writable a b stack return start fits called =
+    opens image readable writable a b stack return start fits called
+

@@ -1,0 +1,245 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod Write {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌^◌, ◌≤◌
+from RattleGenerated.Prelude use usize_bits
+from Rattle.arm64_macho.crate.proofs use
+    length-chain_words, length-wides, length-zeros, padded-length, padded-to, part-length, placed-eq, rounded-ge,
+    texts-length
+from Rattle.goal_lemmas.specs.Bridge {𝓁} use appended
+from std.List use append_assoc
+from Prim.Native.Nat use ◌*◌
+from Prim.Native.Nat use ◌<◌
+from native.List use length-append, length-take, take, take-append, take_of_length-le
+from Rattle.arm64_macho.types use Placed
+from std.List use List, [], ◌++◌
+from Rattle.arm64_macho.specs use
+    code_place, constants_place, file_end, file_fixups, file_headers, headers_of, fixups_of, link_after, link_start, pages, rounded,
+    binds_of, chain_words, file_of, signature_bytes, signature_start, sizes_of, table_place, text_of, texts, variables_place,
+    zeros
+from native.List use length
+from native.Bool use eqb-eq-false_iff, eqb-eq-true_iff
+from std.Bool use Bool, beq, true, false
+from std.Option use Option, none, some, some-ne-none
+from RattleOwnership.References use RefValue
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+use Rattle.arm64_macho.crate.needs as goal
+
+-- Where `write` put each part, and then the file itself.
+-- No text, of no library.
+no-library : (library : Option (RefValue (List ℕ))) → text_of library ≡ none → library ≡ none
+no-library none _ = refl
+no-library (some it) absent = absurd (some-ne-none it.now absent)
+
+-- An equality test against `true` that passes.
+beq-true : (b : Bool) → beq b true ≡ true → b ≡ true
+beq-true true _ = refl
+beq-true false passes = passes
+
+pub write-returns : goal.write-returns-goal {𝓁}
+write-returns known file found =
+    let s = sizes_of (length known.args.image.now.constants.bytes.now) known.args.image.now.constants.size
+        (length known.args.image.now.code.bytes.now) known.args.image.now.code.size
+        (length known.args.image.now.variables.bytes.now) known.args.image.now.variables.size in
+    let c = known.place-constants.ensures.value known.in_ok-constants.field-0 known.in_ok-constants.is in
+    let k = known.place-code.ensures.value known.in_ok-code.field-0 known.in_ok-code.is in
+    let v = known.place-variables.ensures.value known.in_ok-variables.field-0 known.in_ok-variables.is in
+    let constants : known.in_ok-constants.field-0.0 ≡ constants_place s = placed-eq _ c.0 c.1 c.2 c.3 in
+    let code : known.in_ok-code.field-0.0 ≡ code_place s =
+        placed-eq _ (k.0 ∙ c.5 ∙ ap (λ n. 16384 + n) c.1) k.1 (k.2 ∙ c.6 ∙ ap (λ n. 16384 + n) c.3) k.3 in
+    let variables : known.in_ok-variables.field-0.0 ≡ variables_place s =
+        placed-eq _
+          (v.0 ∙ k.5 ∙ ap (λ m. m + known.in_ok-code.field-0.0.size) (sym k.0) ∙ ap (λ it. it.address + it.size) code) v.1
+          (v.2 ∙ k.6 ∙ ap (λ m. m + known.in_ok-code.field-0.0.stored) (sym k.2) ∙ ap (λ it. it.offset + it.stored) code)
+          v.3 in
+    let imports = texts known.args.image.now.imports.now in
+    let foreign = texts known.args.image.now.foreign.now in
+    let table_address : known.in_ok-variables.field-0.1 ≡ (table_place s).address =
+        v.5 ∙ ap (λ m. m + known.in_ok-variables.field-0.0.size) (sym v.0) ∙ ap (λ it. it.address + it.size) variables in
+    let table_offset : known.in_ok-variables.field-0.2 ≡ (table_place s).offset =
+        v.6 ∙ ap (λ m. m + known.in_ok-variables.field-0.0.stored) (sym v.2) ∙ ap (λ it. it.offset + it.stored) variables in
+    let fixups : known.in_ok-fixups.field-0 ≡ file_fixups s imports foreign =
+        (known.fixups-fixups.ensures.value known.in_ok-fixups.field-0 known.in_ok-fixups.is).0
+        ∙ ap (λ a. fixups_of imports foreign a) table_address in
+    let fixups_size : known.len-3.result ≡ length (file_fixups s imports foreign) =
+        known.len-3.ensures.value ∙ ap length fixups in
+    let stored : known.in_ok-checked_add.field-0 ≡ link_start (table_place s) =
+        (rw known.in_ok-checked_add.is at known.checked_add.ensures.value).1 ∙ ap (λ n. n + 16384) table_offset in
+    let stored_usize : known.stored.result ≡ link_start (table_place s) = known.stored.is ∙ stored in
+    let memory : known.in_ok-memory.field-0 ≡ (table_place s).address + 16384 =
+        (rw known.in_ok-memory.is at known.checked_add-memory.ensures.value).1 ∙ ap (λ n. n + 16384) table_address in
+    let signature : known.in_ok-signature.field-0 ≡ signature_start (table_place s) (length (file_fixups s imports foreign)) =
+        known.round_up-signature.ensures.value known.in_ok-signature.field-0 known.in_ok-signature.is
+        ∙ ap (λ n. rounded n 16)
+            ((rw known.in_ok-checked_add-2.is at known.checked_add-2.ensures.value).1
+             ∙ ap (λ n. n + known.len-3.result) stored_usize ∙ ap (λ n. link_start (table_place s) + n) fixups_size) in
+    let signature_size :
+          known.in_ok-signature_size.field-0
+          ≡ signature_bytes (signature_start (table_place s) (length (file_fixups s imports foreign)))
+              (length known.args.image.now.name.now) =
+        known.signature_size.ensures.value known.in_ok-signature_size.field-0 known.in_ok-signature_size.is
+        ∙ ap (λ n. signature_bytes n (length known.args.image.now.name.now)) signature in
+    let end :
+          known.in_ok-end.field-0
+          ≡ file_end (table_place s) (length (file_fixups s imports foreign)) (length known.args.image.now.name.now) =
+        (rw known.in_ok-end.is at known.checked_add-end.ensures.value).1
+        ∙ ap (λ n. n + known.in_ok-room.field-0) signature
+        ∙ ap (λ n. signature_start (table_place s) (length (file_fixups s imports foreign)) + n)
+            (known.round_up-room.ensures.value known.in_ok-room.field-0 known.in_ok-room.is ∙ ap (λ n. rounded n 16) signature_size) in
+    let name = length known.args.image.now.name.now in
+    let F = file_fixups s imports foreign in
+    let T = table_place s in
+    let last : known.last.result ≡ file_end T (length F) name - link_start T =
+        known.last.is ∙ (rw known.in_ok-checked_sub.is at known.checked_sub.ensures.value).1
+        ∙ ap (λ n. n - known.stored.result) end ∙ ap (λ n. file_end T (length F) name - n) stored_usize in
+    let link_pages : known.in_ok-in_pages.field-0 ≡ pages (file_end T (length F) name - link_start T) =
+        known.in_pages.ensures.value known.in_ok-in_pages.field-0 known.in_ok-in_pages.is ∙ ap pages last in
+    let table_record :
+          record { address = known.in_ok-variables.field-0.1; size = 16384; offset = known.in_ok-variables.field-0.2; stored = 16384 }
+          ≡ T =
+        placed-eq _ table_address refl table_offset refl in
+    let link_record :
+          record { address = known.in_ok-memory.field-0; size = known.in_ok-in_pages.field-0; offset = known.stored.result;
+            stored = known.last.result }
+          ≡ link_after T (length F) name =
+        placed-eq _ memory link_pages stored_usize last in
+    let fixups_size_2 : known.len-4.result ≡ length F = known.len-4.ensures.value ∙ ap length fixups in
+    let wc = known.write_commands.ensures.value known.in_ok-write_commands.is in
+    let id = wc.0 in
+    let H = file_headers s known.args.image.now.entry imports foreign (text_of known.args.image.now.library) name id in
+    let entry = known.args.image.now.entry in
+    let library = text_of known.args.image.now.library in
+    let at : (c0 k0 v0 t0 l0 : Placed) (fx sg : ℕ) → List ℕ =
+        λ c0 k0 v0 t0 l0 fx sg. headers_of c0 k0 v0 t0 l0 fx sg (signature_bytes sg name) entry library id in
+    let c0 = known.in_ok-constants.field-0.0 in
+    let k0 = known.in_ok-code.field-0.0 in
+    let v0 = known.in_ok-variables.field-0.0 in
+    let t0 : Placed = record { address = known.in_ok-variables.field-0.1; size = 16384; offset = known.in_ok-variables.field-0.2; stored = 16384 } in
+    let l0 : Placed = record { address = known.in_ok-memory.field-0; size = known.in_ok-in_pages.field-0; offset = known.stored.result; stored = known.last.result } in
+    let sg = known.in_ok-signature.field-0 in
+    let moved : at c0 k0 v0 t0 l0 known.len-4.result sg ≡ H =
+        ap (λ x. at x k0 v0 t0 l0 known.len-4.result sg) constants
+        ∙ ap (λ x. at (constants_place s) x v0 t0 l0 known.len-4.result sg) code
+        ∙ ap (λ x. at (constants_place s) (code_place s) x t0 l0 known.len-4.result sg) variables
+        ∙ ap (λ x. at (constants_place s) (code_place s) (variables_place s) x l0 known.len-4.result sg) table_record
+        ∙ ap (λ x. at (constants_place s) (code_place s) (variables_place s) T x known.len-4.result sg) link_record
+        ∙ ap (λ x. at (constants_place s) (code_place s) (variables_place s) T (link_after T (length F) name) x sg) fixups_size_2
+        ∙ ap (λ x. at (constants_place s) (code_place s) (variables_place s) T (link_after T (length F) name) (length F) x) signature in
+    let f1 : known.borrow-write_commands.new ≡ H =
+        wc.2 ∙ ap (λ l. l ++ at c0 k0 v0 t0 l0 known.len-4.result sg) known.new-file.ensures.value ∙ moved in
+    let fits : length H ≤ 16384 = subst (λ n. n ≤ 16384) (known.len-5.ensures.value ∙ ap length f1) known.if-len-gt16384.is in
+    let f2 : known.borrow-fill.new ≡ H ++ zeros (16384 - length H) =
+        known.fill.ensures.value ∙ ap (λ w. take 16384 w ++ zeros (16384 - length w)) f1 ∙ padded-to H 16384 fits in
+    let f2_length : length known.borrow-fill.new ≡ 16384 = ap length f2 ∙ padded-length H 16384 fits in
+    let C = constants_place s in
+    let K = code_place s in
+    let V = variables_place s in
+    let fits_c : length known.args.image.now.constants.bytes.now ≤ c0.stored = subst (λ m. length known.args.image.now.constants.bytes.now ≤ m) (sym c.3) (rounded-ge _ 16384 omega) in
+    let fits_k : length known.args.image.now.code.bytes.now ≤ k0.stored = subst (λ m. length known.args.image.now.code.bytes.now ≤ m) (sym k.3) (rounded-ge _ 16384 omega) in
+    let fits_v : length known.args.image.now.variables.bytes.now ≤ v0.stored = subst (λ m. length known.args.image.now.variables.bytes.now ≤ m) (sym v.3) (rounded-ge _ 16384 omega) in
+    let f3 = known.put_part.ensures.value known.in_ok-put_part.is (f2_length ∙ sym c.2) fits_c in
+    let f3_length : length known.borrow-put_part.new ≡ k0.offset =
+        ap length f3 ∙ part-length known.borrow-fill.new known.args.image.now.constants.bytes.now c0.stored fits_c
+        ∙ ap (λ n. n + c0.stored) f2_length ∙ sym c.6 ∙ sym k.2 in
+    let f4 = known.put_part-2.ensures.value known.in_ok-put_part-2.is f3_length fits_k in
+    let f4_length : length known.borrow-put_part-2.new ≡ v0.offset =
+        ap length f4 ∙ part-length known.borrow-put_part.new known.args.image.now.code.bytes.now k0.stored fits_k
+        ∙ ap (λ n. n + k0.stored) f3_length ∙ ap (λ n. n + k0.stored) k.2 ∙ sym k.6 ∙ sym v.2 in
+    let f5 = known.put_part-3.ensures.value known.in_ok-put_part-3.is f4_length fits_v in
+    let f5_length : length known.borrow-put_part-3.new ≡ T.offset =
+        ap length f5 ∙ part-length known.borrow-put_part-2.new known.args.image.now.variables.bytes.now v0.stored fits_v
+        ∙ ap (λ n. n + v0.stored) f4_length ∙ ap (λ n. n + v0.stored) v.2 ∙ sym v.6 ∙ table_offset in
+    let p3 : known.borrow-put_part.new ≡ known.borrow-fill.new ++ (known.args.image.now.constants.bytes.now ++ zeros (C.stored - length known.args.image.now.constants.bytes.now)) =
+        f3 ∙ append_assoc known.borrow-fill.new known.args.image.now.constants.bytes.now (zeros (c0.stored - length known.args.image.now.constants.bytes.now)) ∙ ap (λ m. known.borrow-fill.new ++ (known.args.image.now.constants.bytes.now ++ zeros (m - length known.args.image.now.constants.bytes.now))) (ap (λ it. it.stored) constants) in
+    let p4 : known.borrow-put_part-2.new ≡ known.borrow-put_part.new ++ (known.args.image.now.code.bytes.now ++ zeros (K.stored - length known.args.image.now.code.bytes.now)) =
+        f4 ∙ append_assoc known.borrow-put_part.new known.args.image.now.code.bytes.now (zeros (k0.stored - length known.args.image.now.code.bytes.now)) ∙ ap (λ m. known.borrow-put_part.new ++ (known.args.image.now.code.bytes.now ++ zeros (m - length known.args.image.now.code.bytes.now))) (ap (λ it. it.stored) code) in
+    let p5 : known.borrow-put_part-3.new ≡ known.borrow-put_part-2.new ++ (known.args.image.now.variables.bytes.now ++ zeros (V.stored - length known.args.image.now.variables.bytes.now)) =
+        f5 ∙ append_assoc known.borrow-put_part-2.new known.args.image.now.variables.bytes.now (zeros (v0.stored - length known.args.image.now.variables.bytes.now)) ∙ ap (λ m. known.borrow-put_part-2.new ++ (known.args.image.now.variables.bytes.now ++ zeros (m - length known.args.image.now.variables.bytes.now))) (ap (λ it. it.stored) variables) in
+    let n = length imports + length foreign in
+    let count : known.in_ok-all.field-0 ≡ n =
+        (rw known.in_ok-all.is at known.checked_add-all.ensures.value).1
+        ∙ ap (λ m. m + known.len-2.result) (known.len.ensures.value ∙ sym (texts-length known.args.image.now.imports.now))
+        ∙ ap (λ m. length imports + m) (known.len-2.ensures.value ∙ sym (texts-length known.args.image.now.foreign.now)) in
+    let p6 : known.borrow-extend_from_slice.new ≡ known.borrow-put_part-3.new ++ binds_of n =
+        appended known.extend_from_slice.ensures.value
+        ∙ ap (λ x. known.borrow-put_part-3.new ++ x) (known.deref.ensures.value ∙ known.chain.ensures.value ∙ ap binds_of count) in
+    let binds_size : length (binds_of n) ≡ 8 * n =
+        length-wides (chain_words n 0 n) ∙ ap (λ m. 8 * m) (length-chain_words n 0 n) in
+    let few : n ≤ 2048 = subst (λ m. m ≤ 2048) count known.if-all.is in
+    let f6_length : length known.borrow-extend_from_slice.new ≡ T.offset + length (binds_of n) =
+        ap length p6 ∙ length-append known.borrow-put_part-3.new (binds_of n) ∙ ap (λ m. m + length (binds_of n)) f5_length in
+    let f6_fits : length known.borrow-extend_from_slice.new ≤ known.stored.result =
+        rw (f6_length, stored_usize, binds_size) omega in
+    let p7 : known.borrow-fill-2.new ≡ known.borrow-extend_from_slice.new ++ zeros (16384 - length (binds_of n)) =
+        known.fill-2.ensures.value ∙ padded-to known.borrow-extend_from_slice.new known.stored.result f6_fits
+        ∙ ap (λ m. known.borrow-extend_from_slice.new ++ zeros m) (rw (f6_length, stored_usize) omega) in
+    let f7_length : length known.borrow-fill-2.new ≡ link_start T =
+        ap length known.fill-2.ensures.value ∙ ap length (padded-to known.borrow-extend_from_slice.new known.stored.result f6_fits)
+        ∙ padded-length known.borrow-extend_from_slice.new known.stored.result f6_fits ∙ stored_usize in
+    let p8 : known.borrow-extend_from_slice-2.new ≡ known.borrow-fill-2.new ++ F =
+        appended known.extend_from_slice-2.ensures.value
+        ∙ ap (λ x. known.borrow-fill-2.new ++ x) (known.deref-2.ensures.value ∙ fixups) in
+    let f8_length : length known.borrow-extend_from_slice-2.new ≡ link_start T + length F =
+        ap length p8 ∙ length-append known.borrow-fill-2.new F ∙ ap (λ m. m + length F) f7_length in
+    let f8_fits : length known.borrow-extend_from_slice-2.new ≤ sg =
+        rw (f8_length, signature) (rounded-ge _ 16 omega) in
+    let p9 : known.borrow-fill-3.new ≡ known.borrow-extend_from_slice-2.new ++ zeros (signature_start T (length F) - (link_start T + length F)) =
+        known.fill-3.ensures.value ∙ padded-to known.borrow-extend_from_slice-2.new sg f8_fits
+        ∙ ap (λ m. known.borrow-extend_from_slice-2.new ++ zeros m) (rw (f8_length, signature) refl) in
+    let f9_length : length known.borrow-fill-3.new ≡ sg =
+        ap length known.fill-3.ensures.value ∙ ap length (padded-to known.borrow-extend_from_slice-2.new sg f8_fits)
+        ∙ padded-length known.borrow-extend_from_slice-2.new sg f8_fits in
+    let signed = known.sign.ensures.value known.in_ok-sign.is in
+    let E = file_end T (length F) name in
+    let late : sg ≤ E = rw (signature) omega in
+    let tail = take (E - sg) signed.0 ++ zeros (E - (sg + length signed.0)) in
+    let p11 : known.borrow-fill-4.new ≡ known.borrow-fill-3.new ++ tail =
+        known.fill-4.ensures.value
+        ∙ ap (λ m. take m known.borrow-sign.new ++ zeros (m - length known.borrow-sign.new)) end
+        ∙ ap (λ f. take E f ++ zeros (E - length f)) signed.1
+        ∙ ap (λ first. first ++ zeros (E - length (known.borrow-fill-3.new ++ signed.0)))
+            (take-append E known.borrow-fill-3.new signed.0
+             ∙ ap (λ first. first ++ take (E - length known.borrow-fill-3.new) signed.0)
+                 (take_of_length-le known.borrow-fill-3.new (rw f9_length late))
+             ∙ ap (λ m. known.borrow-fill-3.new ++ take (E - m) signed.0) f9_length)
+        ∙ ap (λ m. (known.borrow-fill-3.new ++ take (E - sg) signed.0) ++ zeros (E - m))
+            (length-append known.borrow-fill-3.new signed.0 ∙ ap (λ m. m + length signed.0) f9_length)
+        ∙ append_assoc known.borrow-fill-3.new (take (E - sg) signed.0) (zeros (E - (sg + length signed.0))) in
+    let tail_length : length tail ≡ E - signature_start T (length F) =
+        rw (length-append (take (E - sg) signed.0) (zeros (E - (sg + length signed.0))),
+            length-take (E - sg) signed.0, length-zeros (E - (sg + length signed.0)), signature)
+          omega in
+    let whole : file ≡ known.borrow-fill-4.new = sym (cc only found) in
+    let bits : 2 ^ usize_bits ≡ 2 ^ 64 = sym known.target-width ∙ known.wide_words.address_space in
+    let end_fits : E < 2 ^ 64 =
+        subst (λ n. n < 2 ^ 64) end
+          (subst (λ m. known.in_ok-end.field-0 < m) bits
+            (subst (λ n. n < 2 ^ usize_bits) (sym (rw known.in_ok-end.is at known.checked_add-end.ensures.value).1)
+              (rw known.in_ok-end.is at known.checked_add-end.ensures.value).0)) in
+    let memory_fits : 2 ^ 32 + (link_after T (length F) name).address + (link_after T (length F) name).size < 2 ^ 64 =
+        let base = rw known.in_ok-checked_add-3.is at known.checked_add-3.ensures.value in
+        let it = rw known.in_ok-checked_add-4.is at known.checked_add-4.ensures.value in
+        subst (λ n. n < 2 ^ 64)
+          (ap (λ m. m + known.in_ok-in_pages.field-0) (base.1 ∙ ap (λ m. 2 ^ 32 + m) memory)
+           ∙ ap (λ m. 2 ^ 32 + (T.address + 16384) + m) link_pages)
+          it.0 in
+    let some_imports : 0 < length imports =
+        let not_zero = (eqb-eq-false_iff _ _).0 (sym known.is_empty.ensures.value ∙ known.if-is_empty.is) in
+        rw (texts-length known.args.image.now.imports.now) (omega not_zero) in
+    (id, tail, wc.1, tail_length,
+     whole ∙ rw (p11, p9, p8, p7, p6, p5, p4, p3, f2, signature) (simp (append_assoc) refl),
+     subst (λ it. it.stored ≤ it.size) constants c.4,
+     subst (λ it. it.stored ≤ it.size) code k.4,
+     subst (λ it. it.stored ≤ it.size) variables v.4,
+     end_fits, memory_fits,
+     subst (λ l. l.offset < 2 ^ 32) link_record wc.3,
+     subst (λ n. n < 2 ^ 32) fixups_size_2 wc.4,
+     some_imports, few,
+     λ absent.
+         let none_is : known.is_none.result ≡ true = rw (no-library known.args.image.now.library absent) at known.is_none.ensures.value in
+         let empty : known.is_empty-else-all.result ≡ true = beq-true _ (rw none_is at known.if-is_empty-is_none.is) in
+         rw (texts-length known.args.image.now.foreign.now)
+           ((eqb-eq-true_iff _ _).0 (sym known.is_empty-else-all.ensures.value ∙ empty)),
+     (known.fixups-fixups.ensures.value known.in_ok-fixups.field-0 known.in_ok-fixups.is).1)

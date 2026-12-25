@@ -1,0 +1,24 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Code with stubs, for arm64's `BL` and `B`, which reach 128 MiB.
+
+from Rattle.object.specs.Object use Definition, Object
+from Rattle.object.specs.Stubs use with_stubs
+from Rattle.object.specs.Types.Contents use Contents
+from Rattle.object.types use Code
+from std.List use List, map
+
+abbrev pub stubbed_contents : Contents → Contents
+stubbed_contents (Code code) = Code (with_stubs code)
+stubbed_contents contents = contents
+
+abbrev pub stubbed : Definition → Definition
+stubbed it = record it { contents = stubbed_contents it.contents }
+
+abbrev pub stubbed_object : Object → Object
+stubbed_object object = record object { definitions = map stubbed object.definitions }
+
+-- What is laid out: on arm64 the link adds no stubs. A build gives optimized code its stubs before it links, with
+-- `stubs::added`, so the code that the link's theorem is about is all that runs.
+unfoldable pub as_linked : List Object → List Object
+as_linked objects = objects

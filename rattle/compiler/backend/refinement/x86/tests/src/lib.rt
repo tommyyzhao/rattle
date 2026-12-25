@@ -2,5 +2,5 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! A function in real machine code that meets the refinement statement. This crate has only proofs.
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 #![total]

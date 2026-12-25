@@ -3,7 +3,7 @@
 
 //! `rattle_format FILE..` formats each file in place.
 
-#![targets("x86_64-linux", "x86_64-windows")]
+#![targets("x86_64-linux", "x86_64-windows", "aarch64-macos")]
 #![total(derives)]
 
 use base::SourceFile;

@@ -1,0 +1,346 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The instructions on floats.
+
+from Arm64.Decode use Instr, csel, decode, fcmp, fcvt, fcvtzs, fmov_to_d, movz, mrs_nzcv, msr_nzcv
+from Arm64.Execute use access_of, execute, holds, is_predictable, wrap
+from Arm64.Floats use chosen_nan, converted, fused_result, given, lane, of_word, to_word
+from Arm64.State use Registers, reg, with_pc, with_reg, with_vector
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_theory.specs.Chip use arm64_chip, cpu_of, machine_of, wanted
+from Rattle.arm64_theory.specs.Lemmas.Decoding use
+    float_word, is_choice, is_compare, is_convert, is_flag_choice, is_flag_read, is_flag_write, is_float, is_fused,
+    is_limit, is_limit_move, is_limit_word, is_of_int, is_to_int, is_unordered_flags, limit_digits, number-lt, on_two,
+    one_float_word
+from Rattle.arm64_theory.specs.Lemmas.FloatValues use
+    chosen_is_nan, converted_has, chooses_word, operands_of, flag_word, flags_are_right, flags_back, fused_has, lane-lt, lane_is, limit, limit_is, of_word_has,
+    operation_has, right_flags, truncates, with_flag_word
+from Rattle.arm64_theory.specs.Lemmas.More use aside, goes_aside, goes_setting
+from Rattle.arm64_theory.specs.Lemmas.Registers use DoesIn, Site, after_write
+use Rattle.arm64_theory.specs.Lemmas.Steps
+from Rattle.arm64_theory.specs.Lemmas.Steps use
+    Goes, HasWords, Stands, first_step, forgets_flags, is_no_hole, no_hole, on, reads_register, register-lt, word_at
+from Rattle.arm64_theory.specs.Lemmas.Vectors use
+    done, goes_vector, not_wide, vector_aside, wide_is, xmm-lt
+from Rattle.assembler.specs.Encoding use condition_code, double_bit, limit_word, number, three_registers, words_of, xmm_number
+from Rattle.assembler.specs.Follows use Allows, HasExecuted, Runs
+from Rattle.assembler.specs.Instructions use
+    Condition, Double, Float, FloatOp, FloatToFloat, FloatToInt, Instruction, IntToFloat, MulAdd, Precision, Register,
+    Single, TiesEven, TowardNegative, TowardPositive, TowardZero, Ucomis, Xmm
+use Rattle.assembler.specs.Machine as Small
+from Rattle.assembler.specs.Machine use
+    Core, Flags, HasFloat, compared_floats, float_in, float_operation, float_part, format_of, other_precision, set_flags,
+    set_register, set_xmm, truncated_word
+from RattleFunction.Processor use Cpu, Image, plain
+use RattleIeee.Compare as Compare
+use RattleIeee.Convert as Convert
+from RattleIeee.Arithmetic use mul_add
+from RattleIeee.Bits use of_bits
+from RattleIeee.Float use binary32, binary64, is_nan
+from RattleLanguage.Syntax use i64
+from RattleLanguage.Value use from_bits
+from native.Bool use eqb
+from native.List use length
+from std.Bool use Bool, cond, false, not, true, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, subst⁻¹, sym, transport, ◌∙◌, ◌≡◌
+
+-- The state after a word that changes the flags.
+abbrev pub flagged : (n z c v : Bool) → Cpu Registers → Cpu Registers
+flagged n z c v now = record {
+  registers = with_pc (wrap (now.registers.pc + 4)) (record now.registers { n = n; z = z; c = c; v = v });
+  bytes = now.bytes;
+}
+
+set_low : {value own old : ℕ} (b : Bool)
+    → own % 2 ^ 64 ≡ old
+    → cond b value own % 2 ^ 64 ≡ cond b (value % 2 ^ 64) old
+set_low true _ = refl
+set_low false kept = kept
+
+-- What a float operation leaves in a vector register.
+abbrev left_by : FloatOp → Precision → (x y : Xmm) → Registers → ℕ
+left_by op p x y s =
+    let f = format_of p in
+    let a = lane f (s.q (xmm_number x)) in
+    let b = lane f (s.q (xmm_number y)) in
+    given f (chosen_nan f (operands_of op a b)) (float_operation op f (of_bits f a) (of_bits f b))
+
+does_operation : (op : FloatOp) (p : Precision) (x y : Xmm) (now : Cpu Registers)
+    → let j = on_two op p (xmm_number x) (xmm_number x) (xmm_number y) in
+      (cpu_of (execute j (machine_of now)) ≡ vector_aside (xmm_number x) (left_by op p x y now.registers) now)
+      × (is_predictable j ≡ true) × (access_of j now.registers ≡ none)
+does_operation FloatOp.Add p x y now = (refl, refl, refl)
+does_operation FloatOp.Sub p x y now = (refl, refl, refl)
+does_operation FloatOp.Mul p x y now = (refl, refl, refl)
+does_operation FloatOp.Div p x y now = (refl, refl, refl)
+does_operation FloatOp.Sqrt p x y now = (refl, refl, refl)
+does_operation (FloatOp.Round TiesEven) p x y now = (refl, refl, refl)
+does_operation (FloatOp.Round TowardNegative) p x y now = (refl, refl, refl)
+does_operation (FloatOp.Round TowardPositive) p x y now = (refl, refl, refl)
+does_operation (FloatOp.Round TowardZero) p x y now = (refl, refl, refl)
+
+set_again : (r : Register) (first last : ℕ) (core : Core) {pc : ℕ} {now : Cpu Registers}
+    → Stands no_hole (set_register r last (set_register r first core)) pc now
+    → Stands no_hole (set_register r last core) pc now
+set_again r first last core stands = record {
+  is_at = stands.is_at;
+  register = λ other is_ours. stands.register other is_ours ∙ by_test (eqb (number other) (number r));
+  xmm = stands.xmm;
+  wide = stands.wide;
+  flags = stands.flags;
+  bytes = stands.bytes;
+}
+  where
+    by_test : {a b c : ℕ} (same : Bool) → cond same a (cond same b c) ≡ cond same a c
+    by_test true = refl
+    by_test false = refl
+
+mod _ {image : Image} {readable writable : (address : ℕ) → Bool} where
+  abbrev Does : (i : Instruction) (to : ℕ) (s : Core) → Cpu Registers → Type 0
+  Does = DoesIn image readable writable
+
+  -- One word that sets a float register of ours.
+  one_result : (i : Instruction) {pc to : ℕ} {s : Core} {now : Cpu Registers} {j : Instr} (x : Xmm) (value code : ℕ)
+      → words_of i ≡ [ code ]
+      → decode code ≡ some j
+      → (is_predictable j ≡ true) × (access_of j now.registers ≡ none)
+      → cpu_of (execute j (machine_of now)) ≡ vector_aside (xmm_number x) value now
+      → Small.MayGive i s (value % 2 ^ 64)
+      → (Small.destination i to s ≡ to) × (Small.execute i to (value % 2 ^ 64) s ≡ set_xmm x (value % 2 ^ 64) s)
+      → Site image readable writable i pc to s now
+      → Does i to s now
+  one_result i {pc} {to} {s} {now} x value code is_word means plainly does gives goes site =
+      by_words (subst (HasWords image pc) is_word site.words)
+    where
+      is_end : to ≡ pc + 4
+      is_end = omega only (site.ends, ap length is_word)
+
+      by_words : HasWords image pc [ code ] → Does i to s now
+      by_words (Steps.then first _) =
+          first_step (word_at site.stands.is_at first) (omega only (site.stands.is_at, site.sizes)) means plainly.0
+            (subst⁻¹ (λ it. Allows (plain readable writable) (wanted it)) plainly.1 tt)
+            (subst⁻¹ (Runs arm64_chip image (plain readable writable) (HasExecuted arm64_chip i to s)) does
+              (done i to s (value % 2 ^ 64) gives goes refl (record {
+                is_at = omega only (site.stands.is_at, is_end, site.sizes);
+                register = site.stands.register;
+                xmm = λ other.
+                    set_low (eqb (xmm_number other) (xmm_number x)) (site.stands.xmm other);
+                wide = rw (not_wide 16 x (omega only), not_wide 17 x (omega only)) site.stands.wide;
+                flags = site.stands.flags;
+                bytes = site.stands.bytes;
+              })))
+
+  read_lane : (p : Precision) (x : Xmm) {pc : ℕ} {s : Core} {now : Cpu Registers}
+      → Stands no_hole s pc now
+      → lane (format_of p) (now.registers.q (xmm_number x)) ≡ float_part p (s.xmm x)
+  read_lane p x stands = lane_is p _ _ (stands.xmm x)
+
+  pub does_float : (op : FloatOp) (p : Precision) (x y : Xmm) (pc to : ℕ) (s : Core) (now : Cpu Registers)
+      → Site image readable writable (Float op p x y) pc to s now
+      → Does (Float op p x y) to s now
+  does_float op p x y pc to s now site =
+      let f = format_of p in
+      let a = now.registers.q (xmm_number x) in
+      let b = now.registers.q (xmm_number y) in
+      let does = does_operation op p x y now in
+      one_result (Float op p x y) x (left_by op p x y now.registers) (float_word op (double_bit p) (xmm_number x) (xmm_number y))
+        (one_float_word op (double_bit p) (xmm_number x) (xmm_number y))
+        (is_float (xmm_number x) (xmm_number y) (omega only (xmm-lt x, xmm-lt y)) op p) (does.1, does.2) does.0
+        (transport
+          (λ i. HasFloat p (left_by op p x y now.registers % 2 ^ 64) (
+            float_operation op f (of_bits f (read_lane p x site.stands i)) (of_bits f (read_lane p y site.stands i))))
+          (operation_has op p (lane f a) (lane f b) (lane-lt f a) (lane-lt f b)))
+        (refl, refl) site
+
+  pub does_mul_add : (p : Precision) (sum x y : Xmm) (pc to : ℕ) (s : Core) (now : Cpu Registers)
+      → Site image readable writable (MulAdd p sum x y) pc to s now
+      → Does (MulAdd p sum x y) to s now
+  does_mul_add p sum x y pc to s now site =
+      let f = format_of p in
+      let a = now.registers.q (xmm_number x) in
+      let b = now.registers.q (xmm_number y) in
+      let c = now.registers.q (xmm_number sum) in
+      let value = fused_result f (lane f a) (lane f b) (lane f c) in
+      one_result (MulAdd p sum x y) sum value _ refl
+        (is_fused (xmm_number sum) (xmm_number y) (omega only (xmm-lt sum, xmm-lt y)) p (xmm_number x) (omega only (xmm-lt x)))
+        (refl, refl) refl
+        (transport
+          (λ i. HasFloat p (value % 2 ^ 64) (
+            mul_add f (of_bits f (read_lane p x site.stands i)) (of_bits f (read_lane p y site.stands i))
+              (of_bits f (read_lane p sum site.stands i))))
+          (fused_has p (lane f a) (lane f b) (lane f c) (lane-lt f a) (lane-lt f b) (lane-lt f c)))
+        (refl, refl) site
+
+  pub does_int_to_float : (p : Precision) (x : Xmm) (r : Register) (pc to : ℕ) (s : Core) (now : Cpu Registers)
+      → Site image readable writable (IntToFloat p x r) pc to s now
+      → Does (IntToFloat p x r) to s now
+  does_int_to_float p x r pc to s now site =
+      let same = reads_register r (is_no_hole r) site.stands in
+      one_result (IntToFloat p x r) x (of_word (format_of p) (reg now.registers (number r))) _ refl
+        (is_of_int (xmm_number x) (number r) (omega only (xmm-lt x, number-lt r)) p) (refl, refl) refl
+        (subst⁻¹ (λ n. HasFloat p (of_word (format_of p) n % 2 ^ 64) (Convert.of_int (format_of p) (from_bits i64 (s.register r))))
+          same (of_word_has p (s.register r) (register-lt r site.stands)))
+        (refl, refl) site
+
+  pub does_float_to_float : (p : Precision) (x y : Xmm) (pc to : ℕ) (s : Core) (now : Cpu Registers)
+      → Site image readable writable (FloatToFloat p x y) pc to s now
+      → Does (FloatToFloat p x y) to s now
+  does_float_to_float Single x y pc to s now site =
+      let a = lane binary64 (now.registers.q (xmm_number y)) in
+      one_result (FloatToFloat Single x y) x (converted binary32 a) _ refl
+        (is_convert (xmm_number x) (xmm_number y) (omega only (xmm-lt x, xmm-lt y))).0 (refl, refl) refl
+        (transport
+          (λ i. HasFloat Single (converted binary32 a % 2 ^ 64) (
+            Convert.rounded binary32 (of_bits binary64 (read_lane Double y site.stands i))))
+          (converted_has Single a (lane-lt binary64 (now.registers.q (xmm_number y)))))
+        (refl, refl) site
+  does_float_to_float Double x y pc to s now site =
+      let a = lane binary32 (now.registers.q (xmm_number y)) in
+      one_result (FloatToFloat Double x y) x (converted binary64 a) _ refl
+        (is_convert (xmm_number x) (xmm_number y) (omega only (xmm-lt x, xmm-lt y))).1 (refl, refl) refl
+        (transport
+          (λ i. HasFloat Double (converted binary64 a % 2 ^ 64) (
+            Convert.rounded binary64 (of_bits binary32 (read_lane Single y site.stands i))))
+          (converted_has Double a (lane-lt binary32 (now.registers.q (xmm_number y)))))
+        (refl, refl) site
+
+  -- ## Flags
+
+  goes_flags : {Then : Cpu Registers → Type 0} {core : Core} {now : Cpu Registers} {pc code : ℕ} {j : Instr}
+      {rest : List ℕ} (n z c v : Bool)
+      → decode code ≡ some j
+      → (is_predictable j ≡ true) × (access_of j now.registers ≡ none)
+      → cpu_of (execute j (machine_of now)) ≡ flagged n z c v now
+      → (pc % 4 ≡ 0) × (pc + 4 < 2 ^ 47)
+      → HasWords image pc (code ∷ rest)
+      → Stands no_hole core pc now
+      → (HasWords image (pc + 4) rest
+          → Stands no_hole (set_flags Flags.unknown_flags core) (pc + 4) (flagged n z c v now)
+          → Runs arm64_chip image (plain readable writable) Then (flagged n z c v now))
+      → Goes image (plain readable writable) Then now
+  goes_flags {Then} n z c v means plainly does sizes (Steps.then first more) stands goes =
+      first_step (word_at stands.is_at first) (omega only (stands.is_at, sizes)) means plainly.0
+        (subst⁻¹ (λ it. Allows (plain readable writable) (wanted it)) plainly.1 tt)
+        (subst⁻¹ (Runs arm64_chip image (plain readable writable) Then) does
+          (goes more (record {
+            is_at = omega only (stands.is_at, sizes);
+            register = stands.register;
+            xmm = stands.xmm;
+            wide = stands.wide;
+            flags = λ _ never. absurd (cc only never);
+            bytes = stands.bytes;
+          })))
+
+  -- A last word that sets the flags from one of our scratch registers.
+  ends_with_flags : (i : Instruction) (s final : Core) {now : Cpu Registers} {pc to code : ℕ} {rest : List ℕ}
+      (t word : ℕ)
+      → Small.MayGive i s 0
+      → (Small.destination i to s ≡ to) × (Small.execute i to 0 s ≡ final)
+      → decode code ≡ some (msr_nzcv t)
+      → reg now.registers t ≡ word
+      → (pc % 4 ≡ 0) × (to ≡ pc + 4) × (to < 2 ^ 47)
+      → HasWords image pc (code ∷ rest)
+      → Stands no_hole (set_flags Flags.unknown_flags final) pc now
+      → ((c : Condition)
+          → Small.is_known c final.flags ≡ true
+          → (other : Registers)
+          → holds (condition_code c) (with_flag_word word other) ≡ Small.test c final.flags)
+      → Does i to s now
+  ends_with_flags i s final {now} {to = to} t word gives goes means same sizes (Steps.then first _) stands right =
+      first_step (word_at stands.is_at first) (omega only (stands.is_at, sizes)) means refl tt
+        (done i to s 0 gives goes refl (record {
+          is_at = omega only (stands.is_at, sizes);
+          register = stands.register;
+          xmm = stands.xmm;
+          wide = stands.wide;
+          flags = λ c is_known.
+              ap (λ word. holds (condition_code c)
+                  (with_flag_word word (with_pc (wrap (now.registers.pc + 4)) now.registers))) same
+              ∙ right c is_known (with_pc (wrap (now.registers.pc + 4)) now.registers);
+          bytes = stands.bytes;
+        }))
+
+  pub does_compare : (p : Precision) (x y : Xmm) (pc to : ℕ) (s : Core) (now : Cpu Registers)
+      → Site image readable writable (Ucomis p x y) pc to s now
+      → Does (Ucomis p x y) to s now
+  does_compare p x y pc to s now site =
+      let f = format_of p in
+      let first = of_bits f (lane f (now.registers.q (xmm_number x))) in
+      let second = of_bits f (lane f (now.registers.q (xmm_number y))) in
+      let u = is_nan first || is_nan second in
+      let l = Compare.lt first second in
+      let e = Compare.eq first second in
+      let sizes : (to ≡ pc + 24) × (pc % 4 ≡ 0) × (to < 2 ^ 47) = omega only (site.ends, site.sizes) in
+      let one = flagged l e (not l) u now in
+      let two = aside 16 (flag_word l e (not l) u) one in
+      let three = aside 17 (0xD000 * 2 ^ (16 * 1)) two in
+      let four_value = cond l 0 (flag_word l e (not l) u % 2 ^ 64) in
+      let four = aside 16 four_value three in
+      let five_value = right_flags u l e in
+      goes_flags l e (not l) u (is_compare (xmm_number x) (xmm_number y) (omega only (xmm-lt x, xmm-lt y)) p) (refl, refl)
+        refl (omega only sizes) site.words site.stands λ words stands.
+      on (goes_aside 16 (flag_word l e (not l) u) (omega only) is_flag_read.0 (refl, refl) refl (omega only sizes)
+        words stands λ words stands.
+      on (goes_aside 17 (0xD000 * 2 ^ (16 * 1)) (omega only) is_unordered_flags (refl, refl) refl (omega only sizes)
+        words stands λ words stands.
+      on (goes_aside 16 four_value (omega only) is_flag_choice.0 (refl, refl) refl (omega only sizes)
+        words stands λ words stands.
+      on (goes_aside 16 five_value (omega only) is_flag_choice.1 (refl, refl) refl (omega only sizes)
+        words stands λ words stands.
+      on (ends_with_flags (Ucomis p x y) s (set_flags (compared_floats (float_in p (s.xmm x)) (float_in p (s.xmm y))) s)
+        16 (five_value % 2 ^ 64) tt (refl, refl) is_flag_write.0 refl (omega only sizes) words stands λ c _ other.
+          flags_are_right c first second other
+          ∙ (λ i. Small.test_floats c (of_bits f (read_lane p x site.stands i)) (of_bits f (read_lane p y site.stands i))))))))
+
+  -- X17 keeps the flags, and the comparison with 2 ^ 63 uses V20.
+  pub does_float_to_int : (p : Precision) (r : Register) (x : Xmm) (pc to : ℕ) (s : Core) (now : Cpu Registers)
+      → Site image readable writable (FloatToInt p r x) pc to s now
+      → Does (FloatToInt p r x) to s now
+  does_float_to_int p r x pc to s now site =
+      let f = format_of p in
+      let a = lane f (now.registers.q (xmm_number x)) in
+      let value = of_bits f a in
+      let sizes : (to ≡ pc + 32) × (pc % 4 ≡ 0) × (to < 2 ^ 47) = omega only (site.ends, site.sizes) in
+      let old = now.registers in
+      let flags = flag_word old.n old.z old.c old.v in
+      let one = aside 17 flags now in
+      let two = after_write r (to_word f a) one in
+      let digits = (limit_digits p).0 * 2 ^ (16 * (limit_digits p).1) in
+      let three = aside 16 digits two in
+      let held = digits % 2 ^ 64 in
+      let four = vector_aside 20 held three in
+      let bound = of_bits f (lane f held) in
+      let l = Compare.lt value bound in
+      let five = flagged l (Compare.eq value bound) (not l) (is_nan value || is_nan bound) four in
+      let six = aside 16 (0x8000 * 2 ^ (16 * 3)) five in
+      let word = to_word f a % 2 ^ 64 in
+      let compared = λ (same : Bool).
+        let value = of_bits f (lane f (cond same held (old.q (xmm_number x)))) in
+        flagged (Compare.lt value bound) (Compare.eq value bound) (not (Compare.lt value bound))
+          (is_nan value || is_nan bound) four in
+      let not_twenty : eqb (xmm_number x) 20 ≡ false = grind_qf only (xmm-lt x) in
+      let is_apart : eqb 17 (number r) ≡ false = grind_qf only (number-lt r) in
+      let its_own : eqb (number r) (number r) ≡ true = grind_qf only in
+      let final = set_register r (truncated_word (float_in p (s.xmm x))) s in
+      goes_aside 17 flags (omega only) is_flag_read.1 (refl, refl) refl (omega only sizes) site.words site.stands λ words stands.
+      on (goes_setting r word (to_word f a) (is_to_int (number r) (xmm_number x) (omega only (number-lt r, xmm-lt x)) p)
+        (refl, refl) refl refl (omega only sizes) words stands λ words stands.
+      on (goes_aside 16 digits (omega only) (is_limit p) (refl, refl) refl (omega only sizes) words stands λ words stands.
+      on (goes_vector 20 held (omega only) is_limit_move refl tt refl (omega only sizes) words stands λ words stands.
+      on (goes_flags l (Compare.eq value bound) (not l) (is_nan value || is_nan bound)
+        (is_compare (xmm_number x) 20 (omega only (xmm-lt x)) p) (refl, refl) (ap compared not_twenty)
+        (omega only sizes) words (wide_is (set_register r word s) site.stands.wide stands) λ words stands.
+      on (goes_aside 16 (0x8000 * 2 ^ (16 * 3)) (omega only) is_limit_word (refl, refl) refl (omega only sizes)
+        words stands λ words stands.
+      on (goes_setting r (truncated_word (float_in p (s.xmm x)))
+        (cond (not l) (2 ^ 63) (reg six.registers (number r)))
+        (is_choice (number r) 0 (omega only (number-lt r))) (refl, refl) refl (chooses_word p a (limit_is p)
+            (reads_register r (is_no_hole r) stands
+              ∙ ap (λ same. cond same word (s.register r)) its_own)
+          ∙ ap (λ n. truncated_word (of_bits f n)) (read_lane p x site.stands)) (omega only sizes)
+        words stands λ words stands.
+      on (ends_with_flags (FloatToInt p r x) s final 17 (flags % 2 ^ 64) tt (refl, refl) is_flag_write.1 (rw is_apart refl)
+        (omega only sizes) words (set_again r word _ (set_flags Flags.unknown_flags s) stands) λ c is_known other.
+          flags_back (condition_code c) old other ∙ site.stands.flags c is_known)))))))

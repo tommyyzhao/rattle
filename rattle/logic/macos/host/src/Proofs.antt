@@ -1,0 +1,139 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What each function of macOS's table is to a crate that calls it: its signature, with a proof that the table has the
+-- call as the signature says. Linux's `RattleLinuxHost.Proofs` does the same for its table, and its lemmas do the work.
+
+from Prim.Native.Nat use ℕ
+from Prim.Native.String use String
+from RattleCallTable.Linux.External.Signature use Result
+from RattleDenotation.Platform use SystemCall
+from RattleLanguage.Options use bind
+from RattleLanguage.Target use is_report, x86_64
+from RattleLinux.Translation use call_with, is_unbounded, limit_of
+from RattleLinuxHost.Lists use has_list
+from RattleLinuxHost.Messages use has_header
+from RattleLinuxHost.Parameters use params_of, parse
+from RattleLinuxHost.Proofs use has_exit, has_row
+from RattleMacos.Calls use Row, rows
+from RattleMacos.SystemCalls use
+    find_row, macos_calls, meaning, receiving_flags, same_name, sending_flags, test_for
+from RattleSpecs.SystemCalls use
+    CallSignature, HasCallAs, Parameter, at_cursor as from_cursor, at_offset as from_offset, returns_number,
+    returns_count, returns_word, sends_bytes, stops_program, takes_buffers, takes_header
+from native.List use get_or
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], map, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Described : (name : String) → Type 0
+Described name =
+    (signature : CallSignature) × HasCallAs (is_report name) x86_64 macos_calls name signature
+
+abbrev pub find_entry : (name : String) → List Row → Option Row
+find_entry _ [] = none
+find_entry name (row ∷ rest) = cond (same_name row.name name) (some row) (find_entry name rest)
+
+pub find_row_is : (name : String) (rows : List Row)
+    → find_row name rows ≡ bind (find_entry name rows) λ row. some (meaning row)
+find_row_is _ [] = refl
+find_row_is name (row ∷ rest) = elim (same_name row.name name) as
+    (λ b. cond b (some (meaning row)) (find_row name rest)
+      ≡ bind (cond b (some row) (find_entry name rest)) λ row. some (meaning row)) [
+  | true ↦ refl
+  | false ↦ find_row_is name rest
+]
+
+abbrev pick : {A : Type 0} (b : Bool) → (b ≡ true → A) → (b ≡ false → A) → A
+pick true when_true _ = when_true refl
+pick false _ when_false = when_false refl
+
+abbrev if_bounded : (row : Row) (parameters : List Parameter)
+    → Option (is_unbounded row.result (params_of 0 parameters) ≡ false)
+if_bounded row parameters = elim (is_unbounded row.result (params_of 0 parameters)) as
+    (λ b. Option (b ≡ false)) [ true ↦ none | false ↦ some refl ]
+
+-- A row of the table, and the signature that its kinds give.
+abbrev by_row : (name : String) (row : Row) → macos_calls name ≡ some (meaning row) → Option (Described name)
+by_row name row listed = bind (parse 0 row.kinds) λ it.
+    let is_listed =
+      listed
+      ∙ ap {B = Option SystemCall}
+          (λ kinds. some (call_with (λ arguments. test_for row λ index. get_or arguments index 0) row.result kinds))
+          (sym it.2) in
+    let has = has_row {0} {table = macos_calls} {name = name} (test_for row) row.result it.0 none it.1 is_listed in
+    elim (if_bounded row it.0) as (λ _. Option (Described name)) [
+      | some bounded ↦ some (returns_number it.0 (test_for row) (limit_of row.result), has.0 bounded)
+      | none ↦ some (returns_word it.0 (test_for row), has.1)
+    ]
+
+abbrev by_entry : (name : String) (found : Option Row)
+    → macos_calls name ≡ bind found (λ row. some (meaning row))
+    → Option (Described name)
+by_entry _ none _ = none
+by_entry name (some row) listed = by_row name row listed
+
+abbrev pub described : (name : String) → Option (Described name)
+described name =
+    pick (same_name name "report")
+      (λ is. some (returns_count [ sends_bytes ],
+        (has_row {0} {table = macos_calls} {name = name} (λ _. true) Result.wide [ sends_bytes ] none tt
+          (rw is refl)).0 refl))
+      λ not_report. pick (same_name name "readv")
+      (λ is. some (takes_buffers true from_cursor, has_list true from_cursor (rw (not_report, is) refl)))
+      λ not_readv. pick (same_name name "writev")
+      (λ is. some (takes_buffers false from_cursor,
+        has_list false from_cursor (rw (not_report, not_readv, is) refl)))
+      λ not_writev. pick (same_name name "preadv")
+      (λ is. some (takes_buffers true from_offset,
+        has_list true from_offset (rw (not_report, not_readv, not_writev, is) refl)))
+      λ not_preadv. pick (same_name name "pwritev")
+      (λ is. some (takes_buffers false from_offset,
+        has_list false from_offset (rw (not_report, not_readv, not_writev, not_preadv, is) refl)))
+      λ not_pwritev. pick (same_name name "exit")
+      (λ is. some (stops_program,
+        has_exit {0} (rw (not_report, not_readv, not_writev, not_preadv, not_pwritev, is) refl)))
+      λ not_exit. pick (same_name name "sendmsg")
+      (λ is. some (takes_header false (λ argument. sending_flags (argument 2)),
+        has_header false sending_flags
+          (rw (not_report, not_readv, not_writev, not_preadv, not_pwritev, not_exit, is) refl)))
+      λ not_sendmsg. pick (same_name name "recvmsg")
+      (λ is. some (takes_header true (λ argument. receiving_flags (argument 2)),
+        has_header true receiving_flags
+          (rw (not_report, not_readv, not_writev, not_preadv, not_pwritev, not_exit, not_sendmsg, is) refl)))
+      λ not_recvmsg. by_entry name (find_entry name rows) (
+        (rw (not_report, not_readv, not_writev, not_preadv, not_pwritev, not_exit, not_sendmsg, not_recvmsg) refl)
+        ∙ find_row_is name rows)
+
+abbrev pub signature_of : (name : String) → Option CallSignature
+signature_of name = elim (described name) [ some it ↦ some it.0 | none ↦ none ]
+
+-- Each row's name and signature, with the test left open as Linux's `Shapes` has it. `generate.sh` writes them out.
+abbrev pub derived_shapes : List (String × CallSignature)
+derived_shapes =
+    ("report", returns_count [ sends_bytes ])
+    ∷ ("readv", takes_buffers true from_cursor)
+    ∷ ("writev", takes_buffers false from_cursor)
+    ∷ ("preadv", takes_buffers true from_offset)
+    ∷ ("pwritev", takes_buffers false from_offset)
+    ∷ ("exit", stops_program)
+    ∷ ("sendmsg", takes_header false (λ argument. sending_flags (argument 2)))
+    ∷ ("recvmsg", takes_header true (λ argument. receiving_flags (argument 2)))
+    ∷ shapes_of rows
+  where
+    shapes_of : List Row → List (String × CallSignature)
+    shapes_of [] = []
+    shapes_of (row ∷ rest) = elim (signature_of row.name) [
+      | some it ↦ (row.name, it) ∷ shapes_of rest
+      | none ↦ shapes_of rest
+    ]
+
+abbrev pub with_test : CallSignature → (may_pass : (argument : ℕ → ℕ) → Bool) → CallSignature
+with_test (returns_number parameters _ limit) test = returns_number parameters test limit
+with_test (returns_word parameters _) test = returns_word parameters test
+with_test (takes_header fills _) test = takes_header fills test
+with_test other _ = other
+
+-- The same with each test left open, as `RattleMacosSignatures.Shapes` has them.
+abbrev pub open_shapes : List (String × (((argument : ℕ → ℕ) → Bool) → CallSignature))
+open_shapes = map (λ (it : String × CallSignature). (it.0, with_test it.1)) derived_shapes

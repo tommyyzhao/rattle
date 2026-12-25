@@ -315,3 +315,4 @@ mod _ (c : CpuModel) (apx : Bool) where
   rows (Inst.Sync a b d e) = λ _. i_sync d e a b
   rows (Inst.Push a) = Tested.push c apx a
   rows (Inst.Pop a) = Tested.pop c apx a
+  rows (Inst.A64 f) = λ never. absurd never

@@ -3,7 +3,7 @@
 
 //! `realign ALIGNMENT INPUT OUTPUT` copies an object, with larger alignments than source can ask for.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 #![total]
 
 use base::ItemIndex;

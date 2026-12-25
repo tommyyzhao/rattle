@@ -3,7 +3,7 @@
 
 //! Checks that a call late in a long function is still inlined, and that inlining has an end.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 #![dialect(Rust)]
 
 #[cfg(test)]

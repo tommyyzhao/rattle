@@ -1,0 +1,164 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What one instruction of the model may change of memory: only the bytes of its own write.
+
+from Arm64.Decode use Instr, Size, unscaled
+from Arm64.Execute use Access, access_address, byte_count, access_of, load, set_bytes, stored
+from Arm64.RicherRuns use address_of, bytes_after
+from Arm64.Richer use Richer, Transfer
+from Arm64.State use Registers, base, reg, vector
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from native.Bool use eqb, eqb-eq-false_iff, leb, leb-eq-false_iff, ltb, ltb-eq-false_iff
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, ◌≡◌
+
+-- A test, and what follows when it passes and when it fails.
+pub cond-split : {P : Type 0} (b : Bool) → (b ≡ true → P) → (b ≡ false → P) → P
+cond-split true passes _ = passes refl
+cond-split false _ fails = fails refl
+
+-- The bytes that a write or an update reaches.
+abbrev pub reaches : Option Access → ℕ → Bool
+reaches (some (Access.writes address size)) at = leb address at && ltb at (address + size)
+reaches (some (Access.updates address size)) at = leb address at && ltb at (address + size)
+reaches _ _ = false
+
+-- A store leaves the bytes outside it.
+pub stored-outside : (count address word : ℕ) (bytes : ℕ → ℕ) (at : ℕ) → (at < address) ⊎ (address + count ≤ at)
+    → stored count address word bytes at ≡ bytes at
+unfolding stored
+stored-outside zero address word bytes at _ = refl
+stored-outside (suc count) address word bytes at outside =
+    let other : eqb at address ≡ false = (eqb-eq-false_iff _ _).1 (omega outside) in
+    rw (other, stored-outside count (address + 1) (word / 256) bytes at (omega outside)) refl
+
+-- The same, of the richer instructions' own copy of `stored`.
+pub richer-stored-outside : (count address word : ℕ) (bytes : ℕ → ℕ) (at : ℕ) → (at < address) ⊎ (address + count ≤ at)
+    → Arm64.RicherRuns.stored count address word bytes at ≡ bytes at
+unfolding Arm64.RicherRuns.stored
+richer-stored-outside zero address word bytes at _ = refl
+richer-stored-outside (suc count) address word bytes at outside =
+    let other : eqb at address ≡ false = (eqb-eq-false_iff _ _).1 (omega outside) in
+    rw (other, richer-stored-outside count (address + 1) (word / 256) bytes at (omega outside)) refl
+
+-- Outside a range, by the test that `reaches` makes.
+pub outside : (address size at : ℕ) → (leb address at && ltb at (address + size)) ≡ false
+    → (at < address) ⊎ (address + size ≤ at)
+outside address size at fails =
+    cond-split (leb address at)
+      (λ above.
+        let past : ltb at (address + size) ≡ false = rw above at fails in
+        inr ((ltb-eq-false_iff _ _).0 past))
+      (λ below. inl ((leb-eq-false_iff _ _).0 below))
+
+-- An instruction changes no byte that its write doesn't reach.
+pub richer-outside : (r : Richer) (s : Registers) (bytes : ℕ → ℕ) (at : ℕ) → reaches (access_of (Instr.richer r) s) at ≡ false
+    → bytes_after r s bytes at ≡ bytes at
+richer-outside (Richer.moves Transfer.store log place t) s bytes at far =
+    richer-stored-outside (2 ^ log) (address_of place s) (reg s t) bytes at (outside _ _ at far)
+richer-outside (Richer.moves_vector false log place t) s bytes at far =
+    richer-stored-outside (2 ^ log) (address_of place s) (vector s t) bytes at (outside _ _ at far)
+richer-outside (Richer.store_release log t n) s bytes at far =
+    richer-stored-outside (2 ^ log) (base s n) (reg s t) bytes at (outside _ _ at far)
+richer-outside _ s bytes at _ = refl
+
+pub set_bytes-outside : (i : Instr) (s : Registers) (bytes : ℕ → ℕ) (at : ℕ) → reaches (access_of i s) at ≡ false
+    → set_bytes i s bytes at ≡ bytes at
+set_bytes-outside (Instr.str size index t n imm9) s bytes at far =
+    stored-outside (byte_count size) (access_address index n imm9 s) (reg s t) bytes at (outside _ _ at far)
+set_bytes-outside (Instr.stur_q t n imm9) s bytes at far =
+    stored-outside 16 (access_address unscaled n imm9 s) (vector s t) bytes at (outside _ _ at far)
+set_bytes-outside (Instr.swpal size own t n) s bytes at far =
+    stored-outside (byte_count size) (base s n) (reg s own) bytes at (outside _ _ at far)
+set_bytes-outside (Instr.ldaddal size own t n) s bytes at far =
+    stored-outside (byte_count size) (base s n) (load (byte_count size) (base s n) bytes + reg s own) bytes at (outside _ _ at far)
+set_bytes-outside (Instr.casal size own t n) s bytes at far =
+    cond-split (eqb (load (byte_count size) (base s n) bytes) (reg s own % 256 ^ byte_count size))
+      (λ same. rw same (stored-outside (byte_count size) (base s n) (reg s t) bytes at (outside _ _ at far)))
+      (λ other. rw other refl)
+set_bytes-outside (Instr.richer r) s bytes at far = richer-outside r s bytes at far
+set_bytes-outside _ s bytes at _ = refl
+
+
+-- Each access has a byte at least.
+abbrev pub has_bytes : Option Access → Type 0
+has_bytes (some (Access.reads _ size)) = 0 < size
+has_bytes (some (Access.writes _ size)) = 0 < size
+has_bytes (some (Access.updates _ size)) = 0 < size
+has_bytes none = Unit {0}
+
+pub byte_count-some : (size : Size) → 0 < byte_count size
+byte_count-some Size.bits8 = omega
+byte_count-some Size.bits16 = omega
+byte_count-some Size.bits32 = omega
+byte_count-some Size.bits64 = omega
+
+pub power-some : (log : ℕ) → 0 < 2 ^ log
+power-some zero = omega
+power-some (suc log) = let less = power-some log in omega less
+
+pub richer-has_bytes : (r : Richer) (s : Registers) → has_bytes (access_of (Instr.richer r) s)
+richer-has_bytes (Richer.moves Transfer.store log place t) s = power-some log
+richer-has_bytes (Richer.moves Transfer.load log place t) s = power-some log
+richer-has_bytes (Richer.moves Transfer.load_signed log place t) s = power-some log
+richer-has_bytes (Richer.moves Transfer.load_signed_32 log place t) s = power-some log
+richer-has_bytes (Richer.moves_vector true log place t) s = power-some log
+richer-has_bytes (Richer.moves_vector false log place t) s = power-some log
+richer-has_bytes (Richer.load_acquire log t n) s = power-some log
+richer-has_bytes (Richer.store_release log t n) s = power-some log
+richer-has_bytes _ s = tt
+
+pub access-has_bytes : (i : Instr) (s : Registers) → has_bytes (access_of i s)
+access-has_bytes (Instr.ldr size index t n imm9) s = byte_count-some size
+access-has_bytes (Instr.str size index t n imm9) s = byte_count-some size
+access-has_bytes (Instr.ldur_q t n imm9) s = omega
+access-has_bytes (Instr.stur_q t n imm9) s = omega
+access-has_bytes (Instr.swpal size own t n) s = byte_count-some size
+access-has_bytes (Instr.ldaddal size own t n) s = byte_count-some size
+access-has_bytes (Instr.casal size own t n) s = byte_count-some size
+access-has_bytes (Instr.ldrsw_literal t imm19) s = omega
+access-has_bytes (Instr.richer r) s = richer-has_bytes r s
+access-has_bytes _ s = tt
+
+-- A store leaves bytes as bytes.
+pub stored-bytes : (count address word : ℕ) (bytes : ℕ → ℕ) (at : ℕ) → ((a : ℕ) → bytes a < 256)
+    → stored count address word bytes at < 256
+unfolding stored
+stored-bytes zero address word bytes at all = all at
+stored-bytes (suc count) address word bytes at all =
+    cond-split (eqb at address)
+      (λ here. rw here omega)
+      (λ other. rw other (stored-bytes count (address + 1) (word / 256) bytes at all))
+
+pub richer-stored-bytes : (count address word : ℕ) (bytes : ℕ → ℕ) (at : ℕ) → ((a : ℕ) → bytes a < 256)
+    → Arm64.RicherRuns.stored count address word bytes at < 256
+unfolding Arm64.RicherRuns.stored
+richer-stored-bytes zero address word bytes at all = all at
+richer-stored-bytes (suc count) address word bytes at all =
+    cond-split (eqb at address)
+      (λ here. rw here omega)
+      (λ other. rw other (richer-stored-bytes count (address + 1) (word / 256) bytes at all))
+
+-- So does each instruction.
+pub richer-keeps-bytes : (r : Richer) (s : Registers) (bytes : ℕ → ℕ) (at : ℕ) → ((a : ℕ) → bytes a < 256)
+    → bytes_after r s bytes at < 256
+richer-keeps-bytes (Richer.moves Transfer.store log place t) s bytes at all = richer-stored-bytes _ _ _ bytes at all
+richer-keeps-bytes (Richer.moves_vector false log place t) s bytes at all = richer-stored-bytes _ _ _ bytes at all
+richer-keeps-bytes (Richer.store_release log t n) s bytes at all = richer-stored-bytes _ _ _ bytes at all
+richer-keeps-bytes _ s bytes at all = all at
+
+pub keeps-bytes : (i : Instr) (s : Registers) (bytes : ℕ → ℕ) (at : ℕ) → ((a : ℕ) → bytes a < 256)
+    → set_bytes i s bytes at < 256
+keeps-bytes (Instr.str size index t n imm9) s bytes at all = stored-bytes _ _ _ bytes at all
+keeps-bytes (Instr.stur_q t n imm9) s bytes at all = stored-bytes _ _ _ bytes at all
+keeps-bytes (Instr.swpal size own t n) s bytes at all = stored-bytes _ _ _ bytes at all
+keeps-bytes (Instr.ldaddal size own t n) s bytes at all = stored-bytes _ _ _ bytes at all
+keeps-bytes (Instr.casal size own t n) s bytes at all =
+    cond-split (eqb (load (byte_count size) (base s n) bytes) (reg s own % 256 ^ byte_count size))
+      (λ same. rw same (stored-bytes _ _ _ bytes at all))
+      (λ other. rw other (all at))
+keeps-bytes (Instr.richer r) s bytes at all = richer-keeps-bytes r s bytes at all
+keeps-bytes _ s bytes at all = all at

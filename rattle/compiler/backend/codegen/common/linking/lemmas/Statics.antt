@@ -27,8 +27,8 @@ from Rattle.runtime_theory.specs.Lemmas.Start use Entry as Filling, Space, fille
 from Rattle.x64_linking.specs.Lemmas.Holes use by_place, stores_alike
 from Rattle.x64_linking.specs.Lemmas.Loads use is_item
 from Rattle.x64_linking.specs.Lemmas.Tables use image_in
-from Rattle.x64_linking.specs.Objects use Choices, Defines, DefinesDescriptor
-from Rattle.x64_linking.specs.Statics use HoldsStatic
+from Rattle.linked.specs.Objects use Choices, Defines, DefinesDescriptor
+from Rattle.linked.specs.Statics use HoldsStatic
 from Rattle.x64_refinement.specs.Convention use word_bytes
 from Rattle.x64_refinement.specs.Internal.StaticDefinitions use HasBytes, with_pointers
 from Rattle.x64_refinement.specs.Internal.Statics use

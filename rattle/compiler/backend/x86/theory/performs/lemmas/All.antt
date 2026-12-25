@@ -120,3 +120,5 @@ performs (Inst.Sync o w a g) s =
     let x = sync_real o w a g s.real in of_runs _ (sync o w a g x.1 x.0)
 performs (Inst.Push g) s = of_runs _ (Control.pushes g s.real)
 performs (Inst.Pop g) s = of_runs _ (Control.pops g s.real)
+-- x86 has no bytes for arm64's forms.
+performs (Inst.A64 f) s = absurd s.real

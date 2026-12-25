@@ -1,0 +1,135 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- How macOS maps the linker's body, as `link`'s `has_image` needs it: `MapsImage`, with macOS's own `has`.
+
+from Arm64Process.Loading use Launch, Starts, end_of
+from Rattle.arm64_macho_reads.specs.Lemmas.Loads use writes-loads
+from Arm64Process.Process use Process, Rights as PageRights
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_macho.specs use Writes, aligns_fit, between, loads_of, read_le
+from Rattle.arm64_macho.types use Placed
+from Rattle.arm64_macho_reads.specs.Lemmas.Elf use laid-align
+from Rattle.arm64_macho_reads.specs.Lemmas.Image use as-laid, elf-memory, elf-pages
+from Rattle.base.specs.Text use Bytes
+from Rattle.link.specs.Internal.Elf use MapsImage, body_of, bounds_of, rights_in
+from Rattle.link.specs.Internal.Sections use in_pages, locals_end, size_in, start_of
+from Rattle.link.specs.Types.SectionSizes use Sizes
+from Rattle.link.types use Bss, Data, Pointers, Rodata, Tables, Text, ThreadLocals, section-Section as Section
+from Rattle.arm64_macho_reads.specs.Lemmas.Image use code_only, data_only, read_only
+from native.Bool use ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from std.Bool use cond, false
+from Rattle.link.specs.Lemmas.Alignment use aligned_for_less
+from Rattle.link.specs.Loading use Rights
+from Rattle.link.specs.Shape use LaidOut
+from Rattle.object.specs.Object use Object
+from native.List use get_or, get_or-eq_default, length
+from Rattle.link.specs.Lemmas.Program use can_write, has_image
+from Rattle.link.specs.Memory use HasImage
+from Rattle.link.specs.Link use all_relocations, definitions_of
+from Rattle.link.specs.Internal.Layout use address_in
+from Rattle.link.specs.Internal.Sections use padded_total
+from Rattle.limits.specs.TheConstants use MAX_OFFSET
+from Rattle.object.specs.Code use has_near
+from Rattle.link.specs.Lemmas.Sections use start_of-first
+from Rattle.arm64_macho_reads.specs.Lemmas.Lies use cond-split
+from std.Bool use true
+from std.List use List, [], ◌∷◌
+from std.Option use none, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- A page's rights, of the linker's: each can be read.
+abbrev pub page_rights : Rights → PageRights
+page_rights rights = record { read = true; write = rights.may_write; execute = rights.may_execute }
+
+-- The bytes at `address` in a macOS process, with these rights.
+abbrev pub MacHas : Process → (address : ℕ) → Rights → Bytes → Type 0
+MacHas p address rights bytes =
+    (i : ℕ) → i < length bytes
+    → (p.bytes (address + i) % 256 ≡ get_or bytes i 0 % 256) × (p.pages ((address + i) / 16384) ≡ some (page_rights rights))
+
+-- An address in a section: in the image past its first page, with the rights that macOS gives its page.
+pub section-rights : (sizes : Sizes) (section : Section) (a : ℕ)
+    → start_of sizes section ≤ a → a < start_of sizes section + in_pages (size_in sizes section)
+    → (16384 ≤ a) × (a < locals_end sizes)
+      × (page_rights (rights_in section)
+        ≡ cond (ltb a (bounds_of sizes).text) read_only (cond (ltb a (bounds_of sizes).variables) code_only data_only))
+section-rights sizes Pointers a after before = (omega after, omega before, rw ((ltb-eq-true_iff _ _).1 (omega (after, before))) refl)
+section-rights sizes Rodata a after before = (omega after, omega before, rw ((ltb-eq-true_iff _ _).1 (omega (after, before))) refl)
+section-rights sizes Text a after before = (omega after, omega before, rw ((ltb-eq-false_iff _ _).1 (omega (after, before)), (ltb-eq-true_iff _ _).1 (omega (after, before))) refl)
+section-rights sizes Data a after before = (omega after, omega before, rw ((ltb-eq-false_iff _ _).1 (omega (after, before)), (ltb-eq-false_iff _ _).1 (omega (after, before))) refl)
+section-rights sizes Bss a after before = (omega after, omega before, rw ((ltb-eq-false_iff _ _).1 (omega (after, before)), (ltb-eq-false_iff _ _).1 (omega (after, before))) refl)
+section-rights sizes Tables a after before = (omega after, omega before, rw ((ltb-eq-false_iff _ _).1 (omega (after, before)), (ltb-eq-false_iff _ _).1 (omega (after, before))) refl)
+section-rights sizes ThreadLocals a after before = (omega after, omega before, rw ((ltb-eq-false_iff _ _).1 (omega (after, before)), (ltb-eq-false_iff _ _).1 (omega (after, before))) refl)
+
+pub mac-maps : (objects : List Object) (elf : List ℕ) (laid : LaidOut objects elf) (c k v : Placed)
+    → loads_of elf (read_le elf 32 8) 0 (read_le elf 56 4 % 65536) ≡ c ∷ k ∷ v ∷ []
+    → aligns_fit elf (read_le elf 32 8) 0 (read_le elf 56 4 % 65536) ≡ true
+    → (imports : List (List ℕ)) (name : ℕ) (file : List ℕ) (launch : Launch) (frame_room : ℕ) (p : Process)
+    → Writes (between elf c.offset (c.offset + c.stored)) c.size (between elf k.offset (k.offset + k.stored)) k.size
+        (between elf v.offset (v.offset + v.stored)) v.size (read_le elf 24 8 - c.address) imports [] none name file
+    → (st : Starts file launch frame_room p)
+    → MapsImage (MacHas p) laid.layout.sizes (body_of laid.layout.sizes laid.pointers laid.rodata laid.text laid.variables)
+unfolding end_of
+mac-maps objects elf laid c k v listed aligned imports name file launch frame_room p w st =
+    let sizes = laid.layout.sizes in
+    let base = 2 ^ 32 + 16384 + st.slide in
+    let align_small = laid-align objects elf laid aligned in
+    let b = bounds_of sizes in
+    let T = b.text in let D = b.variables in let Z = b.zeros in let E = b.end in
+    let w3 = as-laid objects elf laid c k v listed imports name file w in
+    let loaded = writes-loads (between elf 0 (0 + T)) (between elf T (T + (D - T))) (between elf D (D + (Z - D))) T (D - T) (E - D)
+        (read_le elf 24 8 - 0) name imports file w3 in
+    let same = some-injective _ _ (sym st.parses ∙ loaded) in
+    let fits = subst (λ e. end_of e.segments + st.slide < 2 ^ 47) same st.fits in
+    let memory = w3.9 in
+    let body = body_of sizes laid.pointers laid.rodata laid.text laid.variables in
+    let writes = can_write objects laid.is_layout laid.is_pointers laid.is_rodata laid.is_text laid.is_variables in
+    record {
+      base = base;
+      is_aligned = (omega st.slides_by_pages,
+          aligned_for_less base sizes.align 16384 sizes.aligns.0 (omega, refl) align_small (omega st.slides_by_pages));
+      is_above_null = omega;
+      in_user_space = omega (fits, memory);
+      has_part = λ section start part after fits same i early.
+          let a = start + i in
+          let placed = section-rights sizes section a (omega after) (omega (fits, early)) in
+          let place : base + start + i ≡ 2 ^ 32 + 16384 + st.slide + a = omega in
+          let first = start_of-first sizes section in
+          let moved : start - 16384 + i ≡ a - 16384 = omega (first, after) in
+          let in_body : get_or part i 0 ≡ get_or body (a - 16384) 0 = sym (same i early) ∙ ap (λ n. get_or body n 0) moved in
+          let memory_byte = elf-memory objects elf laid c k v listed imports name file launch frame_room p w st a placed.1 in
+          let byte : p.bytes (base + start + i) % 256 ≡ get_or part i 0 % 256 =
+              ap (λ x. p.bytes x % 256) place ∙ memory_byte
+              ∙ cond-split (ltb a Z)
+                  (λ inside.
+                    let below : a < Z = (ltb-eq-true_iff _ _).0 inside in
+                    let from_body : get_or elf (16384 + (a - 16384)) 0 ≡ get_or body (a - 16384) 0 =
+                        laid.has_body.byte (a - 16384) (omega (below, placed.0, writes.size)) in
+                    let shifted : a ≡ 16384 + (a - 16384) = omega placed.0 in
+                    rw (inside, ap (λ n. get_or elf n 0) shifted, from_body, in_body) refl)
+                  (λ outside.
+                    let above : Z ≤ a = (ltb-eq-false_iff _ _).0 outside in
+                    let none_there : get_or body (a - 16384) 0 ≡ 0 = get_or-eq_default body 0 (omega (above, writes.size)) in
+                    rw (outside, in_body, none_there) refl) in
+          let page = ap (λ x. p.pages (x / 16384)) place
+              ∙ elf-pages objects elf laid c k v listed imports name file launch frame_room p w st a placed.1
+              ∙ ap some (sym placed.2) in
+          (byte, page);
+    }
+
+-- The linker's program in a process that dyld starts of what `mac.rt` makes of it: `link`'s `HasImage`, with macOS's
+-- own `has`, at 16 KiB past the header, which is at 2^32 and the slide.
+pub mac-image : (objects : List Object) (elf : List ℕ) (laid : LaidOut objects elf) (c k v : Placed)
+    → loads_of elf (read_le elf 32 8) 0 (read_le elf 56 4 % 65536) ≡ c ∷ k ∷ v ∷ []
+    → aligns_fit elf (read_le elf 32 8) 0 (read_le elf 56 4 % 65536) ≡ true
+    → (imports : List (List ℕ)) (name : ℕ) (file : List ℕ) (launch : Launch) (frame_room : ℕ) (p : Process)
+    → Writes (between elf c.offset (c.offset + c.stored)) c.size (between elf k.offset (k.offset + k.stored)) k.size
+        (between elf v.offset (v.offset + v.stored)) v.size (read_le elf 24 8 - c.address) imports [] none name file
+    → (st : Starts file launch frame_room p)
+    → (has_near (all_relocations (definitions_of objects)) ≡ true → padded_total laid.layout.sizes ≤ MAX_OFFSET)
+    → (image : HasImage (MacHas p) objects) × (image.base ≡ 2 ^ 32 + 16384 + st.slide) × (image.offset ≡ address_in laid.layout)
+unfolding mac-maps
+mac-image objects elf laid c k v listed aligned imports name file launch frame_room p w st reaches =
+    has_image objects laid.is_layout laid.is_pointers laid.is_rodata laid.is_text laid.is_variables reaches
+      (mac-maps objects elf laid c k v listed aligned imports name file launch frame_room p w st)

@@ -3,7 +3,7 @@
 
 //! Bodies that lowering must accept, and one that it must refuse. It prints the MIR of each.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 #![total(derives)]
 
 mod bodies;

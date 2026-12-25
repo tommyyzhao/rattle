@@ -45,7 +45,7 @@ from Rattle.recipes.specs.Writing use target_of
 from Rattle.recipes.types use data-Reference as Reference
 from Rattle.runtime.specs.Object use every_call
 from Rattle.runtime.specs.Routines use Hole
-from Rattle.runtime_theory.specs.Built use entry_of
+from Rattle.object.specs.Symbol use entry_of
 from Rattle.specialized.specs.Internal.Shares use Body, IsDirect
 from Rattle.specialized.specs.Internal.Verdict use
     Exists, HasDeclared, HasScopes, IsCompiled, IsKept, IsLinked, IsMet, IsPlain, IsUnused,
@@ -63,11 +63,11 @@ from Rattle.table_linking.specs.Codes use Target
 from Rattle.table_linking.specs.Objects use IsKnown
 from Rattle.table_linking.specs.Written use copy_needs
 from Rattle.tables.specs.Object use DefinesRuntime
-from Rattle.x64_linking.specs.Fills use HoldsFills
-from Rattle.x64_linking.specs.Foreign use HoldsForeign
-from Rattle.x64_linking.specs.Objects use Choices, HoldsCode
-from Rattle.x64_linking.specs.Program use HoldsProgram
-from Rattle.x64_linking.specs.Statics use HoldsStatics
+from Rattle.linked.specs.Fills use HoldsFills
+from Rattle.linked.specs.Foreign use HoldsForeign
+from Rattle.linked.specs.Objects use Choices, HoldsCode
+from Rattle.linked.specs.Program use HoldsProgram
+from Rattle.linked.specs.Statics use HoldsStatics
 from Rattle.x64_refinement.specs.Internal.Startup use AlwaysFills, IsLikeMain
 from RattleBehavior.Budget use RuntimeConfig
 from RattleDenotation.Program use Program

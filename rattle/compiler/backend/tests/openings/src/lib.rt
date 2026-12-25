@@ -3,7 +3,7 @@
 
 //! How O3's code takes its frame.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 #![dialect(Rust)]
 
 #[cfg(test)]

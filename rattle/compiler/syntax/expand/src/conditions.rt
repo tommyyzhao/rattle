@@ -26,9 +26,17 @@ pub struct TestBelow {
     pub has_io: bool,
 }
 
+/// The processor and the system that a build is for, as `cfg` sees them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Platform {
+    X64Linux,
+    Arm64Macos,
+}
+
 /// What a build chooses for one crate.
 #[derive(Clone, Drop)]
 pub struct Configuration {
+    pub platform: Platform,
     pub tests: Tests,
     /// Each value for which `feature = ".."` holds.
     pub features: Vec<String>,
@@ -53,6 +61,7 @@ impl Configuration {
 
     pub fn without_features(tests: Tests) -> Self {
         Configuration {
+            platform: Platform::X64Linux,
             tests,
             features: Vec::new(),
             has_debug_assertions: true,
@@ -104,7 +113,11 @@ impl Configuration {
 
     /// The values that depend on the operating system.
     fn os_values(&self) -> &'static [(&'static str, &'static str)] {
-        if self.is_windows { WINDOWS_VALUES } else { LINUX_VALUES }
+        match self.platform {
+            Platform::Arm64Macos => MACOS_VALUES,
+            Platform::X64Linux if self.is_windows => WINDOWS_VALUES,
+            Platform::X64Linux => LINUX_VALUES,
+        }
     }
 
     fn has_feature(&self, name: &str) -> bool {
@@ -183,7 +196,6 @@ impl Conditions<'_> {
 const SHARED_VALUES: &[(&str, &str)] = &[
     ("panic", "abort"),
     ("target_abi", ""),
-    ("target_arch", "x86_64"),
     ("target_endian", "little"),
     ("target_has_atomic", "16"),
     ("target_has_atomic", "32"),
@@ -195,6 +207,7 @@ const SHARED_VALUES: &[(&str, &str)] = &[
 
 /// Those of `x86_64-linux`, which are `x86_64-unknown-linux-gnu`'s but for `target_env`.
 const LINUX_VALUES: &[(&str, &str)] = &[
+    ("target_arch", "x86_64"),
     ("target_env", ""),
     ("target_family", "unix"),
     ("target_os", "linux"),
@@ -203,10 +216,20 @@ const LINUX_VALUES: &[(&str, &str)] = &[
 
 /// Those of `x86_64-windows`, which are `x86_64-pc-windows-msvc`'s, since the Windows work targets MSVC first.
 const WINDOWS_VALUES: &[(&str, &str)] = &[
+    ("target_arch", "x86_64"),
     ("target_env", "msvc"),
     ("target_family", "windows"),
     ("target_os", "windows"),
     ("target_vendor", "pc"),
+];
+
+/// Those of `aarch64-macos`, which are `aarch64-apple-darwin`'s.
+const MACOS_VALUES: &[(&str, &str)] = &[
+    ("target_arch", "aarch64"),
+    ("target_env", ""),
+    ("target_family", "unix"),
+    ("target_os", "macos"),
+    ("target_vendor", "apple"),
 ];
 
 fn has_value(configuration: &Configuration, name: &str, value: &str) -> bool {

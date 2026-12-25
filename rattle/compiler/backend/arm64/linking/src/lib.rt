@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The proof that a loaded arm64 program gives the baseline generator's theorem the `Host` it asks for.
+//!
+//! `specs/` says what the definitions have to hold and how they lie in memory. `lemmas/Theorem.antt`
+//! has the result.
+
+#![targets("x86_64-linux", "aarch64-macos")]
+#![total]

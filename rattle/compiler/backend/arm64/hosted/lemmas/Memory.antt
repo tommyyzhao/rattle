@@ -1,0 +1,118 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A load after a store: of the same bytes, what was stored; of others, what was there.
+
+from Arm64.Execute use load, stored
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_hosted.specs.Lemmas.Bridge use richer-stored-outside, stored-outside
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from std.Bool use false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from native.Nat use div-div-eq-div-mul, pow-succ'
+
+-- A load of bytes that no store reached.
+pub load-outside : (count address word at size : ℕ) (bytes : ℕ → ℕ)
+    → (at + size ≤ address) ⊎ (address + count ≤ at)
+    → load size at (stored count address word bytes) ≡ load size at bytes
+unfolding load
+load-outside count address word at zero bytes _ = refl
+load-outside count address word at (suc size) bytes apart =
+    rw (stored-outside count address word bytes at (omega apart),
+        load-outside count address word (at + 1) size bytes (omega apart)) refl
+
+pub richer-load-outside : (count address word at size : ℕ) (bytes : ℕ → ℕ)
+    → (at + size ≤ address) ⊎ (address + count ≤ at)
+    → load size at (Arm64.RicherRuns.stored count address word bytes) ≡ load size at bytes
+unfolding load
+richer-load-outside count address word at zero bytes _ = refl
+richer-load-outside count address word at (suc size) bytes apart =
+    rw (richer-stored-outside count address word bytes at (omega apart),
+        richer-load-outside count address word (at + 1) size bytes (omega apart)) refl
+
+-- The `k`th byte that a store wrote.
+pub stored-at : (count address word k : ℕ) (bytes : ℕ → ℕ) → k < count
+    → stored count address word bytes (address + k) ≡ word / 256 ^ k % 256
+unfolding stored
+stored-at zero address word k bytes never = absurd (omega never)
+stored-at (suc count) address word zero bytes _ =
+    let here : eqb (address + 0) address ≡ true = (eqb-eq-true_iff _ _).1 omega in
+    rw here omega
+stored-at (suc count) address word (suc k) bytes early =
+    let other : eqb (address + suc k) address ≡ false = (eqb-eq-false_iff _ _).1 omega in
+    let moved : address + suc k ≡ address + 1 + k = omega in
+    rw (other, moved, stored-at count (address + 1) (word / 256) k bytes (omega early), div-div-eq-div-mul word 256 (256 ^ k),
+        ← pow-succ' 256 k) refl
+
+pub richer-stored-at : (count address word k : ℕ) (bytes : ℕ → ℕ) → k < count
+    → Arm64.RicherRuns.stored count address word bytes (address + k) ≡ word / 256 ^ k % 256
+unfolding Arm64.RicherRuns.stored
+richer-stored-at zero address word k bytes never = absurd (omega never)
+richer-stored-at (suc count) address word zero bytes _ =
+    let here : eqb (address + 0) address ≡ true = (eqb-eq-true_iff _ _).1 omega in
+    rw here omega
+richer-stored-at (suc count) address word (suc k) bytes early =
+    let other : eqb (address + suc k) address ≡ false = (eqb-eq-false_iff _ _).1 omega in
+    let moved : address + suc k ≡ address + 1 + k = omega in
+    rw (other, moved, richer-stored-at count (address + 1) (word / 256) k bytes (omega early), div-div-eq-div-mul word 256 (256 ^ k),
+        ← pow-succ' 256 k) refl
+
+-- Eight bytes, as `load` reads them.
+pub load8 : (address : ℕ) (bytes : ℕ → ℕ) → load 8 address bytes
+    ≡ bytes address % 256 + 256 * (bytes (address + 1) % 256 + 256 * (bytes (address + 2) % 256 + 256 * (bytes (address + 3) % 256
+      + 256 * (bytes (address + 4) % 256 + 256 * (bytes (address + 5) % 256 + 256 * (bytes (address + 6) % 256
+      + 256 * (bytes (address + 7) % 256 + 256 * 0)))))))
+unfolding load
+load8 address bytes =
+    let e2 : address + 1 + 1 ≡ address + 2 = omega in
+    let e3 : address + 2 + 1 ≡ address + 3 = omega in
+    let e4 : address + 3 + 1 ≡ address + 4 = omega in
+    let e5 : address + 4 + 1 ≡ address + 5 = omega in
+    let e6 : address + 5 + 1 ≡ address + 6 = omega in
+    let e7 : address + 6 + 1 ≡ address + 7 = omega in
+    rw (e2, e3, e4, e5, e6, e7) refl
+
+-- A load of the eight bytes that a store wrote.
+pub load-stored8 : (address word : ℕ) (bytes : ℕ → ℕ) → load 8 address (stored 8 address word bytes) ≡ word % 2 ^ 64
+load-stored8 address word bytes =
+    let zero_more : address + 0 ≡ address = omega in
+    let b0 = ap (λ v. v % 256) (sym (ap (stored 8 address word bytes) zero_more) ∙ stored-at 8 address word 0 bytes omega) in
+    let b1 = ap (λ v. v % 256) (stored-at 8 address word 1 bytes omega) in
+    let b2 = ap (λ v. v % 256) (stored-at 8 address word 2 bytes omega) in
+    let b3 = ap (λ v. v % 256) (stored-at 8 address word 3 bytes omega) in
+    let b4 = ap (λ v. v % 256) (stored-at 8 address word 4 bytes omega) in
+    let b5 = ap (λ v. v % 256) (stored-at 8 address word 5 bytes omega) in
+    let b6 = ap (λ v. v % 256) (stored-at 8 address word 6 bytes omega) in
+    let b7 = ap (λ v. v % 256) (stored-at 8 address word 7 bytes omega) in
+    load8 address _ ∙ omega (b0, b1, b2, b3, b4, b5, b6, b7)
+
+-- A load of the eight bytes that a store wrote.
+pub richer-load-stored8 : (address word : ℕ) (bytes : ℕ → ℕ) → load 8 address (Arm64.RicherRuns.stored 8 address word bytes) ≡ word % 2 ^ 64
+richer-load-stored8 address word bytes =
+    let zero_more : address + 0 ≡ address = omega in
+    let b0 = ap (λ v. v % 256) (sym (ap (Arm64.RicherRuns.stored 8 address word bytes) zero_more) ∙ richer-stored-at 8 address word 0 bytes omega) in
+    let b1 = ap (λ v. v % 256) (richer-stored-at 8 address word 1 bytes omega) in
+    let b2 = ap (λ v. v % 256) (richer-stored-at 8 address word 2 bytes omega) in
+    let b3 = ap (λ v. v % 256) (richer-stored-at 8 address word 3 bytes omega) in
+    let b4 = ap (λ v. v % 256) (richer-stored-at 8 address word 4 bytes omega) in
+    let b5 = ap (λ v. v % 256) (richer-stored-at 8 address word 5 bytes omega) in
+    let b6 = ap (λ v. v % 256) (richer-stored-at 8 address word 6 bytes omega) in
+    let b7 = ap (λ v. v % 256) (richer-stored-at 8 address word 7 bytes omega) in
+    load8 address _ ∙ omega (b0, b1, b2, b3, b4, b5, b6, b7)
+
+-- The richer model's load is the plain one.
+pub richer-load8 : (address : ℕ) (bytes : ℕ → ℕ) → Arm64.RicherRuns.load_bytes 8 address bytes ≡ load 8 address bytes
+unfolding load Arm64.RicherRuns.load_bytes
+richer-load8 address bytes = refl
+
+-- A load reads only its own bytes.
+pub load8-same : (address : ℕ) (f g : ℕ → ℕ)
+    → ((b : ℕ) → address ≤ b → b < address + 8 → f b ≡ g b)
+    → load 8 address f ≡ load 8 address g
+load8-same a f g same =
+    load8 a f
+    ∙ rw (same a (omega) (omega), same (a + 1) (omega) (omega), same (a + 2) (omega) (omega),
+          same (a + 3) (omega) (omega), same (a + 4) (omega) (omega), same (a + 5) (omega) (omega),
+          same (a + 6) (omega) (omega), same (a + 7) (omega) (omega))
+        (sym (load8 a g))

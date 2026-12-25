@@ -1,0 +1,7 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The one table of the functions of macOS's library that a program may call.
+-- `tests/headers.py` compares it with Apple's headers.
+
+pub mod Calls
+pub mod SystemCalls

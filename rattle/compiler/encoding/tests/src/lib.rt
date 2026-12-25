@@ -3,7 +3,7 @@
 
 //! How to implement `Encode`, and tests of what the contracts don't say.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 #![dialect(Rust)]
 
 pub mod example;

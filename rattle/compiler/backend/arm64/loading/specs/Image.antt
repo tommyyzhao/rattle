@@ -1,0 +1,61 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What a loader leaves in memory, before the program's first instruction.
+--
+-- This is `HasProgram` from the linker, without the process of x86's Linux that it's about. So a
+-- loader for another system, or for another kind of file, can give the same.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.link.specs.Link use definitions_of, is_cache, is_code, is_from_linux
+from Rattle.link.specs.Memory use initial_bytes
+from Rattle.link.specs.Placement use
+    AreTogether, HasBounds, IsInRange, Labels, end_of_item, start_of_item
+from Rattle.object.specs.Code use has_near
+from Rattle.object.specs.Contents use align_of, relocations_of, size_of
+from Rattle.object.specs.Object use Definition, Object, symbol_of
+from Rattle.object.types use LocalsEnd, Marker, symbol-Symbol as Symbol, symbol-Symbol as Symbols
+from RattleLemmas.Quantifiers use All, AllPairs
+from native.List use get_or, length
+from std.Bool use cond, true
+from std.List use List
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+
+-- Pointers in constants aren't filled in yet. `offset` counts from `base`.
+pub record HoldsItem (base : ℕ) (offset : Symbol → ℕ) (ram : (address : ℕ) → ℕ) (it : Definition)
+    : Type 0 where
+  pub has_size : length (initial_bytes offset it) ≡ size_of it.contents
+  pub has_bytes : (i : ℕ)
+      → i < size_of it.contents
+      → ram (base + start_of_item offset it + i) ≡ get_or (initial_bytes offset it) i 0
+  pub is_aligned : start_of_item offset it % align_of it.contents ≡ 0
+  pub base_is_aligned : base % align_of it.contents ≡ 0
+  pub starts_a_slot :
+      ((id : ℕ) × (symbol_of it ≡ Symbols.ThreadLocal id)) ⊎ (start_of_item offset it % 16 ≡ 0)
+  pub is_in_range : IsInRange offset (start_of_item offset it) (end_of_item offset it) it.contents
+  pub reaches : has_near (relocations_of it.contents) ≡ true → offset (Marker LocalsEnd) < 2 ^ 31
+
+pub record Image (objects : List Object) : Type 0 where
+  pub base : ℕ
+  pub offset : Symbol → ℕ
+  pub ram : (address : ℕ) → ℕ
+  pub are_bytes : (address : ℕ) → ram address < 256
+  pub has_bounds : HasBounds offset base
+  pub has_items : All (HoldsItem base offset ram) (definitions_of objects)
+  pub are_disjoint :
+      AllPairs
+        (λ a b.
+          (end_of_item offset a ≤ start_of_item offset b)
+          ⊎ (end_of_item offset b ≤ start_of_item offset a))
+        (definitions_of objects)
+  pub has_labels :
+      let all = definitions_of objects in
+      (k : ℕ) (default : Definition)
+      → k + 1 < length all
+      → Labels offset (get_or all k default) (get_or all (k + 1) default)
+  pub has_text : AreTogether is_code offset (definitions_of objects)
+  pub has_cache : AreTogether is_cache offset (definitions_of objects)
+
+-- The linker never defines the two symbols of Linux's stack, so they may as well be at the start.
+abbrev pub address_in : {objects : List Object} → Image objects → Symbol → ℕ
+address_in image symbol = cond (is_from_linux symbol) image.base (image.base + image.offset symbol)

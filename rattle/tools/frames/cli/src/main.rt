@@ -3,7 +3,7 @@
 
 //! `frames EXECUTABLE RECORDS > COPY` prints a copy of an executable that describes its inlined frames.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 #![dialect(Rust)]
 
 mod bytes;

@@ -1,0 +1,60 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The runs of a process. **This file is trusted.**
+--
+-- A run takes a step at each time, or stands still where it has to wait. It is fair if it waits only where nothing
+-- is sure to come: once it has ended, while it waits on an address that nothing will wake, or for the reply to a call
+-- that may hang. The world may kill it at any time, but never has to.
+
+from Arm64Process.Calls use request_of
+from Arm64Process.Process use Activity, Process, Step
+from Prim.Native.Nat use suc, zero, ℕ
+from RattleBehavior.Behavior use HangingCalls
+from std.Bool use true
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+
+-- It can stand still: it has ended, or it waits.
+abbrev pub MayWait : HangingCalls → Process → Type 0
+MayWait may_hang p = elim p.activity [
+  | Activity.running ↦ ⊥
+  | Activity.calling r it ↦ may_hang (request_of r it).name (request_of r it).arguments ≡ true
+  | Activity.stuck ↦ Unit
+  | Activity.exited _ ↦ Unit
+  | Activity.signalled _ ↦ Unit
+  | Activity.undefined ↦ Unit
+]
+
+-- It can't take a step of its own, though the world might.
+abbrev pub CanWait : Process → Type 0
+CanWait p = elim p.activity [
+  | Activity.running ↦ ⊥
+  | _ ↦ Unit
+]
+
+pub record Run (start : Process) : Type 0 where
+  pub state : ℕ → Process
+  pub starts : state 0 ≡ start
+  pub steps : (time : ℕ) → Step (state time) (state (suc time)) ⊎ (CanWait (state time) × (state (suc time) ≡ state time))
+
+-- Fair: it stands still only where it may.
+abbrev pub IsFair : HangingCalls → {start : Process} → Run start → Type 0
+IsFair may_hang run =
+    (time : ℕ) → (CanWait (run.state time) × (run.state (suc time) ≡ run.state time)) → MayWait may_hang (run.state time)
+
+-- A path of steps of this length.
+pub data Path : ℕ → Process → Process → Type 0 where
+  here : {p : Process} → Path zero p p
+  further : {n : ℕ} {p q r : Process} → Path n p q → Step q r → Path (suc n) p r
+
+abbrev pub Reachable : Process → Process → Type 0
+Reachable start now = (n : ℕ) × Path n start now
+
+-- Nothing that it can reach is undefined.
+abbrev pub Defined : Process → Type 0
+Defined start = (now : Process) → Reachable start now → now.activity ≡ Activity.undefined → ⊥
+
+-- No state of the run was killed by the world.
+abbrev pub IsNeverKilled : {start : Process} → Run start → Type 0
+IsNeverKilled run = (time : ℕ) → (run.state time).killed ≡ true → ⊥

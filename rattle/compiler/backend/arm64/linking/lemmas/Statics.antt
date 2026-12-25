@@ -1,0 +1,97 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What the constants hold once their pointers are filled in.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌^◌
+from Rattle.arm64_linking.specs.Lemmas.Items use
+    address_of, constant_is_in_image, image_of, items, linked_of, owns, placed
+from Rattle.arm64_linking.specs.Mapped use Holds, Mapped, is_fixed
+from Rattle.arm64_linking.specs.Objects use Defines, DefinesDescriptor
+from Rattle.assembler.specs.Machine use stored
+from Rattle.object.specs.Contents use size_of
+from Rattle.object.specs.Data use Data
+from Rattle.object.types use
+    contents-Contents as Kinds, symbol-Symbol as Symbol,
+    symbol-Symbol as Symbols
+from Rattle.x64_refinement.specs.Convention use word_bytes
+from Rattle.x64_refinement.specs.Internal.StaticDefinitions use with_pointers
+from Rattle.x64_refinement.specs.Internal.Statics use IsConstantDescriptor
+from Rattle.x64_refinement.specs.Lemmas.Statics.Writing use with_references
+from Rattle.x64_refinement.specs.Lemmas.Values use word_bytes-stored
+from RattleFunction.Processor use Routine
+from RattleLanguage.Syntax use FunctionId
+from native.List use get_or, length
+from std.List use List, []
+from std.Option use Option, some
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+mod _ (mapped : Mapped) (symbol_for : Routine → Option Symbol) where
+  abbrev holds_at : {symbol : Symbol} {value : Data}
+      → Defines (items mapped) symbol (Kinds.Constant value)
+      → Type 0
+  holds_at {symbol} {value} _ =
+      (i : ℕ)
+      → i < length value.bytes
+      → (image_of mapped symbol_for).bytes (address_of mapped symbol + i)
+        ≡ some (
+            with_references (address_of mapped) (with_pointers value.pointers [])
+              (λ k. get_or value.bytes k 0) i)
+
+  constant_holds : {symbol : Symbol} {value : Data}
+      (it : Defines (items mapped) symbol (Kinds.Constant value))
+      → holds_at it
+  constant_holds {symbol} {value} it i within =
+      let holds = rw (it.has_contents, it.has_symbol) at (placed mapped it).holds in
+      constant_is_in_image mapped symbol_for it.it (address_of mapped symbol + i)
+        (owns mapped it (address_of mapped symbol + i) (omega only within))
+        (ap is_fixed it.has_contents)
+      ∙ ap some (holds i within)
+
+  pub has_constant_bytes : {symbol : Symbol} (bytes : List ℕ) (align : ℕ)
+      → Defines
+          (items mapped)
+          symbol
+          (Kinds.Constant (record { bytes = bytes; pointers = []; align = align }))
+      → (i : ℕ) → i < length bytes
+      → (image_of mapped symbol_for).bytes (address_of mapped symbol + i) ≡ some (get_or bytes i 0)
+  has_constant_bytes _ _ it i within = constant_holds it i within
+
+  pub has_descriptor : (id : FunctionId)
+      → DefinesDescriptor (items mapped) id
+      → IsConstantDescriptor
+          (linked_of mapped)
+          (image_of mapped symbol_for)
+          (address_of mapped (Symbols.Descriptors id))
+          (record { id = id; generic_args = [] })
+  has_descriptor id it =
+      let is_descriptor = it.is_descriptor in
+      let own : Defines (items mapped) (Symbols.Descriptors id) (Kinds.Constant is_descriptor.word) =
+        record {
+          it = it.is_defined.it;
+          is_listed = it.is_defined.is_listed;
+          has_symbol = it.is_defined.has_symbol;
+          has_contents = it.is_defined.has_contents ∙ is_descriptor.is_constant;
+        } in
+      let has_size : length is_descriptor.word.bytes ≡ 8 =
+        omega only (ap size_of is_descriptor.is_constant, is_descriptor.has_size) in
+      let blank : ℕ → ℕ = λ k. get_or is_descriptor.word.bytes k 0 in
+      let word = address_of mapped (Symbols.Thunk id) + 0 in
+      let is_word : word ≡ address_of mapped (Symbols.Thunk id) = omega only in
+      record {
+        is_plain = refl;
+        is_mapped =
+            omega only
+              ((placed mapped own).is_inside, ap (address_of mapped) own.has_symbol,
+                ap size_of own.has_contents, has_size, mapped.is_low);
+        has_thunk = λ i within.
+            let at_start : i ≡ 0 + i = omega only in
+            constant_holds own i (omega only (within, has_size))
+            ∙ ap some (
+                ap
+                  (λ pointers.
+                    with_references (address_of mapped) (with_pointers pointers []) blank i)
+                  is_descriptor.has_pointer
+                ∙ ap (stored 8 0 word blank) at_start
+                ∙ word_bytes-stored 8 0 word i blank within
+                ∙ ap (λ n. word_bytes n i) is_word);
+      }

@@ -1,7 +1,6 @@
 -- Copyright 2026 Anthropic PBC
 -- SPDX-License-Identifier: Apache-2.0
 
-pub mod Optimized
 pub mod Stubs
 pub mod Runtime
 pub mod Recipes
@@ -16,5 +15,3 @@ pub mod Loads
 pub mod Functions
 pub mod Compiled
 pub mod Theorem
-pub mod Foreign
-pub mod CompiledStatics

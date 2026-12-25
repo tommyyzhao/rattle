@@ -1,0 +1,94 @@
+// Modified by Anthropic, 2026-12-14
+// Modified for macOS, 2026-12-23
+
+use crate::ffi::RefOsStr;
+use crate::fmt::{self, Debug, Formatter};
+use crate::fs::AsPath;
+use crate::io::{self, Error, message};
+use crate::net::socket::{AF_UNIX, RawAddress};
+use crate::path::{RefPath, split_at_first};
+use crate::write;
+
+/// This counts the zero at the end. macOS's `sockaddr_un` has 104 bytes for a path.
+const MAX_PATH_BYTES: usize = 104;
+
+#[derive(Clone)]
+pub struct SocketAddr {
+    /// macOS's `sockaddr_un`, with no zero at the end of a path. An unnamed one may have no bytes at all.
+    raw: RawAddress,
+}
+
+impl SocketAddr {
+    #[partial]
+    #[never_panics]
+    pub fn from_pathname<P: AsPath>(path: P) -> io::Result<SocketAddr> {
+        let name = path.as_ref().bytes();
+        if split_at_first(name, 0).is_some() {
+            return Err(Error::with_message(message!(InvalidInput, "paths must not contain interior null bytes")));
+        }
+        if name.len() >= MAX_PATH_BYTES {
+            return Err(Error::with_message(message!(InvalidInput, "path must be shorter than SUN_LEN")));
+        }
+        let mut raw = RawAddress::new(AF_UNIX);
+        raw.push(name);
+        Ok(SocketAddr { raw })
+    }
+
+    pub fn is_unnamed(&self) -> bool {
+        self.name().is_empty()
+    }
+
+    #[partial]
+    #[never_panics]
+    pub fn as_pathname(&self) -> Option<RefPath<'_>> {
+        match self.name() {
+            [] => None,
+            path => Some(RefPath::new(RefOsStr::from_bytes(path))),
+        }
+    }
+
+    /// A path, or nothing for an unnamed socket.
+    fn name(&self) -> &[u8] {
+        match self.raw.as_slice() {
+            [_, _, name @ ..] => name,
+            _ => &[],
+        }
+    }
+
+    pub(super) fn encode(&self) -> &[u8] {
+        match self.raw.as_slice() {
+            [] => &[2, AF_UNIX],
+            bytes => bytes,
+        }
+    }
+}
+
+/// macOS gives an unnamed socket's address with a path of zeros, or no bytes at all for a datagram's sender. A path
+/// ends at its first zero.
+#[partial]
+#[never_panics]
+pub(super) fn decode(mut raw: RawAddress) -> io::Result<SocketAddr> {
+    let bytes = raw.as_slice();
+    match bytes {
+        [] => {}
+        [_, AF_UNIX, path @ ..] => {
+            let size = path.iter().position(|byte| *byte == 0).unwrap_or(path.len());
+            raw.truncate(2 + size);
+        }
+        _ => {
+            let message = message!(InvalidInput, "file descriptor did not correspond to a Unix socket");
+            return Err(Error::with_message(message));
+        }
+    }
+    Ok(SocketAddr { raw })
+}
+
+impl Debug for SocketAddr {
+    #[partial]
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self.name() {
+            [] => f.write_str("(unnamed)"),
+            path => write!(f, "{:?} (pathname)", RefOsStr::from_bytes(path)),
+        }
+    }
+}

@@ -3,7 +3,7 @@
 
 //! The baseline generator: MIR to x86-64 machine code, in one pass with no register allocation.
 
-#![targets("x86_64-linux", "x86_64-windows")]
+#![targets("x86_64-linux", "x86_64-windows", "aarch64-macos")]
 #![total(derives)]
 #![never_panics]
 

@@ -10,7 +10,7 @@ ghost {
 };
 ghost { from Rattle.mir.specs.Items use static_of };
 ghost { from Rattle.object.specs.Object use symbol_of };
-ghost { from Rattle.x64_linking.specs.Objects use DefinesDescriptor };
+ghost { from Rattle.linked.specs.Objects use DefinesDescriptor };
 ghost { from RattleLemmas.Options use IfSome };
 ghost { from RattleLemmas.Results use IfOk };
 

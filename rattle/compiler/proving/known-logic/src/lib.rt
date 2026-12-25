@@ -10,7 +10,7 @@
 //!
 //! A step adds the axioms that it accepts to its list, so a step that reads its files has to accept them too.
 
-#![targets("x86_64-linux", "x86_64-windows")]
+#![targets("x86_64-linux", "x86_64-windows", "aarch64-macos")]
 #![never_panics]
 #![total(derives)]
 
@@ -47,12 +47,17 @@ pub struct Files {
 }
 
 impl KnownLogic {
-    /// `libraries` has each one's name and folder, and the result each one's files.
+    /// `libraries` has each one's name and folder, and the result each one's files. The logic that the compiler
+    /// was built with is the target's: `aarch64-macos` has macOS's system, and any other Linux's.
     #[unconfined]
-    pub fn new(declared: &str, libraries: &[(&str, &str)]) -> Result<(Self, Vec<Files>), Error>
+    pub fn new(target: &str, declared: &str, libraries: &[(&str, &str)]) -> Result<(Self, Vec<Files>), Error>
         panics_only_if { AnttMayPanic }
     {
-        let built = logic_hashes::HASHES.as_bytes();
+        let built = if target == "aarch64-macos" {
+            logic_hashes::MACOS_HASHES.as_bytes()
+        } else {
+            logic_hashes::HASHES.as_bytes()
+        };
         let (mut lines, mut list, mut files) = (declared.lines(), Vec::new(), Vec::new());
 
         for &(name, folder) in libraries {

@@ -1,0 +1,93 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod Commands {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ◌+◌, ◌<◌, ◌^◌
+from Rattle.arm64_macho.crate.proofs use padded
+from Rattle.arm64_macho.specs use
+    command_count, commands_of, headers_of, library_command, named, others_head, others_of, rounded, segments_of, signature_bytes,
+    text_of, words, zeros
+from Rattle.goal_lemmas.specs.Bridge {𝓁} use appended
+from native.List use length
+from std.List use [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from std.Logic use inl, inr
+use Rattle.arm64_macho.crate.needs as goal
+
+-- The header, then the segments and the other commands, with the UUID that `uuid` gives.
+pub write_commands-returns : goal.write_commands-returns-goal {𝓁}
+write_commands-returns known _ =
+    let segments : known.borrow-put_segment-6.new ≡ segments_of known.args.constants known.args.code known.args.variables known.args.table known.args.link =
+        rw (known.put_segment-6.ensures.value known.in_ok-put_segment-6.is, known.put_segment-5.ensures.value known.in_ok-put_segment-5.is,
+            known.put_segment-4.ensures.value known.in_ok-put_segment-4.is, known.put_segment-3.ensures.value known.in_ok-put_segment-3.is,
+            known.put_segment-2.ensures.value known.in_ok-put_segment-2.is, known.put_segment.ensures.value known.in_ok-put_segment.is,
+            known.put-2.ensures.value, known.put_wide.ensures.value, known.put_name.ensures.value known.in_ok-put_name.is,
+            known.put.ensures.value, known.new-all.ensures.value)
+          (simp (append_assoc) refl) in
+    let link_offset : known.in_ok-link_offset.field-0 ≡ known.args.link.offset =
+        (known.narrow_wide-link_offset.ensures.value known.in_ok-link_offset.field-0 known.in_ok-link_offset.is).0 in
+    let fixups_count : known.in_ok-narrow.field-0 ≡ known.args.fixups =
+        (known.narrow.ensures.value known.in_ok-narrow.field-0 known.in_ok-narrow.is).0 in
+    let end : known.in_ok-end.field-0 ≡ length known.borrow-put-5.new + 72 =
+        (rw known.in_ok-end.is at known.checked_add-end.ensures.value).1 ∙ ap (λ n. n + 72) known.len.ensures.value in
+    let symbols : known.borrow-fill.new ≡ known.borrow-put-5.new ++ zeros 72 =
+        rw (known.fill.ensures.value, end) (padded known.borrow-put-5.new 72) in
+    let entry : known.in_ok-checked_add.field-0 ≡ 16384 + known.args.image.now.entry =
+        (rw known.in_ok-checked_add.is at known.checked_add.ensures.value).1 in
+    let head :
+          known.borrow-put_name-3.new
+          ≡ segments_of known.args.constants known.args.code known.args.variables known.args.table known.args.link
+            ++ others_head known.args.link known.args.fixups known.args.image.now.entry =
+        rw (known.put_name-3.ensures.value known.in_ok-put_name-3.is, known.put-9.ensures.value, known.put_wide-2.ensures.value,
+            entry, known.put-8.ensures.value, known.put-7.ensures.value,
+            known.put_name-2.ensures.value known.in_ok-put_name-2.is, known.put-6.ensures.value, symbols,
+            known.put-5.ensures.value, known.put-4.ensures.value, known.put-3.ensures.value, segments, link_offset, fixups_count)
+          (simp (append_assoc) refl) in
+    let library :
+          (known.after-match-library.all ≡ known.borrow-put_name-3.new ++ library_command (text_of known.args.image.now.library))
+          × (known.after-match-library.commands ≡ command_count (text_of known.args.image.now.library)) =
+        elim known.after-match-library.branch [
+          | inl way ↦
+              let path = way.in-Some.field-0 in
+              let size : way.in_ok-checked_add-2.field-0 ≡ length path.now + 1 =
+                  (rw way.in_ok-checked_add-2.is at way.checked_add-in-Some.ensures.value).1
+                  ∙ ap (λ n. n + 1) way.len-in-Some.ensures.value in
+              let room : way.in_ok-room.field-0 ≡ rounded (length path.now + 1) 8 =
+                  way.round_up-room.ensures.value way.in_ok-room.field-0 way.in_ok-room.is ∙ ap (λ n. rounded n 8) size in
+              let command_size : way.in_ok-narrow-2.field-0 ≡ rounded (length path.now + 1) 8 + 24 =
+                  (way.narrow-in-Some.ensures.value way.in_ok-narrow-2.field-0 way.in_ok-narrow-2.is).0
+                  ∙ (rw way.in_ok-checked_add-3.is at way.checked_add-in-Some-2.ensures.value).1
+                  ∙ ap (λ n. n + 24) room in
+              (rw (way.in-Some.is, way.all-is, way.put_name-in-Some.ensures.value way.in_ok-put_name-4.is, way.as_bytes.ensures.same,
+                   room, way.put-in-Some.ensures.value, command_size)
+                 (simp (append_assoc) refl),
+               rw (way.in-Some.is, way.commands-is, way.commands.is) refl)
+          | inr way ↦
+              (rw (way.in-None.is, way.all-is) (sym (append-nil known.borrow-put_name-3.new)),
+               rw (way.in-None.is, way.commands-is) refl)
+        ] in
+    let signature : known.in_ok-narrow-3.field-0 ≡ known.args.signature =
+        (known.narrow-2.ensures.value known.in_ok-narrow-3.field-0 known.in_ok-narrow-3.is).0 in
+    let signature_size :
+          known.in_ok-size.field-0 ≡ signature_bytes known.args.signature (length known.args.image.now.name.now) =
+        (known.narrow-size.ensures.value known.in_ok-size.field-0 known.in_ok-size.is).0
+        ∙ known.signature_size.ensures.value known.in_ok-signature_size.field-0 known.in_ok-signature_size.is in
+    let id = known.uuid.result in
+    let all :
+          known.borrow-put-11.new
+          ≡ segments_of known.args.constants known.args.code known.args.variables known.args.table known.args.link
+            ++ others_of known.args.link known.args.fixups known.args.signature
+              (signature_bytes known.args.signature (length known.args.image.now.name.now)) known.args.image.now.entry
+              (text_of known.args.image.now.library) id =
+        rw (known.put-11.ensures.value, signature, signature_size, appended known.extend_from_slice.ensures.value,
+            known.put-10.ensures.value, library.0, head)
+          (simp (append_assoc) refl) in
+    let size : known.in_ok-narrow-4.field-0 ≡ length known.borrow-put-11.new =
+        (known.narrow-3.ensures.value known.in_ok-narrow-4.field-0 known.in_ok-narrow-4.is).0 ∙ known.len-2.ensures.value in
+    (id, known.uuid.range-length,
+     rw (appended known.extend_from_slice-2.ensures.value, known.deref.ensures.value, known.put-12.ensures.value,
+         library.1, size, all)
+       (append_assoc known.args.out.old _ _),
+     (known.narrow_wide-link_offset.ensures.value known.in_ok-link_offset.field-0 known.in_ok-link_offset.is).1,
+     (known.narrow.ensures.value known.in_ok-narrow.field-0 known.in_ok-narrow.is).1)

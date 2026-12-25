@@ -19,7 +19,7 @@ from Rattle.x64_backend.specs.Inputs use AreFrom
 from Rattle.x64_backend.specs.Lemmas.Functions use keeps_header
 from Rattle.x64_backend.specs.Thunks use AreCovered
 from Rattle.x64_backend.types use function-Compiled as Compiled, signature-Signatures as Signatures
-from Rattle.x64_linking.specs.Lemmas.Optimized.Compiling use right_code_runs
+from Rattle.linked.specs.Lemmas.Optimized.Compiling use right_code_runs
 from Rattle.x64_refinement.specs.Internal.Frame use Plan
 from Rattle.x64_refinement.specs.Internal.Layouts use shapes_of
 from Rattle.x64_refinement.specs.Internal.Thunk use HaveReprs

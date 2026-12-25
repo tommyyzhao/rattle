@@ -5,7 +5,7 @@
 from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.machine.specs.Sizes use format, size, width
 from Rattle.machine.types use Float, Reg, Size, Width
-from Rattle.x64.specs.Exec use synced
+from Rattle.x64.specs.Exec use released, synced
 from Rattle.x64.specs.Meaning use
     alu, alu_writes, bit_writes, dividing, meaning, one_bit, unary, wide
 from Rattle.x64.specs.Mixes use by_top, mixed
@@ -271,3 +271,6 @@ synced-sound SyncOp.Swap w m r = λ vs fit f. (put_word w _ _ fit.1.0 fit.0, (tt
 synced-sound SyncOp.Add w m r = λ vs fit f. (put_word w _ _ fit.1.0 fit.0, (tt, tt))
 synced-sound SyncOp.CompareSwap w m r =
     λ vs fit f. (cond-lt _ fit.0 (put_word w _ _ fit.0 fit.1.0), (tt, tt))
+
+pub released-sound : (w : Width) (m : Mem) (r : Reg) → KeepsRanges (released (width w) m r)
+released-sound w m r = λ vs fit f. (tt, tt)

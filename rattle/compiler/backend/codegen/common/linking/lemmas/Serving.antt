@@ -21,7 +21,7 @@ from Rattle.x64_linking.specs.Lemmas.Runtime use
 from Rattle.x64_linking.specs.Lemmas.Statics use has_constant_bytes
 from Rattle.x64_linking.specs.Lemmas.Tables use
     IsConstantIn, has_settings, image_in, linking_for, loaded_for, setting_at
-from Rattle.x64_linking.specs.Objects use Choices, Defines, FitsBackend, HoldsCode
+from Rattle.linked.specs.Objects use Choices, Defines, FitsBackend, HoldsCode
 from Rattle.x64_refinement.specs.Linking use Growth, IsLinked
 use RattleBehavior.Behavior
 from RattleLanguage.Bytes use Range

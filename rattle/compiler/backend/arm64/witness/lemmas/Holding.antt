@@ -1,0 +1,109 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The definitions in the slots are all that the backend asks for, but for the functions.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.arm64_linking.specs.Objects use Choices, Defines, DefinesRoutine
+from Rattle.arm64_witness.specs.Lemmas.Layout use
+    address_of, constants_slot, contents_in, definition_in, each_passes, is_listed, items,
+    lines_in, settings_slot, slot_of, symbol_in
+from Rattle.arm64_witness.specs.Lemmas.Listing use code_of, FitsSlot, is_usable, sample_limits
+from Rattle.arm64_witness.specs.Lemmas.Routines use
+    compare_lines, copy_lines, fill_lines, is_compare_routine, is_copy_routine, is_fill_routine,
+    is_remainder_routine, lines_of, listings_are_few, remainder_lines
+from Rattle.assembler.specs.Assembler use Meets
+from Rattle.object.specs.Code use Code
+from Rattle.object.types use Compare, Copy, Fill, Remainder, Runtime, Table, contents-Contents as Kinds
+from Rattle.table_listings.types use Line
+from Rattle.tables.specs.Listings use IsListing, listed
+from Rattle.tables.specs.Object use DefinesRuntime, HasRoutine
+from Rattle.tables.specs.Stubs use read_variant_lines, write_tag_lines
+from Rattle.x64_refinement.specs.Internal.Memory.Routines use
+    CompareRoutine, CopyRoutine, FillRoutine, RemainderRoutine
+from RattleTableAssembly.Assembly use Code as Procedure
+from RattleTableAssembly.Listings use listings
+from native.Bool use eqb
+from native.List use get_elem?, get_elem?-eq-none, length
+from std.Bool use cond, false, true
+from std.List use List, []
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ (own : Code) (own_fits : FitsSlot own) where
+  pub defines_runtime : DefinesRuntime sample_limits (items own own_fits)
+  defines_runtime = record {
+    procedures = record {
+      each = λ index code found.
+          let is_early : index < 253 =
+            grind_qf only (found, get_elem?-eq-none listings {n = index}, listings_are_few) in
+          subst (HasRoutine sample_limits (items own own_fits) index) (has_lines index code found is_early)
+            (routine index (omega only is_early) (omega only is_early));
+    };
+    built_in = (definition_in own own_fits constants_slot,
+        is_listed own own_fits constants_slot (omega only), (refl, refl));
+    read_variant = routine 254 (omega only) (omega only);
+    write_tag = routine 255 (omega only) (omega only);
+  }
+    where
+      routine : (index : ℕ) → index < 256 → ¬ (index ≡ 253)
+          → HasRoutine sample_limits (items own own_fits) index (lines_in own own_fits (5 + index))
+      routine index inside differs =
+          let slot = 5 + index in
+          let (a, b, c, d, e, f, g, h) : (eqb slot 1 ≡ false) × (eqb slot 2 ≡ false)
+              × (eqb slot 3 ≡ false) × (eqb slot 4 ≡ false) × (eqb slot 261 ≡ false)
+              × (eqb slot 262 ≡ false) × (eqb slot 263 ≡ false) × (eqb slot 258 ≡ false) =
+            grind_qf only (inside, differs) in
+          let number : slot - 5 ≡ index = omega only in
+          let code = code_of (lines_in own own_fits slot) in
+          (definition_in own own_fits slot,
+            is_listed own own_fits slot (omega only inside),
+            record {
+              symbol =
+                  rw (a, b, c, d, e, f, g) (ap (λ n. Runtime (Table n)) number);
+              code = code;
+              contents = rw (h, g, e);
+              meets = λ image base loaded.
+                  let it =
+                    (is_usable (lines_in own own_fits slot) (each_passes own own_fits slot)).meets
+                      image base loaded in
+                  record {
+                    offset = it.offset;
+                    has_label = it.has_label;
+                    to = it.to;
+                    meets = (λ name. name, it.meets);
+                  };
+            })
+
+      has_lines : (index : ℕ) (code : Procedure)
+          → get_elem? listings index ≡ some code
+          → index < 253
+          → lines_in own own_fits (5 + index) ≡ listed code []
+      has_lines index code found early =
+          let slot = 5 + index in
+          let (a, b, c, d, f, g, h) : (eqb slot 1 ≡ false) × (eqb slot 2 ≡ false)
+              × (eqb slot 3 ≡ false) × (eqb slot 4 ≡ false)
+              × (eqb slot 262 ≡ false) × (eqb (slot - 5) 254 ≡ false) × (eqb (slot - 5) 255 ≡ false) =
+            grind_qf only early in
+          let number : slot - 5 ≡ index = omega only in
+          rw (a, b, c, d, f, g, h, number, found)
+
+  abbrev defined : (slot : ℕ) → (0 < slot) × (slot ≤ settings_slot)
+      → Defines (items own own_fits) (symbol_in slot) (contents_in own own_fits slot)
+  defined slot inside = record {
+    it = definition_in own own_fits slot;
+    is_listed = is_listed own own_fits slot inside;
+    has_symbol = refl;
+    has_contents = refl;
+  }
+
+  pub has_copy_routine : DefinesRoutine (items own own_fits) Copy CopyRoutine
+  has_copy_routine = (code_of copy_lines, defined 1 (omega only), is_copy_routine)
+
+  pub has_fill_routine : DefinesRoutine (items own own_fits) Fill FillRoutine
+  has_fill_routine = (code_of fill_lines, defined 2 (omega only), is_fill_routine)
+
+  pub has_compare_routine : DefinesRoutine (items own own_fits) Compare CompareRoutine
+  has_compare_routine = (code_of compare_lines, defined 3 (omega only), is_compare_routine)
+
+  pub has_remainder_routine : DefinesRoutine (items own own_fits) Remainder RemainderRoutine
+  has_remainder_routine = (code_of remainder_lines, defined 4 (omega only), is_remainder_routine)

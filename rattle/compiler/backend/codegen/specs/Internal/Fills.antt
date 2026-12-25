@@ -7,7 +7,7 @@ from Prim.Native.Nat use ℕ
 from Rattle.link.specs.Link use definitions_of
 from Rattle.object.specs.Object use Object
 from Rattle.runtime.specs.Routines use Hole
-from Rattle.x64_linking.specs.Fills use holes_of
+from Rattle.linked.specs.Fills use holes_of
 from RattleLanguage.Syntax use
     Constant, Constants, aggregate_constant, function_constant, next_constant, no_constants,
     repeat_constant, table_constant

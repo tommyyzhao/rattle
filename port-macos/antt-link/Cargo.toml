@@ -1,0 +1,22 @@
+# AnTT and the facade that the compiler calls, as a static library for macOS.
+[package]
+name = "antt-link"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+antt-facade = { path = "facade" }
+# Version 3, the default, crashes here: where a new thread first asks to resize a block, its heap is still null.
+mimalloc = { version = "0.1.52", features = ["v2"] }
+
+[workspace]
+members = ["facade"]
+
+[profile.release]
+codegen-units = 16
+# AnTT requires these two of any workspace that links it.
+overflow-checks = true
+package.antt-appendvec.debug-assertions = true

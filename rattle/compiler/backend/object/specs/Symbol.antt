@@ -10,6 +10,8 @@ from Rattle.object.types use
     MapPages, Overflow, Panic, PointersEnd, PointersStart, Remainder, RemapPages, Settings, Spawn,
     Start, SystemCall, Table, UnmapPages, Wait, Wake, symbol-Marker as Marker,
     symbol-Runtime as Runtime, symbol-Symbol as Kind, symbol-Symbol as Symbol
+from RattleLanguage.Syntax use FunctionId
+from std.Bool use Bool, false, true
 from std.List use [], ◌∷◌
 
 abbrev pub runtime_number : Runtime → ℕ
@@ -54,3 +56,8 @@ key_of (Kind.Shortcut id) = 16 * id + 8
 -- The child that is named "declares it".
 abbrev pub startup_id : (copy : ℕ) → ℕ
 startup_id copy = child_id copy [ 100, 101, 99, 108, 97, 114, 101, 115, 32, 105, 116 ]
+
+-- The symbol by which the runtime calls `main`: its thunk, if it has one.
+abbrev pub entry_of : (by_thunk : Bool) → FunctionId → Symbol
+entry_of true main = Symbol.Thunk main
+entry_of false main = Symbol.Function main

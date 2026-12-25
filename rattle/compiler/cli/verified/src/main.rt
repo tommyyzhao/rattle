@@ -7,7 +7,7 @@
 //!
 //! The steps are apart so that the MIR is in the claim. Nothing else says what the source means.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 #![never_panics]
 
 ghost { from Rattle.std.specs.System.Io use Own, all_calls };

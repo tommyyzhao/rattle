@@ -1,0 +1,114 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A load as the backend and the table runtime see it.
+--
+-- Adapted from `Tables.antt` in `x64_linking`.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_linking.specs.Lemmas.Items use
+    cache_range, image_of, items, linked_of, settings_are_in_image, settings_are_inside,
+    settings_at, tables_are_apart, tables_at
+from Rattle.arm64_linking.specs.Mapped use Mapped, settings_start
+from Rattle.arm64_linking.specs.Objects use Choices, system_call_id
+from Rattle.assembler.specs.Lemmas.Bytes use load_cong
+from Rattle.assembler.specs.Loaded use Linked
+from Rattle.assembler.specs.Machine use load
+from Rattle.object.types use FirstLocal, symbol-Symbol as Symbol, symbol-Symbol as Symbols
+from Rattle.table_linking.specs.Loaded use Loaded, executable_of
+from Rattle.tables.specs.Linking use HasConstant, HasSettings
+use Rattle.x64_refinement.specs.Linking as Backend
+from Rattle.x64_refinement.specs.Linking use Growth, Linking
+use RattleBehavior.Behavior
+from RattleFunction.Processor use Image, Routine, Setting
+from RattleLanguage.Bytes use Range, in_range, overlap, range
+from RattleLanguage.Options use is_some
+from RattleLanguage.Value use Provenance, to_c_function, to_function
+from RattleTables.Table use or_zero
+from RattleThreads.Build use Region
+from native.List use get_elem?
+from std.Bool use false, true
+from std.List use [], ◌∷◌
+from std.Option use Option
+from std.Path use ap, ◌∙◌, ◌≡◌
+
+abbrev pub IsConstantIn : Choices → Linked → Provenance → Type 0
+IsConstantIn choices linked (to_function origin callee) =
+    (origin ≡ linked.address (Symbols.Descriptors callee.id) + 8)
+    × (callee.generic_args ≡ [])
+    × (choices.tables.has_descriptor callee.id ≡ true)
+IsConstantIn _ linked (to_c_function origin id) = origin ≡ linked.address (Symbols.Function id)
+IsConstantIn _ _ _ = ⊥
+
+share_nothing : (a b : Range)
+    → ((address : ℕ) → in_range a address ≡ true → ¬ (in_range b address ≡ true))
+    → overlap a b ≡ false
+share_nothing a b apart = grind_qf only (apart a.start, apart b.start)
+
+abbrev pub symbols_in : Choices → Mapped → Routine → Option Symbol
+symbols_in choices mapped =
+    Backend.symbol_for system_call_id choices.tables.has_thunk
+      λ callee choice. get_elem? (callee.id ∷ mapped.layout.instances callee) choice
+
+abbrev pub image_in : Choices → Mapped → Image
+image_in choices mapped = image_of mapped (symbols_in choices mapped)
+
+mod _ (source : Behavior.Source) (choices : Choices) (mapped : Mapped) where
+  abbrev pub setting_at : Region → Setting
+  setting_at region = record {
+    program = source.program;
+    image = image_in choices mapped;
+    stack = region.stack;
+    thread_pointer =
+        region.first_local
+        + (2 ^ 64 - (linked_of mapped).address (Symbols.Marker FirstLocal));
+  }
+
+  abbrev pub loaded_for : Loaded
+  loaded_for = record {
+    program = source.program;
+    linked = linked_of mapped;
+    cache = tables_at mapped;
+    shortcut_words = cache_range mapped;
+    byte = (image_in choices mapped).bytes;
+  }
+
+  abbrev pub linking_for : Growth → Linking
+  linking_for growth = record {
+    declared = choices.declared;
+    executable = record (executable_of loaded_for choices.tables (items mapped)) {
+      copies = mapped.layout.instances;
+    };
+    growth = growth;
+    IsConstant = IsConstantIn choices (linked_of mapped);
+    system_call_id = system_call_id;
+    has_thunk = choices.tables.has_thunk;
+  }
+
+  abbrev constants : (address : ℕ) → ℕ
+  constants address = or_zero ((image_in choices mapped).bytes address)
+
+  has_setting : (address n : ℕ)
+      → (settings_start mapped.layout ≤ address)
+        × (address ≤ settings_start mapped.layout + 16)
+      → load 8 address mapped.layout.ram ≡ n
+      → HasConstant (image_in choices mapped) 8 address n
+  has_setting address _ inside holds =
+      let there = λ (other : ℕ) (above : address ≤ other) (below : other < address + 8).
+        settings_are_in_image mapped (symbols_in choices mapped) other
+          (grind_qf only (inside, above, below)) in
+      record {
+        is_there = λ other above below. ap is_some (there other above below);
+        value =
+            load_cong 8 address address mapped.layout.ram constants
+              (λ i below.
+                ap (λ it. or_zero it % 256) (there (address + i) (omega only) (omega only below)))
+            ∙ holds;
+        is_mapped = omega only (inside, settings_are_inside mapped, mapped.is_low);
+      }
+
+  pub has_settings : HasSettings (image_in choices mapped) (linked_of mapped)
+  has_settings =
+      (has_setting _ _ omega mapped.told.0, has_setting _ _ omega mapped.told.1)
+
+  pub spaces_are_apart : overlap (tables_at mapped) (cache_range mapped) ≡ false
+  spaces_are_apart = share_nothing (tables_at mapped) (cache_range mapped) (tables_are_apart mapped)

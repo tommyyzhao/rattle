@@ -45,10 +45,10 @@ from Rattle.table_linking.specs.Codes use id_of
 from Rattle.table_linking.specs.Objects use HoldsRecipe, IsKnown, is_scope
 from Rattle.table_linking.specs.Written use Use, copy_needs
 from Rattle.tables.specs.Object use DefinesRuntime
-from Rattle.x64_linking.specs.Fills use CanStart, HoldsFills
-from Rattle.x64_linking.specs.Lemmas.CompiledStatics use IsGoodStatic, holds_static
-from Rattle.x64_linking.specs.Objects use Choices, HoldsCode
-from Rattle.x64_linking.specs.Statics use HoldsStatic, HoldsStatics
+from Rattle.linked.specs.Fills use CanStart, HoldsFills
+from Rattle.linked.specs.Lemmas.CompiledStatics use IsGoodStatic, holds_static
+from Rattle.linked.specs.Objects use Choices, HoldsCode
+from Rattle.linked.specs.Statics use HoldsStatic, HoldsStatics
 from Rattle.x64_refinement.specs.Convention use Signature
 from Rattle.x64_refinement.specs.Internal.Startup use AlwaysFills
 from Rattle.x64_refinement.specs.Internal.Statics use CompiledStatic

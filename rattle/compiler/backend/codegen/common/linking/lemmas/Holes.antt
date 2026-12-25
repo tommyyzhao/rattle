@@ -22,12 +22,12 @@ from Rattle.runtime_theory.specs.Lemmas.Memory.Statics use Each
 from Rattle.runtime_theory.specs.Lemmas.Runs use later, ◌◁◌
 from Rattle.runtime_theory.specs.Lemmas.Start use Space, filled_in
 from Rattle.table_linking.specs.Loaded use executable_of
-from Rattle.x64_linking.specs.Fills use HoldsFills, hole_for, holes_among, holes_at, holes_of
+from Rattle.linked.specs.Fills use HoldsFills, hole_for, holes_among, holes_at, holes_of
 from Rattle.x64_linking.specs.Lemmas.Loads use as_indexed, is_item
 from Rattle.x64_linking.specs.Lemmas.Locals use is_only
 from Rattle.x64_linking.specs.Lemmas.Tables use loaded_for
-from Rattle.x64_linking.specs.Objects use Choices, HoldsCode
-from Rattle.x64_linking.specs.Statics use HoldsStatic, HoldsStatics
+from Rattle.linked.specs.Objects use Choices, HoldsCode
+from Rattle.linked.specs.Statics use HoldsStatic, HoldsStatics
 from Rattle.x64_refinement.specs.Convention use word_bytes
 from Rattle.x64_refinement.specs.Internal.StaticDefinitions use IsVariable, with_pointers
 from Rattle.x64_refinement.specs.Internal.Statics use

@@ -1,0 +1,100 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Each command of the headers, as the loader reads it.
+
+from Arm64Process.Loading use Command, command_here, commands_here, commands_size, little, u32_at, u64_at
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_macho_reads.specs.Lemmas.Reading use read-past, read4, read8
+from Rattle.arm64_macho.specs use named, segment_command as segment_bytes, wides, words, zeros
+from Rattle.core.specs.Numbers.Bits use little_endian
+from native.Bool use eqb, eqb-eq-true_iff, ltb
+from native.List use drop, drop-append, drop-length, length, length-append, length-replicate, length-take, replicate, take
+from std.Bool use false, true, ◌&&◌
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub eqb-refl : (n : ℕ) → eqb n n ≡ true
+eqb-refl n = (eqb-eq-true_iff n n).1 refl
+
+-- What follows a command, once its bytes are dropped.
+pub drop-past : (bytes rest : List ℕ) → drop (length bytes) (bytes ++ rest) ≡ rest
+drop-past bytes rest =
+    drop-append (length bytes) bytes rest
+    ∙ ap (λ first. first ++ drop (length bytes - length bytes) rest) (drop-length bytes)
+    ∙ ap (λ n. drop n rest) (let same : length bytes - length bytes ≡ 0 = omega in same)
+
+-- A command read, and then the rest of them.
+pub step : (bytes rest : List ℕ) (it : Command) (count : ℕ)
+    → u32_at (bytes ++ rest) 4 ≡ length bytes
+    → 8 ≤ length bytes → length bytes % 8 ≡ 0
+    → command_here (bytes ++ rest) ≡ some it
+    → commands_here (suc count) (bytes ++ rest)
+      ≡ elim (commands_here count rest) [ some later ↦ some (it ∷ later) | none ↦ none ]
+unfolding commands_here
+step bytes rest it count size big whole here =
+    let small : ltb (length bytes) 8 ≡ false = grind in
+    let even : eqb (length bytes % 8) 0 ≡ true = (eqb-eq-true_iff (length bytes % 8) 0).1 whole in
+    rw (size, small, even, here, drop-past bytes rest) refl
+
+-- A command's size, and then the others'.
+pub size-step : (bytes rest : List ℕ) (count : ℕ) → u32_at (bytes ++ rest) 4 ≡ length bytes
+    → commands_size (suc count) (bytes ++ rest) ≡ length bytes + commands_size count rest
+unfolding commands_size
+size-step bytes rest count size = rw (size, drop-past bytes rest) refl
+
+-- A name's field has 16 bytes, if the name fits.
+pub length-named : (name : List ℕ) → length name ≤ 16 → length (named 16 name) ≡ 16
+unfolding replicate
+length-named name fits =
+    rw (length-append (take 16 name) (zeros (16 - length name)), length-take 16 name, length-replicate {A = ℕ} (16 - length name) 0) omega
+
+mod _ (a s o st r f : ℕ) (rest : List ℕ) where
+  -- The segment's numbers, after its kind, its size and its name.
+  abbrev numbers_after : List ℕ
+  numbers_after = wides [ a, s, o, st ] ++ (words [ r, r, 0, f ] ++ rest)
+
+  pub numbers-read :
+      (little 8 numbers_after 0 ≡ a % 2 ^ 64) × (little 8 numbers_after 8 ≡ s % 2 ^ 64)
+      × (little 8 numbers_after 16 ≡ o % 2 ^ 64) × (little 8 numbers_after 24 ≡ st % 2 ^ 64)
+      × (little 4 numbers_after 32 ≡ r % 2 ^ 32) × (little 4 numbers_after 36 ≡ r % 2 ^ 32)
+      × (little 4 numbers_after 40 ≡ 0) × (little 4 numbers_after 44 ≡ f % 2 ^ 32)
+  unfolding little native.List.get_or
+  numbers-read = (omega, omega, omega, omega, omega, omega, omega, omega)
+
+  -- A segment's command, read back: its numbers, and its rights for both of the two fields that hold them.
+  pub segment-here : (name : List ℕ) → length name ≤ 16
+      → command_here (segment_bytes name a s o st r f ++ rest)
+        ≡ some (Command.segment_command (record {
+            address = a % 2 ^ 64; size = s % 2 ^ 64; offset = o % 2 ^ 64; stored = st % 2 ^ 64;
+            rights = r % 2 ^ 32; flags = f % 2 ^ 32;
+          }))
+  unfolding command_here
+  segment-here name fits =
+      let pre = words [ 0x19, 72 ] ++ named 16 name in
+      let pre_size : length pre ≡ 24 = length-append (words [ 0x19, 72 ]) (named 16 name) ∙ ap (λ n. 8 + n) (length-named name fits) in
+      let bytes = segment_bytes name a s o st r f ++ rest in
+      let shape : bytes ≡ pre ++ numbers_after =
+          simp (append_assoc) refl in
+      let past : (count k : ℕ) → little count bytes (24 + k) ≡ little count numbers_after k =
+          λ count k.
+            ap (λ it. little count it (24 + k)) shape
+            ∙ ap (λ m. little count (pre ++ numbers_after) (m + k)) (sym pre_size)
+            ∙ read-past pre numbers_after count k in
+      let read = numbers-read in
+      let kind : u32_at bytes 0 ≡ 25 = unfold little native.List.get_or in refl in
+      let size : u32_at bytes 4 ≡ 72 = unfold little native.List.get_or in refl in
+      rw (kind, size, past 4 40, read.6, past 4 32, read.4, past 4 36, read.5, past 8 0, read.0, past 8 8, read.1,
+          past 8 16, read.2, past 8 24, read.3, past 4 44, read.7, eqb-refl (r % 2 ^ 32))
+        refl
+
+  -- What `step` needs of a segment's command: it says its size, which is 72.
+  pub segment-size : (name : List ℕ) → length name ≤ 16
+      → (u32_at (segment_bytes name a s o st r f ++ rest) 4 ≡ length (segment_bytes name a s o st r f))
+        × (8 ≤ length (segment_bytes name a s o st r f)) × (length (segment_bytes name a s o st r f) % 8 ≡ 0)
+  segment-size name fits =
+      let size : length (segment_bytes name a s o st r f) ≡ 72 =
+          simp (length-append) (rw (length-take 16 name, length-replicate {A = ℕ} (16 - length name) 0) omega) in
+      let read : u32_at (segment_bytes name a s o st r f ++ rest) 4 ≡ 72 = unfold little native.List.get_or in refl in
+      (read ∙ sym size, rw size omega, rw size refl)

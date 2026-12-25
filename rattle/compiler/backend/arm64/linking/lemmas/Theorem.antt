@@ -1,0 +1,43 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The generator's theorem for a program in an arm64 processor's memory.
+
+from Rattle.arm64_linking.specs.Lemmas.Functions use all_implement, host_at
+from Rattle.arm64_linking.specs.Lemmas.Items use items, linked_of
+from Rattle.arm64_linking.specs.Lemmas.Serving use growth_for, serves_tables
+from Rattle.arm64_linking.specs.Lemmas.Tables use linking_for, setting_at
+from Rattle.arm64_linking.specs.Mapped use Mapped
+from Rattle.arm64_linking.specs.Objects use Choices, FitsBackend, HoldsCode, HoldsForeign
+from Rattle.arm64_theory.specs.Chip use arm64_chip
+from Rattle.arm64_theory.specs.Lemmas.Follows use arm64_follows
+from Rattle.assembler.specs.Lemmas.Running use processor_of
+from Rattle.x64_refinement.specs.Lemmas.Activation use Host
+from Rattle.x64_refinement.specs.Linking use abi_of
+use RattleBehavior.Behavior
+from RattleFunction.Function use Implements
+from RattleLanguage.Syntax use FunctionId
+from RattleThreads.Build use Region
+from std.Bool use Bool
+from std.Path use ◌≡◌
+
+mod _ (source : Behavior.Source) (choices : Choices) (mapped : Mapped)
+    (holds : HoldsCode source.program choices (items mapped)) (fits : FitsBackend source)
+    (has_copies : choices.tables.copies ≡ mapped.layout.instances) (region : Region) where
+  abbrev pub arm64_host : Host (linked_of mapped)
+  arm64_host =
+      host_at source choices mapped (growth_for source choices mapped fits holds has_copies)
+        (serves_tables source choices mapped fits holds has_copies) holds fits
+        arm64_follows region
+
+  -- `processor_of arm64_chip` runs A64 by the model in `../../model`.
+  pub arm64_implements : {uses_avx512 : Bool}
+      → HoldsForeign uses_avx512 source.program.foreign (items mapped)
+      → (id : FunctionId)
+      → Implements
+          (processor_of arm64_chip (abi_of arm64_chip arm64_host.linking))
+          (setting_at source choices mapped region)
+          id
+  arm64_implements =
+      all_implement source choices mapped (growth_for source choices mapped fits holds has_copies)
+        (serves_tables source choices mapped fits holds has_copies) holds fits
+        arm64_follows region

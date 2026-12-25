@@ -3,7 +3,7 @@
 
 //! What the recording compiler prints of each function, for `frames` to read.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 #![dialect(Rust)]
 
 use base::Name;

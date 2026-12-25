@@ -1,0 +1,74 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A host call's request, in the process's steps: its words run from where the chip stands for the caller's core to
+-- where PC is the function of libSystem's that the table's slot names.
+
+from Arm64.Execute use Access, load
+from Arm64Process.Process use Callee, Process, running_with
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.String use String
+from Rattle.arm64_hosted.specs.Lemmas.Calling use
+    IsSlotLoad, after_save, after_slot_call, before_slot, calling_core, request-runs, request_words, save-outside, slot-call-pc
+from Rattle.arm64_hosted.specs.Lemmas.Memory use load8-same, richer-load8
+from Rattle.arm64_hosted.specs.Lemmas.Steps use Agrees, ProcRuns, bridge-keeps, then-runs, view
+from Rattle.arm64_theory.specs.Chip use arm64_chip, wanted
+from Rattle.arm64_theory.specs.Lemmas.Steps use HasWords, Stands, no_hole
+from Rattle.assembler.specs.Follows use Allows, HasImage, ReadsImage
+from Rattle.assembler.specs.Loaded use displace
+from Rattle.assembler.specs.Machine use Core
+from Rattle.assembler.types use R11
+from RattleFunction.Processor use Cpu, plain
+from Arm64.State use Registers
+from std.Bool use Bool, true
+from std.Logic use ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Where the request's run arrives: just after the call, and the chip stood for the calling core before the slot's
+-- load.
+abbrev pub Arrived : (core : Core) (now : Cpu Registers) (table slot start : ℕ) → Cpu Registers → Type 0
+Arrived core now table slot start a =
+    Stands no_hole (calling_core core now table) (start + 104) (before_slot now) × (a ≡ after_slot_call slot (before_slot now))
+
+pub request-arrives : {image : RattleFunction.Processor.Image} {readable writable : ℕ → Bool}
+    {P : Process → Type 0} {core : Core}
+    (distance slot start function : ℕ) (callee : Callee) (p : Process)
+    → Agrees image (plain readable writable) p
+    → IsSlotLoad slot
+    → HasWords image start (request_words distance slot)
+    → Stands no_hole core start (view p) → start % 4 ≡ 0 → start + 112 < 2 ^ 47
+    → 128 ≤ p.registers.sp % 2 ^ 64 → p.registers.sp % 2 ^ 64 < 2 ^ 47
+    → ((a : ℕ) → p.registers.sp % 2 ^ 64 - 128 ≤ a → a < p.registers.sp % 2 ^ 64 → writable a ≡ true)
+    → HasImage image (after_save (view p)).bytes → ReadsImage image (plain readable writable)
+    → Allows (plain readable writable)
+        (wanted (some (Access.reads ((displace (start + 104) distance + 8 * slot) % 2 ^ 64) 8)))
+    -- The slot: what it holds, a function of libSystem's, and that it is outside the save's bytes.
+    → load 8 ((displace (start + 104) distance + 8 * slot) % 2 ^ 64) p.bytes ≡ function → function < 2 ^ 64
+    → ((displace (start + 104) distance + 8 * slot) % 2 ^ 64 + 8 ≤ p.registers.sp % 2 ^ 64 - 128)
+      ⊎ (p.registers.sp % 2 ^ 64 ≤ (displace (start + 104) distance + 8 * slot) % 2 ^ 64)
+    → p.bound function ≡ some (callee)
+    → ((q : Process) → Agrees image (plain readable writable) q
+        → Arrived core (view p) (displace (start + 104) distance) slot start (view q)
+        → q ≡ running_with p q.registers q.bytes
+        → q.bound q.registers.pc ≡ some (callee)
+        → ProcRuns P q)
+    → ProcRuns P p
+request-arrives {image} {readable} {writable} {P} {core} distance slot start function callee p agrees decodes words
+    stands aligned low deep high room has reads allowed holds small apart bound done =
+    let table = displace (start + 104) distance in
+    let slot_at = (table + 8 * slot) % 2 ^ 64 in
+    let runs = request-runs {Then = Arrived core (view p) table slot start} distance slot start (view p) decodes words
+        stands aligned low deep high room has reads allowed (λ there. (there, refl)) in
+    then-runs (bridge-keeps (view p) runs p refl agrees) (λ q arrived.
+      let (agrees_q, (there, is), kept_q) = arrived in
+      let mid = before_slot (view p) in
+      let r11 : mid.registers.x 11 % 2 ^ 64 ≡ table = there.register R11 refl in
+      let kept : (b : ℕ) → slot_at ≤ b → b < slot_at + 8 → mid.bytes b ≡ p.bytes b =
+          λ b above below. ap (λ f. f b) there.bytes ∙ save-outside (view p) b deep high (omega (apart, above, below)) in
+      let pc : q.registers.pc ≡ function =
+          ap (λ c. c.registers.pc) is ∙ slot-call-pc slot mid
+          ∙ ap (λ v. Arm64.RicherRuns.load_bytes 8 ((v + 8 * slot) % 2 ^ 64) mid.bytes % 2 ^ 64) r11
+          ∙ ap (λ v. v % 2 ^ 64) (richer-load8 slot_at mid.bytes ∙ load8-same slot_at mid.bytes p.bytes kept ∙ holds)
+          ∙ omega small in
+      done q agrees_q (there, is) kept_q (ap q.bound pc ∙ ap (λ r. r.bound function) kept_q ∙ bound))

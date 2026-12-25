@@ -1,0 +1,254 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Running a sequence of words, and what is known between two of them.
+
+from Arm64.Decode use Instr, decode
+from Arm64.Execute use access_of, execute, holds, is_predictable
+from Arm64.State use Registers, reg, with_pc, with_reg
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_theory.specs.Chip use HasWord, IsNext, arm64_chip, cpu_of, machine_of, wanted
+from Rattle.arm64_theory.specs.Lemmas.Decoding use number-lt
+from Rattle.assembler.specs.Encoding use code_bytes, condition_code, number, xmm_number
+from Rattle.assembler.specs.Follows use Allows, HasCode, Runs, Shows, advances
+from Rattle.assembler.specs.Lemmas.Appends use split_text
+from Rattle.assembler.specs.Lemmas.Running use register_number-injective
+from Rattle.assembler.specs.Loaded use HasText, Linked
+from Rattle.assembler.specs.Machine use Core, Flags, is_known, register_number, set_register, test
+from Rattle.assembler.specs.Instructions use Register, Xmm
+from Rattle.assembler.types use instruction-Condition as Condition
+from Rattle.object.specs.Code use little_endian
+from Rattle.object.specs.Lemmas.Relocate use length-little_endian
+from RattleFunction.Processor use Cpu, Image, Rights
+from native.Bool use eqb
+from native.List use get_or, length, length-append
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use none, some
+from std.Path use ap, fun_ext, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ## Words of code
+
+pub data HasWords (image : Image) : (address : ℕ) → List ℕ → Type 0 where
+  ends : {address : ℕ} → HasWords image address []
+  then : {address word : ℕ} {rest : List ℕ}
+      → HasWord image address word
+      → HasWords image (address + 4) rest
+      → HasWords image address (word ∷ rest)
+
+pub data AreWords : List ℕ → Type 0 where
+  no_words : AreWords []
+  and_word : {word : ℕ} {rest : List ℕ} → word < 2 ^ 32 → AreWords rest → AreWords (word ∷ rest)
+
+byte_of : (word i : ℕ) → i < 4 → get_or (little_endian 4 word) i 0 ≡ word / 256 ^ i % 256
+unfolding little_endian
+byte_of word zero _ = omega only
+byte_of word (suc zero) _ = omega only
+byte_of word (suc (suc zero)) _ = omega only
+byte_of word (suc (suc (suc zero))) _ = omega only
+byte_of word (suc (suc (suc (suc _)))) never = absurd (omega only never)
+
+pub has_words : (image : Image) (linked : Linked) (words : List ℕ) (address : ℕ)
+    → HasCode image linked
+    → HasText linked.text address (code_bytes words)
+    → AreWords words
+    → HasWords image address words
+unfolding code_bytes
+has_words image linked [] address code text _ = ends
+has_words image linked (word ∷ rest) address code text (and_word is_word are_words) =
+    let (first, others) = split_text (little_endian 4 word) (code_bytes rest) text in
+    let size = length-little_endian 4 word in
+    let found = λ (i : ℕ) (is_index : i < 4).
+      code (address + i) _
+        (first.byte i (omega only (size, is_index)) ∙ ap some (byte_of word i is_index)) in
+    then
+      (record {
+        is_word = is_word;
+        byte = λ i is_index. (found i is_index).0;
+        is_code = λ i is_index. (found i is_index).1;
+      })
+      (has_words image linked rest (address + 4) code
+        (subst (λ n. HasText linked.text (address + n) (code_bytes rest)) size others) are_words)
+
+some_same : {a b : ℕ} → some a ≡ some b → a ≡ b
+some_same same = cc only same
+
+same_word : {image : Image} {address a b : ℕ}
+    → HasWord image address a
+    → HasWord image address b
+    → a ≡ b
+same_word {image} {address} {a} {b} one other =
+    let each = λ (i : ℕ) (is_index : i < 4).
+      some_same (sym (one.byte i is_index) ∙ other.byte i is_index) in
+    omega only (each 0 omega, each 1 omega, each 2 omega, each 3 omega, one.is_word, other.is_word)
+
+pub word_at : {image : Image} {a b word : ℕ} → a ≡ b → HasWord image b word → HasWord image a word
+word_at {image} {word = word} same it = subst⁻¹ (λ address. HasWord image address word) same it
+
+-- ## One step
+
+-- It runs, and takes at least one step.
+abbrev pub Goes :
+    (image : Image) → Rights → (Then : Cpu Registers → Type 0) → Cpu Registers → Type 0
+Goes image rights Then now =
+    arm64_chip.MayRun image rights now
+    × ((after : Cpu Registers)
+        → arm64_chip.Step image rights now after
+        → Runs arm64_chip image rights Then after)
+
+pub on : {image : Image} {rights : Rights} {Then : Cpu Registers → Type 0} {now : Cpu Registers}
+    → Goes image rights Then now
+    → Runs arm64_chip image rights Then now
+on goes = advances goes.0 goes.1
+
+mod _ {image : Image} {rights : Rights} {now : Cpu Registers} {i : Instr} {word : ℕ}
+    (has_word : HasWord image now.registers.pc word) (is_aligned : now.registers.pc % 4 ≡ 0)
+    (means : decode word ≡ some i) (can_predict : is_predictable i ≡ true) where
+  is_next : IsNext image now.registers i
+  is_next = record {
+    word = word;
+    is_aligned = is_aligned;
+    has_word = has_word;
+    means = means;
+    is_predictable = can_predict;
+  }
+
+  pub goes_one_way : (after : Cpu Registers)
+      → arm64_chip.Step image rights now after
+      → after ≡ cpu_of (execute i (machine_of now))
+  goes_one_way after (other, next, same) =
+      let same_instr : other ≡ i =
+        cc only (next.means, means, ap decode (same_word next.has_word has_word)) in
+      same ∙ ap (λ it. cpu_of (execute it (machine_of now))) same_instr
+
+  pub may_run :
+      Allows rights (wanted (access_of i now.registers)) → arm64_chip.MayRun image rights now
+  may_run allowed = (i, is_next, allowed)
+
+  -- The first step of a few.
+  pub first_step : {Then : Cpu Registers → Type 0}
+      → Allows rights (wanted (access_of i now.registers))
+      → Runs arm64_chip image rights Then (cpu_of (execute i (machine_of now)))
+      → Goes image rights Then now
+  first_step {Then} allowed rest = (may_run allowed, λ after went.
+      subst⁻¹ (Runs arm64_chip image rights Then) (goes_one_way after went) rest)
+
+-- ## Between steps
+
+-- The processor is at this address, and stands for this core but for the register with one number.
+pub record Stands (hole : ℕ) (s : Core) (pc : ℕ) (now : Cpu Registers) : Type 0 where
+  pub is_at : now.registers.pc ≡ pc
+  pub register : (r : Register)
+      → eqb (number r) hole ≡ false
+      → now.registers.x (number r) % 2 ^ 64 ≡ s.register r
+  pub xmm : (x : Xmm) → now.registers.q (xmm_number x) % 2 ^ 64 ≡ s.xmm x
+  pub wide :
+      now.registers.q 16 % 2 ^ 128 + 2 ^ 128 * (now.registers.q 17 % 2 ^ 128) ≡ s.wide
+  pub flags : (c : Condition)
+      → is_known c s.flags ≡ true
+      → holds (condition_code c) now.registers ≡ test c s.flags
+  pub bytes : now.bytes ≡ s.bytes
+
+-- No register of ours has it.
+abbrev pub no_hole : ℕ
+no_hole = 31
+
+pub shows : {s : Core} {pc : ℕ} {now : Cpu Registers}
+    → Stands no_hole s pc now
+    → Shows arm64_chip now.registers pc s
+shows stands = record {
+  is_at = stands.is_at;
+  register = fun_ext λ r. stands.register r (grind_qf only (number-lt r));
+  xmm = fun_ext stands.xmm;
+  wide = stands.wide;
+  flags = stands.flags;
+}
+
+pub stands : {s : Core} {pc : ℕ} {registers : Registers}
+    → Shows arm64_chip registers pc s
+    → Stands no_hole s pc (record { registers = registers; bytes = s.bytes })
+stands shows = record {
+  is_at = shows.is_at;
+  register = λ r _ i. shows.register i r;
+  xmm = λ x i. shows.xmm i x;
+  wide = shows.wide;
+  flags = shows.flags;
+  bytes = refl;
+}
+
+-- A write to a register that isn't ours, or to the hole.
+pub writes_aside : {hole : ℕ} {s : Core} {pc : ℕ} {now : Cpu Registers} (d word next : ℕ)
+    → ((r : Register) → eqb (number r) hole ≡ false → eqb (number r) d ≡ false)
+    → Stands hole s pc now
+    → Stands hole s next
+        (record { registers = with_pc next (with_reg d word now.registers); bytes = now.bytes })
+writes_aside d word next is_aside old = record {
+  is_at = refl;
+  register = λ r is_ours. grind_qf only (is_aside r is_ours, old.register r is_ours);
+  xmm = old.xmm;
+  wide = old.wide;
+  flags = old.flags;
+  bytes = old.bytes;
+}
+
+-- Once the hole has its word, the processor stands for a core with that register set.
+pub fills : {s : Core} {pc : ℕ} {now : Cpu Registers} (r : Register) (word : ℕ)
+    → now.registers.x (number r) % 2 ^ 64 ≡ word
+    → Stands (number r) s pc now
+    → Stands no_hole (set_register r word s) pc now
+fills {s} {now = now} r word has_word old = record {
+  is_at = old.is_at;
+  register = λ other _. by_number other (eqb (number other) (number r)) refl;
+  xmm = old.xmm;
+  wide = old.wide;
+  flags = old.flags;
+  bytes = old.bytes;
+}
+  where
+    by_number : (other : Register) (same : Bool)
+        → eqb (number other) (number r) ≡ same
+        → now.registers.x (number other) % 2 ^ 64 ≡ (set_register r word s).register other
+    by_number other true is_same =
+        rw is_same (ap (λ it. now.registers.x it % 2 ^ 64) (grind_qf only is_same) ∙ has_word)
+    by_number other false differs = rw differs (old.register other differs)
+
+pub opens : {s : Core} {pc : ℕ} {now : Cpu Registers} (hole : ℕ)
+    → Stands no_hole s pc now
+    → Stands hole s pc now
+opens hole old = record {
+  is_at = old.is_at;
+  register = λ r _. old.register r (grind_qf only (number-lt r));
+  xmm = old.xmm;
+  wide = old.wide;
+  flags = old.flags;
+  bytes = old.bytes;
+}
+
+-- ## Reading
+
+pub reads_register : {hole pc : ℕ} {s : Core} {now : Cpu Registers} (r : Register)
+    → eqb (number r) hole ≡ false
+    → Stands hole s pc now
+    → reg now.registers (number r) ≡ s.register r
+reads_register r is_ours old =
+    let is_no_zero : eqb (number r) 31 ≡ false = grind_qf only (number-lt r) in
+    rw is_no_zero (old.register r is_ours)
+
+pub is_no_hole : (r : Register) → eqb (number r) no_hole ≡ false
+is_no_hole r = grind_qf only (number-lt r)
+
+pub register-lt : {pc : ℕ} {s : Core} {now : Cpu Registers} (r : Register)
+    → Stands no_hole s pc now
+    → s.register r < 2 ^ 64
+register-lt r old = omega only (old.register r (is_no_hole r))
+
+pub forgets_flags : {hole pc : ℕ} {s : Core} {now : Cpu Registers}
+    → Stands hole s pc now
+    → Stands hole (record s { flags = Flags.unknown_flags }) pc now
+forgets_flags old = record {
+  is_at = old.is_at;
+  register = old.register;
+  xmm = old.xmm;
+  wide = old.wide;
+  flags = λ _ never. absurd (cc only never);
+  bytes = old.bytes;
+}

@@ -1,0 +1,46 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The registers, and how an instruction names them.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌^◌
+from native.Bool use eqb
+from std.Bool use Bool, cond
+
+pub record Registers : Type 0 where
+  pub x : (number : ℕ) → ℕ  -- X0 to X30
+  pub sp : ℕ
+  pub pc : ℕ
+  pub n : Bool
+  pub z : Bool
+  pub c : Bool
+  pub v : Bool
+  pub q : (number : ℕ) → ℕ  -- V0 to V31
+
+-- Number 31 is the zero register in most places.
+abbrev pub reg : Registers → (number : ℕ) → ℕ
+reg s number = cond (eqb number 31) 0 (s.x number % 2 ^ 64)
+
+-- And the stack pointer where it is the base of an access.
+abbrev pub base : Registers → (number : ℕ) → ℕ
+base s number = cond (eqb number 31) (s.sp % 2 ^ 64) (s.x number % 2 ^ 64)
+
+abbrev pub with_reg : (number word : ℕ) → Registers → Registers
+with_reg number word s = record s { x = λ other. cond (eqb other number) word (s.x other) }
+
+abbrev pub with_base : (number word : ℕ) → Registers → Registers
+with_base number word s = record s {
+  x = λ other. cond (eqb other number) word (s.x other);
+  sp = cond (eqb number 31) word s.sp;
+}
+
+-- A vector register, of which an instruction writes all 128 bits.
+abbrev pub vector : Registers → (number : ℕ) → ℕ
+vector s number = s.q number % 2 ^ 128
+
+abbrev pub with_vector : (number word : ℕ) → Registers → Registers
+with_vector number word s = record s {
+  q = λ other. cond (eqb other number) word (s.q other);
+}
+
+abbrev pub with_pc : (address : ℕ) → Registers → Registers
+with_pc address s = record s { pc = address }

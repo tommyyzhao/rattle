@@ -1,0 +1,171 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `add_checked_returns` isn't empty: here is a processor that meets all that it assumes, about to call
+-- `add_checked(19, 23)`. The code is at 65536, and the stack's top is 1048576.
+
+from Arm64.Decode use Instr
+from Arm64.Execute use execute
+from Arm64.State use Registers
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip, cpu_of, machine_of
+from Rattle.arm64_theory.specs.Lemmas.AddChecked use
+    HasReturned, IsCalled, add_checked_returns, add_checked_words
+from Rattle.arm64_theory.specs.Lemmas.Steps use HasWords, ends, then
+from Rattle.assembler.specs.Encoding use code_bytes
+from Rattle.assembler.specs.Follows use Runs
+from Rattle.assembler.specs.Loaded use displace, sign_extend
+from Rattle.assembler.specs.Machine use load
+from Rattle.object.specs.Code use little_endian
+from RattleFunction.Processor use Cpu, Image, Rights, plain
+from RattleLanguage.Bytes use in_range, range
+from native.Bool use eqb, leb, ltb
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, subst⁻¹, ◌∙◌, ◌≡◌
+
+-- A step always has somewhere to go, so `Runs` can't hold for want of one.
+pub can_step : (image : Image) (rights : Rights) (now : Cpu Registers)
+    → arm64_chip.MayRun image rights now
+    → (after : Cpu Registers) × arm64_chip.Step image rights now after
+can_step image rights now (i, next, _) = (cpu_of (execute i (machine_of now)), (i, next, refl))
+
+abbrev code : List ℕ
+code = add_checked_words 4096
+
+abbrev byte_in : (address : ℕ) → ℕ
+byte_in address = get_or code ((address - 65536) / 4) 0 / 256 ^ ((address - 65536) % 4) % 256
+
+abbrev is_in_code : (address : ℕ) → Bool
+is_in_code address = leb 65536 address && ltb address 65700
+
+abbrev an_image : Image
+an_image = record {
+  bytes = λ address. cond (is_in_code address) (some (byte_in address)) none;
+  code = range 65536 164;
+  entry = λ _. none;
+  static_address = λ _. 0;
+  thread_local_offset = λ _ _ _. none;
+  cache_words = range 0 0;
+  table_space = range 0 0;
+  instance = λ _. [];
+}
+
+all_fit : List ℕ → Bool
+all_fit [] = true
+all_fit (word ∷ rest) = ltb word (2 ^ 32) && all_fit rest
+
+each_fits : (words : List ℕ) (k : ℕ) → all_fit words ≡ true → get_or words k 0 < 2 ^ 32
+unfolding all_fit
+each_fits [] _ _ = omega only
+each_fits (word ∷ rest) zero fit = grind_qf only fit
+each_fits (word ∷ rest) (suc k) fit = each_fits rest k (grind_qf only fit)
+
+code_fits : all_fit code ≡ true
+unfolding all_fit
+code_fits = refl
+
+word_of : (k : ℕ) → k < 41 → HasWord an_image (65536 + 4 * k) (get_or code k 0)
+word_of k is_index = record {
+  is_word = each_fits code k code_fits;
+  byte = λ i is_byte.
+      let inside : is_in_code (65536 + 4 * k + i) ≡ true = grind_qf only (is_index, is_byte) in
+      let quotient : (65536 + 4 * k + i - 65536) / 4 ≡ k = omega only is_byte in
+      let remainder : (65536 + 4 * k + i - 65536) % 4 ≡ i = omega only is_byte in
+      rw (inside, quotient, remainder) refl;
+  is_code = λ i is_byte. grind_qf only (is_index, is_byte);
+}
+
+moved : (i j : ℕ) → i ≡ j → get_or code i 0 ≡ get_or code j 0
+moved _ _ same = ap (λ n. get_or code n 0) same
+
+words_from : (words : List ℕ) (k : ℕ)
+    → k + length words ≤ 41
+    → ((j : ℕ) → j < length words → get_or words j 0 ≡ get_or code (k + j) 0)
+    → HasWords an_image (65536 + 4 * k) words
+words_from [] _ _ _ = ends
+words_from (word ∷ rest) k fits same =
+    then
+      (subst⁻¹ (HasWord an_image (65536 + 4 * k))
+        (same 0 (omega only) ∙ moved (k + 0) k (omega only))
+        (word_of k (omega only fits)))
+      (subst (λ at. HasWords an_image at rest) {x = 65536 + 4 * (k + 1)} (omega only)
+        (words_from rest (k + 1) (omega only fits) λ j is_index.
+          same (suc j) (omega only is_index) ∙ moved (k + suc j) (k + 1 + j) (omega only)))
+
+-- The address to return to, 131072, is on the stack.
+abbrev some_bytes : (address : ℕ) → ℕ
+some_bytes address =
+    cond (is_in_code address) (byte_in address) (cond (eqb address 1048578) 2 0)
+
+abbrev a_processor : Cpu Registers
+a_processor = record {
+  registers = record {
+    x = λ number.
+        cond (eqb number 7) 19 (cond (eqb number 6) 23 (cond (eqb number 4) 1048576 0));
+    sp = 0;
+    pc = 65536;
+    n = false;
+    z = false;
+    c = false;
+    v = false;
+    q = λ _. 0;
+  };
+  bytes = some_bytes;
+}
+
+abbrev allowed : (address : ℕ) → Bool
+allowed address = is_in_code address || (leb 1048472 address && ltb address 1048584)
+
+is_low : displace (65536 + 76) 4096 < 2 ^ 47
+unfolding sign_extend
+is_low = omega
+
+in_code : (address n : ℕ) → an_image.bytes address ≡ some n → address + 104 < 1048576
+in_code address n found = by_test (is_in_code address) refl found
+  where
+    by_test : (b : Bool) → is_in_code address ≡ b → an_image.bytes address ≡ some n → address + 104 < 1048576
+    by_test true inside _ = grind_qf only inside
+    by_test false outside found = absurd (cc only (rw outside at found))
+
+reads : (address n : ℕ) (b : Bool)
+    → is_in_code address ≡ b
+    → an_image.bytes address ≡ some n
+    → some_bytes address ≡ n
+reads address n true inside found = rw inside (cc only (rw inside at found))
+reads address n false outside found = absurd (cc only (rw outside at found))
+
+may_read : (address n : ℕ) (b : Bool)
+    → is_in_code address ≡ b
+    → an_image.bytes address ≡ some n
+    → allowed address ≡ true
+may_read address n true inside _ = rw inside refl
+may_read address n false outside found = absurd (cc only (rw outside at found))
+
+is_called : IsCalled an_image allowed allowed 19 23 1048576 131072 a_processor
+unfolding load
+is_called = record {
+  distance = 4096;
+  has_code = words_from code 0 (omega only) λ j _. moved j (0 + j) (omega only);
+  is_aligned = refl;
+  code_is_low = omega;
+  distance_fits = omega;
+  first = refl;
+  second = refl;
+  stack_is = refl;
+  has_room = (omega, omega);
+  returns_to = (refl, omega);
+  overflow_is_low = is_low;
+  frame = λ address is_start is_end.
+      (grind_qf only (is_start, is_end), grind_qf only (is_start, is_end));
+  code_is_apart = λ address n found. inl (in_code address n found);
+  image_is_in_memory = λ address n found. reads address n (is_in_code address) refl found;
+  reads_image = λ address n found. may_read address n (is_in_code address) refl found;
+}
+
+-- So the code runs, and leaves 42.
+pub forty_two :
+    Runs arm64_chip an_image (plain allowed allowed) (HasReturned 42 1048576 131072 a_processor) a_processor
+forty_two = add_checked_returns an_image allowed allowed 19 23 1048576 131072 a_processor omega is_called

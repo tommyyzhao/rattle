@@ -1,0 +1,56 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod Imports {𝓁} ⦃this_target : ThisTarget⦄ where
+from Rattle.arm64_macho.crate.proofs use import_names-snoc, names_fit-snoc, import_words-snoc, texts-snoc, words-snoc
+from Rattle.arm64_macho.specs use import_names, import_words, names_fit, name_bytes, texts, words
+from native.Bool use ltb, ltb-eq-true_iff
+from std.Bool use true
+from Prim.Native.Nat use ◌<◌, ◌^◌
+from native.List use length
+from Rattle.goal_lemmas.specs.Bridge {𝓁} use appended
+from native.List use length-append
+from std.List use [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from Prim.Native.Nat use ◌+◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+use Rattle.arm64_macho.crate.needs as goal
+use Rattle.goal_lemmas.specs.Loops as loops
+
+-- One import more: its word, at the names' length, and its name.
+pub add_imports-loop-import-preserved : goal.add_imports-loop-import-preserved-goal {𝓁}
+add_imports-loop-import-preserved known =
+    let it = known.loop-import.invariant in
+    let item = known.in-Some.field-0.now in
+    let steps : known.loop-import.import-iterator ≡ item ∷ known.borrow-next.new =
+        rw known.in-Some.is at known.next.ensures.value.lower in
+    let bytes : known.as_bytes.result.now ≡ item.now = known.as_bytes.ensures.same in
+    let names : known.borrow-push-2.new ≡ known.args.names.old ++ import_names (texts (it.yielded ++ [ item ])) =
+        rw (texts-snoc it.yielded item, import_names-snoc (texts it.yielded) item.now,
+            known.push-2.ensures.value, appended known.extend_from_slice.ensures.value, known.push.ensures.value,
+            bytes, it.holds.0)
+          (simp (append_assoc) refl) in
+    let at : known.in_ok-at.field-0 ≡ length known.args.names.old + length (import_names (texts it.yielded)) =
+        (known.narrow-at.ensures.value known.in_ok-at.field-0 known.in_ok-at.is).0
+        ∙ known.len.ensures.value
+        ∙ ap length it.holds.0
+        ∙ length-append known.args.names.old (import_names (texts it.yielded)) in
+    let functions :
+          known.borrow-put.new
+          ≡ known.args.functions.old
+            ++ words (import_words known.args.library (length known.args.names.old) (texts (it.yielded ++ [ item ]))) =
+        rw (texts-snoc it.yielded item,
+            import_words-snoc known.args.library (length known.args.names.old) (texts it.yielded) item.now,
+            words-snoc (import_words known.args.library (length known.args.names.old) (texts it.yielded)) _,
+            known.put.ensures.value, it.holds.1, at)
+          (simp (append_assoc, append-nil) refl) in
+    let same : known.as_bytes-bytes.result.now ≡ item.now = known.as_bytes-bytes.ensures.same in
+    let starts : ltb (length known.args.names.old + length (import_names (texts it.yielded))) (2 ^ 23) ≡ true =
+        (ltb-eq-true_iff _ _).1 (subst (λ n. n < 2 ^ 23) at known.if-at.is) in
+    let short : ltb (length item.now) 4095 ≡ true =
+        (ltb-eq-true_iff _ _).1 (subst (λ n. n < 4095) (known.len-else-at.ensures.value ∙ ap length same) known.if-len-ge4095.is) in
+    let clean : name_bytes item.now ≡ true = subst (λ l. name_bytes l ≡ true) same (known.has_zero.ensures.value known.if-has_zero.is) in
+    let fits : names_fit (length known.args.names.old) (texts (it.yielded ++ [ item ])) ≡ true =
+        rw (texts-snoc it.yielded item)
+          (names_fit-snoc _ (texts it.yielded) item.now it.holds.2 (rw (starts, short, clean) refl)) in
+    loops.yielded_step it steps (names, functions, fits)

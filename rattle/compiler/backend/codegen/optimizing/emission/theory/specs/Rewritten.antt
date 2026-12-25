@@ -293,6 +293,7 @@ SparesReserved (Item.AddrOf to _) = IsOrdinary to.n
 SparesReserved (Item.Address to _) = IsOrdinary to.n
 SparesReserved (Item.Inst (Inst.Push _)) = ⊥
 SparesReserved (Item.Inst (Inst.Pop _)) = ⊥
+SparesReserved (Item.Inst (Inst.A64 _)) = ⊥
 SparesReserved _ = Unit
 
 -- ## What each item needs of the stack
@@ -422,6 +423,7 @@ mod _ (red_zone : ℕ) (names : Names) (items : List Item) (size : ℕ) (is_late
   Fits _ (Item.Inst Inst.Ud2) = Unit
   Fits _ (Item.Inst (Inst.Push _)) = ⊥
   Fits _ (Item.Inst (Inst.Pop _)) = ⊥
+  Fits _ (Item.Inst (Inst.A64 _)) = ⊥
   Fits i _ = Flows i (suc i)
 
   abbrev pub IsSparing : (i : ℕ) → Type 0

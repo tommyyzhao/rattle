@@ -3,10 +3,11 @@
 
 -- Machine code before and after linking.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌≤◌
 from Rattle.base.specs.Text use Bytes
 from Rattle.object.types use
-    Address, AddressOrStub, FarHigh, FarLow, Near, NearOrStub, WordHigh, WordLow,
+    Address, AddressOrStub, Call, CallOrStub, FarHigh, FarLow, Jump, JumpOrStub, Near, NearOrStub,
+    PageHigh, PageLow, WordHigh, WordLow,
     relocation-Field as Field, relocation-Relocation as Relocation, symbol-Symbol as Symbol
 from RattleLemmas.Quantifiers use All
 from native.Bool use leb, ltb
@@ -34,6 +35,14 @@ long_distance from to = (to + 2 ^ 64 - from % 2 ^ 64) % 2 ^ 64
 unfoldable pub is_close : (from to : ℕ) → Bool
 is_close from to = ltb ((long_distance from to + (2 ^ 31 - 1)) % 2 ^ 64) (2 ^ 32 - 1)
 
+-- A `BL` or a `B` at `from` reaches `to`: they are less than 128 MiB apart.
+unfoldable pub branches_to : (from to : ℕ) → Bool
+branches_to from to = ltb ((long_distance from to + 2 ^ 27) % 2 ^ 64) (2 ^ 28)
+
+-- A `BL` or a `B` to the stub that starts `gap` bytes after the end of its word.
+abbrev pub to_stub : (opcode gap : ℕ) → ℕ
+to_stub opcode gap = opcode + (gap / 4 + 1) % 2 ^ 26
+
 -- How many bytes the linker may change.
 abbrev pub width : Field → ℕ
 width (Address _) = 7
@@ -47,6 +56,14 @@ field_value FarLow place target = distance (place + 4) target % 2 ^ 31
 field_value FarHigh place target = long_distance place (target + 10) / 2 ^ 31 % 2 ^ 32
 field_value WordLow place target = distance place target
 field_value WordHigh place target = long_distance place (target + 4) / 2 ^ 32
+field_value Call place target = 0x94000000 + long_distance place target / 4 % 2 ^ 26
+field_value Jump place target = 0x14000000 + long_distance place target / 4 % 2 ^ 26
+field_value (CallOrStub _) place target = 0x94000000 + long_distance place target / 4 % 2 ^ 26
+field_value (JumpOrStub _) place target = 0x14000000 + long_distance place target / 4 % 2 ^ 26
+field_value (PageHigh register) place target =
+    let pages = long_distance (place / 4096) (target / 4096) % 2 ^ 21 in
+    0x90000000 + pages % 4 * 2 ^ 29 + pages / 4 * 32 + register % 32
+field_value (PageLow register) place target = 0x91000000 + target % 4096 * 1024 + register % 32 * 33
 field_value field place target = distance (place + width field) target
 
 -- It only reaches a target that is close.
@@ -67,6 +84,14 @@ fill (NearOrStub gap) offset place target bytes =
 fill (AddressOrStub gap) offset place target bytes =
     cond (is_close (place + 7) target) (overwrite (offset + 3) (distance (place + 7) target) bytes)
       (overwrite (offset + 1) gap (overwrite offset 0xE9 bytes))
+fill (CallOrStub gap) offset place target bytes =
+    overwrite offset
+      (cond (branches_to place target) (field_value (CallOrStub gap) place target) (to_stub 0x94000000 gap))
+      bytes
+fill (JumpOrStub gap) offset place target bytes =
+    overwrite offset
+      (cond (branches_to place target) (field_value (JumpOrStub gap) place target) (to_stub 0x14000000 gap))
+      bytes
 fill field offset place target bytes = overwrite offset (field_value field place target) bytes
 
 mod _ {Target : Type 0} where

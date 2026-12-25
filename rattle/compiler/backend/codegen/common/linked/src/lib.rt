@@ -1,0 +1,6 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! What a linked program's objects have to hold, for every target. It has no Rattle code.
+//!
+//! `x64_linking` proves that linking them gives an executable of their MIR on x86-64 Linux.

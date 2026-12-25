@@ -14,7 +14,7 @@ from Rattle.linux.specs.Executable use IsCompiledFrom
 from Rattle.mir.specs.Types.Items.ItemFunction use Function
 from Rattle.object.specs.Object use Definition, symbol_of
 from Rattle.object.types use symbol-Symbol as Symbols
-from Rattle.x64_linking.specs.Foreign use HoldsForeign
+from Rattle.linked.specs.Foreign use HoldsForeign
 from RattleBehavior.Budget use RuntimeConfig
 from RattleDenotation.Program use Program, no_foreign_code
 from RattleGuarantees.Crates use CrateCode

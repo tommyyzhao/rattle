@@ -1,0 +1,178 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The words with which the runtime calls a function of macOS's library. `src/macos.rt` explains each of them.
+
+from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌
+from Prim.Native.String use String
+from RattleCallTable.Linux.External.Signature use Result, unsigned, wide
+from RattleLemmas.Text use codes
+from RattleMacos.Calls use Row, every_row
+from Rattle.assembler.specs.Assembler use Contains, Fragment, Nothing, RefersToSymbol, ◌▹◌
+from Rattle.assembler.types use LoadAddress, R11
+from Rattle.assembler.specs.Encoding use code_bytes
+from Rattle.object.specs.Code use Code
+from Rattle.object.types use LocalsEnd, PageHigh, PageLow, symbol-Symbol as Symbols
+from Rattle.runtime.types use
+    Detach, EndThread, Exit, Ignored, Limit, Map, Narrow, Signal, Spawn, Status, Unmap, Wait,
+    WaitAtMost, WakeAll, WakeOne, Wide, Write, Yield, macos-Answer as Answer, macos-Host as Host,
+    macos-Kind as Kind, Long, Int, Unsigned
+from native.Bool use eqb, ltb
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+-- Words that refer to nothing.
+abbrev pub words : List ℕ → Code
+words list = record { bytes = code_bytes list; relocations = [] }
+
+abbrev pub Words : List ℕ → Fragment
+Words list = Contains (words list)
+
+-- `adrp x16, table; add x16, x16, table; ldr x16, [x16, #8 * slot]; blr x16`, where the table is at `LocalsEnd`.
+-- The table's address in R11, by the machine's `LoadAddress`; the slot's pointer in X16; and a call of it.
+abbrev pub CallsSlot : (slot : ℕ) → Fragment
+CallsSlot slot = RefersToSymbol (LoadAddress R11) (Symbols.Marker LocalsEnd) ▹ Words [ 0xF940_0170 + slot * 1024, 0xD63F_0200 ]
+
+abbrev pub save : List ℕ
+save = [
+  0xF818_0FE2, 0xF900_07E3, 0xF900_0BE4, 0xF900_0FE5, 0xF900_13E6, 0xF900_17E7, 0xF900_1BE8, 0xF900_1FE9,
+  0xF900_23EA, 0xF900_27EC, 0xF900_2BED, 0xF900_2FEE, 0xF900_33EF, 0xF900_37FE, 0xD53B_4210, 0xF900_3BF0
+]
+
+abbrev pub arguments : List ℕ
+arguments = [ 0xAA07_03E0, 0xAA06_03E1, 0xAA0A_03E3, 0xAA08_03E4, 0xAA09_03E5 ]
+
+abbrev pub restore : List ℕ
+restore = [
+  0xF940_3BF0, 0xD51B_4210, 0xF940_07E3, 0xF940_0BE4, 0xF940_0FE5, 0xF940_13E6, 0xF940_17E7, 0xF940_1BE8,
+  0xF940_1FE9, 0xF940_23EA, 0xF940_27EC, 0xF940_2BED, 0xF940_2FEE, 0xF940_33EF, 0xF940_37FE, 0xF848_07E2
+]
+
+-- `cmn x0, #1` and `b.ne` past the rest; `__error`, in slot 0; `ldrsw x0, [x0]` and `neg x0, x0`.
+abbrev pub ReadsErrorIfFailed : Fragment
+ReadsErrorIfFailed =
+    Words [ 0xB100_041F, 0x5400_0141 ] ▹ CallsSlot 0 ▹ Words [ 0xB980_0000, 0xCB00_03E0 ]
+
+abbrev pub Answers : Kind → Fragment
+Answers Wide = ReadsErrorIfFailed
+Answers Narrow = Words [ 0x9340_7C00 ] ▹ ReadsErrorIfFailed
+Answers Status = Words [ 0x9340_7C00, 0xCB00_03E0 ]
+Answers Ignored = Nothing
+
+abbrev pub host_slot : Host → ℕ
+host_slot Map = 1
+host_slot Unmap = 2
+host_slot Wait = 3
+host_slot WaitAtMost = 4
+host_slot WakeOne = 5
+host_slot WakeAll = 6
+host_slot Yield = 7
+host_slot Exit = 8
+host_slot Spawn = 9
+host_slot Detach = 10
+host_slot EndThread = 11
+host_slot Signal = 12
+host_slot Write = 13
+host_slot Limit = 14
+
+abbrev pub host_kind : Host → Kind
+host_kind Map = Wide
+host_kind Unmap = Narrow
+host_kind Wait = Narrow
+host_kind WaitAtMost = Narrow
+host_kind WakeOne = Narrow
+host_kind WakeAll = Narrow
+host_kind Yield = Narrow
+host_kind Exit = Ignored
+host_kind Spawn = Status
+host_kind Detach = Status
+host_kind EndThread = Ignored
+host_kind Signal = Ignored
+host_kind Write = Wide
+host_kind Limit = Narrow
+
+-- What `macos::call` writes: it keeps what the runtime keeps, moves Linux's arguments to Apple's, calls, turns a
+-- failure into minus an error number, and restores.
+abbrev pub CallsHost : Host → Fragment
+CallsHost host =
+    Words save ▹ Words arguments ▹ CallsSlot (host_slot host) ▹ Answers (host_kind host) ▹ Words restore
+
+-- ## A program's calls, through `macos::routine`
+
+abbrev pub enter : List ℕ
+enter = [
+  0xF81A_0FF0, 0xF900_13E3, 0xF900_17E4, 0xF900_1BE5, 0xF900_1FEC, 0xF900_23ED, 0xF900_27EE, 0xF900_2BEF,
+  0xAA01_03E3, 0xAA07_03E0, 0xAA06_03E1, 0xAA08_03E4, 0xAA09_03E5
+]
+
+abbrev pub leave : List ℕ
+leave = [
+  0xF940_13E3, 0xF940_17E4, 0xF940_1BE5, 0xF940_1FEC, 0xF940_23ED, 0xF940_27EE, 0xF940_2BEF, 0xF846_07F0,
+  0xF840_849E, 0xD65F_03C0
+]
+
+abbrev pub AfterFixed : (fixed : ℕ) → Fragment
+AfterFixed fixed =
+    cond (eqb fixed 2) (Words [ 0xF900_03E2, 0xF900_07E3 ]) (cond (eqb fixed 3) (Words [ 0xF900_03E3, 0xF900_07E4 ]) Nothing)
+
+abbrev pub ForeignAnswer : Answer → Fragment
+ForeignAnswer Long = ReadsErrorIfFailed
+ForeignAnswer Int = Words [ 0x9340_7C00 ] ▹ ReadsErrorIfFailed
+ForeignAnswer Unsigned = Words [ 0x2A00_03E0 ]
+
+abbrev pub ForeignCode : (slot fixed : ℕ) → Answer → Fragment
+ForeignCode slot fixed answer =
+    Words enter ▹ AfterFixed fixed ▹ CallsSlot slot ▹ ForeignAnswer answer ▹ Words leave
+
+-- ## The table, from the logic's
+
+-- The runtime's own functions take the first slots, in the order of `Host`, after `__error`.
+abbrev pub runtime_imports : List String
+runtime_imports = [
+  "__error", "mmap", "munmap", "os_sync_wait_on_address", "os_sync_wait_on_address_with_timeout",
+  "os_sync_wake_by_address_any", "os_sync_wake_by_address_all", "sched_yield", "_exit", "pthread_create",
+  "pthread_detach", "pthread_exit", "signal", "write$NOCANCEL", "getrlimit"
+]
+
+abbrev pub same : List ℕ → List ℕ → Bool
+same [] [] = true
+same (a ∷ rest) (b ∷ others) = eqb a b && same rest others
+same _ _ = false
+
+abbrev pub has_name : List (List ℕ) → List ℕ → Bool
+has_name [] _ = false
+has_name (first ∷ rest) wanted = same first wanted || has_name rest wanted
+
+abbrev pub with_rows : List (List ℕ) → List Row → List (List ℕ)
+with_rows names [] = names
+with_rows names (row ∷ rest) =
+    with_rows (cond (has_name names (codes row.symbol)) names (names ++ [ codes row.symbol ])) rest
+
+-- The names that `IMPORTS` has, in order: the runtime's, then each row's function that isn't among them yet.
+abbrev pub imports : List (List ℕ)
+imports = with_rows (map codes runtime_imports) every_row
+
+abbrev pub index_of : List (List ℕ) → List ℕ → ℕ
+index_of [] _ = 0
+index_of (first ∷ rest) wanted = cond (same first wanted) 0 (suc (index_of rest wanted))
+
+abbrev pub answer_of : Result → Answer
+answer_of wide = Long
+answer_of unsigned = Unsigned
+answer_of _ = Int
+
+abbrev pub fixed_of : Option ℕ → ℕ
+fixed_of none = 0
+fixed_of (some n) = n
+
+-- What `macos::CALLS` has for a row: the name that a program calls, the function's slot, `fixed`, and the answer.
+abbrev pub routine_for : Row → List ℕ × ℕ × ℕ × Answer
+routine_for row = (codes row.name, index_of imports (codes row.symbol), fixed_of row.fixed, answer_of row.result)
+
+abbrev pub routines : List (List ℕ × ℕ × ℕ × Answer)
+routines = map routine_for every_row
+
+-- Each slot fits in the 12 bits of a `ldr`'s offset.
+abbrev pub slots_fit : {A B C : Type 0} → List (A × ℕ × B × C) → Bool
+slots_fit [] = true
+slots_fit (call ∷ rest) = ltb call.1 4096 && slots_fit rest

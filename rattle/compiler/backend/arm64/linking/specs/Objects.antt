@@ -1,0 +1,18 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What the backend's definitions have to hold, which is what `x64_linking` asks of them.
+
+from Prim.Native.Nat use ◌<◌, ◌^◌
+pub from Rattle.linked.specs.Objects use
+    AreAdjacent, Choices, Defines, DefinesCode, DefinesDescriptor, DefinesLabel, DefinesRoutine,
+    HasOwnTables, HoldsCode, HoldsFunction, HoldsLocals, HoldsStartup, HoldsThunk, system_call_id
+pub from Rattle.linked.specs.Foreign use HoldsForeign
+use RattleBehavior.Behavior
+from RattleLanguage.Target use x86_64
+from std.Path use ◌≡◌
+
+-- What the backend asks of the program.
+pub record FitsBackend (source : Behavior.Source) : Type 0 where
+  -- The layouts and the rules for pointers are those of this target. No processor is meant by it.
+  pub is_for_x86 : source.program.declarations.target ≡ x86_64
+  pub depth_fits : source.program.declarations.limits.max_type_depth < 2 ^ 32

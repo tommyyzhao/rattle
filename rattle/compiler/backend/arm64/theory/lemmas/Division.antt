@@ -1,0 +1,686 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Division of 128 bits by 64, which the processor has no instruction for.
+
+from Arm64.Decode use
+    Instr, adcs, branch, branch_if, branch_nonzero, ccmp, decode, logic, movz, msub, orr, sub, sub_immediate, sum, udiv
+from Arm64.Execute use access_of, differ, execute, invert, is_predictable, quotient, signed, total, with_flags, wrap
+from Arm64.State use Registers, reg, with_pc, with_reg
+from Prim.Native.Nat use bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip, cpu_of, machine_of, wanted
+from Rattle.arm64_theory.specs.Lemmas.Decoding use is_division, is_msub, is_orr, is_udiv, number-lt
+from Rattle.arm64_theory.specs.Lemmas.Vectors use done
+from Rattle.arm64_theory.specs.Lemmas.More use aside, goes_aside, goes_setting
+from native.Bits use zero-bit_or
+from Rattle.arm64_theory.specs.Lemmas.Registers use DoesIn, Site, after_write, sets
+use Rattle.arm64_theory.specs.Lemmas.Steps
+from Rattle.arm64_theory.specs.Lemmas.Steps use
+    Goes, HasWords, Stands, first_step, is_no_hole, no_hole, on, reads_register, register-lt, word_at
+from Rattle.assembler.specs.Encoding use number, three_registers, words_of
+from Rattle.assembler.specs.Follows use Allows, HasExecuted, Runs
+from Rattle.assembler.specs.Instructions use Div, Instruction, Rax, Rdx, Register
+use Rattle.assembler.specs.Machine as Small
+from Rattle.assembler.specs.Machine use Core, Flags, set_flags, set_register
+from RattleFunction.Processor use Cpu, Image, plain
+from native.Nat use add_comm, add-mul, add-mul-div_right, add-mul-mod_self_right, div-add-mod', div-eq_of_lt, div-le_self, div-lt_iff_lt-mul, mod-eq_of_lt, mul-le-mul_right, pow-add, pow-succ'
+from native.Bool use eqb, leb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, subst⁻¹, subst₂, sym, ◌∙◌, ◌≡◌
+
+-- ## The numbers
+
+abbrev bit : Bool → ℕ
+bit b = cond b 1 0
+
+-- With `more + 1` steps to go, twice the low word and the carry has that many bits of the dividend on top, `bits`.
+record Split (more b left twice bits low : ℕ) : Type 0 where
+  is_split : twice ≡ bits * 2 ^ (64 - more) + low
+  bits_fit : bits < 2 ^ suc more
+  low_fits : low < 2 ^ (64 - more)
+  is_less : left < b
+
+-- What the steps give in the end.
+record Divided (steps b left bits low quotient rest twice : ℕ) : Type 0 where
+  is_whole : left * 2 ^ steps + bits ≡ quotient * b + rest
+  is_less : rest < b
+  is_twice : twice ≡ low * 2 ^ steps + quotient
+
+room : (p g bits low : ℕ) → p * g ≡ 2 ^ 64 → bits < p → low < g → bits * g + low < 2 ^ 64
+room p g bits low whole fits low_fits =
+    omega only (mul-le-mul_right {m = suc bits} {n = p} g fits, whole, low_fits)
+
+top_bit : (p g bits low : ℕ)
+    → p * g ≡ 2 ^ 64
+    → bits < 2 * p
+    → low < g
+    → let out = leb (2 ^ 64) (bits * g + low) in
+      (others : ℕ) × (others < p) × (bits ≡ bit out * p + others)
+      × ((bits * g + low) % 2 ^ 64 ≡ others * g + low)
+top_bit p g bits low whole fits low_fits = by_test (leb p bits) refl
+  where
+    by_test : (b : Bool)
+        → leb p bits ≡ b
+        → (others : ℕ) × (others < p) × (bits ≡ bit (leb (2 ^ 64) (bits * g + low)) * p + others)
+          × ((bits * g + low) % 2 ^ 64 ≡ others * g + low)
+    by_test false is_so =
+        let is_less : bits < p = grind_qf only is_so in
+        let small = room p g bits low whole is_less low_fits in
+        let no_bit : leb (2 ^ 64) (bits * g + low) ≡ false = grind_qf only small in
+        (bits, is_less, rw no_bit (omega only), omega only small)
+    by_test true is_so =
+        let others = bits - p in
+        let is_whole : bits ≡ p + others = grind_qf only is_so in
+        let is_less : others < p = omega only (is_whole, fits) in
+        let small = room p g others low whole is_less low_fits in
+        let product : bits * g ≡ 2 ^ 64 + others * g = ap (◌* g) is_whole ∙ add-mul p others g ∙ ap (◌+ others * g) whole in
+        let a_bit : leb (2 ^ 64) (bits * g + low) ≡ true = grind_qf only product in
+        (others, is_less, rw a_bit (omega only is_whole), omega only (product, small))
+
+halves : (more : ℕ) → suc more < 64 → (2 ^ (64 - more) ≡ 2 * 2 ^ (64 - suc more))
+halves more is_less = ap (2 ^◌) {x = 64 - more} {y = suc (64 - suc more)} (omega only is_less) ∙ pow-succ' 2 (64 - suc more)
+
+full : (more : ℕ) → more ≤ 64 → 2 ^ more * 2 ^ (64 - more) ≡ 2 ^ 64
+full more fits = sym (pow-add 2 more (64 - more)) ∙ ap (2 ^◌) {x = more + (64 - more)} {y = 64} (omega only fits)
+
+-- What the steps after the first give, put together with the first.
+together : (p b left out fits next others low quotient rest twice : ℕ)
+    → left * 2 + out ≡ fits * b + next
+    → next * p + others ≡ quotient * b + rest
+    → twice ≡ (2 * low + fits) * p + quotient
+    → (left * (2 * p) + (out * p + others) ≡ (fits * p + quotient) * b + rest)
+      × (twice ≡ low * (2 * p) + (fits * p + quotient))
+together p b left out fits next others low quotient rest twice first later is_twice =
+    (grind only (ap (◌* p) first, later), grind only is_twice)
+
+-- One step on the numbers alone.
+abbrev tops : (twice : ℕ) → Bool
+tops twice = leb (2 ^ 64) twice
+
+abbrev tried : (left : ℕ) (out : Bool) → ℕ
+tried left out = left + left + bit out
+
+abbrev is_taken : (b left : ℕ) (out : Bool) → Bool
+is_taken b left out = tops (tried left out) || leb b (wrap (tried left out))
+
+abbrev kept : (b left : ℕ) (out : Bool) → ℕ
+kept b left out =
+    cond (is_taken b left out) (wrap (total (wrap (tried left out)) (invert b) 1)) (wrap (tried left out))
+
+takes : (b left : ℕ) (out : Bool)
+    → (b < 2 ^ 64) × (left < b)
+    → (left * 2 + bit out ≡ bit (is_taken b left out) * b + kept b left out) × (kept b left out < b)
+takes b left out fits = grind_qf only fits
+
+low_set : {value own x next other : ℕ} (is_low : Bool)
+    → value % 2 ^ 64 ≡ next
+    → own % 2 ^ 64 ≡ cond is_low x other
+    → cond is_low value own % 2 ^ 64 ≡ cond is_low next other
+low_set true same _ = same
+low_set false _ same = same
+
+high_set : {value own x left next other : ℕ} (is_low is_high : Bool)
+    → is_low && is_high ≡ false
+    → value % 2 ^ 64 ≡ next
+    → own % 2 ^ 64 ≡ cond is_low x (cond is_high left other)
+    → cond is_high value own % 2 ^ 64 ≡ cond is_low x (cond is_high next other)
+high_set true true never _ _ = absurd (cc only never)
+high_set true false _ _ same = same
+high_set false true _ same _ = same
+high_set false false _ _ same = same
+
+advances : (more b left twice bits low : ℕ)
+    → more < 64
+    → Split more b left twice bits low
+    → (p : ℕ) × (others : ℕ) × (p ≡ 2 ^ more) × (others < p) × (bits ≡ bit (tops twice) * p + others)
+      × (wrap twice ≡ others * 2 ^ (64 - more) + low)
+advances more b left twice bits low fits it =
+    let found = top_bit (2 ^ more) (2 ^ (64 - more)) bits low (full more (omega only fits))
+      (omega only (it.bits_fit, pow-succ' 2 more)) it.low_fits in
+    subst⁻¹
+      (λ n. (p : ℕ) × (others : ℕ) × (p ≡ 2 ^ more) × (others < p) × (bits ≡ bit (tops n) * p + others)
+        × (wrap n ≡ others * 2 ^ (64 - more) + low))
+      it.is_split (2 ^ more, found.0, refl, found.1, found.2, found.3)
+
+halved_split : {y others g h low fits : ℕ}
+    → y ≡ others * g + low
+    → h ≡ 2 * g
+    → y + y + fits ≡ others * h + (2 * low + fits)
+halved_split same half = rw (same, half) (grind only)
+
+bit-le : (b : Bool) → bit b ≤ 1
+bit-le true = omega only
+bit-le false = omega only
+
+mod _ {image : Image} {readable writable : (address : ℕ) → Bool} {Then : Cpu Registers → Type 0} (s : Core) (b : ℕ)
+    (b_fits : b < 2 ^ 64) where
+  -- What our registers are in the loop.
+  abbrev within : (x left : ℕ) → Core
+  within x left = set_flags Flags.unknown_flags (set_register Rax x (set_register Rdx left s))
+
+  record Loop (count x left : ℕ) (carry : Bool) (at : ℕ) (now : Cpu Registers) : Type 0 where
+    counter : now.registers.x 16 % 2 ^ 64 ≡ count
+    divisor : now.registers.x 17 % 2 ^ 64 ≡ b
+    carries : now.registers.c ≡ carry
+    stands : Stands no_hole (within x left) at now
+
+  abbrev Goal : Cpu Registers → Type 0
+  Goal = Runs arm64_chip image (plain readable writable) Then
+
+  low_fits : {count x left at : ℕ} {carry : Bool} {now : Cpu Registers}
+      → Loop count x left carry at now → (x < 2 ^ 64) × (left < 2 ^ 64)
+  low_fits it = (register-lt Rax it.stands, register-lt Rdx it.stands)
+
+  -- `ADCS` of a register with itself moves the carry in and its top bit out.
+  low_step : {count x left at : ℕ} {c : Bool} {now : Cpu Registers}
+      → (at % 4 ≡ 0) × (at + 4 < 2 ^ 47)
+      → HasWord image at 0xBA000000
+      → Loop count x left c at now
+      → ((after : Cpu Registers)
+          → Loop count (wrap (x + x + bit c)) left (tops (x + x + bit c)) (at + 4) after
+          → Goal after)
+      → Goal now
+  low_step {count} {x} {left} {at} {c} {now} sizes word it goes =
+      let same : reg now.registers 0 ≡ x = reads_register Rax refl it.stands in
+      let sum_is : wrap (total (reg now.registers 0) (reg now.registers 0) (bit now.registers.c)) % 2 ^ 64
+          ≡ wrap (x + x + bit c) =
+        (λ i. wrap (total (same i) (same i) (bit (it.carries i))) % 2 ^ 64) ∙ omega only in
+      on (first_step (word_at it.stands.is_at word) (omega only (it.stands.is_at, sizes))
+        is_division.3 refl tt (goes _ (record {
+          counter = it.counter;
+          divisor = it.divisor;
+          carries = λ i. tops (same i + same i + bit (it.carries i));
+          stands = record {
+            is_at = omega only (it.stands.is_at, sizes);
+            register = λ r is_ours. low_set (eqb (number r) 0) sum_is (it.stands.register r is_ours);
+            xmm = it.stands.xmm;
+            wide = it.stands.wide;
+            flags = λ _ never. absurd (cc only never);
+            bytes = it.stands.bytes;
+          };
+        })))
+
+  high_step : {count x left at : ℕ} {c : Bool} {now : Cpu Registers}
+      → (at % 4 ≡ 0) × (at + 4 < 2 ^ 47)
+      → HasWord image at 0xBA020042
+      → Loop count x left c at now
+      → ((after : Cpu Registers)
+          → Loop count x (wrap (left + left + bit c)) (tops (left + left + bit c)) (at + 4) after
+          → Goal after)
+      → Goal now
+  high_step {count} {x} {left} {at} {c} {now} sizes word it goes =
+      let same : reg now.registers 2 ≡ left = reads_register Rdx refl it.stands in
+      let sum_is : wrap (total (reg now.registers 2) (reg now.registers 2) (bit now.registers.c)) % 2 ^ 64
+          ≡ wrap (left + left + bit c) =
+        (λ i. wrap (total (same i) (same i) (bit (it.carries i))) % 2 ^ 64) ∙ omega only in
+      on (first_step (word_at it.stands.is_at word) (omega only (it.stands.is_at, sizes))
+        is_division.4 refl tt (goes _ (record {
+          counter = it.counter;
+          divisor = it.divisor;
+          carries = λ i. tops (same i + same i + bit (it.carries i));
+          stands = record {
+            is_at = omega only (it.stands.is_at, sizes);
+            register = λ r is_ours.
+                high_set (eqb (number r) 0) (eqb (number r) 2) (grind_qf only) sum_is (it.stands.register r is_ours);
+            xmm = it.stands.xmm;
+            wide = it.stands.wide;
+            flags = λ _ never. absurd (cc only never);
+            bytes = it.stands.bytes;
+          };
+        })))
+
+  -- `CCMP` compares only where no bit came out, and else says that the divisor fits.
+  compare_step : {count x left at : ℕ} {c : Bool} {now : Cpu Registers}
+      → (at % 4 ≡ 0) × (at + 4 < 2 ^ 47)
+      → HasWord image at 0xFA513042
+      → Loop count x left c at now
+      → ((after : Cpu Registers) → Loop count x left (c || leb b left) (at + 4) after → Goal after)
+      → Goal now
+  compare_step {count} {x} {left} {at} {c} {now} sizes word it goes =
+      on (first_step (word_at it.stands.is_at word) (omega only (it.stands.is_at, sizes))
+        is_division.5 refl tt (by_carry now.registers.c it.carries))
+    where
+      compared : Bool → Cpu Registers
+      compared carry = record {
+        registers = with_pc (wrap (now.registers.pc + 4))
+          (cond (differ true carry) (with_flags (reg now.registers 2) (invert (reg now.registers 17)) 1 now.registers)
+            (record now.registers { n = false; z = false; c = true; v = false }));
+        bytes = now.bytes;
+      }
+
+      its_left : reg now.registers 2 ≡ left
+      its_left = reads_register Rdx refl it.stands
+
+      small : left < 2 ^ 64
+      small = register-lt Rdx it.stands
+
+      by_carry : (carry : Bool) → carry ≡ c → Goal (compared carry)
+      by_carry true is_so = goes _ (record {
+        counter = it.counter;
+        divisor = it.divisor;
+        carries = rw (← is_so) refl;
+        stands = record {
+          is_at = omega only (it.stands.is_at, sizes);
+          register = it.stands.register;
+          xmm = it.stands.xmm;
+          wide = it.stands.wide;
+          flags = λ _ never. absurd (cc only never);
+          bytes = it.stands.bytes;
+        };
+      })
+      by_carry false is_so = goes _ (record {
+        counter = it.counter;
+        divisor = it.divisor;
+        carries = rw (← is_so) (
+            (λ i. tops (total (its_left i) (invert (it.divisor i)) 1)) ∙ grind_qf only (b_fits, small));
+        stands = record {
+          is_at = omega only (it.stands.is_at, sizes);
+          register = it.stands.register;
+          xmm = it.stands.xmm;
+          wide = it.stands.wide;
+          flags = λ _ never. absurd (cc only never);
+          bytes = it.stands.bytes;
+        };
+      })
+
+  -- Where the divisor fits it is taken, and else the subtraction is passed over.
+  subtract_step : {count x left at : ℕ} {c : Bool} {now : Cpu Registers}
+      → (at % 4 ≡ 0) × (at + 8 < 2 ^ 47)
+      → HasWord image at 0x54000043
+      → HasWord image (at + 4) 0xCB110042
+      → Loop count x left c at now
+      → ((after : Cpu Registers)
+          → Loop count x (cond c (wrap (total left (invert b) 1)) left) c (at + 8) after
+          → Goal after)
+      → Goal now
+  subtract_step {count} {x} {left} {at} {c} {now} sizes first second it goes =
+      on (first_step (word_at it.stands.is_at first) (omega only (it.stands.is_at, sizes))
+        is_division.6 refl tt (by_carry now.registers.c it.carries))
+    where
+      at_branch : Bool → Cpu Registers
+      at_branch carry = record {
+        registers = with_pc
+          (cond (differ true carry) (wrap (now.registers.pc + signed 21 (4 * 2))) (wrap (now.registers.pc + 4))) now.registers;
+        bytes = now.bytes;
+      }
+
+      by_carry : (carry : Bool) → carry ≡ c → Goal (at_branch carry)
+      by_carry false is_so = goes _ (record {
+        counter = it.counter;
+        divisor = it.divisor;
+        carries = it.carries;
+        stands = record {
+          is_at = omega only (it.stands.is_at, sizes);
+          register = rw (← is_so) it.stands.register;
+          xmm = it.stands.xmm;
+          wide = it.stands.wide;
+          flags = λ _ never. absurd (cc only never);
+          bytes = it.stands.bytes;
+        };
+      })
+      by_carry true is_so =
+          let here : (at_branch true).registers.pc ≡ at + 4 = omega only (it.stands.is_at, sizes) in
+          on (first_step (word_at here second) (omega only (here, sizes)) is_division.7 refl tt (goes _ (record {
+            counter = it.counter;
+            divisor = it.divisor;
+            carries = it.carries;
+            stands = record {
+              is_at = omega only (it.stands.is_at, sizes);
+              register = λ r is_ours.
+                  high_set (eqb (number r) 0) (eqb (number r) 2) (grind_qf only) (rw (← is_so) taken)
+                    (it.stands.register r is_ours);
+              xmm = it.stands.xmm;
+              wide = it.stands.wide;
+              flags = λ _ never. absurd (cc only never);
+              bytes = it.stands.bytes;
+            };
+          })))
+        where
+          taken : wrap (total (reg now.registers 2) (invert (reg now.registers 17)) 1) % 2 ^ 64
+              ≡ wrap (total left (invert b) 1)
+          taken =
+              (λ i. wrap (total (reads_register Rdx refl it.stands i) (invert (it.divisor i)) 1) % 2 ^ 64)
+              ∙ omega only
+
+  -- Counts down, and goes back for as long as there are steps left.
+  count_step : {more x left at : ℕ} {c : Bool} {now : Cpu Registers}
+      → (at % 4 ≡ 0) × (20 ≤ at) × (at + 8 < 2 ^ 47) × (more < 64)
+      → HasWord image at 0xD1000610
+      → HasWord image (at + 4) 0xB5FFFF50
+      → Loop (suc more) x left c at now
+      → ((after : Cpu Registers)
+          → Loop more x left c (cond (eqb more 0) (at + 8) (at - 20)) after
+          → Goal after)
+      → Goal now
+  count_step {more} {x} {left} {at} {c} {now} sizes first second it goes =
+      on (first_step (word_at it.stands.is_at first) (omega only (it.stands.is_at, sizes)) is_division.8 refl tt (
+        on (first_step (word_at here second) (omega only (here, sizes)) is_division.9 refl tt
+          (by_count (eqb (counted % 2 ^ 64) 0) (ap (λ n. eqb n 0) is_count)))))
+    where
+      counted : ℕ
+      counted = wrap (total (reg now.registers 16) (invert 1) 1)
+
+      is_count : counted % 2 ^ 64 ≡ more
+      is_count = (λ i. wrap (total (it.counter i) (invert 1) 1) % 2 ^ 64) ∙ omega only sizes
+
+      here : wrap (now.registers.pc + 4) ≡ at + 4
+      here = omega only (it.stands.is_at, sizes)
+
+      branched : Bool → Cpu Registers
+      branched is_last = record {
+        registers = with_pc
+          (cond is_last (wrap (wrap (now.registers.pc + 4) + 4))
+            (wrap (wrap (now.registers.pc + 4) + signed 21 (4 * (2 ^ 19 - 6)))))
+          (with_reg 16 counted now.registers);
+        bytes = now.bytes;
+      }
+
+      not_ours : (r : Register) → eqb (number r) 16 ≡ false
+      not_ours r = grind_qf only (number-lt r)
+
+      by_count : (is_last : Bool) → is_last ≡ eqb more 0 → Goal (branched is_last)
+      by_count is_last is_so = goes _ (record {
+        counter = is_count;
+        divisor = it.divisor;
+        carries = it.carries;
+        stands = record {
+          is_at = rw (← is_so) (lands is_last);
+          register = λ r is_ours. rw (not_ours r) (it.stands.register r is_ours);
+          xmm = it.stands.xmm;
+          wide = it.stands.wide;
+          flags = λ _ never. absurd (cc only never);
+          bytes = it.stands.bytes;
+        };
+      })
+        where
+          lands : (is_last : Bool) → (branched is_last).registers.pc ≡ cond is_last (at + 8) (at - 20)
+          lands true = omega only (here, sizes)
+          lands false = omega only (here, sizes)
+
+
+  moved : {count x left at to : ℕ} {c : Bool} {now : Cpu Registers}
+      → at ≡ to
+      → Loop count x left c at now
+      → Loop count x left c to now
+  moved {count} {x} {left} {c = c} {now = now} same it = subst (λ place. Loop count x left c place now) same it
+
+  abbrev LoopCode : (at : ℕ) → Type 0
+  LoopCode at =
+      HasWord image at 0xBA000000 × HasWord image (at + 4) 0xBA020042 × HasWord image (at + 8) 0xFA513042
+      × HasWord image (at + 12) 0x54000043 × HasWord image (at + 16) 0xCB110042 × HasWord image (at + 20) 0xD1000610
+      × HasWord image (at + 24) 0xB5FFFF50
+
+  mod _ (at : ℕ) (code : LoopCode at) (sizes : (at % 4 ≡ 0) × (at + 28 < 2 ^ 47)) where
+    one_round : {more x left : ℕ} {c : Bool} {now : Cpu Registers}
+        → more < 64
+        → Loop (suc more) x left c at now
+        → let out = tops (x + x + bit c) in
+          ((after : Cpu Registers)
+            → Loop more (wrap (x + x + bit c)) (kept b left out) (is_taken b left out)
+                (cond (eqb more 0) (at + 28) at) after
+            → Goal after)
+        → Goal now
+    one_round {more} is_less it goes =
+        low_step (omega only sizes) code.0 it λ _ it.
+        high_step (omega only sizes) code.1 it λ _ it.
+        compare_step (omega only sizes) (word_at (omega only) code.2) it λ _ it.
+        subtract_step (omega only sizes) (word_at (omega only) code.3) (word_at (omega only) code.4) it λ _ it.
+        count_step (omega only (sizes, is_less)) (word_at (omega only) code.5) (word_at (omega only) code.6) it λ after it.
+        goes after (moved (same_place (eqb more 0)) it)
+      where
+        same_place : (b : Bool) → cond b (at + 4 + 4 + 4 + 8 + 8) (at + 4 + 4 + 4 + 8 - 20) ≡ cond b (at + 28) at
+        same_place true = omega only
+        same_place false = omega only
+
+    all_rounds : (more : ℕ) {x left bits low : ℕ} {c : Bool} {now : Cpu Registers}
+        → more < 64
+        → Loop (suc more) x left c at now
+        → Split more b left (x + x + bit c) bits low
+        → ((quotient rest x : ℕ) (c : Bool) (after : Cpu Registers)
+            → Loop 0 x rest c (at + 28) after
+            → Divided (suc more) b left bits low quotient rest (x + x + bit c)
+            → Goal after)
+        → Goal now
+    all_rounds zero {x} {left} {bits} {low} {c} is_less it split goes = one_round is_less it λ after it.
+        let out = tops (x + x + bit c) in
+        let took = takes b left out (b_fits, split.is_less) in
+        let (p, others, is_power, is_small, parts, word) = advances 0 b left (x + x + bit c) bits low is_less split in
+        goes (bit (is_taken b left out)) (kept b left out) _ _ after it (record {
+          is_whole = omega only (took.0, is_power, is_small, rw is_power at parts);
+          is_less = took.1;
+          is_twice = omega only (word, is_power, is_small);
+        })
+    all_rounds (suc more) {x} {left} {bits} {low} {c} is_less it split goes = one_round is_less it λ after it.
+        let out = tops (x + x + bit c) in
+        let took = takes b left out (b_fits, split.is_less) in
+        let (p, others, is_power, is_small, parts, word) =
+          advances (suc more) b left (x + x + bit c) bits low is_less split in
+        let half = halves more is_less in
+        let fits = is_taken b left out in
+        let twos : 2 ^ suc (suc more) ≡ 2 * p = pow-succ' 2 (suc more) ∙ ap (2 *◌) (sym is_power) in
+        all_rounds more (omega only is_less)
+          (moved (ap (λ b. cond b (at + 28) at) {x = eqb (suc more) 0} {y = false} (grind_qf only)) it)
+          (record {
+            is_split = halved_split word half;
+            bits_fit = omega only (is_power, is_small);
+            low_fits = omega only (split.low_fits, half, bit-le fits);
+            is_less = took.1;
+          })
+          λ quotient rest x c after it divided.
+          let whole = together p b left (bit out) (bit (is_taken b left out)) (kept b left out) others low quotient rest
+            (x + x + bit c) took.0 
+              (rw is_power divided.is_whole) (rw is_power divided.is_twice) in
+          goes (bit (is_taken b left out) * p + quotient) rest x c after it (record {
+            is_whole = rw (twos, parts) whole.0;
+            is_less = divided.is_less;
+            is_twice = rw twos whole.1;
+          })
+
+parts_of : (n d q r : ℕ) → n ≡ q * d + r → r < d → (q ≡ n / d) × (r ≡ n % d)
+parts_of n d q r parts is_less =
+    (omega only (ap (◌/ d) (parts ∙ add_comm (q * d) r), add-mul-div_right r q {z = d} (omega only is_less),
+        div-eq_of_lt is_less),
+      omega only (ap (◌% d) (parts ∙ add_comm (q * d) r), add-mul-mod_self_right r q d, mod-eq_of_lt is_less))
+
+short_parts : (a b : ℕ)
+    → a < 2 ^ 64
+    → 0 < b
+    → (quotient a b % 2 ^ 64 ≡ a / b)
+      × (wrap (a + (2 ^ 64 - wrap (quotient a b % 2 ^ 64 * b))) % 2 ^ 64 ≡ a % b)
+short_parts a b fits is_some =
+    let isn't_zero : eqb b 0 ≡ false = grind_qf only is_some in
+    let is_quotient : quotient a b ≡ a / b = rw isn't_zero refl in
+    let small : a / b % 2 ^ 64 ≡ a / b = omega only (div-le_self a b, fits) in
+    let whole = div-add-mod' a b in
+    (rw is_quotient small,
+      ap (λ q. wrap (a + (2 ^ 64 - wrap (q % 2 ^ 64 * b))) % 2 ^ 64) is_quotient
+      ∙ ap (λ q. wrap (a + (2 ^ 64 - wrap (q * b))) % 2 ^ 64) small ∙ omega only (whole, fits))
+
+its_own : (s : Core) (r : Register)
+    → s.register r
+      ≡ cond (eqb (number r) 0) (s.register Rax) (cond (eqb (number r) 2) (s.register Rdx) (s.register r))
+its_own s Rax = refl
+its_own s Rdx = refl
+its_own s _ = refl
+
+mod _ {image : Image} {readable writable : (address : ℕ) → Bool} where
+  abbrev Does : (i : Instruction) (to : ℕ) (s : Core) → Cpu Registers → Type 0
+  Does = DoesIn image readable writable
+
+  -- The registers hold the quotient and what is left.
+  finishes : (r : Register) {pc to q rest : ℕ} {s : Core} {now : Cpu Registers}
+      → (q ≡ (s.register Rdx * 2 ^ 64 + s.register Rax) / s.register r)
+        × (rest ≡ (s.register Rdx * 2 ^ 64 + s.register Rax) % s.register r)
+      → pc ≡ to
+      → Stands no_hole (set_flags Flags.unknown_flags (set_register Rax q (set_register Rdx rest s))) pc now
+      → Runs arm64_chip image (plain readable writable) (HasExecuted arm64_chip (Div r) to s) now
+  finishes r {q = q} {rest = rest} {s = s} {now = now} same is_end stands =
+      done (Div r) _ s 0 tt (refl, refl) (sym is_end)
+        (subst₂ (λ q rest. Stands no_hole (set_flags Flags.unknown_flags (set_register Rax q (set_register Rdx rest s))) _ now)
+          same.0 same.1 stands)
+
+  pub does_divide_long : (r : Register) (pc to : ℕ) (s : Core) (now : Cpu Registers)
+      → Site image readable writable (Div r) pc to s now
+      → Does (Div r) to s now
+  does_divide_long r pc to s now site = by_words site.words
+    where
+      a : ℕ
+      a = s.register Rax
+
+      b : ℕ
+      b = s.register r
+
+      high : ℕ
+      high = s.register Rdx
+
+      is_some : 0 < b
+      is_some = omega only site.can_execute
+
+      sizes : (to ≡ pc + 60) × (pc % 4 ≡ 0) × (to < 2 ^ 47)
+      sizes = omega only (site.ends, site.sizes)
+
+      slow_words : List ℕ
+      slow_words =
+          [ three_registers 0xAA000000 17 31 (number r), 0xD2800810, 0xBA000000, 0xBA020042, 0xFA513042, 0x54000043,
+            0xCB110042, 0xD1000610, 0xB5FFFF50, 0xBA000000 ]
+
+      quickly : {now : Cpu Registers}
+          → high ≡ 0
+          → HasWords image (pc + 4)
+              (three_registers 0x9AC00800 16 0 (number r) ∷ three_registers 0x9B008000 2 16 (number r) ∷ 0xAA1003E0
+                ∷ 0x1400000B ∷ slow_words)
+          → Stands no_hole s (pc + 4) now
+          → Runs arm64_chip image (plain readable writable) (HasExecuted arm64_chip (Div r) to s) now
+      quickly {now} is_zero words stands =
+          let parts = short_parts a b (register-lt Rax stands) is_some in
+          let whole : high * 2 ^ 64 + a ≡ a = omega only is_zero in
+          let first = quotient (reg now.registers 0) (reg now.registers (number r)) in
+          on (goes_aside 16 first (omega only) (is_udiv (number r) (omega only (number-lt r))) (refl, refl) refl
+            (omega only sizes) words stands λ words later.
+          on (goes_setting Rdx (a % b)
+            (wrap (reg (aside 16 first now).registers 0
+              + (2 ^ 64 - wrap (first % 2 ^ 64 * reg (aside 16 first now).registers (number r)))))
+            (is_msub 2 16 (number r) (omega only (number-lt r))) (refl, refl) refl
+            ((λ i. wrap (reads_register Rax refl later i
+                + (2 ^ 64 - wrap (quotient (reads_register Rax refl stands i) (reads_register r (is_no_hole r) stands i)
+                    % 2 ^ 64 * reads_register r (is_no_hole r) later i))) % 2 ^ 64)
+              ∙ parts.1)
+            (omega only sizes) words later λ words later.
+          on (goes_setting Rax (a / b) (bit_or 0 (first % 2 ^ 64)) is_division.10 (refl, refl) refl
+            (rw (zero-bit_or (first % 2 ^ 64))
+              ((λ i. quotient (reads_register Rax refl stands i) (reads_register r (is_no_hole r) stands i) % 2 ^ 64 % 2 ^ 64)
+                ∙ omega only parts.0))
+            (omega only sizes) words later λ words later. leaves words later)))
+        where
+          leaves : {now : Cpu Registers}
+              → HasWords image (pc + 4 + 4 + 4 + 4) (0x1400000B ∷ slow_words)
+              → Stands no_hole (set_register Rax (a / b) (set_register Rdx (a % b) s)) (pc + 4 + 4 + 4 + 4) now
+              → Runs arm64_chip image (plain readable writable) (HasExecuted arm64_chip (Div r) to s) now
+          leaves {now} (Steps.then word _) stands =
+              let whole : high * 2 ^ 64 + a ≡ a = omega only is_zero in
+              on (first_step (word_at stands.is_at word) (omega only (stands.is_at, sizes)) is_division.1 refl tt
+                (finishes r {s = s} (ap (◌/ b) (sym whole), ap (◌% b) (sym whole)) refl (record {
+                  is_at = omega only (stands.is_at, sizes);
+                  register = stands.register;
+                  xmm = stands.xmm;
+                  wide = stands.wide;
+                  flags = λ _ never. absurd (cc only never);
+                  bytes = stands.bytes;
+                })))
+
+      slowly : {now : Cpu Registers}
+          → HasWords image (pc + 20) slow_words
+          → Stands no_hole s (pc + 20) now
+          → Runs arm64_chip image (plain readable writable) (HasExecuted arm64_chip (Div r) to s) now
+      slowly {now} words stands =
+          on (goes_aside 17 (bit_or 0 (reg now.registers (number r))) (omega only)
+            (is_orr 17 31 (number r) (omega only (number-lt r))) (refl, refl) refl (omega only sizes) words stands
+            λ words later.
+          on (goes_aside 16 (64 * 2 ^ (16 * 0)) (omega only) is_division.2 (refl, refl) refl (omega only sizes) words later
+            λ words later. rounds words (record {
+              counter = omega only;
+              divisor = rw (zero-bit_or (reg now.registers (number r)), reads_register r (is_no_hole r) stands)
+                (omega only b_fits);
+              carries = refl;
+              stands = record {
+                is_at = later.is_at;
+                register = λ r is_ours. later.register r is_ours ∙ its_own s r;
+                xmm = later.xmm;
+                wide = later.wide;
+                flags = λ _ never. absurd (cc only never);
+                bytes = later.bytes;
+              };
+            })))
+        where
+          b_fits : b < 2 ^ 64
+          b_fits = register-lt r stands
+
+          a_fits : a < 2 ^ 64
+          a_fits = register-lt Rax stands
+
+          rounds : {now : Cpu Registers} {c : Bool}
+              → HasWords image (pc + 20 + 4 + 4)
+                  [ 0xBA000000, 0xBA020042, 0xFA513042, 0x54000043, 0xCB110042, 0xD1000610, 0xB5FFFF50, 0xBA000000 ]
+              → Loop {image = image} {readable = readable} {writable = writable} {Then = HasExecuted arm64_chip (Div r) to s} s b b_fits 64 a high c
+                  (pc + 20 + 4 + 4) now
+              → Runs arm64_chip image (plain readable writable) (HasExecuted arm64_chip (Div r) to s) now
+          rounds {c = c} (Steps.then c0 (Steps.then c1 (Steps.then c2 (Steps.then c3 (Steps.then c4 (
+              Steps.then c5 (Steps.then c6 (Steps.then last _)))))))) it =
+              let start = pc + 20 + 4 + 4 in
+              all_rounds s b b_fits start
+                (c0, c1, word_at (omega only) c2, word_at (omega only) c3, word_at (omega only) c4,
+                  word_at (omega only) c5, word_at (omega only) c6)
+                (omega only sizes) 63 {x = a} {left = high} {bits = a} {low = bit c} (omega only) it
+                (record {
+                  is_split = omega only;
+                  bits_fit = omega only a_fits;
+                  low_fits = omega only (bit-le c);
+                  is_less = site.can_execute;
+                })
+                λ q rest x d after it divided.
+                  let parts = parts_of (high * 2 ^ 64 + a) b q rest divided.is_whole divided.is_less in
+                  let is_word : q < 2 ^ 64 =
+                    omega only (parts.0, (div-lt_iff_lt-mul {k = b} {x = high * 2 ^ 64 + a} {y = 2 ^ 64} is_some).1
+                      (omega only (site.can_execute, a_fits))) in
+                  low_step s b b_fits (omega only sizes) (word_at (omega only) last) it λ _ it.
+                    finishes r {s = s} (omega only (divided.is_twice, is_word) ∙ parts.0, parts.1) (omega only sizes) it.stands
+
+      by_words : HasWords image pc (words_of (Div r)) → Does (Div r) to s now
+      by_words (Steps.then w0 rest) =
+          first_step (word_at site.stands.is_at w0) (omega only (site.stands.is_at, sizes)) is_division.0 refl tt
+            (by_high (eqb (reg now.registers 2) 0)
+              (ap (λ n. eqb n 0) (reads_register Rdx refl site.stands)) rest)
+        where
+          branched : Bool → Cpu Registers
+          branched is_zero = record {
+            registers = with_pc
+              (cond is_zero (wrap (now.registers.pc + 4)) (wrap (now.registers.pc + signed 21 (4 * 5)))) now.registers;
+            bytes = now.bytes;
+          }
+
+          here : (now.registers.pc ≡ pc) × (to ≡ pc + 60) × (to < 2 ^ 47)
+          here = (site.stands.is_at, sizes.0, sizes.2)
+
+          arrives : (at : ℕ) {next : ℕ}
+              → next ≡ at
+              → Stands no_hole s at (record { registers = with_pc next now.registers; bytes = now.bytes })
+          arrives at is_at = record {
+            is_at = is_at;
+            register = site.stands.register;
+            xmm = site.stands.xmm;
+            wide = site.stands.wide;
+            flags = site.stands.flags;
+            bytes = site.stands.bytes;
+          }
+
+          by_high : (is_zero : Bool)
+              → is_zero ≡ eqb high 0
+              → HasWords image (pc + 4)
+                  (three_registers 0x9AC00800 16 0 (number r) ∷ three_registers 0x9B008000 2 16 (number r) ∷ 0xAA1003E0
+                    ∷ 0x1400000B ∷ slow_words)
+              → Runs arm64_chip image (plain readable writable) (HasExecuted arm64_chip (Div r) to s) (branched is_zero)
+          by_high true is_so words = quickly (grind_qf only is_so) words (arrives (pc + 4) (omega only here))
+          by_high false is_so (Steps.then _ (Steps.then _ (Steps.then _ (Steps.then _ words)))) =
+              slowly (subst (λ at. HasWords image at slow_words) {x = pc + 4 + 4 + 4 + 4 + 4} {y = pc + 20} (omega only) words)
+                (arrives (pc + 20) (omega only here))

@@ -3,7 +3,7 @@
 
 //! A `Writer` for tests, which aborts where a `Writer` takes a proof.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 
 mod paid;
 

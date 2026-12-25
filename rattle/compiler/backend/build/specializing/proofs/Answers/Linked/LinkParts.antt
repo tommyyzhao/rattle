@@ -5,7 +5,7 @@ from RattleGenerated.Prelude use ThisTarget
 mod LinkParts {𝓁 ≥ 1} ⦃this_target : ThisTarget⦄ where
 from Prim.Native.Nat use ◌-◌
 use Rattle.specializing.crate.needs {𝓁} as goal
-from Rattle.x64_linking.specs.Lemmas.Foreign use holds_no_foreign
+from Rattle.linked.specs.Lemmas.Foreign use holds_no_foreign
 from RattleMirOptimizer.Foreign use no_code_is_tame
 
 pub linked-link_parts-returns : goal.linked-link_parts-returns-goal

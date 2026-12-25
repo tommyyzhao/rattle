@@ -14,7 +14,7 @@ from Rattle.object.types use contents-Contents as Kinds, symbol-Symbol as Symbol
 from Rattle.runtime_theory.specs.Lemmas.Memory.Items use
     Mapped, address_of, cache_range, code_is_loaded, has_item, items, linked_of, same_or_apart
 use Rattle.runtime_theory.specs.Lemmas.Memory.Lists
-from Rattle.x64_linking.specs.Objects use AreAdjacent, Defines, DefinesCode, DefinesLabel
+from Rattle.linked.specs.Objects use AreAdjacent, Defines, DefinesCode, DefinesLabel
 from RattleLanguage.Bytes use end_of
 from RattleTables.Table use IsIn
 from native.List use get_or, length

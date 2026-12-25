@@ -1,0 +1,77 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Linux's loader gives an `Image`, by the model of it that the linker's contract uses.
+--
+-- That model is of x86's Linux, and it only takes an ELF file for x86. What it says of segments and
+-- addresses isn't about the processor, but nobody has compared it with arm64's Linux.
+--
+-- `ram_of` and `ram_holds` are from `Environment.antt` and `Items.antt` in `runtime_theory`.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌
+from Rattle.arm64_loading.specs.Image use Image
+use Rattle.link.specs.Loading
+from Rattle.link.specs.Memory use HasProgram
+from Rattle.object.specs.Object use Object
+from X86.Base.Bits use Byte, toNat
+use X86.Base.Table
+use X86.Std.BitVec
+use X86User.Abi.Elf
+from X86User.Linux.Execve.Loaded use
+    Launch, ProcessImage, ProcessImage-Valid, ProcessImage-byteAt
+from X86User.Linux.State use Boot, UserPage-promised
+from X86User.Machine.AddressSpace use Mapping-allows, lookup
+from std.List use List
+from std.Option use Option, none, some
+from std.Path use ◌∙◌, ◌≡◌
+
+abbrev pub byte_or_zero : Option Byte → ℕ
+byte_or_zero (some it) = toNat it
+byte_or_zero none = 0
+
+abbrev pub ram_of : ProcessImage → (address : ℕ) → ℕ
+ram_of process address = byte_or_zero (ProcessImage-byteAt process address)
+
+pub is_a_byte : (found : Option Byte) → byte_or_zero found < 256
+is_a_byte (some it) = BitVec.toNat_lt it
+is_a_byte none = omega
+
+pub ram_holds :
+    {process : ProcessImage} {boot : Boot} {file : Elf.File} {launch : Launch} {address n : ℕ}
+    {rights : Loading.Rights}
+    → ProcessImage-Valid process boot file launch
+    → Loading.HasByte process address rights n
+    → ram_of process address ≡ n
+unfolding ProcessImage-byteAt lookup Mapping-allows UserPage-promised
+ram_holds valid has =
+    let (_, page, contents, _) = valid.segments has.segment has.offset has.is_listed has.contains in
+    rw (← has.is_at, Table.get_ofFn, rw has.has_rights.0 at page, contents) has.is_byte
+
+abbrev pub image_from :
+    {objects : List Object} {process : ProcessImage} {boot : Boot} {file : Elf.File}
+    {launch : Launch}
+    → ProcessImage-Valid process boot file launch
+    → HasProgram objects process
+    → Image objects
+image_from {process = process} valid program = record {
+  base = program.base;
+  offset = program.offset;
+  ram = ram_of process;
+  are_bytes = λ address. is_a_byte (ProcessImage-byteAt process address);
+  has_bounds = program.has_bounds;
+  has_items = λ k default inside.
+      let it = program.has_items k default inside in
+      record {
+        has_size = it.has_size;
+        has_bytes = λ i within. ram_holds valid (it.has_bytes.byte i (omega only (within, it.has_size)));
+        is_aligned = it.is_aligned;
+        base_is_aligned = it.base_is_aligned;
+        starts_a_slot = it.starts_a_slot;
+        is_in_range = it.is_in_range;
+        reaches = it.reaches;
+      };
+  are_disjoint = program.are_disjoint;
+  has_labels = program.has_labels;
+  has_text = program.has_text;
+  has_cache = program.has_cache;
+}

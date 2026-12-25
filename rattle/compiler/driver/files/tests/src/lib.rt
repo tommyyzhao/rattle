@@ -3,7 +3,7 @@
 
 //! No contract says what `Disk` returns, so this compares it with `Memory`, which is proved.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 #![dialect(Rust)]
 
 #[cfg(test)]

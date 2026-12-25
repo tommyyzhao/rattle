@@ -14,7 +14,7 @@ from Rattle.codegen.specs.Lemmas.Theorem use is_built_with
 from Rattle.goal_lemmas.specs.Bridge {𝓁} use usual
 use Rattle.goal_lemmas.specs.Loops as loops
 from Rattle.runtime.specs.Object use wanted_by
-from Rattle.x64_linking.specs.Lemmas.Foreign use holds_no_foreign
+from Rattle.linked.specs.Lemmas.Foreign use holds_no_foreign
 from RattleLemmas.Proofs.Rules use bounds, bounds as rules, common_steps, elements
 from std.List use [], ◌∷◌
 from std.Logic use inl, inr

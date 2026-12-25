@@ -3,7 +3,7 @@
 
 //! Checks which of a trait's constants a caller gets without a call.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 #![dialect(Rust)]
 
 #[cfg(test)]

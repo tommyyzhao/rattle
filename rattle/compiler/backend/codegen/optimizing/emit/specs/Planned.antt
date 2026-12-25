@@ -175,6 +175,7 @@ mod _ (red_zone : ℕ) (graph : Graph) (items : List Item) (plan : Plan) (size i
   FitsHere (Item.Inst Inst.Ud2) = Unit
   FitsHere (Item.Inst (Inst.Push _)) = ⊥
   FitsHere (Item.Inst (Inst.Pop _)) = ⊥
+  FitsHere (Item.Inst (Inst.A64 _)) = ⊥
   FitsHere _ = Follows here next
 
 -- The frame is small, and one instruction makes it.

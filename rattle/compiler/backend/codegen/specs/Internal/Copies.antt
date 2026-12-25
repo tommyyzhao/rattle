@@ -35,7 +35,7 @@ pub from Rattle.object.specs.Symbol use startup_id
 from Rattle.object.types use symbol-Symbol as Symbol, symbol-Symbol as Symbols
 from Rattle.recipes.specs.Recipes use IsCopyRecipe
 from Rattle.recipes.types use data-Reference as Reference, writer-Written as Written
-from Rattle.x64_linking.specs.Objects use AreAdjacent
+from Rattle.linked.specs.Objects use AreAdjacent
 from Rattle.x64_refinement.specs.Internal.Startup use StartupCode
 from RattleBehavior.Budget use RuntimeConfig
 from RattleDenotation.Program use Program, no_foreign_code

@@ -4,7 +4,7 @@
 //! A spreadsheet: the smallest program that needs everything in the engine, with its queries proved
 //! pure. Its tests cover what the engine's contracts leave open, which is how much it reruns.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 #![total]
 
 mod cells;

@@ -1,0 +1,54 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.arm64_macho.crate.given use loads_of-given, add_imports-given, chain-given, has_zero-given, put-given, put_big-given, put_wide-given
+from Rattle.arm64_macho.specs use aligns_fit, loads_of as loads_list, big_words, chain_words, names_fit, name_bytes, import_names, import_words, texts, wides, words
+from native.List use length
+from std.List use ◌++◌
+from std.Path use ◌≡◌
+from std.Bool use true
+use Rattle.goal_lemmas.specs.Loops as loops
+
+-- The vector is what it was, then the bytes of the numbers done so far.
+abbrev pub put {𝓁} : put-given {𝓁, _}
+put = record {
+  loop-n = λ now. loops.Yielded now.n-iterator-initial now.n-iterator λ done. now.out.old ≡ now.args.out.old ++ words done;
+}
+
+abbrev pub put_wide {𝓁} : put_wide-given {𝓁, _}
+put_wide = record {
+  loop-n = λ now. loops.Yielded now.n-iterator-initial now.n-iterator λ done. now.out.old ≡ now.args.out.old ++ wides done;
+}
+
+abbrev pub put_big {𝓁} : put_big-given {𝓁, _}
+put_big = record {
+  loop-n = λ now. loops.Yielded now.n-iterator-initial now.n-iterator λ done. now.out.old ≡ now.args.out.old ++ big_words done;
+}
+
+-- The entries before `i`.
+abbrev pub chain {𝓁} : chain-given {𝓁, _}
+chain = record { loop-i = λ now. now.out ≡ wides (chain_words now.count 0 now.i) }
+
+-- The names and the words of the imports done so far.
+abbrev pub add_imports {𝓁} : add_imports-given {𝓁, _}
+add_imports = record {
+  loop-import = λ now. loops.Yielded now.import-iterator-initial now.import-iterator λ done.
+      (now.names.old ≡ now.args.names.old ++ import_names (texts done))
+      × (now.functions.old ≡ now.args.functions.old ++ words (import_words now.library (length now.args.names.old) (texts done)))
+      × (names_fit (length now.args.names.old) (texts done) ≡ true);
+}
+
+-- The bytes so far have no zero.
+abbrev pub has_zero {𝓁} : has_zero-given {𝓁, _}
+has_zero = record {
+  loop-b = λ now. loops.Yielded now.b-iterator-initial now.b-iterator λ done. name_bytes done ≡ true;
+}
+
+-- The loads among the first `k` headers.
+abbrev pub loads_of {𝓁} : loads_of-given {𝓁, _}
+loads_of = record {
+  loop-k = λ now. (now.parts ≡ loads_list now.args.program.now now.table 0 now.k)
+      × (aligns_fit now.args.program.now now.table 0 now.k ≡ true);
+}

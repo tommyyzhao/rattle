@@ -3,7 +3,7 @@
 
 //! Tests of the derivations that source gets. `logic/checker` tests the rules themselves.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 #![dialect(Rust)]
 
 #[cfg(test)]

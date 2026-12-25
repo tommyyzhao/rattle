@@ -3,7 +3,7 @@
 
 //! A crate as the optimizer leaves it, for the tests beside this one.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 
 use base::ItemId;
 use codegen::Named;

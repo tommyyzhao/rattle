@@ -3,7 +3,7 @@
 
 //! A crate that lists its targets knows that a `usize` has 64 bits.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 
 static STEP: isize = -3;
 

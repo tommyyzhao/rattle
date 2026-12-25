@@ -1,0 +1,22 @@
+{
+  "name": "Arm64Process",
+  "mounts": {
+    "std": "../../../../../antt/lib",
+    "native": "../../../../../antt/lib/native",
+    "Arm64": "../model",
+    "RattleIntegers": "../../../../logic/semantics/integers",
+    "RattleDenotation": "../../../../logic/semantics/denotation",
+    "RattleLinux": "../../../../logic/linux/calls",
+    "RattleMacos": "../../../../logic/macos/calls",
+    "RattleCallTable": "../../../../logic/linux/table",
+    "RattleBehavior": "../../refinement/behavior",
+    "RattleLinuxInputs": "../../../../logic/linux/inputs",
+    "RattleMachine": "../../../../logic/semantics/machine",
+    "RattleLanguage": "../../../../logic/semantics/language"
+  },
+  "native-extensions": [
+    "nat",
+    "char",
+    "string"
+  ]
+}

@@ -46,11 +46,11 @@ from Rattle.mir.specs.Types.Items.ItemFunction use Function
 from Rattle.object.specs.Object use Definition, Object
 from Rattle.object.types use
     symbol-Runtime as Runtime, symbol-Symbol as Symbol, symbol-Symbol as Symbols
-from Rattle.runtime_theory.specs.Built use entry_of
-from Rattle.x64_linking.specs.Foreign use HoldsForeign
-from Rattle.x64_linking.specs.Lemmas.Foreign use holds_among_more, holds_no_foreign
+from Rattle.object.specs.Symbol use entry_of
+from Rattle.linked.specs.Foreign use HoldsForeign
+from Rattle.linked.specs.Lemmas.Foreign use holds_among_more, holds_no_foreign
 from Rattle.x64_linking.specs.Lemmas.Theorem use objects_run_with_copies
-from Rattle.x64_linking.specs.Objects use DefinesRoutine
+from Rattle.linked.specs.Objects use DefinesRoutine
 use Rattle.x64_refinement.specs.Internal.Frame
 from RattleBehavior.Behavior use Source
 from RattleBehavior.Budget use RuntimeConfig

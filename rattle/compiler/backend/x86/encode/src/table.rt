@@ -610,6 +610,8 @@ pub fn parts_of(inst: Inst) -> Parts
             ..alone(0xC177, Trailer::None)
         },
         Inst::Ud2 => alone(0x0F0B, Trailer::None),
+        // x86 has no bytes for these: only arm64's encoder writes them.
+        Inst::A64 { .. } => lanes::missing(),
         Inst::Pause => Parts {
             prefix: Prefix::PF3,
             ..alone(0x90, Trailer::None)

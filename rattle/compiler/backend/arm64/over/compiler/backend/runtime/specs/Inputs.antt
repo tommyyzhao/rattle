@@ -1,0 +1,84 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The static that points to the program's arguments and environment, and the code that fills it in.
+
+from Rattle.assembler.specs.Assembler use
+    Binds, Fragment, Is, RefersToLabel, RefersToSymbol, When, WithLabel, ◌▹◌
+from Rattle.assembler.types use
+    Add, Alu, Bits64, Bits8, Cmov, Cmp, Equal, Imm, Jump, JumpIf, Lea, Less, Load, LoadAddress, Mem, Mov,
+    NotEqual, R10, R11, R12, R13, R8, R9, Rax, Rbx, Rcx, Rdi, Rdx, Reg, Rsi, Store
+from Rattle.object.specs.Object use Definition, symbol_of
+from Rattle.object.types use
+    Overflow, contents-Contents as Kinds, symbol-Symbol as Symbol, symbol-Symbol as Symbols
+from Rattle.runtime.specs.Routines use CallsMmap, offset_from
+from RattleIntegers.Integer use negsuc, pos
+from std.Bool use Bool, false, true
+from std.Path use ◌≡◌
+
+abbrev pub bounds_symbol : Symbol
+bounds_symbol = Symbols.Static 2001
+
+abbrev pub IsInputBounds : Definition → Type 0
+IsInputBounds it = (symbol_of it ≡ bounds_symbol) × (it.contents ≡ Kinds.Zeroed 48 8)
+
+abbrev pub RecordsBounds : Fragment
+RecordsBounds =
+    RefersToSymbol (LoadAddress Rax) bounds_symbol
+    ▹ Is (Store Bits64 (offset_from Rax (pos 0)) Rdx)
+    ▹ Is (Store Bits64 (offset_from Rax (pos 8)) Rcx)
+    ▹ Is (Store Bits64 (offset_from Rax (pos 16)) R8)
+    ▹ Is (Store Bits64 (offset_from Rax (pos 24)) R9)
+    ▹ Is (Store Bits64 (offset_from Rax (pos 32)) R10)
+    ▹ Is (Store Bits64 (offset_from Rax (pos 40)) Rdi)
+
+-- `inputs::pass_list`: it moves `rdi` past a list, and counts in `r11` and `rsi`. If it `copies`, it copies too.
+abbrev pub PassesList : (copies : Bool) → Fragment
+PassesList copies = WithLabel λ done. WithLabel λ next_string.
+    Binds next_string
+    ▹ Is (Alu Add Rdi (Imm (pos 8)))
+    ▹ Is (Alu Add R11 (Imm (pos 8)))
+    ▹ Is (Mov R8 (Mem (offset_from Rdi (pos 0))))
+    ▹ Is (Alu Cmp R8 (Imm (pos 0)))
+    ▹ RefersToLabel (JumpIf Equal) done
+    ▹ When copies (Is (Store Bits64 (offset_from R11 (negsuc 7)) Rsi))
+    ▹ WithLabel λ next_byte.
+      Binds next_byte
+      ▹ Is (Load Rax Bits8 (offset_from R8 (pos 0)))
+      ▹ When copies (Is (Store Bits8 (offset_from Rsi (pos 0)) Rax))
+      ▹ Is (Alu Add R8 (Imm (pos 1)))
+      ▹ Is (Alu Add Rsi (Imm (pos 1)))
+      ▹ Is (Alu Cmp Rax (Imm (pos 0)))
+      ▹ RefersToLabel (JumpIf NotEqual) next_byte
+      ▹ RefersToLabel Jump next_string
+      ▹ Binds done
+
+-- `inputs::copy_strings`
+abbrev pub CopiesStrings : Fragment
+CopiesStrings =
+    Is (Mov Rsi (Imm (pos 0)))
+    ▹ Is (Mov R11 (Imm (pos 0)))
+    ▹ Is (Mov Rdi (Reg Rbx))
+    ▹ PassesList false
+    ▹ Is (Alu Cmp R13 (Imm (pos 0)))
+    ▹ Is (Cmov Equal R13 Rdi)
+    ▹ Is (Lea Rdi (offset_from R13 (negsuc 7)))
+    ▹ PassesList false
+    ▹ Is (Mov R12 (Reg R11))
+    ▹ Is (Alu Add Rsi (Reg R12))
+    ▹ CallsMmap (pos 0x1002)
+    ▹ Is (Alu Cmp Rax (Imm (pos 0)))
+    ▹ RefersToSymbol (JumpIf Less) (Symbols.Runtime Overflow)
+    ▹ Is (Mov R9 (Reg Rax))
+    ▹ Is (Mov R11 (Reg Rax))
+    ▹ Is (Alu Add Rax (Reg R12))
+    ▹ Is (Mov Rdx (Reg Rax))
+    ▹ Is (Mov Rsi (Reg Rax))
+    ▹ Is (Mov Rdi (Reg Rbx))
+    ▹ PassesList true
+    ▹ Is (Mov Rcx (Reg Rsi))
+    ▹ Is (Mov R10 (Reg R11))
+    ▹ Is (Lea Rdi (offset_from R13 (negsuc 7)))
+    ▹ PassesList true
+    ▹ Is (Mov R8 (Reg Rsi))
+    ▹ Is (Mov Rdi (Reg R11))

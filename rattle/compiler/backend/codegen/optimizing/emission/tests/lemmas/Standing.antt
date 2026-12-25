@@ -58,6 +58,7 @@ fits_when_checked _ _ _ _ _ _ (Item.Inst (Inst.JmpTo _)) _ = tt
 fits_when_checked _ _ _ _ _ _ (Item.Inst Inst.Ud2) _ = tt
 fits_when_checked _ _ _ _ _ _ (Item.Inst (Inst.Push _)) never = never
 fits_when_checked _ _ _ _ _ _ (Item.Inst (Inst.Pop _)) never = never
+fits_when_checked _ _ _ _ _ _ (Item.Inst (Inst.A64 _)) never = never
 fits_when_checked _ _ _ _ _ _ (Item.Inst _) _ = (refl, λ checked. checked, λ never. inl never)
 
 pub keeps_no_base : (red_zone : ℕ) (names : Names) (items : List Item) (size i : ℕ)

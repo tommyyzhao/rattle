@@ -6,7 +6,7 @@
 //! Each module has the same types and generic functions, which makes a compiler's branches easier to
 //! predict than in real code. The other half of a module is statements in a random order.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 #![total]
 
 mod templates;

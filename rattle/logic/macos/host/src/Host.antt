@@ -1,0 +1,16 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- macOS on arm64, as the logic sees it. A program's theorem names only its target, limits and table.
+--
+-- The target is the language's `x86_64`, which says how values are laid out: 8-byte pointers, little-endian, the
+-- alignments of the System V ABI. arm64 with Apple's ABI lays them out the same way, and the arm64 generator's
+-- proofs are stated against it. The table is macOS's.
+
+mod Host {𝓁} where
+from RattleDescriptions.Use {𝓁} use Host
+from RattleLanguage.Limits use CompilationConfig
+from RattleLanguage.Target use x86_64
+from RattleMacos.SystemCalls use macos_calls
+
+abbrev pub macos_host : CompilationConfig → Host
+macos_host limits = record { target = x86_64; limits = limits; system_calls = macos_calls }

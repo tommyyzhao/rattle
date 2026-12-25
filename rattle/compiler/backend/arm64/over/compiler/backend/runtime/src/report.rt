@@ -1,0 +1,30 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Sending a panic's message to standard error.
+
+ghost { from Rattle.assembler.specs.Assembler use Meets };
+ghost { use Rattle.runtime.specs.Routines as spec };
+
+use crate::macos::{self, Host};
+use assembler::Instruction::{Mov, Ret};
+use assembler::Register::{Rdi, Rdx, Rsi};
+use assembler::Source::{Imm, Reg};
+use assembler::Assembler;
+use object::Code;
+
+const STANDARD_ERROR: i32 = 2;
+
+/// `fn(text: *const u8, size: u64) -> i64`. It acts as `write` to the standard error does.
+pub fn code() -> Code
+    ensures { Meets result spec.ReportCode }
+{
+    let mut asm = Assembler::new();
+    asm.emit(Mov(Rdx, Reg(Rsi)));
+    asm.emit(Mov(Rsi, Reg(Rdi)));
+    asm.emit(Mov(Rdi, Imm(STANDARD_ERROR)));
+    macos::call(&mut asm, Host::Write);
+    asm.emit(Ret);
+
+    asm.finish_short()
+}

@@ -1,0 +1,137 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+-- Modified for macOS, 2026-12-23
+
+-- What subscribing to signals and waiting for one add to a program's calls. A kqueue notes the signals, and
+-- they stay blocked.
+
+from Prim.Native.Nat use bit_or, ℕ, ◌%◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.std.specs.System.Io use Exchange, count_of, decode
+from Rattle.std.specs.System.Macos use Appends, request
+from Rattle.std.types use signal-Signal as Signal
+from RattleDenotation.Platform use SystemRequest
+from RattleGenerated.Prelude use Err, Ok, Result
+from RattleIntegers.Integer use negsuc
+from native.List use get_or, take
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+
+abbrev pub number : Signal → ℕ
+number Signal.Hangup = 1
+number Signal.Interrupt = 2
+number Signal.Quit = 3
+number Signal.User1 = 30
+number Signal.User2 = 31
+number Signal.Terminate = 15
+number Signal.WindowChange = 28
+
+-- Signal n is bit n - 1.
+abbrev pub bits : List Signal → ℕ
+bits [] = 0
+bits (first ∷ rest) = bit_or (2 ^ (number first - 1)) (bits rest)
+
+-- A `sigset_t`.
+abbrev pub as_bytes : (bits : ℕ) → List ℕ
+as_bytes it = [ it % 256, it / 0x100 % 256, it / 0x1_0000 % 256, it / 0x100_0000 ]
+
+-- `EV_SET(number, EVFILT_SIGNAL, EV_ADD, 0, 0, 0)`, a `struct kevent`.
+abbrev pub change : (number : ℕ) → List ℕ
+change n =
+    [ n, 0, 0, 0, 0, 0, 0, 0, 0xfa, 0xff, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 ]
+
+-- Each signal of `Signal`, by its number.
+abbrev pub changes : List ℕ
+changes =
+    change 1 ++ change 2 ++ change 3 ++ change 15 ++ change 28 ++ change 30 ++ change 31
+
+abbrev pub opening : SystemRequest
+opening = request "kqueue" [] []
+
+-- The kqueue notes every signal of `Signal`, and `Signals::wait` skips the others.
+abbrev pub adding : (file : ℕ) → SystemRequest
+adding file = request "kevent_change" [ file, 1, 7, 0, 0, 0 ] [ changes ]
+
+abbrev pub blocking : List Signal → SystemRequest
+blocking signals = request "sigprocmask_block" [ 1, 1, 0 ] [ as_bytes (bits signals) ]
+
+abbrev pub closing : (file : ℕ) → SystemRequest
+closing file = request "close" [ file ] []
+
+abbrev pub Answers : SystemRequest → (before after : List Exchange) → Result ℕ ℕ → Type 0
+Answers asked before after result =
+    (it : Appends asked before after) × (result ≡ decode Ok Err it.call.result)
+
+-- ---- Subscribing
+
+mod _ (signals : List Signal) (before : List Exchange) where
+  abbrev pub Opens : (file : ℕ) (after : List Exchange) → Result ℕ ℕ → Type 0
+  Opens file after added =
+      (middle : List Exchange) × Answers opening before middle (Ok file) × Answers (adding file) middle after added
+
+  abbrev pub OpensAndAsks : (file : ℕ) (after : List Exchange) → Result ℕ ℕ → Type 0
+  OpensAndAsks file after blocked =
+      (middle : List Exchange) × Opens file middle (Ok 0) × Answers (blocking signals) middle after blocked
+
+  -- It closes the kqueue after the first call on it that failed.
+  abbrev pub BacksOut : (after : List Exchange) (error : ℕ) → Type 0
+  BacksOut after error =
+      (file : ℕ) × (middle : List Exchange)
+      × (Opens file middle (Err error) ⊎ OpensAndAsks file middle (Err error))
+      × Appends (closing file) middle after
+
+pub data IsSubscribing (signals : List Signal) (before now : List Exchange) : Type 0 where
+  has_opened : Appends opening before now → IsSubscribing signals before now
+  has_added : (file : ℕ) (added : Result ℕ ℕ)
+      → Opens signals before file now added
+      → IsSubscribing signals before now
+  has_asked : (file : ℕ) (blocked : Result ℕ ℕ)
+      → OpensAndAsks signals before file now blocked
+      → IsSubscribing signals before now
+  has_backed_out :
+      (error : ℕ) → BacksOut signals before now error → IsSubscribing signals before now
+
+-- The ways to fail. None of them leaves a signal blocked or a descriptor open.
+pub data Fails (signals : List Signal) (before after : List Exchange) (error : ℕ) : Type 0 where
+  too_late : after ≡ before → error ≡ 0 → Fails signals before after error
+  not_opened : Answers opening before after (Err error) → Fails signals before after error
+  backed_out : BacksOut signals before after error → Fails signals before after error
+
+abbrev pub Subscribes : List Signal → (before after : List Exchange) → Result ℕ ℕ → Type 0
+Subscribes signals before after (Ok file) = OpensAndAsks signals before file after (Ok 0)
+Subscribes signals before after (Err error) = Fails signals before after error
+
+-- ---- Waiting
+
+-- A wait for one `struct kevent`, with no timeout.
+abbrev pub Waits : (file : ℕ) (before after : List Exchange) → Type 0
+Waits file = Appends (request "kevent" [ file, 0, 0, 1, 0 ] [])
+
+-- It gave an event, which starts with its signal's number.
+abbrev pub Tells : Exchange → Signal → Type 0
+Tells call signal = (0 < count_of call) × (take 1 (get_or call.received 0 []) ≡ [ number signal ])
+
+-- It was interrupted, or it told of a signal that the program didn't subscribe to.
+abbrev pub Skips : Exchange → Type 0
+Skips call = (call.result ≡ negsuc 3) ⊎ ((signal : Signal) × Tells call signal)
+
+-- Each call since `before` was a wait that was skipped.
+pub data Skipped (file : ℕ) (before : List Exchange) : (after : List Exchange) → Type 0 where
+  no_wait_yet : Skipped file before before
+  once_more : (middle after : List Exchange)
+      → Skipped file before middle
+      → (it : Waits file middle after) → Skips it.call
+      → Skipped file before after
+
+pub record IsWaiting (file : ℕ) (before now : List Exchange) : Type 0 where
+  pub middle : List Exchange
+  pub earlier : Skipped file before middle
+  pub last : Waits file middle now
+
+-- The error is the call's number, or 0 if it didn't fail.
+abbrev pub Gives : Exchange → Result Signal ℕ → Type 0
+Gives call (Ok signal) = Tells call signal
+Gives call (Err error) =
+    (error ≡ decode (λ _. 0) (λ it. it) call.result)
+    × ¬ (error ≡ 4)
+    × ((signal : Signal) → ¬ (Tells call signal))

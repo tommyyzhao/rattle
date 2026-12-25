@@ -20,8 +20,8 @@ from Rattle.mir.specs.Types.Items.ItemDeclaration use Declaration
 from Rattle.mir.types use item-Declaration as Kinds
 from Rattle.object.specs.Object use Definition, Object
 from Rattle.object.types use contents-Contents as Forms, symbol-Symbol as Symbols
-from Rattle.x64_linking.specs.Objects use Defines
-from Rattle.x64_linking.specs.Program use DeclaresLocals
+from Rattle.linked.specs.Objects use Defines
+from Rattle.linked.specs.Program use DeclaresLocals
 from Rattle.x64_refinement.specs.Internal.Planned use context_in
 from RattleDenotation.Context use type_layout
 from RattleDenotation.Program use Program

@@ -40,8 +40,8 @@ from Rattle.tables.specs.Object use DefinesRuntime
 from Rattle.x64_backend.specs.Statics use OnlyAsks, static_needs
 from Rattle.x64_backend.specs.Thunks use IsThunk
 from Rattle.x64_backend.types use function-Compiled as Compiled
-from Rattle.x64_linking.specs.Fills use holes_among
-from Rattle.x64_linking.specs.Objects use Defines, DefinesDescriptor, DefinesLabel, DefinesRoutine
+from Rattle.linked.specs.Fills use holes_among
+from Rattle.linked.specs.Objects use Defines, DefinesDescriptor, DefinesLabel, DefinesRoutine
 from Rattle.x64_refinement.specs.Internal.Layouts use shapes_of
 from Rattle.x64_refinement.specs.Internal.Memory.Routines use
     CompareRoutine, CopyRoutine, FillRoutine, RemainderRoutine

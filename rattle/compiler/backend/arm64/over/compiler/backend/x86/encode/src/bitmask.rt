@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The constants that a logical instruction can hold: a run of ones, rotated within an element of 2
+//! to 64 bits, which is repeated.
+
+fn is_run(e: u64) -> bool {
+    if e == 0 {
+        return false;
+    }
+    let filled = e | (e - 1);
+    filled & filled.wrapping_add(1) == 0
+}
+
+/// The fields N, immr and imms, where they lie in the instruction.
+pub fn fields(v: u64) -> Option<u32> {
+    if v == 0 || v == u64::MAX {
+        return None;
+    }
+    let mut size: u32 = 64;
+    while size > 2 {
+        let half = size / 2;
+        let mask = (1u64 << half) - 1;
+        if v & mask != (v >> half) & mask {
+            break;
+        }
+        size = half;
+    }
+    let mask = u64::MAX >> (64 - size);
+    let e = v & mask;
+    let (start, ones) = if is_run(e) {
+        let start = e.trailing_zeros();
+        (start, (e >> start).trailing_ones())
+    } else {
+        let gap = !e & mask;
+        if !is_run(gap) {
+            return None;
+        }
+        let first = gap.trailing_zeros();
+        let zeros = (gap >> first).trailing_ones();
+        (first + zeros, size - zeros)
+    };
+    let immr = (size - start % size) % size;
+    let (n, imms) = if size == 64 {
+        (1, ones - 1)
+    } else {
+        (0, (64 - 2 * size) | (ones - 1))
+    };
+    Some(n << 22 | immr << 16 | imms << 10)
+}
+
+/// The same, for an operation on 32 bits.
+pub fn fields_32(v: u32) -> Option<u32> {
+    fields((v as u64) << 32 | v as u64)
+}

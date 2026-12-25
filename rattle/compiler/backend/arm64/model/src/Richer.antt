@@ -1,0 +1,442 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The instructions that only the optimizer's code uses, and what words mean them.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from RattleIeee.Float use Format, binary32, binary64
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+
+-- Where `wide`, an instruction on general registers is on 64 bits, and else on 32.
+
+pub data Bitwise : Type 0 where
+  and orr eor ands : Bitwise
+
+pub data Shift : Type 0 where
+  lsl lsr asr ror : Shift
+
+pub data Field : Type 0 where
+  sbfm bfm ubfm : Field
+
+pub data Turn : Type 0 where
+  rbit rev clz : Turn
+
+pub data MoveWide : Type 0 where
+  movn movz movk : MoveWide
+
+-- A place in memory. Offsets are as 64 bits have them.
+pub data Place : Type 0 where
+  ahead : (n offset : ℕ) → Place
+  before_moving after_moving : (n offset : ℕ) → Place  -- which also set the base
+  indexed : (n m : ℕ) (shift : ℕ) → Place
+
+pub data Transfer : Type 0 where
+  store load load_signed load_signed_32 : Transfer
+
+-- On lanes of 8, 16, 32 or 64 bits.
+pub data Lanewise : Type 0 where
+  add sub mul cmeq cmgt cmhi smin smax umin umax sqadd uqadd sqsub uqsub sshl ushl uabd : Lanewise
+
+pub data Shuffle : Type 0 where
+  zip1 zip2 uzp1 uzp2 trn1 trn2 : Shuffle
+
+pub data Whole : Type 0 where
+  and orr eor bic bsl : Whole
+
+pub data Alone : Type 0 where
+  abs neg : Alone
+
+-- To half the width.
+pub data Cut : Type 0 where
+  xtn sqxtn uqxtn sqxtun : Cut
+
+pub data FloatPair : Type 0 where
+  fadd fsub fmul fdiv fcmeq fcmge fcmgt : FloatPair
+
+pub data FloatAlone : Type 0 where
+  fsqrt frintn frintm frintp frintz scvtf fcvtzs : FloatAlone
+
+pub data Richer : Type 0 where
+  bitwise : (wide : Bool) → Bitwise → (flips : Bool) → Shift → (amount d n m : ℕ) → Richer
+  bitwise_constant : (wide : Bool) → Bitwise → (value d n : ℕ) → Richer
+  sum : (wide subtracts sets : Bool) → Shift → (amount d n m : ℕ) → Richer
+  sum_of_half : (wide subtracts sets signed : Bool) (d n m : ℕ) → Richer
+  sum_constant : (wide subtracts sets : Bool) (value d n : ℕ) → Richer
+  sum_carry : (wide subtracts sets : Bool) (d n m : ℕ) → Richer
+  move_wide : (wide : Bool) → MoveWide → (value part d : ℕ) → Richer
+  field : (wide : Bool) → Field → (immr imms d n : ℕ) → Richer
+  extract : (wide : Bool) (low d n m : ℕ) → Richer
+  shift_by : (wide : Bool) → Shift → (d n m : ℕ) → Richer
+  product : (wide subtracts : Bool) (d n m a : ℕ) → Richer
+  long_product : (signed : Bool) (d n m a : ℕ) → Richer
+  high_product : (signed : Bool) (d n m : ℕ) → Richer
+  quotient : (wide signed : Bool) (d n m : ℕ) → Richer
+  turn : (wide : Bool) → Turn → (d n : ℕ) → Richer
+  select : (wide flips increments : Bool) (condition d n m : ℕ) → Richer
+  compare_constant : (wide : Bool) (value condition nzcv n : ℕ) → Richer
+  set_flags : (shift mask n : ℕ) → Richer
+  page_address : (imm21 d : ℕ) → Richer
+  call : (imm26 : ℕ) → Richer
+  call_register return : (n : ℕ) → Richer
+  branch_zero : (wide : Bool) (imm19 t : ℕ) → Richer
+  prefetch : Richer
+  -- Of `2 ^ log` bytes, by a general or a vector register.
+  moves : Transfer → (log : ℕ) → Place → (t : ℕ) → Richer
+  moves_vector : (is_load : Bool) (log : ℕ) → Place → (t : ℕ) → Richer
+  load_acquire store_release : (log t n : ℕ) → Richer
+  compare_floats_if : Format → (condition nzcv n m : ℕ) → Richer
+  float_of_int int_of_float : (wide : Bool) → Format → (d n : ℕ) → Richer
+  float_of_word : (d n : ℕ) → Richer
+  -- On all 128 bits, or on the low 64, where the rest becomes zero.
+  lanewise : (all : Bool) → Lanewise → (log d n m : ℕ) → Richer
+  add_pairs shuffle_table : (d n m : ℕ) → Richer
+  add_long_pairs : (log d n : ℕ) → Richer
+  shuffle : Shuffle → (log d n m : ℕ) → Richer
+  whole : (all : Bool) → Whole → (d n m : ℕ) → Richer
+  whole_not : (d n : ℕ) → Richer
+  alone : Alone → (log d n : ℕ) → Richer
+  reverse_words : (d n : ℕ) → Richer
+  cut : (upper : Bool) → Cut → (log d n : ℕ) → Richer
+  long : (upper signed : Bool) (log d n m : ℕ) → Richer
+  grow : (upper signed : Bool) (log d n : ℕ) → Richer
+  shift_left shift_right shift_right_signed : (log amount d n : ℕ) → Richer
+  repeat : (log lane d n : ℕ) → Richer
+  repeat_word : (d n : ℕ) → Richer
+  put_lane : (log to from d n : ℕ) → Richer
+  take_half : (d n : ℕ) → Richer
+  join_at : (skip d n m : ℕ) → Richer
+  fill : (all : Bool) (log value d : ℕ) → Richer
+  sum_halves : (d n : ℕ) → Richer
+  floats : FloatPair → Format → (d n m : ℕ) → Richer
+  fused_floats : Format → (d n m : ℕ) → Richer
+  float_alone : FloatAlone → Format → (d n : ℕ) → Richer
+  widen_floats narrow_floats : (d n : ℕ) → Richer
+
+-- ## Decoding
+
+abbrev at : (word low count : ℕ) → ℕ
+at word low count = word / 2 ^ low % 2 ^ count
+
+abbrev bit : (word place : ℕ) → Bool
+bit word place = eqb (at word place 1) 1
+
+-- A field of this many bits as a signed number in 64 bits.
+abbrev signed : (count n : ℕ) → ℕ
+signed count n = cond (ltb n (2 ^ (count - 1))) n (n + (2 ^ 64 - 2 ^ count))
+
+abbrev shift_of : ℕ → Shift
+shift_of n = cond (eqb n 0) lsl (cond (eqb n 1) lsr (cond (eqb n 2) asr ror))
+
+abbrev bitwise_of : ℕ → Bitwise
+bitwise_of n = cond (eqb n 0) Bitwise.and (
+    cond (eqb n 1) Bitwise.orr (cond (eqb n 2) Bitwise.eor Bitwise.ands))
+
+-- How many bits an element of a logical constant has: the highest zero of `imms`, unless `N` is set.
+abbrev element : (n imms : ℕ) → ℕ
+element n imms = cond (eqb n 1) 64 (
+    cond (ltb imms 32) 32 (
+      cond (ltb imms 48) 16 (cond (ltb imms 56) 8 (cond (ltb imms 60) 4 (cond (ltb imms 62) 2 0)))))
+
+-- `count` copies of an element of `size` bits.
+unfoldable pub repeated : (count size element : ℕ) → ℕ
+repeated zero _ _ = 0
+repeated (suc count) size element = element + 2 ^ size * repeated count size element
+
+unfoldable pub logical_constant : (wide : Bool) (n immr imms : ℕ) → Option ℕ
+unfolding repeated
+logical_constant wide n immr imms =
+    let size = element n imms in
+    let ones = imms % size + 1 in
+    let turn = immr % size in
+    let run = 2 ^ ones - 1 in
+    let turned = run / 2 ^ turn + run % 2 ^ turn * 2 ^ (size - turn) in
+    cond (eqb size 0 || eqb ones size || (not wide && eqb n 1)) none
+      (some (repeated (cond wide 64 32 / size) size turned))
+
+abbrev only : {A : Type 0} → Bool → A → Option A
+only fits it = cond fits (some it) none
+
+-- The first that is there.
+abbrev first : List (Option Richer) → Option Richer
+first [] = none
+first (none ∷ rest) = first rest
+first (some it ∷ rest) = some it
+
+mod _ (w : ℕ) where
+  abbrev d : ℕ
+  d = at w 0 5
+
+  abbrev n : ℕ
+  n = at w 5 5
+
+  abbrev m : ℕ
+  m = at w 16 5
+
+  abbrev a : ℕ
+  a = at w 10 5
+
+  abbrev wide : Bool
+  wide = bit w 31
+
+  abbrev fits_width : (amount : ℕ) → Bool
+  fits_width amount = ltb amount (cond wide 64 32)
+
+  abbrev on_registers : List (Option Richer)
+  on_registers = [
+    only (eqb (at w 24 5) 0b01010 && fits_width (at w 10 6))
+      (bitwise wide (bitwise_of (at w 29 2)) (bit w 21) (shift_of (at w 22 2)) (at w 10 6) d n m),
+    only (eqb (at w 24 5) 0b01011 && not (bit w 21) && ltb (at w 22 2) 3 && fits_width (at w 10 6))
+      (sum wide (bit w 30) (bit w 29) (shift_of (at w 22 2)) (at w 10 6) d n m),
+    -- `UXTW` and `SXTW`. Register 31 would be the stack pointer.
+    only
+      (eqb (at w 21 8) 0b01011001
+        && (eqb (at w 10 6) 0b010000 || eqb (at w 10 6) 0b110000)
+        && not (eqb n 31)
+        && (bit w 29 || not (eqb d 31)))
+      (sum_of_half wide (bit w 30) (bit w 29) (bit w 15) d n m),
+    only (eqb (at w 23 6) 0b100010 && not (eqb n 31) && (bit w 29 || not (eqb d 31)))
+      (sum_constant wide (bit w 30) (bit w 29) (at w 10 12 * cond (bit w 22) 4096 1) d n),
+    only (eqb (at w 21 8) 0b11010000 && eqb (at w 10 6) 0)
+      (sum_carry wide (bit w 30) (bit w 29) d n m),
+    only (eqb (at w 23 6) 0b100101 && not (eqb (at w 29 2) 1) && (wide || not (bit w 22)))
+      (move_wide wide (cond (eqb (at w 29 2) 0) movn (cond (eqb (at w 29 2) 2) movz movk))
+        (at w 5 16) (at w 21 2) d),
+    only
+      (eqb (at w 23 6) 0b100110
+        && not (eqb (at w 29 2) 3)
+        && eqb (at w 22 1) (at w 31 1)
+        && fits_width (at w 16 6)
+        && fits_width (at w 10 6))
+      (field wide (cond (eqb (at w 29 2) 0) sbfm (cond (eqb (at w 29 2) 1) bfm ubfm)) (at w 16 6)
+        (at w 10 6) d n),
+    only
+      (eqb (at w 23 8) 0b00100111
+        && eqb (at w 22 1) (at w 31 1)
+        && not (bit w 21)
+        && fits_width (at w 10 6))
+      (extract wide (at w 10 6) d n m),
+    only (eqb (at w 21 10) 0b0011010110 && eqb (at w 12 4) 2)
+      (shift_by wide (shift_of (at w 10 2)) d n m),
+    only (eqb (at w 21 10) 0b0011010110 && eqb (at w 11 5) 1) (quotient wide (bit w 10) d n m),
+    only (eqb (at w 21 10) 0b0011011000) (product wide (bit w 15) d n m a),
+    only (eqb (at w 21 11) 0b10011011001 && not (bit w 15)) (long_product true d n m a),
+    only (eqb (at w 21 11) 0b10011011101 && not (bit w 15)) (long_product false d n m a),
+    only (eqb (at w 21 11) 0b10011011010 && eqb (at w 10 6) 0b011111) (high_product true d n m),
+    only (eqb (at w 21 11) 0b10011011110 && eqb (at w 10 6) 0b011111) (high_product false d n m),
+    only (eqb (at w 12 19) 0b1011010110000000000 && eqb (at w 10 2) 0) (turn wide rbit d n),
+    only (eqb (at w 10 21) (cond wide 0b101101011000000000011 0b101101011000000000010))
+      (turn wide rev d n),
+    only (eqb (at w 10 21) 0b101101011000000000100) (turn wide clz d n),
+    only (eqb (at w 21 8) 0b11010100 && not (bit w 29) && not (bit w 11))
+      (select wide (bit w 30) (bit w 10) (at w 12 4) d n m),
+    only
+      (eqb (at w 21 10) 0b1111010010 && eqb (at w 10 2) 2 && not (bit w 4))
+      (compare_constant wide m (at w 12 4) (at w 0 4) n),
+    only (eqb (at w 21 11) 0b10111010000 && eqb (at w 10 5) 1 && not (bit w 4))
+      (set_flags (at w 15 6) (at w 0 4) n)
+  ]
+
+  abbrev by_constant : Option Richer
+  by_constant = cond
+      (eqb (at w 23 6) 0b100100 && (eqb (at w 29 2) 3 || not (eqb d 31)))
+      (elim (logical_constant wide (at w 22 1) (at w 16 6) (at w 10 6)) [
+        | none ↦ none
+        | some value ↦ some (bitwise_constant wide (bitwise_of (at w 29 2)) value d n)
+      ])
+      none
+
+  abbrev on_code : List (Option Richer)
+  on_code = [
+    only (eqb (at w 24 5) 0b10000 && wide) (page_address (at w 29 2 + 4 * at w 5 19) d),
+    only (eqb (at w 26 6) 0b100101) (call (at w 0 26)),
+    only (eqb (at w 10 22) 0b1101011000111111000000 && eqb d 0) (call_register n),
+    only (eqb (at w 10 22) 0b1101011001011111000000 && eqb d 0) (return n),
+    only (eqb (at w 24 7) 0b0110100) (branch_zero wide (at w 5 19) d)
+  ]
+
+  abbrev place : (log : ℕ) → Option Place
+  place log =
+      cond (bit w 24) (some (ahead n (at w 10 12 * 2 ^ log))) (
+        cond (not (bit w 21))
+          (let offset = signed 9 (at w 12 9) in
+            let mode = at w 10 2 in
+            cond (eqb mode 0) (some (ahead n offset)) (
+              cond (eqb mode 1) (some (after_moving n offset))
+                (only (eqb mode 3) (before_moving n offset))))
+          (only (eqb (at w 10 2) 2 && eqb (at w 13 3) 3)
+            (indexed n m (cond (bit w 12) log 0))))
+
+  abbrev on_memory : List (Option Richer)
+  on_memory =
+      let log = at w 30 2 in
+      let opc = at w 22 2 in
+      let big = eqb log 0 && leb 2 opc in
+      [
+        cond (eqb (at w 25 5) 0b11100 && not (eqb log 3 && leb 2 opc) && not (eqb log 2 && eqb opc 3))
+          (elim (place log) [
+            | none ↦ none
+            | some it ↦ some (
+              moves
+                (cond (eqb opc 0) store (
+                  cond (eqb opc 1) load (cond (eqb opc 2) load_signed load_signed_32)))
+                log it d)
+          ])
+          none,
+        cond (eqb (at w 25 5) 0b11110 && (ltb opc 2 || big))
+          (elim (place (cond big 4 log)) [
+            | none ↦ none
+            | some it ↦ some (moves_vector (bit w 22) (cond big 4 log) it d)
+          ])
+          none,
+        only (eqb (at w 10 20) 0b00100011011111111111) (load_acquire log d n),
+        only (eqb (at w 10 20) 0b00100010011111111111) (store_release log d n),
+        only (eqb w (0xF9800000 + 32 * n)) prefetch
+      ]
+
+  abbrev format : Format
+  format = cond (bit w 22) binary64 binary32
+
+  abbrev on_floats : List (Option Richer)
+  on_floats = [
+    only (eqb (at w 23 9) 0b000111100 && bit w 21 && eqb (at w 10 2) 1 && not (bit w 4))
+      (compare_floats_if format (at w 12 4) (at w 0 4) n m),
+    only (eqb (at w 23 8) 0b00111100 && eqb (at w 10 12) 0b100010000000)
+      (float_of_int wide format d n),
+    only (eqb (at w 23 8) 0b00111100 && eqb (at w 10 12) 0b111000000000)
+      (int_of_float wide format d n),
+    only (eqb (at w 10 22) 0b0001111000100111000000) (float_of_word d n)
+  ]
+
+  -- The fields of an instruction on lanes.
+  abbrev log : ℕ
+  log = at w 22 2
+
+  abbrev all : Bool
+  all = bit w 30
+
+  abbrev lanes : (u opcode : ℕ) → Bool
+  lanes u opcode =
+      not (bit w 31) && eqb (at w 29 1) u && eqb (at w 24 5) 0b01110 && bit w 21 && eqb (at w 10 6) opcode
+
+  -- With one operand, which leaves more bits to the opcode.
+  abbrev one : (u opcode : ℕ) → Bool
+  one u opcode =
+      not (bit w 31) && eqb (at w 29 1) u && eqb (at w 24 5) 0b01110 && eqb (at w 10 12) opcode
+
+  abbrev mixing : (opcode : ℕ) → Bool
+  mixing opcode = eqb (at w 24 8) 0b01001110 && not (bit w 21) && eqb (at w 10 6) opcode
+
+  abbrev on_lanes : List (Option Richer)
+  on_lanes =
+      let every = λ (u opcode : ℕ) (op : Lanewise).
+        only (lanes u opcode && (all || ltb log 3)) (lanewise all op log d n m) in
+      let short = λ (u opcode : ℕ) (op : Lanewise).
+        only (lanes u opcode && ltb log 3) (lanewise all op log d n m) in
+      [
+        every 0 0b100001 add, every 1 0b100001 sub, short 0 0b100111 mul, every 1 0b100011 cmeq,
+        every 0 0b001101 cmgt, every 1 0b001101 cmhi, short 0 0b011011 smin, short 0 0b011001 smax,
+        short 1 0b011011 umin, short 1 0b011001 umax, every 0 0b000011 sqadd, every 1 0b000011 uqadd,
+        every 0 0b001011 sqsub, every 1 0b001011 uqsub, every 0 0b010001 sshl, every 1 0b010001 ushl,
+        short 1 0b011101 uabd,
+        only (eqb (at w 21 11) 0b01001110101 && eqb (at w 10 6) 0b101111) (add_pairs d n m),
+        only (lanes 0 0b000111 && eqb log 0) (whole all Whole.and d n m),
+        only (lanes 0 0b000111 && eqb log 1) (whole all Whole.bic d n m),
+        only (lanes 0 0b000111 && eqb log 2) (whole all Whole.orr d n m),
+        only (lanes 1 0b000111 && eqb log 0) (whole all Whole.eor d n m),
+        only (lanes 1 0b000111 && eqb log 1) (whole all Whole.bsl d n m)
+      ]
+
+  abbrev on_mixes : List (Option Richer)
+  on_mixes = [
+    only (mixing 0b001110) (shuffle zip1 log d n m),
+    only (mixing 0b011110) (shuffle zip2 log d n m),
+    only (mixing 0b000110) (shuffle uzp1 log d n m),
+    only (mixing 0b010110) (shuffle uzp2 log d n m),
+    only (mixing 0b001010) (shuffle trn1 log d n m),
+    only (mixing 0b011010) (shuffle trn2 log d n m),
+    only (mixing 0 && eqb log 0) (shuffle_table d n m),
+    only (eqb (at w 21 11) 0b01101110000 && not (bit w 15) && not (bit w 10))
+      (join_at (at w 11 4) d n m),
+    only (eqb (at w 10 22) 0b0110111000100000010110) (whole_not d n),
+    only (one 0 0b100000101110 && all) (alone abs log d n),
+    only (one 1 0b100000101110 && all) (alone neg log d n),
+    only (eqb (at w 10 22) 0b0100111010100000000010) (reverse_words d n),
+    only (one 1 0b100000001010 && all && ltb log 3) (add_long_pairs log d n),
+    only (one 0 0b100001001010 && ltb log 3) (cut all xtn log d n),
+    only (one 0 0b100001010010 && ltb log 3) (cut all sqxtn log d n),
+    only (one 1 0b100001010010 && ltb log 3) (cut all uqxtn log d n),
+    only (one 1 0b100001001010 && ltb log 3) (cut all sqxtun log d n),
+    only (lanes 0 0b110000 && ltb log 3) (long all true log d n m),
+    only (lanes 1 0b110000 && ltb log 3) (long all false log d n m),
+    only (eqb (at w 10 22) 0b0100111001110001101110) (sum_halves d n)
+  ]
+
+  -- The width of a lane that is written as its highest one, and what stands below that.
+  abbrev marked : (n : ℕ) → ℕ
+  marked n = cond (leb 64 n) 3 (cond (leb 32 n) 2 (cond (leb 16 n) 1 0))
+
+  abbrev lowest : (n : ℕ) → ℕ
+  lowest n = cond (bit n 0) 0 (cond (bit n 1) 1 (cond (bit n 2) 2 3))
+
+  abbrev shifting : (u opcode : ℕ) → Bool
+  shifting u opcode =
+      not (bit w 31)
+      && eqb (at w 29 1) u
+      && eqb (at w 23 6) 0b011110
+      && leb 8 (at w 16 7)
+      && eqb (at w 10 6) opcode
+
+  abbrev on_parts : List (Option Richer)
+  on_parts =
+      let amount = at w 16 7 in
+      let lane = marked amount in
+      let from = lowest m in
+      let constant = 32 * at w 16 3 + n in
+      [
+        only (shifting 0 0b010101 && all) (shift_left lane (amount - 8 * 2 ^ lane) d n),
+        only (shifting 1 0b000001 && all) (shift_right lane (16 * 2 ^ lane - amount) d n),
+        only (shifting 0 0b000001 && all) (shift_right_signed lane (16 * 2 ^ lane - amount) d n),
+        only (shifting 0 0b101001 && ltb lane 3 && eqb amount (8 * 2 ^ lane)) (grow all true lane d n),
+        only (shifting 1 0b101001 && ltb lane 3 && eqb amount (8 * 2 ^ lane)) (grow all false lane d n),
+        only (eqb (at w 21 11) 0b01001110000 && eqb (at w 10 6) 1 && not (eqb (m % 16) 0))
+          (repeat from (m / 2 ^ (from + 1)) d n),
+        only (eqb (at w 10 22) 0b0100111000001000000011) (repeat_word d n),
+        only (eqb (at w 21 11) 0b01101110000 && not (bit w 15) && bit w 10 && not (eqb (m % 16) 0))
+          (put_lane from (m / 2 ^ (from + 1)) (at w 11 4 / 2 ^ from) d n),
+        only (eqb (at w 10 22) 0b0000111000000010001111) (take_half d n),
+        only (eqb (at w 19 11) 0b00111100000 && not (bit w 31) && eqb (at w 10 6) 0b111001)
+          (fill all 0 constant d),
+        only (eqb (at w 19 11) 0b00111100000 && not (bit w 31) && eqb (at w 10 6) 0b000001)
+          (fill all 2 constant d),
+        only (eqb (at w 19 11) 0b00111100000 && not (bit w 31) && eqb (at w 10 6) 0b011001)
+          (fill all 2 (constant * 2 ^ 24) d)
+      ]
+
+  abbrev on_float_lanes : List (Option Richer)
+  on_float_lanes =
+      let high = bit w 23 in
+      let pair = λ (u opcode : ℕ) (is_high : Bool) (op : FloatPair).
+        only (lanes u opcode && all && eqb (at w 23 1) (cond is_high 1 0)) (floats op format d n m) in
+      let single = λ (u opcode : ℕ) (is_high : Bool) (op : FloatAlone).
+        only (one u opcode && all && eqb (at w 23 1) (cond is_high 1 0)) (float_alone op format d n) in
+      [
+        pair 0 0b110101 false fadd, pair 0 0b110101 true fsub, pair 1 0b110111 false fmul,
+        pair 1 0b111111 false fdiv, pair 0 0b111001 false fcmeq, pair 1 0b111001 false fcmge,
+        pair 1 0b111001 true fcmgt,
+        only (lanes 0 0b110011 && all && not high) (fused_floats format d n m),
+        single 1 0b100001111110 true fsqrt, single 0 0b100001100010 false frintn,
+        single 0 0b100001100110 false frintm, single 0 0b100001100010 true frintp,
+        single 0 0b100001100110 true frintz, single 0 0b100001110110 false scvtf,
+        single 0 0b100001101110 true fcvtzs,
+        only (eqb (at w 10 22) 0b0000111001100001011110) (widen_floats d n),
+        only (eqb (at w 10 22) 0b0000111001100001011010) (narrow_floats d n)
+      ]
+
+  unfoldable pub decode_richer : Option Richer
+  unfolding logical_constant repeated
+  decode_richer = first [
+    first on_registers, by_constant, first on_code, first on_memory, first on_floats, first on_lanes,
+    first on_mixes, first on_parts, first on_float_lanes
+  ]

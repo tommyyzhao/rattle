@@ -23,8 +23,8 @@ from Rattle.specialized.specs.Lemmas.Items.Theorem use items_are_built_fast
 from Rattle.specialized.specs.Lemmas.Linking use fast_build
 from Rattle.specializing.specs.Internal.Files use Part
 from Rattle.specializing.specs.Internal.Parts use AreCodeOf, AreJoined, IsLinkedBeside
-from Rattle.x64_linking.specs.Foreign use HoldsForeign
-from Rattle.x64_linking.specs.Lemmas.Foreign use holds_among_more
+from Rattle.linked.specs.Foreign use HoldsForeign
+from Rattle.linked.specs.Lemmas.Foreign use holds_among_more
 from RattleBehavior.Budget use RuntimeConfig
 from RattleLanguage.Limits use CompilationConfig
 from RattleMirOptimizer.Foreign use Foreign, IsTame

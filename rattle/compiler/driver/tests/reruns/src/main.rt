@@ -3,7 +3,7 @@
 
 //! Builds a chain of crates, moves to an edited copy in the same sessions, and prints what reran.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 #![total(derives)]
 
 use base::ItemId;

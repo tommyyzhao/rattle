@@ -12,18 +12,20 @@ unfoldable pub from Rattle.x64.specs.Meaning use longer, meaning
 pub from Rattle.x64.specs.Places use
     Dst, Micro, Result, Src, distance, fetched, imm_val, imm_width, narrow, put, rax, rcx, rdi, rdx,
     rm, rsi, stored, to_rm, xm, xm_of, ym
+from Rattle.x64.specs.Flags use Flags, undefined, without
 from Rattle.x64.specs.State use Core, State, address, rsp
 from Rattle.x64.specs.Values use alu_flags, alu_val, holds
-from Rattle.x64.types use AluOp, Coding, Inst, Mem-Type as Mem, SyncOp
+from Rattle.x64.types use A64-Type as A64, AluOp, Coding, Inst, Keeps, Mem-Type as Mem, Op-Type as Op, SyncOp
 from RattleLanguage.Options use only_if, ◌>>=◌
 from RattleLemmas.Instructions use gpr, mem, move, perform, reading2, reading3, to_gpr, to_mem
-from RattleLemmas.Processor use at, load, set_gpr, set_high, store
+from RattleLemmas.Processor use at, load, set_flags, set_gpr, set_high, store
 from RattleLemmas.Widths use Width, bytes
 from RattleLemmas.Words use displace, low_part
 from native.Bool use eqb, ltb
 from std.Bool use Bool, cond, false, true
 from std.List use [], ◌∷◌
 from std.Option use Option, none, some
+from X86.State.Control use Flag
 
 -- An access of w bits to a word that other threads see.
 abbrev pub synced : SyncOp → Width → Mem → Reg → Micro
@@ -50,6 +52,42 @@ pop c = load c 8 (c.gpr rsp) >>= λ v. some (v, set_gpr c rsp ((c.gpr rsp + 8) %
 abbrev pub goto : ℕ → Core → Option State
 goto a c = only_if (ltb a (2 ^ 47)) (at a c)
 
+-- Those of these flags that arm64 has: V stands for OF, but for PF after floats are compared.
+abbrev pub shown : Op → Flags → Flags
+shown (Op.Ucomis _ _ _) f = record f { sf = none; of = none }
+shown (Op.Alu _ _ _ _) f = record f { pf = none }
+shown (Op.AluTo _ _ _ _) f = record f { pf = none }
+shown (Op.AluImm _ _ _) f = record f { pf = none }
+shown (Op.Test _ _ _) f = record f { pf = none }
+shown (Op.TestImm _ _) f = record f { pf = none }
+shown (Op.Unary _ _ _) f = record f { pf = none }
+shown (Op.Shift _ _ _ _) f = record f { pf = none }
+shown (Op.ShiftCl _ _ _) f = record f { pf = none }
+shown (Op.Imul _ _ _) f = record f { pf = none }
+shown (Op.ImulImm _ _ _ _) f = record f { pf = none }
+shown (Op.Wide _ _ _) f = record f { pf = none }
+shown (Op.Bits _ _ _ _) f = record f { pf = none }
+shown (Op.Three _ _ _ _ _) f = record f { pf = none }
+shown (Op.Bit _ _ _ _) f = record f { pf = none }
+shown _ f = f
+
+-- The flags that an arm64 form of the operation leaves.
+abbrev pub a64_flags : Keeps → Op → Flags → Flags
+a64_flags Keeps.Quiet op f = undefined
+a64_flags Keeps.Signs op f = without Flag.cf (shown op f)
+a64_flags Keeps.Full op f = shown op f
+
+-- A store of w bits that comes after all that is before it.
+abbrev pub released : Width → Mem → Reg → Micro
+released w m r = move (gpr r.n) (to_mem m (bytes w)) (low_part w)
+
+-- What arm64's forms do, in x86's terms. x86 has no bytes for them.
+abbrev pub a64_exec : A64 → (next : ℕ) → Core → Option State
+a64_exec (A64.Coded k op) next c = exec_op op c >>= λ d. some (at next (set_flags d (a64_flags k op d.flags)))
+a64_exec (A64.Store w m r) next c = only_if (eqb (address c.gpr m % bytes (width w)) 0) c >>= λ e.
+    perform (released (width w) m r) e >>= λ d. some (at next d)
+a64_exec (A64.Far r) next c = none  -- until the linker fills it in
+
 -- `next` is the address after the instruction. Only VEX reaches the bits above 128.
 unfoldable pub exec : Inst → (next : ℕ) → Core → Option State
 exec (Inst.Op Coding.Plain op) next c = exec_op op c >>= λ d. some (at next (set_high d c.high))
@@ -69,6 +107,7 @@ exec (Inst.Sync o w m r) next c = only_if (eqb (address c.gpr m % bytes (width w
     perform (synced o (width w) m r) e >>= λ d. some (at next d)
 exec (Inst.Push r) next c = push c (c.gpr r.n) >>= λ d. some (at next d)
 exec (Inst.Pop r) next c = pop c >>= λ p. some (at next (set_gpr p.1 r.n p.0))
+exec (Inst.A64 f) next c = a64_exec f next c
 
 abbrev pub is_sync : Inst → Bool
 is_sync (Inst.Sync o w m r) = true

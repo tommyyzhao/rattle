@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The proof that the runtime's routines for macOS do what the theorem about a process needs, on the model of
+//! `../process/src`: step 3c of `../PROCESS.md`. It has no Rattle code, and only arm64 macOS needs it.
+
+#![targets("aarch64-macos")]

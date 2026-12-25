@@ -1,0 +1,55 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+// Modified for macOS, 2026-12-23
+
+//! The parts of `env` that ask the file system.
+
+use crate::ffi::RefOsStr;
+use crate::fs::directory::O_DIRECTORY;
+use crate::fs::file::{self, READING};
+use crate::fs::path::Terminated;
+use crate::fs::system::{PATH_BYTES, start_of, to_string, to_unit};
+use crate::fs::AsPath;
+use crate::io::{self, Error, ErrorKind};
+use crate::os::macos;
+use crate::path::PathBuf;
+
+const F_GETPATH: u32 = 50;
+
+/// The longest path that `proc_pidpath` gives: `PROC_PIDPATHINFO_MAXSIZE`.
+const EXECUTABLE_BYTES: u32 = 4096;
+
+/// Asks macOS for the path of the directory that `.` opens, as its C library does first.
+#[partial]
+#[never_panics]
+#[unconfined]
+pub fn current_dir() -> io::Result<PathBuf> {
+    let here = file::open(Terminated::of(".".as_bytes()), READING | O_DIRECTORY, 0)?;
+    let mut path = [0; PATH_BYTES as usize];
+    to_unit(macos::fcntl_getpath(here.descriptor(), F_GETPATH, &mut path))?;
+    here.close()?;
+    let size = path.iter().position(|byte| *byte == 0).unwrap_or(path.len());
+    Ok(PathBuf::from(RefOsStr::from_bytes(start_of(&path, size))))
+}
+
+#[partial]
+#[never_panics]
+#[unconfined]
+pub fn set_current_dir<P: AsPath + Drop>(path: P) -> io::Result<()> {
+    let path = to_string(path)?;
+    to_unit(macos::chdir(path.as_slice()))
+}
+
+/// macOS's `proc_pidpath` answers 0, and gives no error's number, if it can't say.
+#[partial]
+#[never_panics]
+#[unconfined]
+pub fn current_exe() -> io::Result<PathBuf> {
+    let process = (macos::getpid() & 0x7fff_ffff) as u32;
+    let mut path = [0; EXECUTABLE_BYTES as usize];
+    let size = macos::proc_pidpath(process, &mut path, EXECUTABLE_BYTES);
+    if size <= 0 {
+        return Err(Error::from(ErrorKind::NotFound));
+    }
+    Ok(PathBuf::from(RefOsStr::from_bytes(start_of(&path, size as usize))))
+}

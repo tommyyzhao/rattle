@@ -1,0 +1,118 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Where `write` lays the segments out, as the loader checks it.
+
+from Arm64Process.Loading use Segment, are_laid_out, are_segments, file_offset_of
+from std.Option use some
+from native.Bool use leb, ltb-eq-false_iff
+from Prim.Native.Nat use bit_and, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, eqb-eq-true_iff, leb-eq-true_iff, ltb, ltb-eq-true_iff
+from std.Bool use false, not, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from native.List use length
+from Rattle.arm64_macho.specs use Sizes, code_place, constants_place, file_end, link_after, pages, rounded, table_place, variables_place
+from Rattle.arm64_macho.types use Placed
+from Rattle.arm64_macho_reads.specs.Lemmas.Parse use segment_of
+from Prim.Native.Nat use ◌^◌
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+-- Whole pages.
+pub pages-whole : (n : ℕ) → pages n % 16384 ≡ 0
+pages-whole n = omega
+
+pub pages-past : (n : ℕ) → n ≤ pages n
+pages-past n = omega
+
+pub pages-some : (n : ℕ) → 0 < n → 0 < pages n
+pages-some n positive = omega
+
+-- One segment that the loader accepts, and then the rest after it.
+pub laid-step : (after file_size : ℕ) (it : Segment) (rest : List Segment)
+    → it.address % 16384 ≡ 0 → it.size % 16384 ≡ 0 → it.offset % 16384 ≡ 0 → after ≤ it.address → 0 < it.size
+    → it.stored ≤ it.size → it.offset + it.stored ≤ file_size
+    → ltb it.rights 8 ≡ true → not (eqb (bit_and it.rights 6) 6) ≡ true
+    → are_laid_out after file_size (it ∷ rest) ≡ are_laid_out (it.address + it.size) file_size rest
+unfolding are_laid_out
+laid-step after file_size it rest address size offset ordered positive fits in_file rights apart =
+    rw ((eqb-eq-true_iff _ _).1 address, (eqb-eq-true_iff _ _).1 size, (eqb-eq-true_iff _ _).1 offset,
+        (leb-eq-true_iff _ _).1 ordered, (ltb-eq-true_iff _ _).1 positive, (leb-eq-true_iff _ _).1 fits,
+        (leb-eq-true_iff _ _).1 in_file, rights, apart)
+      refl
+
+-- The seven segments, as the loader reads them from where `write` placed them.
+abbrev pub segments_read : (constants code variables table link : Placed) → List Segment
+segments_read constants code variables table link = [
+  record { address = 0; size = 2 ^ 32; offset = 0; stored = 0; rights = 0; flags = 0 },
+  record { address = 2 ^ 32; size = 16384; offset = 0; stored = 16384; rights = 5; flags = 0 },
+  segment_of constants 1 0, segment_of code 5 0, segment_of variables 3 0, segment_of table 3 16, segment_of link 1 0
+]
+
+-- The loader accepts them, if they fit where `write` checked that they do.
+pub segments-laid : (s : Sizes) (fixups name : ℕ) (file : List ℕ)
+    → let C = constants_place s in let K = code_place s in let V = variables_place s in let T = table_place s in
+      let L = link_after T fixups name in
+      C.stored ≤ C.size → K.stored ≤ K.size → V.stored ≤ V.size → file_end T fixups name < 2 ^ 64
+    → 2 ^ 32 + L.address + L.size < 2 ^ 64 → file_end T fixups name ≤ length file
+    → are_segments file (segments_read C K V T L) ≡ true
+unfolding are_laid_out
+segments-laid s fixups name file c_fits k_fits v_fits end memory whole =
+    let C = constants_place s in let K = code_place s in let V = variables_place s in let T = table_place s in
+    let L = link_after T fixups name in
+    let fs = length file in
+    let text : Segment = record { address = 2 ^ 32; size = 16384; offset = 0; stored = 16384; rights = 5; flags = 0 } in
+    let s0 : are_laid_out (2 ^ 32) fs (text ∷ segment_of C 1 0 ∷ segment_of K 5 0 ∷ segment_of V 3 0 ∷ segment_of T 3 16 ∷ segment_of L 1 0 ∷ []) ≡ are_laid_out (2 ^ 32 + 16384) fs (segment_of C 1 0 ∷ segment_of K 5 0 ∷ segment_of V 3 0 ∷ segment_of T 3 16 ∷ segment_of L 1 0 ∷ []) =
+        laid-step (2 ^ 32) fs text (segment_of C 1 0 ∷ segment_of K 5 0 ∷ segment_of V 3 0 ∷ segment_of T 3 16 ∷ segment_of L 1 0 ∷ []) (omega) (omega) (omega) (omega) (omega) (omega) (omega) refl refl in
+    let s1 : are_laid_out (2 ^ 32 + 16384) fs (segment_of C 1 0 ∷ segment_of K 5 0 ∷ segment_of V 3 0 ∷ segment_of T 3 16 ∷ segment_of L 1 0 ∷ []) ≡ are_laid_out ((2 ^ 32 + C.address) % 2 ^ 64 + C.size % 2 ^ 64) fs (segment_of K 5 0 ∷ segment_of V 3 0 ∷ segment_of T 3 16 ∷ segment_of L 1 0 ∷ []) =
+        laid-step (2 ^ 32 + 16384) fs (segment_of C 1 0) (segment_of K 5 0 ∷ segment_of V 3 0 ∷ segment_of T 3 16 ∷ segment_of L 1 0 ∷ []) (omega) (omega) (omega) (omega) (omega) (omega) (omega) refl refl in
+    let s2 : are_laid_out ((2 ^ 32 + C.address) % 2 ^ 64 + C.size % 2 ^ 64) fs (segment_of K 5 0 ∷ segment_of V 3 0 ∷ segment_of T 3 16 ∷ segment_of L 1 0 ∷ []) ≡ are_laid_out ((2 ^ 32 + K.address) % 2 ^ 64 + K.size % 2 ^ 64) fs (segment_of V 3 0 ∷ segment_of T 3 16 ∷ segment_of L 1 0 ∷ []) =
+        laid-step ((2 ^ 32 + C.address) % 2 ^ 64 + C.size % 2 ^ 64) fs (segment_of K 5 0) (segment_of V 3 0 ∷ segment_of T 3 16 ∷ segment_of L 1 0 ∷ []) (omega) (omega) (omega) (omega) (omega) (omega) (omega) refl refl in
+    let s3 : are_laid_out ((2 ^ 32 + K.address) % 2 ^ 64 + K.size % 2 ^ 64) fs (segment_of V 3 0 ∷ segment_of T 3 16 ∷ segment_of L 1 0 ∷ []) ≡ are_laid_out ((2 ^ 32 + V.address) % 2 ^ 64 + V.size % 2 ^ 64) fs (segment_of T 3 16 ∷ segment_of L 1 0 ∷ []) =
+        laid-step ((2 ^ 32 + K.address) % 2 ^ 64 + K.size % 2 ^ 64) fs (segment_of V 3 0) (segment_of T 3 16 ∷ segment_of L 1 0 ∷ []) (omega) (omega) (omega) (omega) (omega) (omega) (omega) refl refl in
+    let s4 : are_laid_out ((2 ^ 32 + V.address) % 2 ^ 64 + V.size % 2 ^ 64) fs (segment_of T 3 16 ∷ segment_of L 1 0 ∷ []) ≡ are_laid_out ((2 ^ 32 + T.address) % 2 ^ 64 + T.size % 2 ^ 64) fs (segment_of L 1 0 ∷ []) =
+        laid-step ((2 ^ 32 + V.address) % 2 ^ 64 + V.size % 2 ^ 64) fs (segment_of T 3 16) (segment_of L 1 0 ∷ []) (omega) (omega) (omega) (omega) (omega) (omega) (omega) refl refl in
+    let s5 : are_laid_out ((2 ^ 32 + T.address) % 2 ^ 64 + T.size % 2 ^ 64) fs (segment_of L 1 0 ∷ []) ≡ are_laid_out ((2 ^ 32 + L.address) % 2 ^ 64 + L.size % 2 ^ 64) fs [] =
+        laid-step ((2 ^ 32 + T.address) % 2 ^ 64 + T.size % 2 ^ 64) fs (segment_of L 1 0) [] (omega) (omega) (omega) (omega) (omega) (omega) (omega) refl refl in
+    rw (s0 ∙ s1 ∙ s2 ∙ s3 ∙ s4 ∙ s5) refl
+
+-- A segment that doesn't hold the place, and the one that does.
+pub offset-skip : (base at : ℕ) (it : Segment) (rest : List Segment)
+    → leb (it.address - base) at ≡ true → ltb at (it.address - base + it.stored) ≡ false
+    → file_offset_of base (it ∷ rest) at ≡ file_offset_of base rest at
+unfolding file_offset_of
+offset-skip base at it rest after before = rw (after, before) refl
+
+pub offset-here : (base at : ℕ) (it : Segment) (rest : List Segment)
+    → leb (it.address - base) at ≡ true → ltb at (it.address - base + it.stored) ≡ true
+    → file_offset_of base (it ∷ rest) at ≡ some (it.offset + (at - (it.address - base)))
+unfolding file_offset_of
+offset-here base at it rest after before = rw (after, before) refl
+
+-- Each pointer of the table, at its place from the header, lies at its place in the file.
+pub table-found : (s : Sizes) (fixups name count : ℕ)
+    → let C = constants_place s in let K = code_place s in let V = variables_place s in let T = table_place s in
+      let L = link_after T fixups name in
+      C.stored ≤ C.size → K.stored ≤ K.size → V.stored ≤ V.size → file_end T fixups name < 2 ^ 64
+    → 2 ^ 32 + L.address + L.size < 2 ^ 64 → count ≤ 2048
+    → (i : ℕ) → i < count → file_offset_of (2 ^ 32) (segments_read C K V T L) (T.address + 8 * i) ≡ some (T.offset + 8 * i)
+table-found s fixups name count c_fits k_fits v_fits end memory few i early =
+    let C = constants_place s in let K = code_place s in let V = variables_place s in let T = table_place s in
+    let L = link_after T fixups name in
+    let at = T.address + 8 * i in
+    let text : Segment = record { address = 2 ^ 32; size = 16384; offset = 0; stored = 16384; rights = 5; flags = 0 } in
+    let zero_page : Segment = record { address = 0; size = 2 ^ 32; offset = 0; stored = 0; rights = 0; flags = 0 } in
+    let s0 = offset-skip (2 ^ 32) at zero_page (text ∷ (segment_of C 1 0) ∷ (segment_of K 5 0) ∷ (segment_of V 3 0) ∷ (segment_of T 3 16) ∷ (segment_of L 1 0) ∷ [])
+        ((leb-eq-true_iff _ _).1 (omega (c_fits, k_fits, v_fits, end, memory, few, early))) ((ltb-eq-false_iff _ _).1 (omega (c_fits, k_fits, v_fits, end, memory, few, early))) in
+    let s1 = offset-skip (2 ^ 32) at text ((segment_of C 1 0) ∷ (segment_of K 5 0) ∷ (segment_of V 3 0) ∷ (segment_of T 3 16) ∷ (segment_of L 1 0) ∷ [])
+        ((leb-eq-true_iff _ _).1 (omega (c_fits, k_fits, v_fits, end, memory, few, early))) ((ltb-eq-false_iff _ _).1 (omega (c_fits, k_fits, v_fits, end, memory, few, early))) in
+    let s2 = offset-skip (2 ^ 32) at (segment_of C 1 0) ((segment_of K 5 0) ∷ (segment_of V 3 0) ∷ (segment_of T 3 16) ∷ (segment_of L 1 0) ∷ [])
+        ((leb-eq-true_iff _ _).1 (omega (c_fits, k_fits, v_fits, end, memory, few, early))) ((ltb-eq-false_iff _ _).1 (omega (c_fits, k_fits, v_fits, end, memory, few, early))) in
+    let s3 = offset-skip (2 ^ 32) at (segment_of K 5 0) ((segment_of V 3 0) ∷ (segment_of T 3 16) ∷ (segment_of L 1 0) ∷ [])
+        ((leb-eq-true_iff _ _).1 (omega (c_fits, k_fits, v_fits, end, memory, few, early))) ((ltb-eq-false_iff _ _).1 (omega (c_fits, k_fits, v_fits, end, memory, few, early))) in
+    let s4 = offset-skip (2 ^ 32) at (segment_of V 3 0) ((segment_of T 3 16) ∷ (segment_of L 1 0) ∷ [])
+        ((leb-eq-true_iff _ _).1 (omega (c_fits, k_fits, v_fits, end, memory, few, early))) ((ltb-eq-false_iff _ _).1 (omega (c_fits, k_fits, v_fits, end, memory, few, early))) in
+    let found = offset-here (2 ^ 32) at (segment_of T 3 16) ((segment_of L 1 0) ∷ [])
+        ((leb-eq-true_iff _ _).1 (omega (c_fits, k_fits, v_fits, end, memory, few, early))) ((ltb-eq-true_iff _ _).1 (omega (c_fits, k_fits, v_fits, end, memory, few, early))) in
+    let place : (T.offset % 2 ^ 64 + (at - ((2 ^ 32 + T.address) % 2 ^ 64 - 2 ^ 32))) ≡ T.offset + 8 * i =
+        omega (c_fits, k_fits, v_fits, end, memory, few, early) in
+    s0 ∙ s1 ∙ s2 ∙ s3 ∙ s4 ∙ found ∙ ap some place

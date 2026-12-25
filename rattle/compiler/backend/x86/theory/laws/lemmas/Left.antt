@@ -7,12 +7,12 @@ from Rattle.machine.specs.Sizes use size, width
 from Rattle.machine.types use Reg, Vreg
 from Rattle.x64.specs.Exec use
     Dst, Micro, alu_writes, bit_writes, distance, exec, exec_op, goto, imm_width, longer, meaning,
-    pop, push, synced, to_rm
+    pop, push, released, synced, to_rm
 from Rattle.x64.specs.State use Core, State, address, rsp
 from Rattle.x64.specs.Valid use RealLong, RealOp, RealRm, Valid
 from Rattle.x64.specs.Values use holds
 from Rattle.x64.types use
-    AluOp, BitOp, Coding, Inst, Mem-Type as Mem, Op-Type as Op, Rm, SyncOp, vector-Long as Long
+    A64-Type as A64, AluOp, BitOp, Coding, Inst, Mem-Type as Mem, Op-Type as Op, Rm, SyncOp, vector-Long as Long
 from Rattle.x64_theory.specs.Lemmas.Keeps use Every-aligned
 from RattleLanguage.Options use ◌>>=◌
 from RattleLemmas.Instructions use
@@ -244,6 +244,16 @@ after (Inst.Push r) next c h =
 after (Inst.Pop r) next c h =
     IfSome-bind (λ p. Left c p.1) (After next c) (pop c) _ (pop-Left c)
       λ p k. (set-Left r.n p.0 h k, λ l. l)
+after (Inst.A64 (A64.Coded k o)) next c h =
+    IfSome-bind (Left c) (After next c) (exec_op o c) _
+      (perform-Left (meaning o) c (real_op Coding.Plain o h.1))
+      λ d j. (moved _ j refl refl refl, λ l. l)
+after (Inst.A64 (A64.Store w m r)) next c h =
+    Every-aligned (eqb (address c.gpr m % bytes (width w)) 0) c _ (After next c) (
+      IfSome-bind (Left c) (After next c) (perform (released (width w) m r) c) _
+        (perform-Left (released (width w) m r) c (tt, tt))
+        λ d k. (k, λ l. l))
+after (Inst.A64 (A64.Far r)) next c h = tt
 
 mod _ (i : Inst) (next : ℕ) (c : Core) (s : State) (h : Valid i) (e : exec i next c ≡ some s) where
   pub exec-Left : Left c s.core

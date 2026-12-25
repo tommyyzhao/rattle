@@ -1,0 +1,414 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The code of one function, and that it is what the generator's specification asks for.
+--
+--     fn add_checked(a: u8, b: u8) -> u8 { a + b }
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_linking.specs.Objects use system_call_id
+from Rattle.arm64_theory.specs.Lemmas.AddChecked use add_checked_words
+from Rattle.arm64_witness.specs.Lemmas.Listing use
+    AreBytes, FitsSlot, Tracks, instruction_fits, is_in_range, relocated_bytes, slot_size,
+    starts_empty, with_one, with_symbol
+from Rattle.assembler.specs.Assembler use
+    Appends, Draft, Fragment, Given, HasFragment, Is, Meets, Nothing, Placement, RefersToSymbol,
+    Separately, empty, label_offset, ◌▹◌
+from Rattle.assembler.specs.Encoding use code_bytes, encode, relative_opcode, supports
+from Rattle.assembler.specs.Lemmas.Appends use
+    appends_nothing, finished_meets, length-resolved, with_instruction, ◌▸◌
+from Rattle.assembler.specs.Lemmas.Symbols use with_reference
+from Rattle.object.specs.Code use Code, little_endian, relocate
+from Rattle.object.types use Near, Overflow, Runtime, relocation-Relocation as Relocation, symbol-Symbol as Symbol
+from Rattle.x64_refinement.specs.Instructions use
+    Add, Address, Alu, Bits64, Bits8, Cmp, Instruction, JumpIf, Lea, Less, Mem, Mov, R15, Rax, Rbp,
+    Rdi, Reg, Register, RelativeOp, Ret, Rsi, Rsp, Store, Ud2, ZeroExtend
+from Rattle.x64_refinement.specs.Internal.Codegen use Either
+from Rattle.x64_refinement.specs.Internal.Frame use
+    Plan, Shapes, depth_after, is_kept, is_lent, is_placed, is_pooled, local_repr, members,
+    no_repr, open_repr, pool_of, pool_size, rank, scalar_kind, type_repr
+from Rattle.x64_refinement.specs.Internal.Prologue use
+    AlwaysStarts, IsAlwaysLaidOut, MayStart, PrologueCode
+from Rattle.x64_refinement.specs.Internal.Statement use EntryCode, FunctionCode
+from RattleIntegers.Integer use negsuc, pos, ℤ
+use RattleLanguage.Syntax as Mir
+from RattleLanguage.Syntax use Function, Ty, copy, int, skip, strict, u8, ◌⨾◌
+from RattleLanguage.Bytes use range
+from RattleTables.Requests use Needs
+from RattleTables.Table use function_item
+from native.Bool use ltb
+from native.List use get_or, length
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl
+from std.Option use none
+from std.Path use ap, refl, subst, ◌∙◌, ◌≡◌
+
+-- ## Code with no labels
+
+pub data Step : Type 0 where
+  does : Instruction → Step
+  refers : RelativeOp → Symbol → Step
+
+abbrev IsStep : Step → Fragment
+IsStep (does i) = Is i
+IsStep (refers op symbol) = RefersToSymbol op symbol
+
+abbrev AreSteps : List Step → Fragment
+AreSteps [] = Nothing
+AreSteps (first ∷ rest) = IsStep first ▹ AreSteps rest
+
+abbrev with_step : Draft → Step → Draft
+with_step draft (does i) = with_instruction draft i
+with_step draft (refers op symbol) = with_reference draft op symbol
+
+abbrev with_steps : Draft → List Step → Draft
+with_steps draft [] = draft
+with_steps draft (first ∷ rest) = with_steps (with_step draft first) rest
+
+abbrev step_size : Step → ℕ
+step_size (does i) = length (encode i)
+step_size (refers op _) = length (relative_opcode op) + 4
+
+abbrev steps_size : List Step → ℕ
+steps_size [] = 0
+steps_size (first ∷ rest) = step_size first + steps_size rest
+
+abbrev step_is_fine : Step → Bool
+step_is_fine (does i) = is_in_range i && supports i
+step_is_fine _ = true
+
+abbrev are_fine : List Step → Bool
+are_fine [] = true
+are_fine (first ∷ rest) = step_is_fine first && are_fine rest
+
+follow : (steps : List Step) {draft : Draft} {size : ℕ}
+    → Tracks draft size []
+    → are_fine steps ≡ true
+    → Tracks (with_steps draft steps) (size + steps_size steps) []
+      × Appends draft (with_steps draft steps) (AreSteps steps)
+follow [] {draft} {size} so_far _ =
+    (subst (λ n. Tracks draft n []) {x = size} (omega only) so_far, appends_nothing)
+follow (does i ∷ rest) {draft} {size} so_far fine =
+    let (now, adds) =
+      with_one so_far i (instruction_fits i (grind_qf only fine)) (grind_qf only fine) in
+    let (last, adds_rest) = follow rest now (grind_qf only fine) in
+    (subst (λ n. Tracks (with_steps draft (does i ∷ rest)) n [])
+        {x = size + length (encode i) + steps_size rest} (omega only) last,
+      adds ▸ adds_rest)
+follow (refers op symbol ∷ rest) {draft} {size} so_far fine =
+    let (now, adds) = with_symbol so_far op symbol in
+    let (last, adds_rest) = follow rest now (grind_qf only fine) in
+    (subst (λ n. Tracks (with_steps draft (refers op symbol ∷ rest)) n [])
+        {x = size + (length (relative_opcode op) + 4) + steps_size rest} (omega only) last,
+      adds ▸ adds_rest)
+
+unfoldable pub code_for : List Step → Code
+code_for steps = (with_steps empty steps).code
+
+abbrev fits : List Step → Bool
+fits steps = are_fine steps && ltb 0 (steps_size steps) && ltb (steps_size steps) slot_size
+
+-- ## Fragments that are steps
+
+record Coded (fragment : Fragment) : Type 0 where
+  before : (rest : List Step) → List Step
+  meets : (rest : List Step) (at : Placement) (from to : ℕ)
+      → AreSteps (before rest) at from to
+      → (fragment ▹ AreSteps rest) at from to
+
+abbrev emit : {i : Instruction} → Coded (Is i)
+emit {i} = record { before = λ rest. does i ∷ rest; meets = λ _ _ _ _ it. it }
+
+abbrev refer : {op : RelativeOp} {symbol : Symbol} → Coded (RefersToSymbol op symbol)
+refer {op} {symbol} =
+    record { before = λ rest. refers op symbol ∷ rest; meets = λ _ _ _ _ it. it }
+
+abbrev nothing : Coded Nothing
+nothing = record {
+  before = λ rest. rest;
+  meets = λ _ _ from _ it. record { middle = from; first = refl; rest = it };
+}
+
+abbrev both : {First Next : Fragment} → Coded First → Coded Next → Coded (First ▹ Next)
+both first next = record {
+  before = λ rest. first.before (next.before rest);
+  meets = λ rest at from to it.
+      let early = first.meets (next.before rest) at from to it in
+      let late = next.meets rest at early.middle to early.rest in
+      record {
+        middle = late.middle;
+        first = record { middle = early.middle; first = early.first; rest = late.first };
+        rest = late.rest;
+      };
+}
+
+-- A fact that the generator checks first.
+abbrev given : {Fact : Type 0} {fragment : Fragment} → Fact → Coded fragment → Coded (Given Fact fragment)
+given fact inside = record {
+  before = inside.before;
+  meets = λ rest at from to it.
+      let found = inside.meets rest at from to it in
+      record {
+        middle = found.middle;
+        first = record { fact = fact; code = found.first };
+        rest = found.rest;
+      };
+}
+
+abbrev plainly : {First Second : Fragment} → Coded First → Coded (Either First Second)
+plainly inside = record {
+  before = inside.before;
+  meets = λ rest at from to it.
+      let found = inside.meets rest at from to it in
+      record { middle = found.middle; first = inl found.first; rest = found.rest };
+}
+
+-- Code that comes last, with a place of its own.
+abbrev only_does : List Step → Bool
+only_does [] = true
+only_does (does _ ∷ rest) = only_does rest
+only_does (refers _ _ ∷ _) = false
+
+mod _ (at : Placement) (base : ℕ) (is_inside : base ≤ at.image.end) where
+  abbrev apart : Placement
+  apart = record {
+    image = at.image;
+    base = base;
+    offset = λ _. 0;
+    has_label = λ _. omega only is_inside;
+  }
+
+  set_apart : (steps : List Step) (from to : ℕ)
+      → only_does steps ≡ true
+      → AreSteps steps at from to
+      → AreSteps steps apart from to
+  set_apart [] _ _ _ is = is
+  set_apart (refers _ _ ∷ _) _ _ never _ = absurd (cc only never)
+  set_apart (does _ ∷ rest) _ to only it = record {
+    middle = it.middle;
+    first = record {
+      has_text = it.first.has_text;
+      ends = it.first.ends;
+      in_range = it.first.in_range;
+      is_aligned = it.first.is_aligned;
+    };
+    rest = set_apart rest it.middle to only it.rest;
+  }
+
+goes_up : (steps : List Step) (at : Placement) (from to : ℕ)
+    → only_does steps ≡ true
+    → AreSteps steps at from to
+    → from ≤ to
+goes_up [] _ _ _ _ is = omega only is
+goes_up (refers _ _ ∷ _) _ _ _ never _ = absurd (cc only never)
+goes_up (does _ ∷ rest) at _ to only it =
+    omega only (it.first.ends, goes_up rest at it.middle to only it.rest)
+
+has_no_jumps : (steps : List Step) (draft : Draft)
+    → draft.jumps ≡ []
+    → (with_steps draft steps).jumps ≡ []
+has_no_jumps [] _ none_yet = none_yet
+has_no_jumps (does i ∷ rest) draft none_yet = has_no_jumps rest (with_instruction draft i) none_yet
+has_no_jumps (refers op symbol ∷ rest) draft none_yet =
+    has_no_jumps rest (with_reference draft op symbol) none_yet
+
+-- The steps, which end in the image.
+abbrev Within : List Step → Fragment
+Within steps at from to = AreSteps steps at from to × (to ≤ at.image.end)
+
+has_code : {First Second : Fragment} (first : Coded First) (second : Coded Second)
+    → let steps = first.before (second.before []) in
+      fits steps ≡ true
+      → only_does (second.before []) ≡ true
+      → FitsSlot (code_for steps) × Meets (code_for steps) (First ▹ Separately Second)
+unfolding code_for
+has_code {First} {Second} first second good only =
+    let steps = first.before (second.before []) in
+    let (last, adds) = follow steps starts_empty (grind_qf only good) in
+    let draft = with_steps empty steps in
+    let size : (0 < length draft.code.bytes) × (length draft.code.bytes < slot_size) =
+      omega only (last.has_size, rooms steps good) in
+    let ends : Appends empty draft (Within steps) = record {
+      keeps = adds.keeps;
+      adds = λ at placed. (adds.adds at placed,
+          omega only (placed.is_loaded.is_inside, length-resolved at last.valid));
+    } in
+    (record {
+      has_room = size;
+      is_whole = last.valid.is_whole;
+      are_inside = last.valid.relocations;
+      are_bytes = last.are_bytes;
+    },
+      subst (λ bytes. Meets (record draft.code { bytes = bytes }) (First ▹ Separately Second))
+        (ap (λ jumps. relocate (label_offset draft.labels) 0 jumps draft.code.bytes)
+          (has_no_jumps steps empty refl))
+        λ image base loaded.
+          let it = finished_meets (Within steps) last.valid (omega only size) last.is_supported ends image
+              base loaded in
+          let at : Placement =
+            record { image = image; base = base; offset = it.offset; has_label = it.has_label } in
+          let early = first.meets (second.before []) at base it.to it.meets.0 in
+          let middle = early.middle in
+          let is_low : middle ≤ image.end =
+            omega only (goes_up (second.before []) at middle it.to only early.rest, it.meets.1) in
+          let alone = set_apart at middle is_low (second.before []) middle it.to only early.rest in
+          let late = second.meets [] (apart at middle is_low) middle it.to alone in
+          record {
+            offset = it.offset;
+            has_label = it.has_label;
+            to = it.to;
+            meets = record {
+              middle = middle;
+              first = early.first;
+              rest = record {
+                offset = λ _. 0;
+                has_label = λ _. omega only is_low;
+                to = late.middle;
+                meets = late.first;
+              };
+            };
+          })
+  where
+    rooms : (steps : List Step) → fits steps ≡ true
+        → (0 < steps_size steps) × (steps_size steps < slot_size)
+    rooms _ good = grind_qf only good
+
+-- ## The function
+
+-- What the compiler's MIR for it is.
+abbrev pub add_checked : Function
+add_checked = record {
+  generics = record { parameter_count = 0; terms = [] };
+  parameters = [ int u8, int u8 ];
+  result = int u8;
+  variables = [ int u8 ];
+  body =
+      Mir.assign 2 (Mir.binary (Mir.add strict) (int u8) (copy 0) (copy 1))
+      ⨾ (Mir.return (copy 2) ⨾ skip);
+}
+
+abbrev pub no_needs : Needs
+no_needs = record {
+  generics = record { parameter_count = 0; terms = [] };
+  within = none;
+  asked = [];
+  required = [];
+  first_checked = 0;
+  slot_count = 0;
+}
+
+-- None of its types needs a layout.
+abbrev no_shapes : Shapes
+no_shapes = record {
+  terms_have_values = true;
+  shape = λ _. none;
+  size = λ _. 0;
+  align = λ _. 1;
+  kind = λ _. scalar_kind Ty.unit;
+  is_vector = λ _. false;
+  offset = λ _ _ _. none;
+  field = λ _ _ _. none;
+  element = λ _. none;
+  variant_count = λ _. 0;
+  tag = λ _. range 0 0;
+  tag_of_variant = λ _ _. none;
+  variant_of_tag = λ _ _. none;
+  untagged = λ _. none;
+}
+
+abbrev pub add_checked_plan : Plan
+add_checked_plan = record {
+  f = add_checked;
+  coroutine = none;
+  spare = [];
+  is_elided = λ _. false;
+  shapes = no_shapes;
+  signatures = λ _. none;
+  system_call_id = system_call_id;
+  room = 0;
+  greatest_depth = 96;
+  instantiates = false;
+  needs = no_needs;
+  is_plain = true;
+  nest = record { item = function_item 0; scopes = λ _. none };
+}
+
+frame : Unit {0}
+unfolding is_placed is_lent local_repr is_kept depth_after pool_of members rank pool_size
+frame = tt
+
+may_start : MayStart add_checked_plan
+unfolding frame
+may_start = record {
+  unless_instantiated = λ _. starts;
+  unless_generic = λ _. starts;
+  has_reprs = λ local. (each local).1;
+  has_room = omega only;
+  spares_are_closed = λ local _ is. absurd (closed local is);
+}
+  where
+    each : (local : ℕ) → IsAlwaysLaidOut add_checked_plan (type_repr add_checked_plan local)
+    each zero = (tt, λ never. cc only never)
+    each (suc zero) = (tt, λ never. cc only never)
+    each (suc (suc zero)) = (tt, λ never. cc only never)
+    each (suc (suc (suc _))) = (tt, λ never. cc only never)
+
+    closed : (local : ℕ) {term : ℕ} → ¬ (local_repr add_checked_plan local ≡ open_repr term)
+    closed zero = λ never. cc only never
+    closed (suc zero) = λ never. cc only never
+    closed (suc (suc zero)) = λ never. cc only never
+    closed (suc (suc (suc _))) = λ never. cc only never
+
+    starts : AlwaysStarts add_checked_plan
+    starts = record { has_values = refl; result = (tt, λ never. cc only never); locals = each }
+
+abbrev receive : {first second third : Instruction} → Coded (Is first ▹ Is second ▹ Is third)
+receive = both emit (both emit emit)
+
+abbrev no_set_up : Coded ((Nothing ▹ Nothing ▹ Nothing) ▹ Nothing)
+no_set_up = both (both nothing (both nothing nothing)) nothing
+
+prologue : Coded (PrologueCode add_checked_plan 0)
+unfolding frame
+prologue =
+    given may_start (
+      both
+        (given (omega only, omega only)
+          (both emit (both emit (both emit (both emit (both refer emit))))))
+        (both (both nothing (both (both nothing receive) receive))
+          (both nothing (both (both (both nothing no_set_up) no_set_up) no_set_up))))
+
+body : Coded (EntryCode add_checked_plan none ▹ Is Ud2)
+unfolding frame
+body =
+    both
+      (plainly (
+        both
+          (both
+            (given refl
+              (both (given (refl, refl) emit)
+                (given tt (both (given (refl, refl) nothing) (both emit nothing)))))
+            (given refl emit))
+          (plainly (both (both (given (refl, refl) emit) (both emit (both emit emit))) nothing))))
+      emit
+
+steps : List Step
+unfolding prologue body
+steps = prologue.before (body.before [])
+
+pub add_checked_code : Code
+add_checked_code = code_for steps
+
+pub is_compiled :
+    FitsSlot add_checked_code × Meets add_checked_code (FunctionCode add_checked_plan 0)
+unfolding steps add_checked_code prologue body encode relative_opcode code_bytes little_endian
+is_compiled = has_code prologue body refl refl
+
+-- These are the bytes that the compiler wrote, where the linker has still to fill in the one distance.
+pub is_what_the_compiler_wrote :
+    (add_checked_code.bytes ≡ code_bytes (add_checked_words 0))
+    × (add_checked_code.relocations
+        ≡ [ record { offset = 72; field = Near; target = Runtime Overflow } ])
+unfolding add_checked_code steps prologue body code_for encode relative_opcode code_bytes
+    little_endian
+is_what_the_compiler_wrote = (refl, refl)

@@ -1,0 +1,287 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- An image that has been started is laid out as `arm64_linking` asks.
+
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_linking.specs.Mapped use AreApart, Holds, IsPlaced, Layout, Mapped, is_fixed, runs
+from Rattle.arm64_linking.specs.Objects use AreAdjacent
+from Rattle.arm64_loading.specs.Image use HoldsItem, Image, address_in
+from Rattle.arm64_loading.specs.Lemmas.Filling use fills_as_written, others_miss, pointers_miss
+use Rattle.arm64_loading.specs.Lemmas.Linked
+from Rattle.arm64_loading.specs.Lemmas.Linked use IsLinked, item_is_linked, targets_are_linked
+from Rattle.arm64_loading.specs.Lemmas.Lists use IsAt, adjacent_at, at_index, holds_of, index_of
+from Rattle.arm64_loading.specs.Started use CanStart, Started
+from Rattle.link.specs.Lemmas.Alignment use aligned-add
+from Rattle.link.specs.Link use IsPlaceable, definitions_of, has_whole_words, is_cache, is_code, is_from_linux, suits
+from Rattle.link.specs.Memory use bytes_at
+from Rattle.link.specs.Placement use IsInRange
+from Rattle.object.specs.Code use fill, relocate
+from Rattle.object.specs.Contents use pointers_of, relocations_of, size_of
+from Rattle.object.specs.Lemmas.Relocate use relocate-shift
+from Rattle.object.specs.Object use Definition, Object, symbol_of
+from Rattle.object.specs.Types.Contents use Contents
+from Rattle.object.types use
+    LocalsEnd, LocalsStart, Marker, contents-Contents as Kinds, relocation-Relocation as Relocation,
+    symbol-Symbol as Symbol, symbol-Symbol as Symbols
+from Rattle.x64_refinement.specs.Internal.StaticDefinitions use with_pointers
+from Rattle.x64_refinement.specs.Lemmas.Statics.Writing use with_references
+from RattleFunction.Proofs.Blocks use by_test
+from RattleInstances.Program use Instances
+from RattleLanguage.Bytes use range
+from RattleLemmas.Quantifiers use All
+from RattleTables.Table use IsIn
+from native.List use get_or, length
+from std.Bool use cond, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+in_words : (symbol : Symbol) (contents : Contents)
+    → is_code contents ≡ true
+    → has_whole_words symbol contents ≡ true
+    → runs symbol ≡ true
+    → size_of contents % 4 ≡ 0
+in_words (Symbols.Recipe _) _ _ _ never = absurd (cc only never)
+in_words _ (Kinds.Code _) _ whole _ = grind_qf only whole
+in_words _ _ never _ _ = absurd (cc only never)
+
+not_local : (symbol : Symbol) (contents : Contents)
+    → suits symbol contents ≡ true
+    → is_code contents ≡ true
+    → ¬ ((id : ℕ) × (symbol ≡ Symbols.ThreadLocal id))
+not_local symbol contents suited code (id, same) =
+    grind_qf only (rw same at suited, code)
+
+mod _ {objects : List Object} (can : CanStart objects) (image : Image objects) where
+  abbrev pub all : List Definition
+  all = definitions_of objects
+
+  abbrev pub address : Symbol → ℕ
+  address = address_in image
+
+  abbrev pub end : ℕ
+  end = image.base + image.offset (Marker LocalsEnd)
+
+  at_offset : (symbol : Symbol) → IsLinked symbol → address symbol ≡ image.base + image.offset symbol
+  at_offset _ is_linked = rw is_linked
+
+  -- What the linker and the loader say of one item.
+  pub record Item (it : Definition) : Type 0 where
+    pub at : IsAt it all
+    pub starts : address (symbol_of it) ≡ image.base + image.offset (symbol_of it)
+    pub holds : HoldsItem image.base image.offset image.ram it
+    pub is_placeable : IsPlaceable it
+    pub has_targets : All (λ (r : Relocation Symbol). IsLinked r.target) (relocations_of it.contents)
+
+  pub item : (it : Definition) → IsIn it all → Item it
+  item it inside =
+      let at = index_of it all inside in
+      let same : Linked.IsIn all it =
+        record { index = at.index; is_index = at.is_index; is_at = at.is_at } in
+      record {
+        at = at;
+        starts = at_offset (symbol_of it) (item_is_linked can.can_link same);
+        holds = holds_of (HoldsItem image.base image.offset image.ram) image.has_items inside;
+        is_placeable = holds_of IsPlaceable can.can_link.can_lay_out.are_placeable inside;
+        has_targets = (targets_are_linked can.can_link same).0;
+      }
+
+  pub apart : (i j : ℕ) (d : Definition)
+      → i < length all
+      → j < length all
+      → ¬ (i ≡ j)
+      → let a = get_or all i d in
+        let b = get_or all j d in
+        (address (symbol_of a) + size_of a.contents ≤ address (symbol_of b))
+        ⊎ (address (symbol_of b) + size_of b.contents ≤ address (symbol_of a))
+  apart i j d has_i has_j differs =
+      let a = item _ (at_index all i d has_i) in
+      let b = item _ (at_index all j d has_j) in
+      let order : (i < j) ⊎ (j < i) = omega only differs in
+      elim order [
+        | inl before ↦ omega only (a.starts, b.starts, image.are_disjoint i j d before has_j)
+        | inr after ↦ omega only (a.starts, b.starts, image.are_disjoint j i d after has_i)
+      ]
+
+  pub is_below_end : (contents : Contents) (start stop : ℕ)
+      → IsInRange image.offset start stop contents
+      → stop ≤ image.offset (Marker LocalsEnd)
+  is_below_end (Kinds.ThreadLocal _ _) _ _ inside = inside.1
+  is_below_end (Kinds.Code _) _ _ inside = omega only (inside, image.has_bounds.has_locals)
+  is_below_end (Kinds.Constant _) _ _ inside = omega only (inside, image.has_bounds.has_locals)
+  is_below_end (Kinds.Variable _) _ _ inside = omega only (inside, image.has_bounds.has_locals)
+  is_below_end (Kinds.Zeroed _ _) _ _ inside = omega only (inside, image.has_bounds.has_locals)
+  is_below_end (Kinds.Cache _ _) _ _ inside = omega only (inside, image.has_bounds.has_locals)
+
+  same_code : (start : ℕ) (relocations : List (Relocation Symbol)) (bytes : List ℕ)
+      → All (λ (r : Relocation Symbol). IsLinked r.target) relocations
+      → relocate address start relocations bytes
+        ≡ relocate (λ symbol. image.base + image.offset symbol) start relocations bytes
+  same_code _ [] _ _ = refl
+  same_code start (first ∷ rest) bytes each = λ i.
+      same_code start rest
+        (fill first.field first.offset (start + first.offset)
+          (at_offset first.target (each 0 first (omega only)) i) bytes)
+        (λ k d inside. each (suc k) d (omega only inside)) i
+
+  mod _ (ram : (address : ℕ) → ℕ) (started : Started can image ram) (instances : Instances) where
+    abbrev pub layout : Layout
+    layout = record {
+      items = all;
+      address = address;
+      base = image.base;
+      end = end;
+      text = range (image.base + image.has_text.start) (image.has_text.end - image.has_text.start);
+      cache =
+          range (image.base + image.has_cache.start) (image.has_cache.end - image.has_cache.start);
+      tables = can.tables;
+      instances = instances;
+      ram = ram;
+    }
+
+    -- The other items' pointers lie in those items.
+    item_has : (it : Definition) (i : ℕ)
+        → IsIn it all
+        → is_fixed it.contents ≡ true
+        → i < size_of it.contents
+        → ram (address (symbol_of it) + i)
+          ≡ with_references address (with_pointers (pointers_of it.contents) [])
+              (λ k. get_or (bytes_at image.offset (image.offset (symbol_of it)) it.contents) k 0) i
+    item_has it i inside fixed within =
+        let own = item it inside in
+        let at = address (symbol_of it) + i in
+        let place : at ≡ image.base + image.offset (symbol_of it) + i = omega only own.starts in
+        let others =
+          others_miss address at all own.at.index it own.at.is_index
+            (λ k d is_index differs.
+              let other = get_or all k d in
+              let placeable = (item other (at_index all k d is_index)).is_placeable in
+              pointers_miss address (address (symbol_of other)) (size_of other.contents) at
+                (omega only
+                  (within, rw (own.at.is_at d) at
+                    (apart k own.at.index d is_index own.at.is_index differs)))
+                (pointers_of other.contents)
+                (λ n e listed. (placeable.0.1 n e listed).0))
+            image.ram in
+        started.fills it i inside fixed within
+        ∙ (rw (own.at.is_at it) at others)
+        ∙ fills_as_written address (address (symbol_of it)) (pointers_of it.contents) [] image.ram _ i
+            (ap image.ram place ∙ own.holds.has_bytes i within)
+
+    holds_for : (contents : Contents) (start offset : ℕ)
+        → start ≡ image.base + offset
+        → length (bytes_at image.offset offset contents) ≡ size_of contents
+        → All (λ (r : Relocation Symbol). IsLinked r.target) (relocations_of contents)
+        → (is_fixed contents ≡ true
+          → (i : ℕ)
+          → i < size_of contents
+          → ram (start + i)
+            ≡ with_references address (with_pointers (pointers_of contents) [])
+                (λ k. get_or (bytes_at image.offset offset contents) k 0) i)
+        → Holds layout start contents
+    holds_for (Kinds.Code code) start offset starts has_size linked has =
+        let same : relocate address start code.relocations code.bytes
+            ≡ relocate image.offset offset code.relocations code.bytes =
+          ap (λ at. relocate address at code.relocations code.bytes) starts
+          ∙ same_code (image.base + offset) code.relocations code.bytes linked
+          ∙ relocate-shift image.base image.offset offset code.relocations code.bytes
+            image.has_bounds.is_aligned.0 in
+        (ap length same ∙ has_size,
+          λ i within. has refl i within ∙ ap (λ bytes. get_or bytes i 0) (sym same))
+    holds_for (Kinds.Constant _) _ _ _ _ _ has = has refl
+    holds_for (Kinds.Variable _) _ _ _ _ _ _ = tt
+    holds_for (Kinds.Zeroed _ _) _ _ _ _ _ _ = tt
+    holds_for (Kinds.ThreadLocal _ _) _ _ _ _ _ _ = tt
+    holds_for (Kinds.Cache _ _) _ _ _ _ _ _ = tt
+
+    pub is_placed : (it : Definition) → IsIn it all → IsPlaced layout it
+    is_placed it inside =
+        let own = item it inside in
+        let bounds = image.has_bounds in
+        let index = own.at.index in
+        let text = rw (own.at.is_at it) at (image.has_text.separates index it own.at.is_index) in
+        let cache = rw (own.at.is_at it) at (image.has_cache.separates index it own.at.is_index) in
+        let ends = is_below_end it.contents _ _ own.holds.is_in_range in
+        record {
+          is_inside = omega only (own.starts, ends);
+          is_aligned =
+              rw own.starts
+                (aligned-add _ _ _ own.holds.base_is_aligned own.holds.is_aligned);
+          starts_a_slot = elim own.holds.starts_a_slot [
+            | inl local ↦ inl local
+            | inr whole ↦ inr (omega only (own.starts, whole, bounds.is_aligned.0))
+          ];
+          holds =
+              holds_for it.contents (address (symbol_of it)) (image.offset (symbol_of it)) own.starts
+                own.holds.has_size own.has_targets
+                (λ fixed i. item_has it i inside fixed);
+          reaches = λ near. omega only (own.holds.reaches near);
+          if_code = λ code.
+              let in_text = rw code at text in
+              let whole : image.offset (symbol_of it) % 16 ≡ 0 =
+                elim own.holds.starts_a_slot [
+                  | inl local ↦
+                      absurd (not_local (symbol_of it) it.contents own.is_placeable.0.0 code local)
+                  | inr whole ↦ whole
+                ] in
+              (omega only (own.starts, whole, bounds.is_aligned.0),
+                in_words (symbol_of it) it.contents code own.is_placeable.2,
+                omega only (own.starts, in_text), omega only (own.starts, in_text));
+          if_cache = λ is.
+              let in_cache = rw is at cache in omega only (own.starts, in_cache);
+          if_other = λ is.
+              let beside = rw is at cache in
+              omega only (own.starts, beside, image.has_cache.is_in_range);
+        }
+
+    pub are_apart : (a b : Definition)
+        → IsIn a all
+        → IsIn b all
+        → (a ≡ b) ⊎ AreApart layout a b
+    are_apart a b has_a has_b =
+        let first = (item a has_a).at in
+        let second = (item b has_b).at in
+        let cases : (first.index ≡ second.index) ⊎ ¬ (first.index ≡ second.index) = omega in
+        elim cases [
+          | inl same ↦
+              inl (sym (first.is_at a) ∙ ap (λ i. get_or all i a) same ∙ second.is_at a)
+          | inr differs ↦ inr (
+              rw (first.is_at a, second.is_at a) at
+                (apart first.index second.index a first.is_index second.is_index differs))
+        ]
+
+    pub has_labels : (a b : Definition)
+        → AreAdjacent a b all
+        → is_code a.contents ≡ true
+        → size_of a.contents ≡ 0
+        → is_code b.contents ≡ true
+        → address (symbol_of a) ≡ address (symbol_of b)
+    has_labels a b adjacent code empty next =
+        let (k, inside, is_a, is_b) = adjacent_at a b all adjacent in
+        let same = rw (is_a, is_b) at (image.has_labels k a inside) code empty next in
+        let has_a = subst (λ it. IsIn it all) is_a (at_index all k a (omega only inside)) in
+        let has_b = subst (λ it. IsIn it all) is_b (at_index all (k + 1) a inside) in
+        omega only ((item a has_a).starts, (item b has_b).starts, same)
+
+    pub has_symbol : (symbol : Symbol) → (image.base ≤ address symbol) × (address symbol ≤ end)
+    has_symbol symbol =
+        by_test (is_from_linux symbol) (λ is. rw is (omega only))
+          λ is. rw is (omega only (image.has_bounds.last symbol is))
+
+    abbrev pub mapped : Mapped
+    mapped =
+        let bounds = image.has_bounds in
+        record {
+          layout = layout;
+          is_low = omega only (bounds.is_above_null, bounds.in_user_space);
+          has_symbol = has_symbol;
+          is_placed = is_placed;
+          are_apart = are_apart;
+          has_labels = has_labels;
+          has_cache = omega only (image.has_cache.is_in_range, bounds.has_locals);
+          are_bytes = started.are_bytes;
+          settings = can.settings;
+          has_settings = can.has_settings;
+          has_room = can.has_room;
+          told = started.told;
+        }

@@ -1,0 +1,7 @@
+/build/
+/dist/
+/seed/mir/
+/seed/samples/
+/seed/rattle-x86_64-linux
+/seed/hello.bodies
+target/

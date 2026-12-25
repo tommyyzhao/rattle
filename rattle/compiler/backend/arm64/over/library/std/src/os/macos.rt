@@ -1,0 +1,1952 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! macOS's functions, which a program calls through `libSystem`. Each function here makes one call, with the
+//! arguments in the order of the table in `logic/macos/calls`, and returns its answer. An answer from -4095 to -1 is
+//! minus an error's number, as macOS numbers them. Any call may wait forever.
+//!
+//! A slice stands for a pointer. If its length is among the request's numbers, as in `read`, it stands for that
+//! size too. `None` is a null pointer, whose number of items has to be 0; macOS may answer it with `EFAULT`. A slice
+//! can't be empty, but for the data that `read`, `write` and the like move. A string ends with its only zero, and a
+//! negative number is passed wrapped. A socket's option is read into 128 bytes, and the last buffer starts as that
+//! size, which macOS replaces with the number of bytes that it filled.
+//!
+//! `may_pass` is the test of the row in `logic/macos/calls`: an open needs `O_NOCTTY`, and a command of `fcntl` or
+//! `ioctl` has its own name here.
+//!
+//! The clauses named `io` are a second contract, for a caller that says which calls its program makes.
+//!
+//! A call that closes a descriptor is `unsafe`, since something else may own it. Nothing here protects a `File`'s
+//! descriptor, or 0 to 2. A claim whose `always io` includes `AreFiles` allows no raw `close`.
+
+pub mod fs;
+
+/// Ends the process with this status, and runs nothing first, as `_exit` does in C.
+/// Only unconfined code can call this.
+#[partial]
+#[unconfined]
+pub fn exit(status: u8) -> !
+    panics_only_if { ⊥ }
+{
+    unsafe { raw_exit(status) };
+    crate::intrinsics::abort()
+}
+
+#[system_call = "exit"]
+unsafe fn raw_exit(status: u8) -> isize;
+
+// generate-macos.sh wrote the rest of this file.
+
+#[partial]
+#[unconfined]
+pub fn read(number_1: u32, buffer_2: &mut [u8]) -> isize
+    ensures { specs.macos.Made (specs.macos.request "read" [ number_1, length buffer_2.old ] []) [ (buffer_2.old, buffer_2.new) ] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _. call_named "read") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.AppendsWithin (specs.macos.request "read" [ number_1, length buffer_2.old ] []) (length buffer_2.old) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "read" [ number_1, length buffer_2.old ] []) io.old io.new)
+        × specs.macos.Gave it.call [ (buffer_2.old, buffer_2.new) ] result
+    }
+{
+    let buffer_2_start = buffer_2.as_mut_ptr();
+    let buffer_2_size = buffer_2.len();
+    let buffer_2_start: *mut u8 = crate::io::start_for(buffer_2_start, buffer_2_size);
+    unsafe { raw::read(number_1, buffer_2_start, buffer_2_size) }
+}
+
+#[partial]
+#[unconfined]
+pub fn write(number_1: u32, bytes_2: &[u8]) -> isize
+    ensures { specs.macos.Made (specs.macos.request "write" [ number_1, length bytes_2.now ] [ bytes_2.now ]) [] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ number_1 _. call_on "write" number_1) this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "write" [ number_1, length bytes_2.now ] [ bytes_2.now ]) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "write" [ number_1, length bytes_2.now ] [ bytes_2.now ]) io.old io.new)
+        × specs.macos.Gave it.call [] result
+    }
+{
+    let bytes_2_start = bytes_2.as_ptr();
+    let bytes_2_size = bytes_2.len();
+    let bytes_2_start: *const u8 = crate::io::start_for(bytes_2_start, bytes_2_size);
+    unsafe { raw::write(number_1, bytes_2_start, bytes_2_size) }
+}
+
+#[partial]
+#[unconfined]
+pub fn pread(number_1: u32, buffer_2: &mut [u8], number_3: usize) -> isize
+    ensures { specs.macos.Made (specs.macos.request "pread" [ number_1, length buffer_2.old, number_3 ] []) [ (buffer_2.old, buffer_2.new) ] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _ _. call_named "pread") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "pread" [ number_1, length buffer_2.old, number_3 ] []) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "pread" [ number_1, length buffer_2.old, number_3 ] []) io.old io.new)
+        × specs.macos.Gave it.call [ (buffer_2.old, buffer_2.new) ] result
+    }
+{
+    let buffer_2_start = buffer_2.as_mut_ptr();
+    let buffer_2_size = buffer_2.len();
+    let buffer_2_start: *mut u8 = crate::io::start_for(buffer_2_start, buffer_2_size);
+    unsafe { raw::pread(number_1, buffer_2_start, buffer_2_size, number_3) }
+}
+
+#[partial]
+#[unconfined]
+pub fn pwrite(number_1: u32, bytes_2: &[u8], number_3: usize) -> isize
+    ensures { specs.macos.Made (specs.macos.request "pwrite" [ number_1, length bytes_2.now, number_3 ] [ bytes_2.now ]) [] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _ _. call_named "pwrite") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "pwrite" [ number_1, length bytes_2.now, number_3 ] [ bytes_2.now ]) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "pwrite" [ number_1, length bytes_2.now, number_3 ] [ bytes_2.now ]) io.old io.new)
+        × specs.macos.Gave it.call [] result
+    }
+{
+    let bytes_2_start = bytes_2.as_ptr();
+    let bytes_2_size = bytes_2.len();
+    let bytes_2_start: *const u8 = crate::io::start_for(bytes_2_start, bytes_2_size);
+    unsafe { raw::pwrite(number_1, bytes_2_start, bytes_2_size, number_3) }
+}
+
+#[partial]
+#[unconfined]
+pub fn openat(number_1: u32, string_2: &[u8], number_3: u32, number_4: u32) -> isize
+    requires string_2 { specs.macos.is_string string_2.now ≡ true }
+    requires may_pass { specs.macos.may_pass "openat" [ number_1, number_3, number_4 ] ≡ true }
+    ensures { specs.macos.Made (specs.macos.request "openat" [ number_1, number_3, number_4 ] [ string_2.now ]) [] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _ _ _. call_named "openat") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "openat" [ number_1, number_3, number_4 ] [ string_2.now ]) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "openat" [ number_1, number_3, number_4 ] [ string_2.now ]) io.old io.new)
+        × specs.macos.Gave it.call [] result
+    }
+{
+    let string_2_start = string_2.as_ptr();
+    let string_2_size = string_2.len();
+    unsafe { raw::openat(number_1, string_2_start, number_3, number_4, string_2_size) }
+}
+
+#[partial]
+#[unconfined]
+pub unsafe fn close(number_1: u32) -> isize
+    ensures { specs.macos.Made (specs.macos.request "close" [ number_1 ] []) [] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _. call_named "close") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "close" [ number_1 ] []) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "close" [ number_1 ] []) io.old io.new)
+        × specs.macos.Gave it.call [] result
+    }
+{
+    unsafe { raw::close(number_1) }
+}
+
+#[partial]
+#[unconfined]
+pub fn lseek(number_1: u32, number_2: usize, number_3: u32) -> isize
+    ensures { specs.macos.Made (specs.macos.request "lseek" [ number_1, number_2, number_3 ] []) [] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _ _. call_named "lseek") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "lseek" [ number_1, number_2, number_3 ] []) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "lseek" [ number_1, number_2, number_3 ] []) io.old io.new)
+        × specs.macos.Gave it.call [] result
+    }
+{
+    unsafe { raw::lseek(number_1, number_2, number_3) }
+}
+
+#[partial]
+#[unconfined]
+pub fn fstat(number_1: u32, buffer_2: &mut [u8]) -> isize
+    requires buffer_2 { length buffer_2.old ≡ 144 }
+    ensures { specs.macos.Made (specs.macos.request "fstat" [ number_1 ] []) [ (buffer_2.old, buffer_2.new) ] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _. call_named "fstat") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "fstat" [ number_1 ] []) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "fstat" [ number_1 ] []) io.old io.new)
+        × specs.macos.Gave it.call [ (buffer_2.old, buffer_2.new) ] result
+    }
+{
+    let buffer_2_start = buffer_2.as_mut_ptr();
+    unsafe { raw::fstat(number_1, buffer_2_start) }
+}
+
+#[partial]
+#[unconfined]
+pub fn fstatat(number_1: u32, string_2: &[u8], buffer_3: &mut [u8], number_4: u32) -> isize
+    requires string_2 { specs.macos.is_string string_2.now ≡ true }
+    requires buffer_3 { length buffer_3.old ≡ 144 }
+    ensures { specs.macos.Made (specs.macos.request "fstatat" [ number_1, number_4 ] [ string_2.now ]) [ (buffer_3.old, buffer_3.new) ] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _ _ _. call_named "fstatat") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "fstatat" [ number_1, number_4 ] [ string_2.now ]) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "fstatat" [ number_1, number_4 ] [ string_2.now ]) io.old io.new)
+        × specs.macos.Gave it.call [ (buffer_3.old, buffer_3.new) ] result
+    }
+{
+    let string_2_start = string_2.as_ptr();
+    let string_2_size = string_2.len();
+    let buffer_3_start = buffer_3.as_mut_ptr();
+    unsafe { raw::fstatat(number_1, string_2_start, buffer_3_start, number_4, string_2_size) }
+}
+
+#[partial]
+#[unconfined]
+pub fn fsync(number_1: u32) -> isize
+    ensures { specs.macos.Made (specs.macos.request "fsync" [ number_1 ] []) [] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _. call_named "fsync") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "fsync" [ number_1 ] []) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "fsync" [ number_1 ] []) io.old io.new)
+        × specs.macos.Gave it.call [] result
+    }
+{
+    unsafe { raw::fsync(number_1) }
+}
+
+#[partial]
+#[unconfined]
+pub fn ftruncate(number_1: u32, number_2: usize) -> isize
+    ensures { specs.macos.Made (specs.macos.request "ftruncate" [ number_1, number_2 ] []) [] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _. call_named "ftruncate") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "ftruncate" [ number_1, number_2 ] []) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "ftruncate" [ number_1, number_2 ] []) io.old io.new)
+        × specs.macos.Gave it.call [] result
+    }
+{
+    unsafe { raw::ftruncate(number_1, number_2) }
+}
+
+#[partial]
+#[unconfined]
+pub fn flock(number_1: u32, number_2: u32) -> isize
+    requires may_pass { specs.macos.may_pass "flock" [ number_1, number_2 ] ≡ true }
+    ensures { specs.macos.Made (specs.macos.request "flock" [ number_1, number_2 ] []) [] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _. call_named "flock") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "flock" [ number_1, number_2 ] []) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "flock" [ number_1, number_2 ] []) io.old io.new)
+        × specs.macos.Gave it.call [] result
+    }
+{
+    unsafe { raw::flock(number_1, number_2) }
+}
+
+#[partial]
+#[unconfined]
+pub fn fchmod(number_1: u32, number_2: u32) -> isize
+    ensures { specs.macos.Made (specs.macos.request "fchmod" [ number_1, number_2 ] []) [] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _. call_named "fchmod") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "fchmod" [ number_1, number_2 ] []) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "fchmod" [ number_1, number_2 ] []) io.old io.new)
+        × specs.macos.Gave it.call [] result
+    }
+{
+    unsafe { raw::fchmod(number_1, number_2) }
+}
+
+#[partial]
+#[unconfined]
+pub fn fchmodat(number_1: u32, string_2: &[u8], number_3: u32, number_4: u32) -> isize
+    requires string_2 { specs.macos.is_string string_2.now ≡ true }
+    ensures { specs.macos.Made (specs.macos.request "fchmodat" [ number_1, number_3, number_4 ] [ string_2.now ]) [] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _ _ _. call_named "fchmodat") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "fchmodat" [ number_1, number_3, number_4 ] [ string_2.now ]) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "fchmodat" [ number_1, number_3, number_4 ] [ string_2.now ]) io.old io.new)
+        × specs.macos.Gave it.call [] result
+    }
+{
+    let string_2_start = string_2.as_ptr();
+    let string_2_size = string_2.len();
+    unsafe { raw::fchmodat(number_1, string_2_start, number_3, number_4, string_2_size) }
+}
+
+#[partial]
+#[unconfined]
+pub fn fchown(number_1: u32, number_2: u32, number_3: u32) -> isize
+    ensures { specs.macos.Made (specs.macos.request "fchown" [ number_1, number_2, number_3 ] []) [] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _ _. call_named "fchown") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "fchown" [ number_1, number_2, number_3 ] []) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "fchown" [ number_1, number_2, number_3 ] []) io.old io.new)
+        × specs.macos.Gave it.call [] result
+    }
+{
+    unsafe { raw::fchown(number_1, number_2, number_3) }
+}
+
+#[partial]
+#[unconfined]
+pub fn fchownat(number_1: u32, string_2: &[u8], number_3: u32, number_4: u32, number_5: u32) -> isize
+    requires string_2 { specs.macos.is_string string_2.now ≡ true }
+    ensures { specs.macos.Made (specs.macos.request "fchownat" [ number_1, number_3, number_4, number_5 ] [ string_2.now ]) [] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _ _ _ _. call_named "fchownat") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "fchownat" [ number_1, number_3, number_4, number_5 ] [ string_2.now ]) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "fchownat" [ number_1, number_3, number_4, number_5 ] [ string_2.now ]) io.old io.new)
+        × specs.macos.Gave it.call [] result
+    }
+{
+    let string_2_start = string_2.as_ptr();
+    let string_2_size = string_2.len();
+    unsafe { raw::fchownat(number_1, string_2_start, number_3, number_4, number_5, string_2_size) }
+}
+
+#[partial]
+#[unconfined]
+pub fn futimens(number_1: u32, bytes_2: Option<&[u8]>) -> isize
+    requires bytes_2 { elim bytes_2 [ Some it ↦ length it.now ≡ 32 | None ↦ ⊤ ] }
+    ensures { specs.macos.Made (specs.macos.request "futimens" [ number_1, specs.macos.flag bytes_2 ] (specs.macos.if_any bytes_2 (λ it. it.now))) [] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _. call_named "futimens") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "futimens" [ number_1, specs.macos.flag bytes_2 ] (specs.macos.if_any bytes_2 (λ it. it.now))) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "futimens" [ number_1, specs.macos.flag bytes_2 ] (specs.macos.if_any bytes_2 (λ it. it.now))) io.old io.new)
+        × specs.macos.Gave it.call [] result
+    }
+{
+    let bytes_2_start = match bytes_2 { Some(it) => it.as_ptr(), None => 0 as *const u8 };
+    unsafe { raw::futimens(number_1, bytes_2_start) }
+}
+
+#[partial]
+#[unconfined]
+pub fn utimensat(number_1: u32, string_2: &[u8], bytes_3: Option<&[u8]>, number_4: u32) -> isize
+    requires string_2 { specs.macos.is_string string_2.now ≡ true }
+    requires bytes_3 { elim bytes_3 [ Some it ↦ length it.now ≡ 32 | None ↦ ⊤ ] }
+    ensures { specs.macos.Made (specs.macos.request "utimensat" [ number_1, specs.macos.flag bytes_3, number_4 ] ([ string_2.now ] ++ specs.macos.if_any bytes_3 (λ it. it.now))) [] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _ _ _. call_named "utimensat") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "utimensat" [ number_1, specs.macos.flag bytes_3, number_4 ] ([ string_2.now ] ++ specs.macos.if_any bytes_3 (λ it. it.now))) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "utimensat" [ number_1, specs.macos.flag bytes_3, number_4 ] ([ string_2.now ] ++ specs.macos.if_any bytes_3 (λ it. it.now))) io.old io.new)
+        × specs.macos.Gave it.call [] result
+    }
+{
+    let string_2_start = string_2.as_ptr();
+    let string_2_size = string_2.len();
+    let bytes_3_start = match bytes_3 { Some(it) => it.as_ptr(), None => 0 as *const u8 };
+    unsafe { raw::utimensat(number_1, string_2_start, bytes_3_start, number_4, string_2_size) }
+}
+
+#[partial]
+#[unconfined]
+pub fn mkdirat(number_1: u32, string_2: &[u8], number_3: u32) -> isize
+    requires string_2 { specs.macos.is_string string_2.now ≡ true }
+    ensures { specs.macos.Made (specs.macos.request "mkdirat" [ number_1, number_3 ] [ string_2.now ]) [] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _ _. call_named "mkdirat") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "mkdirat" [ number_1, number_3 ] [ string_2.now ]) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "mkdirat" [ number_1, number_3 ] [ string_2.now ]) io.old io.new)
+        × specs.macos.Gave it.call [] result
+    }
+{
+    let string_2_start = string_2.as_ptr();
+    let string_2_size = string_2.len();
+    unsafe { raw::mkdirat(number_1, string_2_start, number_3, string_2_size) }
+}
+
+#[partial]
+#[unconfined]
+pub fn unlinkat(number_1: u32, string_2: &[u8], number_3: u32) -> isize
+    requires string_2 { specs.macos.is_string string_2.now ≡ true }
+    ensures { specs.macos.Made (specs.macos.request "unlinkat" [ number_1, number_3 ] [ string_2.now ]) [] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _ _. call_named "unlinkat") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "unlinkat" [ number_1, number_3 ] [ string_2.now ]) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "unlinkat" [ number_1, number_3 ] [ string_2.now ]) io.old io.new)
+        × specs.macos.Gave it.call [] result
+    }
+{
+    let string_2_start = string_2.as_ptr();
+    let string_2_size = string_2.len();
+    unsafe { raw::unlinkat(number_1, string_2_start, number_3, string_2_size) }
+}
+
+#[partial]
+#[unconfined]
+pub fn renameat(number_1: u32, string_2: &[u8], number_3: u32, string_4: &[u8]) -> isize
+    requires string_2 { specs.macos.is_string string_2.now ≡ true }
+    requires string_4 { specs.macos.is_string string_4.now ≡ true }
+    ensures { specs.macos.Made (specs.macos.request "renameat" [ number_1, number_3 ] [ string_2.now, string_4.now ]) [] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _ _ _. call_named "renameat") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "renameat" [ number_1, number_3 ] [ string_2.now, string_4.now ]) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "renameat" [ number_1, number_3 ] [ string_2.now, string_4.now ]) io.old io.new)
+        × specs.macos.Gave it.call [] result
+    }
+{
+    let string_2_start = string_2.as_ptr();
+    let string_2_size = string_2.len();
+    let string_4_start = string_4.as_ptr();
+    let string_4_size = string_4.len();
+    unsafe { raw::renameat(number_1, string_2_start, number_3, string_4_start, string_2_size, string_4_size) }
+}
+
+#[partial]
+#[unconfined]
+pub fn renameatx_np(number_1: u32, string_2: &[u8], number_3: u32, string_4: &[u8], number_5: u32) -> isize
+    requires string_2 { specs.macos.is_string string_2.now ≡ true }
+    requires string_4 { specs.macos.is_string string_4.now ≡ true }
+    requires may_pass { specs.macos.may_pass "renameatx_np" [ number_1, number_3, number_5 ] ≡ true }
+    ensures { specs.macos.Made (specs.macos.request "renameatx_np" [ number_1, number_3, number_5 ] [ string_2.now, string_4.now ]) [] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _ _ _ _. call_named "renameatx_np") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "renameatx_np" [ number_1, number_3, number_5 ] [ string_2.now, string_4.now ]) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "renameatx_np" [ number_1, number_3, number_5 ] [ string_2.now, string_4.now ]) io.old io.new)
+        × specs.macos.Gave it.call [] result
+    }
+{
+    let string_2_start = string_2.as_ptr();
+    let string_2_size = string_2.len();
+    let string_4_start = string_4.as_ptr();
+    let string_4_size = string_4.len();
+    unsafe { raw::renameatx_np(number_1, string_2_start, number_3, string_4_start, number_5, string_2_size, string_4_size) }
+}
+
+#[partial]
+#[unconfined]
+pub fn linkat(number_1: u32, string_2: &[u8], number_3: u32, string_4: &[u8], number_5: u32) -> isize
+    requires string_2 { specs.macos.is_string string_2.now ≡ true }
+    requires string_4 { specs.macos.is_string string_4.now ≡ true }
+    ensures { specs.macos.Made (specs.macos.request "linkat" [ number_1, number_3, number_5 ] [ string_2.now, string_4.now ]) [] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _ _ _ _. call_named "linkat") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "linkat" [ number_1, number_3, number_5 ] [ string_2.now, string_4.now ]) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "linkat" [ number_1, number_3, number_5 ] [ string_2.now, string_4.now ]) io.old io.new)
+        × specs.macos.Gave it.call [] result
+    }
+{
+    let string_2_start = string_2.as_ptr();
+    let string_2_size = string_2.len();
+    let string_4_start = string_4.as_ptr();
+    let string_4_size = string_4.len();
+    unsafe { raw::linkat(number_1, string_2_start, number_3, string_4_start, number_5, string_2_size, string_4_size) }
+}
+
+#[partial]
+#[unconfined]
+pub fn symlinkat(string_1: &[u8], number_2: u32, string_3: &[u8]) -> isize
+    requires string_1 { specs.macos.is_string string_1.now ≡ true }
+    requires string_3 { specs.macos.is_string string_3.now ≡ true }
+    ensures { specs.macos.Made (specs.macos.request "symlinkat" [ number_2 ] [ string_1.now, string_3.now ]) [] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _ _. call_named "symlinkat") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "symlinkat" [ number_2 ] [ string_1.now, string_3.now ]) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "symlinkat" [ number_2 ] [ string_1.now, string_3.now ]) io.old io.new)
+        × specs.macos.Gave it.call [] result
+    }
+{
+    let string_1_start = string_1.as_ptr();
+    let string_1_size = string_1.len();
+    let string_3_start = string_3.as_ptr();
+    let string_3_size = string_3.len();
+    unsafe { raw::symlinkat(string_1_start, number_2, string_3_start, string_1_size, string_3_size) }
+}
+
+#[partial]
+#[unconfined]
+pub fn readlinkat(number_1: u32, string_2: &[u8], buffer_3: &mut [u8]) -> isize
+    requires string_2 { specs.macos.is_string string_2.now ≡ true }
+    requires buffer_3 { 0 < length buffer_3.old }
+    ensures { specs.macos.Made (specs.macos.request "readlinkat" [ number_1, length buffer_3.old ] [ string_2.now ]) [ (buffer_3.old, buffer_3.new) ] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _ _. call_named "readlinkat") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "readlinkat" [ number_1, length buffer_3.old ] [ string_2.now ]) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "readlinkat" [ number_1, length buffer_3.old ] [ string_2.now ]) io.old io.new)
+        × specs.macos.Gave it.call [ (buffer_3.old, buffer_3.new) ] result
+    }
+{
+    let string_2_start = string_2.as_ptr();
+    let string_2_size = string_2.len();
+    let buffer_3_start = buffer_3.as_mut_ptr();
+    let buffer_3_size = buffer_3.len();
+    unsafe { raw::readlinkat(number_1, string_2_start, buffer_3_start, buffer_3_size, string_2_size) }
+}
+
+#[partial]
+#[unconfined]
+pub fn fchdir(number_1: u32) -> isize
+    ensures { specs.macos.Made (specs.macos.request "fchdir" [ number_1 ] []) [] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _. call_named "fchdir") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "fchdir" [ number_1 ] []) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "fchdir" [ number_1 ] []) io.old io.new)
+        × specs.macos.Gave it.call [] result
+    }
+{
+    unsafe { raw::fchdir(number_1) }
+}
+
+#[partial]
+#[unconfined]
+pub fn chdir(string_1: &[u8]) -> isize
+    requires string_1 { specs.macos.is_string string_1.now ≡ true }
+    ensures { specs.macos.Made (specs.macos.request "chdir" [] [ string_1.now ]) [] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _. call_named "chdir") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "chdir" [] [ string_1.now ]) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "chdir" [] [ string_1.now ]) io.old io.new)
+        × specs.macos.Gave it.call [] result
+    }
+{
+    let string_1_start = string_1.as_ptr();
+    let string_1_size = string_1.len();
+    unsafe { raw::chdir(string_1_start, string_1_size) }
+}
+
+#[partial]
+#[unconfined]
+pub fn getattrlistbulk(number_1: u32, bytes_2: Option<&[u8]>, buffer_3: Option<&mut [u8]>, number_4: usize, number_5: usize) -> isize
+    requires bytes_2 { elim bytes_2 [ Some it ↦ length it.now ≡ 24 | None ↦ ⊤ ] }
+    requires buffer_3_not_empty { elim buffer_3 [ Some _ ↦ 0 < number_4 | None ↦ number_4 ≡ 0 ] }
+    requires buffer_3 { elim buffer_3 [ Some it ↦ length it.old ≡ number_4 | None ↦ ⊤ ] }
+    ensures { specs.macos.Made (specs.macos.request "getattrlistbulk" [ number_1, specs.macos.flag bytes_2, specs.macos.flag buffer_3, number_4, number_5 ] (specs.macos.if_any bytes_2 (λ it. it.now))) (specs.macos.if_any buffer_3 (λ it. (it.old, it.new))) result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _ _ _ _. call_named "getattrlistbulk") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "getattrlistbulk" [ number_1, specs.macos.flag bytes_2, specs.macos.flag buffer_3, number_4, number_5 ] (specs.macos.if_any bytes_2 (λ it. it.now))) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "getattrlistbulk" [ number_1, specs.macos.flag bytes_2, specs.macos.flag buffer_3, number_4, number_5 ] (specs.macos.if_any bytes_2 (λ it. it.now))) io.old io.new)
+        × specs.macos.Gave it.call (specs.macos.if_any buffer_3 (λ it. (it.old, it.new))) result
+    }
+{
+    let bytes_2_start = match bytes_2 { Some(it) => it.as_ptr(), None => 0 as *const u8 };
+    let buffer_3_start = match buffer_3 { Some(it) => it.as_mut_ptr(), None => 0 as *mut u8 };
+    unsafe { raw::getattrlistbulk(number_1, bytes_2_start, buffer_3_start, number_4, number_5) }
+}
+
+#[partial]
+#[unconfined]
+pub fn fcntl_getfd(number_1: u32, number_2: u32) -> isize
+    requires may_pass { specs.macos.may_pass "fcntl_getfd" [ number_1, number_2 ] ≡ true }
+    ensures { specs.macos.Made (specs.macos.request "fcntl_getfd" [ number_1, number_2 ] []) [] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _. call_named "fcntl_getfd") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "fcntl_getfd" [ number_1, number_2 ] []) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "fcntl_getfd" [ number_1, number_2 ] []) io.old io.new)
+        × specs.macos.Gave it.call [] result
+    }
+{
+    unsafe { raw::fcntl_getfd(number_1, number_2) }
+}
+
+#[partial]
+#[unconfined]
+pub fn fcntl_setfd(number_1: u32, number_2: u32, number_3: u32) -> isize
+    requires may_pass { specs.macos.may_pass "fcntl_setfd" [ number_1, number_2, number_3 ] ≡ true }
+    ensures { specs.macos.Made (specs.macos.request "fcntl_setfd" [ number_1, number_2, number_3 ] []) [] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _ _. call_named "fcntl_setfd") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "fcntl_setfd" [ number_1, number_2, number_3 ] []) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "fcntl_setfd" [ number_1, number_2, number_3 ] []) io.old io.new)
+        × specs.macos.Gave it.call [] result
+    }
+{
+    unsafe { raw::fcntl_setfd(number_1, number_2, number_3) }
+}
+
+#[partial]
+#[unconfined]
+pub fn fcntl_getfl(number_1: u32, number_2: u32) -> isize
+    requires may_pass { specs.macos.may_pass "fcntl_getfl" [ number_1, number_2 ] ≡ true }
+    ensures { specs.macos.Made (specs.macos.request "fcntl_getfl" [ number_1, number_2 ] []) [] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _. call_named "fcntl_getfl") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "fcntl_getfl" [ number_1, number_2 ] []) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "fcntl_getfl" [ number_1, number_2 ] []) io.old io.new)
+        × specs.macos.Gave it.call [] result
+    }
+{
+    unsafe { raw::fcntl_getfl(number_1, number_2) }
+}
+
+#[partial]
+#[unconfined]
+pub fn fcntl_setfl(number_1: u32, number_2: u32, number_3: u32) -> isize
+    requires may_pass { specs.macos.may_pass "fcntl_setfl" [ number_1, number_2, number_3 ] ≡ true }
+    ensures { specs.macos.Made (specs.macos.request "fcntl_setfl" [ number_1, number_2, number_3 ] []) [] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _ _. call_named "fcntl_setfl") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "fcntl_setfl" [ number_1, number_2, number_3 ] []) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "fcntl_setfl" [ number_1, number_2, number_3 ] []) io.old io.new)
+        × specs.macos.Gave it.call [] result
+    }
+{
+    unsafe { raw::fcntl_setfl(number_1, number_2, number_3) }
+}
+
+#[partial]
+#[unconfined]
+pub fn fcntl_getpath(number_1: u32, number_2: u32, buffer_3: &mut [u8]) -> isize
+    requires buffer_3 { length buffer_3.old ≡ 1024 }
+    requires may_pass { specs.macos.may_pass "fcntl_getpath" [ number_1, number_2 ] ≡ true }
+    ensures { specs.macos.Made (specs.macos.request "fcntl_getpath" [ number_1, number_2 ] []) [ (buffer_3.old, buffer_3.new) ] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _ _. call_named "fcntl_getpath") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "fcntl_getpath" [ number_1, number_2 ] []) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "fcntl_getpath" [ number_1, number_2 ] []) io.old io.new)
+        × specs.macos.Gave it.call [ (buffer_3.old, buffer_3.new) ] result
+    }
+{
+    let buffer_3_start = buffer_3.as_mut_ptr();
+    unsafe { raw::fcntl_getpath(number_1, number_2, buffer_3_start) }
+}
+
+#[partial]
+#[unconfined]
+pub fn fcntl_fullfsync(number_1: u32, number_2: u32) -> isize
+    requires may_pass { specs.macos.may_pass "fcntl_fullfsync" [ number_1, number_2 ] ≡ true }
+    ensures { specs.macos.Made (specs.macos.request "fcntl_fullfsync" [ number_1, number_2 ] []) [] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _. call_named "fcntl_fullfsync") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "fcntl_fullfsync" [ number_1, number_2 ] []) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "fcntl_fullfsync" [ number_1, number_2 ] []) io.old io.new)
+        × specs.macos.Gave it.call [] result
+    }
+{
+    unsafe { raw::fcntl_fullfsync(number_1, number_2) }
+}
+
+#[partial]
+#[unconfined]
+pub fn fcntl_dupfd_cloexec(number_1: u32, number_2: u32, number_3: u32) -> isize
+    requires may_pass { specs.macos.may_pass "fcntl_dupfd_cloexec" [ number_1, number_2, number_3 ] ≡ true }
+    ensures { specs.macos.Made (specs.macos.request "fcntl_dupfd_cloexec" [ number_1, number_2, number_3 ] []) [] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _ _. call_named "fcntl_dupfd_cloexec") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "fcntl_dupfd_cloexec" [ number_1, number_2, number_3 ] []) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "fcntl_dupfd_cloexec" [ number_1, number_2, number_3 ] []) io.old io.new)
+        × specs.macos.Gave it.call [] result
+    }
+{
+    unsafe { raw::fcntl_dupfd_cloexec(number_1, number_2, number_3) }
+}
+
+#[partial]
+#[unconfined]
+pub fn ioctl_tiocgeta(number_1: u32, number_2: usize, buffer_3: &mut [u8]) -> isize
+    requires buffer_3 { length buffer_3.old ≡ 72 }
+    requires may_pass { specs.macos.may_pass "ioctl_tiocgeta" [ number_1, number_2 ] ≡ true }
+    ensures { specs.macos.Made (specs.macos.request "ioctl_tiocgeta" [ number_1, number_2 ] []) [ (buffer_3.old, buffer_3.new) ] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _ _. call_named "ioctl_tiocgeta") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "ioctl_tiocgeta" [ number_1, number_2 ] []) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "ioctl_tiocgeta" [ number_1, number_2 ] []) io.old io.new)
+        × specs.macos.Gave it.call [ (buffer_3.old, buffer_3.new) ] result
+    }
+{
+    let buffer_3_start = buffer_3.as_mut_ptr();
+    unsafe { raw::ioctl_tiocgeta(number_1, number_2, buffer_3_start) }
+}
+
+#[partial]
+#[unconfined]
+pub fn ioctl_fionbio(number_1: u32, number_2: usize, bytes_3: Option<&[u8]>) -> isize
+    requires bytes_3 { elim bytes_3 [ Some it ↦ length it.now ≡ 4 | None ↦ ⊤ ] }
+    requires may_pass { specs.macos.may_pass "ioctl_fionbio" [ number_1, number_2, specs.macos.flag bytes_3 ] ≡ true }
+    ensures { specs.macos.Made (specs.macos.request "ioctl_fionbio" [ number_1, number_2, specs.macos.flag bytes_3 ] (specs.macos.if_any bytes_3 (λ it. it.now))) [] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _ _. call_named "ioctl_fionbio") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "ioctl_fionbio" [ number_1, number_2, specs.macos.flag bytes_3 ] (specs.macos.if_any bytes_3 (λ it. it.now))) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "ioctl_fionbio" [ number_1, number_2, specs.macos.flag bytes_3 ] (specs.macos.if_any bytes_3 (λ it. it.now))) io.old io.new)
+        × specs.macos.Gave it.call [] result
+    }
+{
+    let bytes_3_start = match bytes_3 { Some(it) => it.as_ptr(), None => 0 as *const u8 };
+    unsafe { raw::ioctl_fionbio(number_1, number_2, bytes_3_start) }
+}
+
+#[partial]
+#[unconfined]
+pub fn pipe(buffer_1: &mut [u8]) -> isize
+    requires buffer_1 { length buffer_1.old ≡ 8 }
+    ensures { specs.macos.Made (specs.macos.request "pipe" [] []) [ (buffer_1.old, buffer_1.new) ] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _. call_named "pipe") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "pipe" [] []) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "pipe" [] []) io.old io.new)
+        × specs.macos.Gave it.call [ (buffer_1.old, buffer_1.new) ] result
+    }
+{
+    let buffer_1_start = buffer_1.as_mut_ptr();
+    unsafe { raw::pipe(buffer_1_start) }
+}
+
+#[partial]
+#[unconfined]
+pub fn fcopyfile_data(number_1: u32, number_2: u32, number_3: usize, number_4: u32) -> isize
+    requires may_pass { specs.macos.may_pass "fcopyfile_data" [ number_1, number_2, number_3, number_4 ] ≡ true }
+    ensures { specs.macos.Made (specs.macos.request "fcopyfile_data" [ number_1, number_2, number_3, number_4 ] []) [] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _ _ _. call_named "fcopyfile_data") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "fcopyfile_data" [ number_1, number_2, number_3, number_4 ] []) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "fcopyfile_data" [ number_1, number_2, number_3, number_4 ] []) io.old io.new)
+        × specs.macos.Gave it.call [] result
+    }
+{
+    unsafe { raw::fcopyfile_data(number_1, number_2, number_3, number_4) }
+}
+
+#[partial]
+#[unconfined]
+pub fn poll(buffer_1: &mut [u8], number_2: u32, number_3: u32) -> isize
+    requires buffer_1_not_empty { 0 < number_2 }
+    requires buffer_1 { length buffer_1.old ≡ number_2 * 8 }
+    requires buffer_1_form { specs.macos.AreUnanswered buffer_1.old }
+    requires may_pass { specs.macos.may_pass "poll" [ number_2, number_3 ] ≡ true }
+    ensures { specs.macos.Made (specs.macos.request "poll" [ number_2, number_3 ] [ buffer_1.old ]) [ (buffer_1.old, buffer_1.new) ] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _ _. call_named "poll") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "poll" [ number_2, number_3 ] [ buffer_1.old ]) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "poll" [ number_2, number_3 ] [ buffer_1.old ]) io.old io.new)
+        × specs.macos.Gave it.call [ (buffer_1.old, buffer_1.new) ] result
+    }
+{
+    let buffer_1_start = buffer_1.as_mut_ptr();
+    unsafe { raw::poll(buffer_1_start, number_2, number_3) }
+}
+
+#[partial]
+#[unconfined]
+pub fn kqueue() -> isize
+    ensures { specs.macos.Made (specs.macos.request "kqueue" [] []) [] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _. call_named "kqueue") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "kqueue" [] []) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "kqueue" [] []) io.old io.new)
+        × specs.macos.Gave it.call [] result
+    }
+{
+    unsafe { raw::kqueue() }
+}
+
+#[partial]
+#[unconfined]
+pub fn kevent(number_1: u32, bytes_2: Option<&[u8]>, number_3: u32, buffer_4: &mut [u8], number_5: u32, bytes_6: Option<&[u8]>) -> isize
+    requires bytes_2_not_empty { elim bytes_2 [ Some _ ↦ 0 < number_3 | None ↦ number_3 ≡ 0 ] }
+    requires bytes_2 { elim bytes_2 [ Some it ↦ length it.now ≡ number_3 * 32 | None ↦ ⊤ ] }
+    requires buffer_4_not_empty { 0 < number_5 }
+    requires buffer_4 { length buffer_4.old ≡ number_5 * 32 }
+    requires bytes_6 { elim bytes_6 [ Some it ↦ length it.now ≡ 16 | None ↦ ⊤ ] }
+    ensures { specs.macos.Made (specs.macos.request "kevent" [ number_1, specs.macos.flag bytes_2, number_3, number_5, specs.macos.flag bytes_6 ] (specs.macos.if_any bytes_2 (λ it. it.now) ++ specs.macos.if_any bytes_6 (λ it. it.now))) [ (buffer_4.old, buffer_4.new) ] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _ _ _ _ _. call_named "kevent") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "kevent" [ number_1, specs.macos.flag bytes_2, number_3, number_5, specs.macos.flag bytes_6 ] (specs.macos.if_any bytes_2 (λ it. it.now) ++ specs.macos.if_any bytes_6 (λ it. it.now))) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "kevent" [ number_1, specs.macos.flag bytes_2, number_3, number_5, specs.macos.flag bytes_6 ] (specs.macos.if_any bytes_2 (λ it. it.now) ++ specs.macos.if_any bytes_6 (λ it. it.now))) io.old io.new)
+        × specs.macos.Gave it.call [ (buffer_4.old, buffer_4.new) ] result
+    }
+{
+    let bytes_2_start = match bytes_2 { Some(it) => it.as_ptr(), None => 0 as *const u8 };
+    let buffer_4_start = buffer_4.as_mut_ptr();
+    let bytes_6_start = match bytes_6 { Some(it) => it.as_ptr(), None => 0 as *const u8 };
+    unsafe { raw::kevent(number_1, bytes_2_start, number_3, buffer_4_start, number_5, bytes_6_start) }
+}
+
+#[partial]
+#[unconfined]
+pub fn kevent_change(number_1: u32, bytes_2: Option<&[u8]>, number_3: u32, number_4: usize, number_5: u32, number_6: usize) -> isize
+    requires bytes_2_not_empty { elim bytes_2 [ Some _ ↦ 0 < number_3 | None ↦ number_3 ≡ 0 ] }
+    requires bytes_2 { elim bytes_2 [ Some it ↦ length it.now ≡ number_3 * 32 | None ↦ ⊤ ] }
+    requires may_pass { specs.macos.may_pass "kevent_change" [ number_1, specs.macos.flag bytes_2, number_3, number_4, number_5, number_6 ] ≡ true }
+    ensures { specs.macos.Made (specs.macos.request "kevent_change" [ number_1, specs.macos.flag bytes_2, number_3, number_4, number_5, number_6 ] (specs.macos.if_any bytes_2 (λ it. it.now))) [] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _ _ _ _ _. call_named "kevent_change") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "kevent_change" [ number_1, specs.macos.flag bytes_2, number_3, number_4, number_5, number_6 ] (specs.macos.if_any bytes_2 (λ it. it.now))) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "kevent_change" [ number_1, specs.macos.flag bytes_2, number_3, number_4, number_5, number_6 ] (specs.macos.if_any bytes_2 (λ it. it.now))) io.old io.new)
+        × specs.macos.Gave it.call [] result
+    }
+{
+    let bytes_2_start = match bytes_2 { Some(it) => it.as_ptr(), None => 0 as *const u8 };
+    unsafe { raw::kevent_change(number_1, bytes_2_start, number_3, number_4, number_5, number_6) }
+}
+
+#[partial]
+#[unconfined]
+pub fn socket(number_1: u32, number_2: u32, number_3: u32) -> isize
+    requires may_pass { specs.macos.may_pass "socket" [ number_1, number_2, number_3 ] ≡ true }
+    ensures { specs.macos.Made (specs.macos.request "socket" [ number_1, number_2, number_3 ] []) [] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _ _. call_named "socket") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "socket" [ number_1, number_2, number_3 ] []) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "socket" [ number_1, number_2, number_3 ] []) io.old io.new)
+        × specs.macos.Gave it.call [] result
+    }
+{
+    unsafe { raw::socket(number_1, number_2, number_3) }
+}
+
+#[partial]
+#[unconfined]
+pub fn socketpair(number_1: u32, number_2: u32, number_3: u32, buffer_4: &mut [u8]) -> isize
+    requires buffer_4 { length buffer_4.old ≡ 8 }
+    requires may_pass { specs.macos.may_pass "socketpair" [ number_1, number_2, number_3 ] ≡ true }
+    ensures { specs.macos.Made (specs.macos.request "socketpair" [ number_1, number_2, number_3 ] []) [ (buffer_4.old, buffer_4.new) ] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _ _ _. call_named "socketpair") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "socketpair" [ number_1, number_2, number_3 ] []) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "socketpair" [ number_1, number_2, number_3 ] []) io.old io.new)
+        × specs.macos.Gave it.call [ (buffer_4.old, buffer_4.new) ] result
+    }
+{
+    let buffer_4_start = buffer_4.as_mut_ptr();
+    unsafe { raw::socketpair(number_1, number_2, number_3, buffer_4_start) }
+}
+
+#[partial]
+#[unconfined]
+pub fn bind(number_1: u32, bytes_2: Option<&[u8]>, number_3: u32) -> isize
+    requires bytes_2_not_empty { elim bytes_2 [ Some _ ↦ 0 < number_3 | None ↦ number_3 ≡ 0 ] }
+    requires bytes_2 { elim bytes_2 [ Some it ↦ length it.now ≡ number_3 | None ↦ ⊤ ] }
+    ensures { specs.macos.Made (specs.macos.request "bind" [ number_1, specs.macos.flag bytes_2, number_3 ] (specs.macos.if_any bytes_2 (λ it. it.now))) [] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _ _. call_named "bind") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "bind" [ number_1, specs.macos.flag bytes_2, number_3 ] (specs.macos.if_any bytes_2 (λ it. it.now))) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "bind" [ number_1, specs.macos.flag bytes_2, number_3 ] (specs.macos.if_any bytes_2 (λ it. it.now))) io.old io.new)
+        × specs.macos.Gave it.call [] result
+    }
+{
+    let bytes_2_start = match bytes_2 { Some(it) => it.as_ptr(), None => 0 as *const u8 };
+    unsafe { raw::bind(number_1, bytes_2_start, number_3) }
+}
+
+#[partial]
+#[unconfined]
+pub fn connect(number_1: u32, bytes_2: Option<&[u8]>, number_3: u32) -> isize
+    requires bytes_2_not_empty { elim bytes_2 [ Some _ ↦ 0 < number_3 | None ↦ number_3 ≡ 0 ] }
+    requires bytes_2 { elim bytes_2 [ Some it ↦ length it.now ≡ number_3 | None ↦ ⊤ ] }
+    ensures { specs.macos.Made (specs.macos.request "connect" [ number_1, specs.macos.flag bytes_2, number_3 ] (specs.macos.if_any bytes_2 (λ it. it.now))) [] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _ _. call_named "connect") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "connect" [ number_1, specs.macos.flag bytes_2, number_3 ] (specs.macos.if_any bytes_2 (λ it. it.now))) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "connect" [ number_1, specs.macos.flag bytes_2, number_3 ] (specs.macos.if_any bytes_2 (λ it. it.now))) io.old io.new)
+        × specs.macos.Gave it.call [] result
+    }
+{
+    let bytes_2_start = match bytes_2 { Some(it) => it.as_ptr(), None => 0 as *const u8 };
+    unsafe { raw::connect(number_1, bytes_2_start, number_3) }
+}
+
+#[partial]
+#[unconfined]
+pub fn listen(number_1: u32, number_2: u32) -> isize
+    ensures { specs.macos.Made (specs.macos.request "listen" [ number_1, number_2 ] []) [] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _. call_named "listen") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "listen" [ number_1, number_2 ] []) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "listen" [ number_1, number_2 ] []) io.old io.new)
+        × specs.macos.Gave it.call [] result
+    }
+{
+    unsafe { raw::listen(number_1, number_2) }
+}
+
+#[partial]
+#[unconfined]
+pub fn accept(number_1: u32, buffer_2: &mut [u8], buffer_3: &mut [u8]) -> isize
+    requires buffer_2 { length buffer_2.old ≡ 128 }
+    requires buffer_3 { length buffer_3.old ≡ 4 }
+    requires buffer_3_form { buffer_3.old ≡ [ 128, 0, 0, 0 ] }
+    requires may_pass { specs.macos.may_pass "accept" [ number_1, 1 ] ≡ true }
+    ensures { specs.macos.Made (specs.macos.request "accept" [ number_1, 1 ] [ buffer_3.old ]) [ (buffer_2.old, buffer_2.new), (buffer_3.old, buffer_3.new) ] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _ _. call_named "accept") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "accept" [ number_1, 1 ] [ buffer_3.old ]) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "accept" [ number_1, 1 ] [ buffer_3.old ]) io.old io.new)
+        × specs.macos.Gave it.call [ (buffer_2.old, buffer_2.new), (buffer_3.old, buffer_3.new) ] result
+    }
+{
+    let buffer_2_start = buffer_2.as_mut_ptr();
+    let buffer_3_start = buffer_3.as_mut_ptr();
+    unsafe { raw::accept(number_1, buffer_2_start, buffer_3_start) }
+}
+
+#[partial]
+#[unconfined]
+pub fn getsockname(number_1: u32, buffer_2: &mut [u8], buffer_3: &mut [u8]) -> isize
+    requires buffer_2 { length buffer_2.old ≡ 128 }
+    requires buffer_3 { length buffer_3.old ≡ 4 }
+    requires buffer_3_form { buffer_3.old ≡ [ 128, 0, 0, 0 ] }
+    requires may_pass { specs.macos.may_pass "getsockname" [ number_1, 1 ] ≡ true }
+    ensures { specs.macos.Made (specs.macos.request "getsockname" [ number_1, 1 ] [ buffer_3.old ]) [ (buffer_2.old, buffer_2.new), (buffer_3.old, buffer_3.new) ] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _ _. call_named "getsockname") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "getsockname" [ number_1, 1 ] [ buffer_3.old ]) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "getsockname" [ number_1, 1 ] [ buffer_3.old ]) io.old io.new)
+        × specs.macos.Gave it.call [ (buffer_2.old, buffer_2.new), (buffer_3.old, buffer_3.new) ] result
+    }
+{
+    let buffer_2_start = buffer_2.as_mut_ptr();
+    let buffer_3_start = buffer_3.as_mut_ptr();
+    unsafe { raw::getsockname(number_1, buffer_2_start, buffer_3_start) }
+}
+
+#[partial]
+#[unconfined]
+pub fn getpeername(number_1: u32, buffer_2: &mut [u8], buffer_3: &mut [u8]) -> isize
+    requires buffer_2 { length buffer_2.old ≡ 128 }
+    requires buffer_3 { length buffer_3.old ≡ 4 }
+    requires buffer_3_form { buffer_3.old ≡ [ 128, 0, 0, 0 ] }
+    requires may_pass { specs.macos.may_pass "getpeername" [ number_1, 1 ] ≡ true }
+    ensures { specs.macos.Made (specs.macos.request "getpeername" [ number_1, 1 ] [ buffer_3.old ]) [ (buffer_2.old, buffer_2.new), (buffer_3.old, buffer_3.new) ] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _ _. call_named "getpeername") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "getpeername" [ number_1, 1 ] [ buffer_3.old ]) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "getpeername" [ number_1, 1 ] [ buffer_3.old ]) io.old io.new)
+        × specs.macos.Gave it.call [ (buffer_2.old, buffer_2.new), (buffer_3.old, buffer_3.new) ] result
+    }
+{
+    let buffer_2_start = buffer_2.as_mut_ptr();
+    let buffer_3_start = buffer_3.as_mut_ptr();
+    unsafe { raw::getpeername(number_1, buffer_2_start, buffer_3_start) }
+}
+
+#[partial]
+#[unconfined]
+pub fn shutdown(number_1: u32, number_2: u32) -> isize
+    ensures { specs.macos.Made (specs.macos.request "shutdown" [ number_1, number_2 ] []) [] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _. call_named "shutdown") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "shutdown" [ number_1, number_2 ] []) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "shutdown" [ number_1, number_2 ] []) io.old io.new)
+        × specs.macos.Gave it.call [] result
+    }
+{
+    unsafe { raw::shutdown(number_1, number_2) }
+}
+
+#[partial]
+#[unconfined]
+pub fn recvfrom(number_1: u32, buffer_2: &mut [u8], number_3: u32, buffer_4: &mut [u8], buffer_5: &mut [u8]) -> isize
+    requires buffer_4 { length buffer_4.old ≡ 128 }
+    requires buffer_5 { length buffer_5.old ≡ 4 }
+    requires buffer_5_form { buffer_5.old ≡ [ 128, 0, 0, 0 ] }
+    requires may_pass { specs.macos.may_pass "recvfrom" [ number_1, length buffer_2.old, number_3, 1 ] ≡ true }
+    ensures { specs.macos.Made (specs.macos.request "recvfrom" [ number_1, length buffer_2.old, number_3, 1 ] [ buffer_5.old ]) [ (buffer_2.old, buffer_2.new), (buffer_4.old, buffer_4.new), (buffer_5.old, buffer_5.new) ] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _ _ _ _. call_named "recvfrom") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "recvfrom" [ number_1, length buffer_2.old, number_3, 1 ] [ buffer_5.old ]) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "recvfrom" [ number_1, length buffer_2.old, number_3, 1 ] [ buffer_5.old ]) io.old io.new)
+        × specs.macos.Gave it.call [ (buffer_2.old, buffer_2.new), (buffer_4.old, buffer_4.new), (buffer_5.old, buffer_5.new) ] result
+    }
+{
+    let buffer_2_start = buffer_2.as_mut_ptr();
+    let buffer_2_size = buffer_2.len();
+    let buffer_2_start: *mut u8 = crate::io::start_for(buffer_2_start, buffer_2_size);
+    let buffer_4_start = buffer_4.as_mut_ptr();
+    let buffer_5_start = buffer_5.as_mut_ptr();
+    unsafe { raw::recvfrom(number_1, buffer_2_start, buffer_2_size, number_3, buffer_4_start, buffer_5_start) }
+}
+
+#[partial]
+#[unconfined]
+pub fn sendto(number_1: u32, bytes_2: &[u8], number_3: u32, bytes_4: Option<&[u8]>, number_5: u32) -> isize
+    requires bytes_4_not_empty { elim bytes_4 [ Some _ ↦ 0 < number_5 | None ↦ number_5 ≡ 0 ] }
+    requires bytes_4 { elim bytes_4 [ Some it ↦ length it.now ≡ number_5 | None ↦ ⊤ ] }
+    requires may_pass { specs.macos.may_pass "sendto" [ number_1, length bytes_2.now, number_3, specs.macos.flag bytes_4, number_5 ] ≡ true }
+    ensures { specs.macos.Made (specs.macos.request "sendto" [ number_1, length bytes_2.now, number_3, specs.macos.flag bytes_4, number_5 ] ([ bytes_2.now ] ++ specs.macos.if_any bytes_4 (λ it. it.now))) [] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _ _ _ _. call_named "sendto") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "sendto" [ number_1, length bytes_2.now, number_3, specs.macos.flag bytes_4, number_5 ] ([ bytes_2.now ] ++ specs.macos.if_any bytes_4 (λ it. it.now))) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "sendto" [ number_1, length bytes_2.now, number_3, specs.macos.flag bytes_4, number_5 ] ([ bytes_2.now ] ++ specs.macos.if_any bytes_4 (λ it. it.now))) io.old io.new)
+        × specs.macos.Gave it.call [] result
+    }
+{
+    let bytes_2_start = bytes_2.as_ptr();
+    let bytes_2_size = bytes_2.len();
+    let bytes_2_start: *const u8 = crate::io::start_for(bytes_2_start, bytes_2_size);
+    let bytes_4_start = match bytes_4 { Some(it) => it.as_ptr(), None => 0 as *const u8 };
+    unsafe { raw::sendto(number_1, bytes_2_start, bytes_2_size, number_3, bytes_4_start, number_5) }
+}
+
+#[partial]
+#[unconfined]
+pub fn getsockopt_error(number_1: u32, number_2: u32, number_3: u32, buffer_4: &mut [u8], buffer_5: &mut [u8]) -> isize
+    requires buffer_4 { length buffer_4.old ≡ 128 }
+    requires buffer_5 { length buffer_5.old ≡ 4 }
+    requires buffer_5_form { buffer_5.old ≡ [ 128, 0, 0, 0 ] }
+    requires may_pass { specs.macos.may_pass "getsockopt_error" [ number_1, number_2, number_3, 1 ] ≡ true }
+    ensures { specs.macos.Made (specs.macos.request "getsockopt_error" [ number_1, number_2, number_3, 1 ] [ buffer_5.old ]) [ (buffer_4.old, buffer_4.new), (buffer_5.old, buffer_5.new) ] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _ _ _ _. call_named "getsockopt_error") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "getsockopt_error" [ number_1, number_2, number_3, 1 ] [ buffer_5.old ]) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "getsockopt_error" [ number_1, number_2, number_3, 1 ] [ buffer_5.old ]) io.old io.new)
+        × specs.macos.Gave it.call [ (buffer_4.old, buffer_4.new), (buffer_5.old, buffer_5.new) ] result
+    }
+{
+    let buffer_4_start = buffer_4.as_mut_ptr();
+    let buffer_5_start = buffer_5.as_mut_ptr();
+    unsafe { raw::getsockopt_error(number_1, number_2, number_3, buffer_4_start, buffer_5_start) }
+}
+
+#[partial]
+#[unconfined]
+pub fn getsockopt_broadcast(number_1: u32, number_2: u32, number_3: u32, buffer_4: &mut [u8], buffer_5: &mut [u8]) -> isize
+    requires buffer_4 { length buffer_4.old ≡ 128 }
+    requires buffer_5 { length buffer_5.old ≡ 4 }
+    requires buffer_5_form { buffer_5.old ≡ [ 128, 0, 0, 0 ] }
+    requires may_pass { specs.macos.may_pass "getsockopt_broadcast" [ number_1, number_2, number_3, 1 ] ≡ true }
+    ensures { specs.macos.Made (specs.macos.request "getsockopt_broadcast" [ number_1, number_2, number_3, 1 ] [ buffer_5.old ]) [ (buffer_4.old, buffer_4.new), (buffer_5.old, buffer_5.new) ] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _ _ _ _. call_named "getsockopt_broadcast") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "getsockopt_broadcast" [ number_1, number_2, number_3, 1 ] [ buffer_5.old ]) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "getsockopt_broadcast" [ number_1, number_2, number_3, 1 ] [ buffer_5.old ]) io.old io.new)
+        × specs.macos.Gave it.call [ (buffer_4.old, buffer_4.new), (buffer_5.old, buffer_5.new) ] result
+    }
+{
+    let buffer_4_start = buffer_4.as_mut_ptr();
+    let buffer_5_start = buffer_5.as_mut_ptr();
+    unsafe { raw::getsockopt_broadcast(number_1, number_2, number_3, buffer_4_start, buffer_5_start) }
+}
+
+#[partial]
+#[unconfined]
+pub fn getsockopt_rcvtimeo(number_1: u32, number_2: u32, number_3: u32, buffer_4: &mut [u8], buffer_5: &mut [u8]) -> isize
+    requires buffer_4 { length buffer_4.old ≡ 128 }
+    requires buffer_5 { length buffer_5.old ≡ 4 }
+    requires buffer_5_form { buffer_5.old ≡ [ 128, 0, 0, 0 ] }
+    requires may_pass { specs.macos.may_pass "getsockopt_rcvtimeo" [ number_1, number_2, number_3, 1 ] ≡ true }
+    ensures { specs.macos.Made (specs.macos.request "getsockopt_rcvtimeo" [ number_1, number_2, number_3, 1 ] [ buffer_5.old ]) [ (buffer_4.old, buffer_4.new), (buffer_5.old, buffer_5.new) ] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _ _ _ _. call_named "getsockopt_rcvtimeo") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "getsockopt_rcvtimeo" [ number_1, number_2, number_3, 1 ] [ buffer_5.old ]) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "getsockopt_rcvtimeo" [ number_1, number_2, number_3, 1 ] [ buffer_5.old ]) io.old io.new)
+        × specs.macos.Gave it.call [ (buffer_4.old, buffer_4.new), (buffer_5.old, buffer_5.new) ] result
+    }
+{
+    let buffer_4_start = buffer_4.as_mut_ptr();
+    let buffer_5_start = buffer_5.as_mut_ptr();
+    unsafe { raw::getsockopt_rcvtimeo(number_1, number_2, number_3, buffer_4_start, buffer_5_start) }
+}
+
+#[partial]
+#[unconfined]
+pub fn getsockopt_sndtimeo(number_1: u32, number_2: u32, number_3: u32, buffer_4: &mut [u8], buffer_5: &mut [u8]) -> isize
+    requires buffer_4 { length buffer_4.old ≡ 128 }
+    requires buffer_5 { length buffer_5.old ≡ 4 }
+    requires buffer_5_form { buffer_5.old ≡ [ 128, 0, 0, 0 ] }
+    requires may_pass { specs.macos.may_pass "getsockopt_sndtimeo" [ number_1, number_2, number_3, 1 ] ≡ true }
+    ensures { specs.macos.Made (specs.macos.request "getsockopt_sndtimeo" [ number_1, number_2, number_3, 1 ] [ buffer_5.old ]) [ (buffer_4.old, buffer_4.new), (buffer_5.old, buffer_5.new) ] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _ _ _ _. call_named "getsockopt_sndtimeo") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "getsockopt_sndtimeo" [ number_1, number_2, number_3, 1 ] [ buffer_5.old ]) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "getsockopt_sndtimeo" [ number_1, number_2, number_3, 1 ] [ buffer_5.old ]) io.old io.new)
+        × specs.macos.Gave it.call [ (buffer_4.old, buffer_4.new), (buffer_5.old, buffer_5.new) ] result
+    }
+{
+    let buffer_4_start = buffer_4.as_mut_ptr();
+    let buffer_5_start = buffer_5.as_mut_ptr();
+    unsafe { raw::getsockopt_sndtimeo(number_1, number_2, number_3, buffer_4_start, buffer_5_start) }
+}
+
+#[partial]
+#[unconfined]
+pub fn getsockopt_nodelay(number_1: u32, number_2: u32, number_3: u32, buffer_4: &mut [u8], buffer_5: &mut [u8]) -> isize
+    requires buffer_4 { length buffer_4.old ≡ 128 }
+    requires buffer_5 { length buffer_5.old ≡ 4 }
+    requires buffer_5_form { buffer_5.old ≡ [ 128, 0, 0, 0 ] }
+    requires may_pass { specs.macos.may_pass "getsockopt_nodelay" [ number_1, number_2, number_3, 1 ] ≡ true }
+    ensures { specs.macos.Made (specs.macos.request "getsockopt_nodelay" [ number_1, number_2, number_3, 1 ] [ buffer_5.old ]) [ (buffer_4.old, buffer_4.new), (buffer_5.old, buffer_5.new) ] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _ _ _ _. call_named "getsockopt_nodelay") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "getsockopt_nodelay" [ number_1, number_2, number_3, 1 ] [ buffer_5.old ]) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "getsockopt_nodelay" [ number_1, number_2, number_3, 1 ] [ buffer_5.old ]) io.old io.new)
+        × specs.macos.Gave it.call [ (buffer_4.old, buffer_4.new), (buffer_5.old, buffer_5.new) ] result
+    }
+{
+    let buffer_4_start = buffer_4.as_mut_ptr();
+    let buffer_5_start = buffer_5.as_mut_ptr();
+    unsafe { raw::getsockopt_nodelay(number_1, number_2, number_3, buffer_4_start, buffer_5_start) }
+}
+
+#[partial]
+#[unconfined]
+pub fn getsockopt_ip_ttl(number_1: u32, number_2: u32, number_3: u32, buffer_4: &mut [u8], buffer_5: &mut [u8]) -> isize
+    requires buffer_4 { length buffer_4.old ≡ 128 }
+    requires buffer_5 { length buffer_5.old ≡ 4 }
+    requires buffer_5_form { buffer_5.old ≡ [ 128, 0, 0, 0 ] }
+    requires may_pass { specs.macos.may_pass "getsockopt_ip_ttl" [ number_1, number_2, number_3, 1 ] ≡ true }
+    ensures { specs.macos.Made (specs.macos.request "getsockopt_ip_ttl" [ number_1, number_2, number_3, 1 ] [ buffer_5.old ]) [ (buffer_4.old, buffer_4.new), (buffer_5.old, buffer_5.new) ] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _ _ _ _. call_named "getsockopt_ip_ttl") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "getsockopt_ip_ttl" [ number_1, number_2, number_3, 1 ] [ buffer_5.old ]) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "getsockopt_ip_ttl" [ number_1, number_2, number_3, 1 ] [ buffer_5.old ]) io.old io.new)
+        × specs.macos.Gave it.call [ (buffer_4.old, buffer_4.new), (buffer_5.old, buffer_5.new) ] result
+    }
+{
+    let buffer_4_start = buffer_4.as_mut_ptr();
+    let buffer_5_start = buffer_5.as_mut_ptr();
+    unsafe { raw::getsockopt_ip_ttl(number_1, number_2, number_3, buffer_4_start, buffer_5_start) }
+}
+
+#[partial]
+#[unconfined]
+pub fn getsockopt_ip_multicast_ttl(number_1: u32, number_2: u32, number_3: u32, buffer_4: &mut [u8], buffer_5: &mut [u8]) -> isize
+    requires buffer_4 { length buffer_4.old ≡ 128 }
+    requires buffer_5 { length buffer_5.old ≡ 4 }
+    requires buffer_5_form { buffer_5.old ≡ [ 128, 0, 0, 0 ] }
+    requires may_pass { specs.macos.may_pass "getsockopt_ip_multicast_ttl" [ number_1, number_2, number_3, 1 ] ≡ true }
+    ensures { specs.macos.Made (specs.macos.request "getsockopt_ip_multicast_ttl" [ number_1, number_2, number_3, 1 ] [ buffer_5.old ]) [ (buffer_4.old, buffer_4.new), (buffer_5.old, buffer_5.new) ] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _ _ _ _. call_named "getsockopt_ip_multicast_ttl") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "getsockopt_ip_multicast_ttl" [ number_1, number_2, number_3, 1 ] [ buffer_5.old ]) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "getsockopt_ip_multicast_ttl" [ number_1, number_2, number_3, 1 ] [ buffer_5.old ]) io.old io.new)
+        × specs.macos.Gave it.call [ (buffer_4.old, buffer_4.new), (buffer_5.old, buffer_5.new) ] result
+    }
+{
+    let buffer_4_start = buffer_4.as_mut_ptr();
+    let buffer_5_start = buffer_5.as_mut_ptr();
+    unsafe { raw::getsockopt_ip_multicast_ttl(number_1, number_2, number_3, buffer_4_start, buffer_5_start) }
+}
+
+#[partial]
+#[unconfined]
+pub fn getsockopt_ip_multicast_loop(number_1: u32, number_2: u32, number_3: u32, buffer_4: &mut [u8], buffer_5: &mut [u8]) -> isize
+    requires buffer_4 { length buffer_4.old ≡ 128 }
+    requires buffer_5 { length buffer_5.old ≡ 4 }
+    requires buffer_5_form { buffer_5.old ≡ [ 128, 0, 0, 0 ] }
+    requires may_pass { specs.macos.may_pass "getsockopt_ip_multicast_loop" [ number_1, number_2, number_3, 1 ] ≡ true }
+    ensures { specs.macos.Made (specs.macos.request "getsockopt_ip_multicast_loop" [ number_1, number_2, number_3, 1 ] [ buffer_5.old ]) [ (buffer_4.old, buffer_4.new), (buffer_5.old, buffer_5.new) ] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _ _ _ _. call_named "getsockopt_ip_multicast_loop") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "getsockopt_ip_multicast_loop" [ number_1, number_2, number_3, 1 ] [ buffer_5.old ]) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "getsockopt_ip_multicast_loop" [ number_1, number_2, number_3, 1 ] [ buffer_5.old ]) io.old io.new)
+        × specs.macos.Gave it.call [ (buffer_4.old, buffer_4.new), (buffer_5.old, buffer_5.new) ] result
+    }
+{
+    let buffer_4_start = buffer_4.as_mut_ptr();
+    let buffer_5_start = buffer_5.as_mut_ptr();
+    unsafe { raw::getsockopt_ip_multicast_loop(number_1, number_2, number_3, buffer_4_start, buffer_5_start) }
+}
+
+#[partial]
+#[unconfined]
+pub fn getsockopt_ipv6_multicast_loop(number_1: u32, number_2: u32, number_3: u32, buffer_4: &mut [u8], buffer_5: &mut [u8]) -> isize
+    requires buffer_4 { length buffer_4.old ≡ 128 }
+    requires buffer_5 { length buffer_5.old ≡ 4 }
+    requires buffer_5_form { buffer_5.old ≡ [ 128, 0, 0, 0 ] }
+    requires may_pass { specs.macos.may_pass "getsockopt_ipv6_multicast_loop" [ number_1, number_2, number_3, 1 ] ≡ true }
+    ensures { specs.macos.Made (specs.macos.request "getsockopt_ipv6_multicast_loop" [ number_1, number_2, number_3, 1 ] [ buffer_5.old ]) [ (buffer_4.old, buffer_4.new), (buffer_5.old, buffer_5.new) ] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _ _ _ _. call_named "getsockopt_ipv6_multicast_loop") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "getsockopt_ipv6_multicast_loop" [ number_1, number_2, number_3, 1 ] [ buffer_5.old ]) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "getsockopt_ipv6_multicast_loop" [ number_1, number_2, number_3, 1 ] [ buffer_5.old ]) io.old io.new)
+        × specs.macos.Gave it.call [ (buffer_4.old, buffer_4.new), (buffer_5.old, buffer_5.new) ] result
+    }
+{
+    let buffer_4_start = buffer_4.as_mut_ptr();
+    let buffer_5_start = buffer_5.as_mut_ptr();
+    unsafe { raw::getsockopt_ipv6_multicast_loop(number_1, number_2, number_3, buffer_4_start, buffer_5_start) }
+}
+
+#[partial]
+#[unconfined]
+pub fn setsockopt_reuseaddr(number_1: u32, number_2: u32, number_3: u32, bytes_4: Option<&[u8]>, number_5: u32) -> isize
+    requires bytes_4 { elim bytes_4 [ Some it ↦ length it.now ≡ 4 | None ↦ ⊤ ] }
+    requires may_pass { specs.macos.may_pass "setsockopt_reuseaddr" [ number_1, number_2, number_3, specs.macos.flag bytes_4, number_5 ] ≡ true }
+    ensures { specs.macos.Made (specs.macos.request "setsockopt_reuseaddr" [ number_1, number_2, number_3, specs.macos.flag bytes_4, number_5 ] (specs.macos.if_any bytes_4 (λ it. it.now))) [] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _ _ _ _. call_named "setsockopt_reuseaddr") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "setsockopt_reuseaddr" [ number_1, number_2, number_3, specs.macos.flag bytes_4, number_5 ] (specs.macos.if_any bytes_4 (λ it. it.now))) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "setsockopt_reuseaddr" [ number_1, number_2, number_3, specs.macos.flag bytes_4, number_5 ] (specs.macos.if_any bytes_4 (λ it. it.now))) io.old io.new)
+        × specs.macos.Gave it.call [] result
+    }
+{
+    let bytes_4_start = match bytes_4 { Some(it) => it.as_ptr(), None => 0 as *const u8 };
+    unsafe { raw::setsockopt_reuseaddr(number_1, number_2, number_3, bytes_4_start, number_5) }
+}
+
+#[partial]
+#[unconfined]
+pub fn setsockopt_broadcast(number_1: u32, number_2: u32, number_3: u32, bytes_4: Option<&[u8]>, number_5: u32) -> isize
+    requires bytes_4 { elim bytes_4 [ Some it ↦ length it.now ≡ 4 | None ↦ ⊤ ] }
+    requires may_pass { specs.macos.may_pass "setsockopt_broadcast" [ number_1, number_2, number_3, specs.macos.flag bytes_4, number_5 ] ≡ true }
+    ensures { specs.macos.Made (specs.macos.request "setsockopt_broadcast" [ number_1, number_2, number_3, specs.macos.flag bytes_4, number_5 ] (specs.macos.if_any bytes_4 (λ it. it.now))) [] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _ _ _ _. call_named "setsockopt_broadcast") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "setsockopt_broadcast" [ number_1, number_2, number_3, specs.macos.flag bytes_4, number_5 ] (specs.macos.if_any bytes_4 (λ it. it.now))) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "setsockopt_broadcast" [ number_1, number_2, number_3, specs.macos.flag bytes_4, number_5 ] (specs.macos.if_any bytes_4 (λ it. it.now))) io.old io.new)
+        × specs.macos.Gave it.call [] result
+    }
+{
+    let bytes_4_start = match bytes_4 { Some(it) => it.as_ptr(), None => 0 as *const u8 };
+    unsafe { raw::setsockopt_broadcast(number_1, number_2, number_3, bytes_4_start, number_5) }
+}
+
+#[partial]
+#[unconfined]
+pub fn setsockopt_nosigpipe(number_1: u32, number_2: u32, number_3: u32, bytes_4: Option<&[u8]>, number_5: u32) -> isize
+    requires bytes_4 { elim bytes_4 [ Some it ↦ length it.now ≡ 4 | None ↦ ⊤ ] }
+    requires may_pass { specs.macos.may_pass "setsockopt_nosigpipe" [ number_1, number_2, number_3, specs.macos.flag bytes_4, number_5 ] ≡ true }
+    ensures { specs.macos.Made (specs.macos.request "setsockopt_nosigpipe" [ number_1, number_2, number_3, specs.macos.flag bytes_4, number_5 ] (specs.macos.if_any bytes_4 (λ it. it.now))) [] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _ _ _ _. call_named "setsockopt_nosigpipe") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "setsockopt_nosigpipe" [ number_1, number_2, number_3, specs.macos.flag bytes_4, number_5 ] (specs.macos.if_any bytes_4 (λ it. it.now))) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "setsockopt_nosigpipe" [ number_1, number_2, number_3, specs.macos.flag bytes_4, number_5 ] (specs.macos.if_any bytes_4 (λ it. it.now))) io.old io.new)
+        × specs.macos.Gave it.call [] result
+    }
+{
+    let bytes_4_start = match bytes_4 { Some(it) => it.as_ptr(), None => 0 as *const u8 };
+    unsafe { raw::setsockopt_nosigpipe(number_1, number_2, number_3, bytes_4_start, number_5) }
+}
+
+#[partial]
+#[unconfined]
+pub fn setsockopt_rcvtimeo(number_1: u32, number_2: u32, number_3: u32, bytes_4: Option<&[u8]>, number_5: u32) -> isize
+    requires bytes_4 { elim bytes_4 [ Some it ↦ length it.now ≡ 16 | None ↦ ⊤ ] }
+    requires may_pass { specs.macos.may_pass "setsockopt_rcvtimeo" [ number_1, number_2, number_3, specs.macos.flag bytes_4, number_5 ] ≡ true }
+    ensures { specs.macos.Made (specs.macos.request "setsockopt_rcvtimeo" [ number_1, number_2, number_3, specs.macos.flag bytes_4, number_5 ] (specs.macos.if_any bytes_4 (λ it. it.now))) [] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _ _ _ _. call_named "setsockopt_rcvtimeo") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "setsockopt_rcvtimeo" [ number_1, number_2, number_3, specs.macos.flag bytes_4, number_5 ] (specs.macos.if_any bytes_4 (λ it. it.now))) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "setsockopt_rcvtimeo" [ number_1, number_2, number_3, specs.macos.flag bytes_4, number_5 ] (specs.macos.if_any bytes_4 (λ it. it.now))) io.old io.new)
+        × specs.macos.Gave it.call [] result
+    }
+{
+    let bytes_4_start = match bytes_4 { Some(it) => it.as_ptr(), None => 0 as *const u8 };
+    unsafe { raw::setsockopt_rcvtimeo(number_1, number_2, number_3, bytes_4_start, number_5) }
+}
+
+#[partial]
+#[unconfined]
+pub fn setsockopt_sndtimeo(number_1: u32, number_2: u32, number_3: u32, bytes_4: Option<&[u8]>, number_5: u32) -> isize
+    requires bytes_4 { elim bytes_4 [ Some it ↦ length it.now ≡ 16 | None ↦ ⊤ ] }
+    requires may_pass { specs.macos.may_pass "setsockopt_sndtimeo" [ number_1, number_2, number_3, specs.macos.flag bytes_4, number_5 ] ≡ true }
+    ensures { specs.macos.Made (specs.macos.request "setsockopt_sndtimeo" [ number_1, number_2, number_3, specs.macos.flag bytes_4, number_5 ] (specs.macos.if_any bytes_4 (λ it. it.now))) [] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _ _ _ _. call_named "setsockopt_sndtimeo") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "setsockopt_sndtimeo" [ number_1, number_2, number_3, specs.macos.flag bytes_4, number_5 ] (specs.macos.if_any bytes_4 (λ it. it.now))) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "setsockopt_sndtimeo" [ number_1, number_2, number_3, specs.macos.flag bytes_4, number_5 ] (specs.macos.if_any bytes_4 (λ it. it.now))) io.old io.new)
+        × specs.macos.Gave it.call [] result
+    }
+{
+    let bytes_4_start = match bytes_4 { Some(it) => it.as_ptr(), None => 0 as *const u8 };
+    unsafe { raw::setsockopt_sndtimeo(number_1, number_2, number_3, bytes_4_start, number_5) }
+}
+
+#[partial]
+#[unconfined]
+pub fn setsockopt_nodelay(number_1: u32, number_2: u32, number_3: u32, bytes_4: Option<&[u8]>, number_5: u32) -> isize
+    requires bytes_4 { elim bytes_4 [ Some it ↦ length it.now ≡ 4 | None ↦ ⊤ ] }
+    requires may_pass { specs.macos.may_pass "setsockopt_nodelay" [ number_1, number_2, number_3, specs.macos.flag bytes_4, number_5 ] ≡ true }
+    ensures { specs.macos.Made (specs.macos.request "setsockopt_nodelay" [ number_1, number_2, number_3, specs.macos.flag bytes_4, number_5 ] (specs.macos.if_any bytes_4 (λ it. it.now))) [] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _ _ _ _. call_named "setsockopt_nodelay") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "setsockopt_nodelay" [ number_1, number_2, number_3, specs.macos.flag bytes_4, number_5 ] (specs.macos.if_any bytes_4 (λ it. it.now))) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "setsockopt_nodelay" [ number_1, number_2, number_3, specs.macos.flag bytes_4, number_5 ] (specs.macos.if_any bytes_4 (λ it. it.now))) io.old io.new)
+        × specs.macos.Gave it.call [] result
+    }
+{
+    let bytes_4_start = match bytes_4 { Some(it) => it.as_ptr(), None => 0 as *const u8 };
+    unsafe { raw::setsockopt_nodelay(number_1, number_2, number_3, bytes_4_start, number_5) }
+}
+
+#[partial]
+#[unconfined]
+pub fn setsockopt_ip_ttl(number_1: u32, number_2: u32, number_3: u32, bytes_4: Option<&[u8]>, number_5: u32) -> isize
+    requires bytes_4 { elim bytes_4 [ Some it ↦ length it.now ≡ 4 | None ↦ ⊤ ] }
+    requires may_pass { specs.macos.may_pass "setsockopt_ip_ttl" [ number_1, number_2, number_3, specs.macos.flag bytes_4, number_5 ] ≡ true }
+    ensures { specs.macos.Made (specs.macos.request "setsockopt_ip_ttl" [ number_1, number_2, number_3, specs.macos.flag bytes_4, number_5 ] (specs.macos.if_any bytes_4 (λ it. it.now))) [] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _ _ _ _. call_named "setsockopt_ip_ttl") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "setsockopt_ip_ttl" [ number_1, number_2, number_3, specs.macos.flag bytes_4, number_5 ] (specs.macos.if_any bytes_4 (λ it. it.now))) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "setsockopt_ip_ttl" [ number_1, number_2, number_3, specs.macos.flag bytes_4, number_5 ] (specs.macos.if_any bytes_4 (λ it. it.now))) io.old io.new)
+        × specs.macos.Gave it.call [] result
+    }
+{
+    let bytes_4_start = match bytes_4 { Some(it) => it.as_ptr(), None => 0 as *const u8 };
+    unsafe { raw::setsockopt_ip_ttl(number_1, number_2, number_3, bytes_4_start, number_5) }
+}
+
+#[partial]
+#[unconfined]
+pub fn setsockopt_ip_multicast_ttl(number_1: u32, number_2: u32, number_3: u32, bytes_4: Option<&[u8]>, number_5: u32) -> isize
+    requires bytes_4 { elim bytes_4 [ Some it ↦ length it.now ≡ 4 | None ↦ ⊤ ] }
+    requires may_pass { specs.macos.may_pass "setsockopt_ip_multicast_ttl" [ number_1, number_2, number_3, specs.macos.flag bytes_4, number_5 ] ≡ true }
+    ensures { specs.macos.Made (specs.macos.request "setsockopt_ip_multicast_ttl" [ number_1, number_2, number_3, specs.macos.flag bytes_4, number_5 ] (specs.macos.if_any bytes_4 (λ it. it.now))) [] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _ _ _ _. call_named "setsockopt_ip_multicast_ttl") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "setsockopt_ip_multicast_ttl" [ number_1, number_2, number_3, specs.macos.flag bytes_4, number_5 ] (specs.macos.if_any bytes_4 (λ it. it.now))) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "setsockopt_ip_multicast_ttl" [ number_1, number_2, number_3, specs.macos.flag bytes_4, number_5 ] (specs.macos.if_any bytes_4 (λ it. it.now))) io.old io.new)
+        × specs.macos.Gave it.call [] result
+    }
+{
+    let bytes_4_start = match bytes_4 { Some(it) => it.as_ptr(), None => 0 as *const u8 };
+    unsafe { raw::setsockopt_ip_multicast_ttl(number_1, number_2, number_3, bytes_4_start, number_5) }
+}
+
+#[partial]
+#[unconfined]
+pub fn setsockopt_ip_multicast_loop(number_1: u32, number_2: u32, number_3: u32, bytes_4: Option<&[u8]>, number_5: u32) -> isize
+    requires bytes_4 { elim bytes_4 [ Some it ↦ length it.now ≡ 4 | None ↦ ⊤ ] }
+    requires may_pass { specs.macos.may_pass "setsockopt_ip_multicast_loop" [ number_1, number_2, number_3, specs.macos.flag bytes_4, number_5 ] ≡ true }
+    ensures { specs.macos.Made (specs.macos.request "setsockopt_ip_multicast_loop" [ number_1, number_2, number_3, specs.macos.flag bytes_4, number_5 ] (specs.macos.if_any bytes_4 (λ it. it.now))) [] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _ _ _ _. call_named "setsockopt_ip_multicast_loop") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "setsockopt_ip_multicast_loop" [ number_1, number_2, number_3, specs.macos.flag bytes_4, number_5 ] (specs.macos.if_any bytes_4 (λ it. it.now))) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "setsockopt_ip_multicast_loop" [ number_1, number_2, number_3, specs.macos.flag bytes_4, number_5 ] (specs.macos.if_any bytes_4 (λ it. it.now))) io.old io.new)
+        × specs.macos.Gave it.call [] result
+    }
+{
+    let bytes_4_start = match bytes_4 { Some(it) => it.as_ptr(), None => 0 as *const u8 };
+    unsafe { raw::setsockopt_ip_multicast_loop(number_1, number_2, number_3, bytes_4_start, number_5) }
+}
+
+#[partial]
+#[unconfined]
+pub fn setsockopt_ip_add_membership(number_1: u32, number_2: u32, number_3: u32, bytes_4: Option<&[u8]>, number_5: u32) -> isize
+    requires bytes_4 { elim bytes_4 [ Some it ↦ length it.now ≡ 8 | None ↦ ⊤ ] }
+    requires may_pass { specs.macos.may_pass "setsockopt_ip_add_membership" [ number_1, number_2, number_3, specs.macos.flag bytes_4, number_5 ] ≡ true }
+    ensures { specs.macos.Made (specs.macos.request "setsockopt_ip_add_membership" [ number_1, number_2, number_3, specs.macos.flag bytes_4, number_5 ] (specs.macos.if_any bytes_4 (λ it. it.now))) [] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _ _ _ _. call_named "setsockopt_ip_add_membership") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "setsockopt_ip_add_membership" [ number_1, number_2, number_3, specs.macos.flag bytes_4, number_5 ] (specs.macos.if_any bytes_4 (λ it. it.now))) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "setsockopt_ip_add_membership" [ number_1, number_2, number_3, specs.macos.flag bytes_4, number_5 ] (specs.macos.if_any bytes_4 (λ it. it.now))) io.old io.new)
+        × specs.macos.Gave it.call [] result
+    }
+{
+    let bytes_4_start = match bytes_4 { Some(it) => it.as_ptr(), None => 0 as *const u8 };
+    unsafe { raw::setsockopt_ip_add_membership(number_1, number_2, number_3, bytes_4_start, number_5) }
+}
+
+#[partial]
+#[unconfined]
+pub fn setsockopt_ip_drop_membership(number_1: u32, number_2: u32, number_3: u32, bytes_4: Option<&[u8]>, number_5: u32) -> isize
+    requires bytes_4 { elim bytes_4 [ Some it ↦ length it.now ≡ 8 | None ↦ ⊤ ] }
+    requires may_pass { specs.macos.may_pass "setsockopt_ip_drop_membership" [ number_1, number_2, number_3, specs.macos.flag bytes_4, number_5 ] ≡ true }
+    ensures { specs.macos.Made (specs.macos.request "setsockopt_ip_drop_membership" [ number_1, number_2, number_3, specs.macos.flag bytes_4, number_5 ] (specs.macos.if_any bytes_4 (λ it. it.now))) [] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _ _ _ _. call_named "setsockopt_ip_drop_membership") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "setsockopt_ip_drop_membership" [ number_1, number_2, number_3, specs.macos.flag bytes_4, number_5 ] (specs.macos.if_any bytes_4 (λ it. it.now))) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "setsockopt_ip_drop_membership" [ number_1, number_2, number_3, specs.macos.flag bytes_4, number_5 ] (specs.macos.if_any bytes_4 (λ it. it.now))) io.old io.new)
+        × specs.macos.Gave it.call [] result
+    }
+{
+    let bytes_4_start = match bytes_4 { Some(it) => it.as_ptr(), None => 0 as *const u8 };
+    unsafe { raw::setsockopt_ip_drop_membership(number_1, number_2, number_3, bytes_4_start, number_5) }
+}
+
+#[partial]
+#[unconfined]
+pub fn setsockopt_ipv6_v6only(number_1: u32, number_2: u32, number_3: u32, bytes_4: Option<&[u8]>, number_5: u32) -> isize
+    requires bytes_4 { elim bytes_4 [ Some it ↦ length it.now ≡ 4 | None ↦ ⊤ ] }
+    requires may_pass { specs.macos.may_pass "setsockopt_ipv6_v6only" [ number_1, number_2, number_3, specs.macos.flag bytes_4, number_5 ] ≡ true }
+    ensures { specs.macos.Made (specs.macos.request "setsockopt_ipv6_v6only" [ number_1, number_2, number_3, specs.macos.flag bytes_4, number_5 ] (specs.macos.if_any bytes_4 (λ it. it.now))) [] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _ _ _ _. call_named "setsockopt_ipv6_v6only") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "setsockopt_ipv6_v6only" [ number_1, number_2, number_3, specs.macos.flag bytes_4, number_5 ] (specs.macos.if_any bytes_4 (λ it. it.now))) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "setsockopt_ipv6_v6only" [ number_1, number_2, number_3, specs.macos.flag bytes_4, number_5 ] (specs.macos.if_any bytes_4 (λ it. it.now))) io.old io.new)
+        × specs.macos.Gave it.call [] result
+    }
+{
+    let bytes_4_start = match bytes_4 { Some(it) => it.as_ptr(), None => 0 as *const u8 };
+    unsafe { raw::setsockopt_ipv6_v6only(number_1, number_2, number_3, bytes_4_start, number_5) }
+}
+
+#[partial]
+#[unconfined]
+pub fn setsockopt_ipv6_multicast_loop(number_1: u32, number_2: u32, number_3: u32, bytes_4: Option<&[u8]>, number_5: u32) -> isize
+    requires bytes_4 { elim bytes_4 [ Some it ↦ length it.now ≡ 4 | None ↦ ⊤ ] }
+    requires may_pass { specs.macos.may_pass "setsockopt_ipv6_multicast_loop" [ number_1, number_2, number_3, specs.macos.flag bytes_4, number_5 ] ≡ true }
+    ensures { specs.macos.Made (specs.macos.request "setsockopt_ipv6_multicast_loop" [ number_1, number_2, number_3, specs.macos.flag bytes_4, number_5 ] (specs.macos.if_any bytes_4 (λ it. it.now))) [] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _ _ _ _. call_named "setsockopt_ipv6_multicast_loop") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "setsockopt_ipv6_multicast_loop" [ number_1, number_2, number_3, specs.macos.flag bytes_4, number_5 ] (specs.macos.if_any bytes_4 (λ it. it.now))) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "setsockopt_ipv6_multicast_loop" [ number_1, number_2, number_3, specs.macos.flag bytes_4, number_5 ] (specs.macos.if_any bytes_4 (λ it. it.now))) io.old io.new)
+        × specs.macos.Gave it.call [] result
+    }
+{
+    let bytes_4_start = match bytes_4 { Some(it) => it.as_ptr(), None => 0 as *const u8 };
+    unsafe { raw::setsockopt_ipv6_multicast_loop(number_1, number_2, number_3, bytes_4_start, number_5) }
+}
+
+#[partial]
+#[unconfined]
+pub fn setsockopt_ipv6_add_membership(number_1: u32, number_2: u32, number_3: u32, bytes_4: Option<&[u8]>, number_5: u32) -> isize
+    requires bytes_4 { elim bytes_4 [ Some it ↦ length it.now ≡ 20 | None ↦ ⊤ ] }
+    requires may_pass { specs.macos.may_pass "setsockopt_ipv6_add_membership" [ number_1, number_2, number_3, specs.macos.flag bytes_4, number_5 ] ≡ true }
+    ensures { specs.macos.Made (specs.macos.request "setsockopt_ipv6_add_membership" [ number_1, number_2, number_3, specs.macos.flag bytes_4, number_5 ] (specs.macos.if_any bytes_4 (λ it. it.now))) [] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _ _ _ _. call_named "setsockopt_ipv6_add_membership") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "setsockopt_ipv6_add_membership" [ number_1, number_2, number_3, specs.macos.flag bytes_4, number_5 ] (specs.macos.if_any bytes_4 (λ it. it.now))) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "setsockopt_ipv6_add_membership" [ number_1, number_2, number_3, specs.macos.flag bytes_4, number_5 ] (specs.macos.if_any bytes_4 (λ it. it.now))) io.old io.new)
+        × specs.macos.Gave it.call [] result
+    }
+{
+    let bytes_4_start = match bytes_4 { Some(it) => it.as_ptr(), None => 0 as *const u8 };
+    unsafe { raw::setsockopt_ipv6_add_membership(number_1, number_2, number_3, bytes_4_start, number_5) }
+}
+
+#[partial]
+#[unconfined]
+pub fn setsockopt_ipv6_drop_membership(number_1: u32, number_2: u32, number_3: u32, bytes_4: Option<&[u8]>, number_5: u32) -> isize
+    requires bytes_4 { elim bytes_4 [ Some it ↦ length it.now ≡ 20 | None ↦ ⊤ ] }
+    requires may_pass { specs.macos.may_pass "setsockopt_ipv6_drop_membership" [ number_1, number_2, number_3, specs.macos.flag bytes_4, number_5 ] ≡ true }
+    ensures { specs.macos.Made (specs.macos.request "setsockopt_ipv6_drop_membership" [ number_1, number_2, number_3, specs.macos.flag bytes_4, number_5 ] (specs.macos.if_any bytes_4 (λ it. it.now))) [] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _ _ _ _. call_named "setsockopt_ipv6_drop_membership") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "setsockopt_ipv6_drop_membership" [ number_1, number_2, number_3, specs.macos.flag bytes_4, number_5 ] (specs.macos.if_any bytes_4 (λ it. it.now))) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "setsockopt_ipv6_drop_membership" [ number_1, number_2, number_3, specs.macos.flag bytes_4, number_5 ] (specs.macos.if_any bytes_4 (λ it. it.now))) io.old io.new)
+        × specs.macos.Gave it.call [] result
+    }
+{
+    let bytes_4_start = match bytes_4 { Some(it) => it.as_ptr(), None => 0 as *const u8 };
+    unsafe { raw::setsockopt_ipv6_drop_membership(number_1, number_2, number_3, bytes_4_start, number_5) }
+}
+
+#[partial]
+#[unconfined]
+pub fn getentropy(buffer_1: Option<&mut [u8]>, number_2: usize) -> isize
+    requires buffer_1_not_empty { elim buffer_1 [ Some _ ↦ 0 < number_2 | None ↦ number_2 ≡ 0 ] }
+    requires buffer_1 { elim buffer_1 [ Some it ↦ length it.old ≡ number_2 | None ↦ ⊤ ] }
+    requires may_pass { specs.macos.may_pass "getentropy" [ specs.macos.flag buffer_1, number_2 ] ≡ true }
+    ensures { specs.macos.Made (specs.macos.request "getentropy" [ specs.macos.flag buffer_1, number_2 ] []) (specs.macos.if_any buffer_1 (λ it. (it.old, it.new))) result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _. call_named "getentropy") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "getentropy" [ specs.macos.flag buffer_1, number_2 ] []) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "getentropy" [ specs.macos.flag buffer_1, number_2 ] []) io.old io.new)
+        × specs.macos.Gave it.call (specs.macos.if_any buffer_1 (λ it. (it.old, it.new))) result
+    }
+{
+    let buffer_1_start = match buffer_1 { Some(it) => it.as_mut_ptr(), None => 0 as *mut u8 };
+    unsafe { raw::getentropy(buffer_1_start, number_2) }
+}
+
+#[partial]
+#[unconfined]
+pub fn clock_gettime(number_1: u32, buffer_2: &mut [u8]) -> isize
+    requires buffer_2 { length buffer_2.old ≡ 16 }
+    requires may_pass { specs.macos.may_pass "clock_gettime" [ number_1 ] ≡ true }
+    ensures { specs.macos.Made (specs.macos.request "clock_gettime" [ number_1 ] []) [ (buffer_2.old, buffer_2.new) ] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _. call_named "clock_gettime") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "clock_gettime" [ number_1 ] []) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "clock_gettime" [ number_1 ] []) io.old io.new)
+        × specs.macos.Gave it.call [ (buffer_2.old, buffer_2.new) ] result
+    }
+{
+    let buffer_2_start = buffer_2.as_mut_ptr();
+    unsafe { raw::clock_gettime(number_1, buffer_2_start) }
+}
+
+#[partial]
+#[unconfined]
+pub fn nanosleep(bytes_1: Option<&[u8]>, buffer_2: &mut [u8]) -> isize
+    requires bytes_1 { elim bytes_1 [ Some it ↦ length it.now ≡ 16 | None ↦ ⊤ ] }
+    requires buffer_2 { length buffer_2.old ≡ 16 }
+    requires may_pass { specs.macos.may_pass "nanosleep" [ specs.macos.flag bytes_1 ] ≡ true }
+    ensures { specs.macos.Made (specs.macos.request "nanosleep" [ specs.macos.flag bytes_1 ] (specs.macos.if_any bytes_1 (λ it. it.now))) [ (buffer_2.old, buffer_2.new) ] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _. call_named "nanosleep") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "nanosleep" [ specs.macos.flag bytes_1 ] (specs.macos.if_any bytes_1 (λ it. it.now))) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "nanosleep" [ specs.macos.flag bytes_1 ] (specs.macos.if_any bytes_1 (λ it. it.now))) io.old io.new)
+        × specs.macos.Gave it.call [ (buffer_2.old, buffer_2.new) ] result
+    }
+{
+    let bytes_1_start = match bytes_1 { Some(it) => it.as_ptr(), None => 0 as *const u8 };
+    let buffer_2_start = buffer_2.as_mut_ptr();
+    unsafe { raw::nanosleep(bytes_1_start, buffer_2_start) }
+}
+
+#[partial]
+#[unconfined]
+pub fn getpid() -> isize
+    ensures { specs.macos.Made (specs.macos.request "getpid" [] []) [] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _. call_named "getpid") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "getpid" [] []) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "getpid" [] []) io.old io.new)
+        × specs.macos.Gave it.call [] result
+    }
+{
+    unsafe { raw::getpid() }
+}
+
+#[partial]
+#[unconfined]
+pub fn getuid() -> isize
+    ensures { specs.macos.Made (specs.macos.request "getuid" [] []) [] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _. call_named "getuid") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "getuid" [] []) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "getuid" [] []) io.old io.new)
+        × specs.macos.Gave it.call [] result
+    }
+{
+    unsafe { raw::getuid() }
+}
+
+#[partial]
+#[unconfined]
+pub fn sysconf(number_1: u32) -> isize
+    requires may_pass { specs.macos.may_pass "sysconf" [ number_1 ] ≡ true }
+    ensures { specs.macos.Made (specs.macos.request "sysconf" [ number_1 ] []) [] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _. call_named "sysconf") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "sysconf" [ number_1 ] []) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "sysconf" [ number_1 ] []) io.old io.new)
+        × specs.macos.Gave it.call [] result
+    }
+{
+    unsafe { raw::sysconf(number_1) }
+}
+
+#[partial]
+#[unconfined]
+pub fn proc_pidpath(number_1: u32, buffer_2: &mut [u8], number_3: u32) -> isize
+    requires buffer_2_not_empty { 0 < number_3 }
+    requires buffer_2 { length buffer_2.old ≡ number_3 }
+    ensures { specs.macos.Made (specs.macos.request "proc_pidpath" [ number_1, number_3 ] []) [ (buffer_2.old, buffer_2.new) ] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _ _. call_named "proc_pidpath") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "proc_pidpath" [ number_1, number_3 ] []) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "proc_pidpath" [ number_1, number_3 ] []) io.old io.new)
+        × specs.macos.Gave it.call [ (buffer_2.old, buffer_2.new) ] result
+    }
+{
+    let buffer_2_start = buffer_2.as_mut_ptr();
+    unsafe { raw::proc_pidpath(number_1, buffer_2_start, number_3) }
+}
+
+#[partial]
+#[unconfined]
+pub fn sigprocmask_block(number_1: u32, bytes_2: Option<&[u8]>, number_3: usize) -> isize
+    requires bytes_2 { elim bytes_2 [ Some it ↦ length it.now ≡ 4 | None ↦ ⊤ ] }
+    requires may_pass { specs.macos.may_pass "sigprocmask_block" [ number_1, specs.macos.flag bytes_2, number_3 ] ≡ true }
+    ensures { specs.macos.Made (specs.macos.request "sigprocmask_block" [ number_1, specs.macos.flag bytes_2, number_3 ] (specs.macos.if_any bytes_2 (λ it. it.now))) [] result }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _ _. call_named "sigprocmask_block") this-clauses run }
+
+    always io { specs.io.Own (specs.macos.Appends (specs.macos.request "sigprocmask_block" [ number_1, specs.macos.flag bytes_2, number_3 ] (specs.macos.if_any bytes_2 (λ it. it.now))) io.old) io.log }
+    ensures io {
+        (it : specs.macos.Appends (specs.macos.request "sigprocmask_block" [ number_1, specs.macos.flag bytes_2, number_3 ] (specs.macos.if_any bytes_2 (λ it. it.now))) io.old io.new)
+        × specs.macos.Gave it.call [] result
+    }
+{
+    let bytes_2_start = match bytes_2 { Some(it) => it.as_ptr(), None => 0 as *const u8 };
+    unsafe { raw::sigprocmask_block(number_1, bytes_2_start, number_3) }
+}
+
+mod raw {
+    #[system_call = "read"]
+    pub unsafe fn read(number_1: u32, buffer_2: *mut u8, buffer_2_size: usize) -> isize;
+
+    #[system_call = "write"]
+    pub unsafe fn write(number_1: u32, bytes_2: *const u8, bytes_2_size: usize) -> isize;
+
+    #[system_call = "pread"]
+    pub unsafe fn pread(number_1: u32, buffer_2: *mut u8, buffer_2_size: usize, number_3: usize) -> isize;
+
+    #[system_call = "pwrite"]
+    pub unsafe fn pwrite(number_1: u32, bytes_2: *const u8, bytes_2_size: usize, number_3: usize) -> isize;
+
+    #[system_call = "openat"]
+    pub unsafe fn openat(number_1: u32, string_2: *const u8, number_3: u32, number_4: u32, string_2_size: usize) -> isize;
+
+    #[system_call = "close"]
+    pub unsafe fn close(number_1: u32) -> isize;
+
+    #[system_call = "lseek"]
+    pub unsafe fn lseek(number_1: u32, number_2: usize, number_3: u32) -> isize;
+
+    #[system_call = "fstat"]
+    pub unsafe fn fstat(number_1: u32, buffer_2: *mut u8) -> isize;
+
+    #[system_call = "fstatat"]
+    pub unsafe fn fstatat(number_1: u32, string_2: *const u8, buffer_3: *mut u8, number_4: u32, string_2_size: usize) -> isize;
+
+    #[system_call = "fsync"]
+    pub unsafe fn fsync(number_1: u32) -> isize;
+
+    #[system_call = "ftruncate"]
+    pub unsafe fn ftruncate(number_1: u32, number_2: usize) -> isize;
+
+    #[system_call = "flock"]
+    pub unsafe fn flock(number_1: u32, number_2: u32) -> isize;
+
+    #[system_call = "fchmod"]
+    pub unsafe fn fchmod(number_1: u32, number_2: u32) -> isize;
+
+    #[system_call = "fchmodat"]
+    pub unsafe fn fchmodat(number_1: u32, string_2: *const u8, number_3: u32, number_4: u32, string_2_size: usize) -> isize;
+
+    #[system_call = "fchown"]
+    pub unsafe fn fchown(number_1: u32, number_2: u32, number_3: u32) -> isize;
+
+    #[system_call = "fchownat"]
+    pub unsafe fn fchownat(number_1: u32, string_2: *const u8, number_3: u32, number_4: u32, number_5: u32, string_2_size: usize) -> isize;
+
+    #[system_call = "futimens"]
+    pub unsafe fn futimens(number_1: u32, bytes_2: *const u8) -> isize;
+
+    #[system_call = "utimensat"]
+    pub unsafe fn utimensat(number_1: u32, string_2: *const u8, bytes_3: *const u8, number_4: u32, string_2_size: usize) -> isize;
+
+    #[system_call = "mkdirat"]
+    pub unsafe fn mkdirat(number_1: u32, string_2: *const u8, number_3: u32, string_2_size: usize) -> isize;
+
+    #[system_call = "unlinkat"]
+    pub unsafe fn unlinkat(number_1: u32, string_2: *const u8, number_3: u32, string_2_size: usize) -> isize;
+
+    #[system_call = "renameat"]
+    pub unsafe fn renameat(number_1: u32, string_2: *const u8, number_3: u32, string_4: *const u8, string_2_size: usize, string_4_size: usize) -> isize;
+
+    #[system_call = "renameatx_np"]
+    pub unsafe fn renameatx_np(number_1: u32, string_2: *const u8, number_3: u32, string_4: *const u8, number_5: u32, string_2_size: usize, string_4_size: usize) -> isize;
+
+    #[system_call = "linkat"]
+    pub unsafe fn linkat(number_1: u32, string_2: *const u8, number_3: u32, string_4: *const u8, number_5: u32, string_2_size: usize, string_4_size: usize) -> isize;
+
+    #[system_call = "symlinkat"]
+    pub unsafe fn symlinkat(string_1: *const u8, number_2: u32, string_3: *const u8, string_1_size: usize, string_3_size: usize) -> isize;
+
+    #[system_call = "readlinkat"]
+    pub unsafe fn readlinkat(number_1: u32, string_2: *const u8, buffer_3: *mut u8, buffer_3_size: usize, string_2_size: usize) -> isize;
+
+    #[system_call = "fchdir"]
+    pub unsafe fn fchdir(number_1: u32) -> isize;
+
+    #[system_call = "chdir"]
+    pub unsafe fn chdir(string_1: *const u8, string_1_size: usize) -> isize;
+
+    #[system_call = "getattrlistbulk"]
+    pub unsafe fn getattrlistbulk(number_1: u32, bytes_2: *const u8, buffer_3: *mut u8, number_4: usize, number_5: usize) -> isize;
+
+    #[system_call = "fcntl_getfd"]
+    pub unsafe fn fcntl_getfd(number_1: u32, number_2: u32) -> isize;
+
+    #[system_call = "fcntl_setfd"]
+    pub unsafe fn fcntl_setfd(number_1: u32, number_2: u32, number_3: u32) -> isize;
+
+    #[system_call = "fcntl_getfl"]
+    pub unsafe fn fcntl_getfl(number_1: u32, number_2: u32) -> isize;
+
+    #[system_call = "fcntl_setfl"]
+    pub unsafe fn fcntl_setfl(number_1: u32, number_2: u32, number_3: u32) -> isize;
+
+    #[system_call = "fcntl_getpath"]
+    pub unsafe fn fcntl_getpath(number_1: u32, number_2: u32, buffer_3: *mut u8) -> isize;
+
+    #[system_call = "fcntl_fullfsync"]
+    pub unsafe fn fcntl_fullfsync(number_1: u32, number_2: u32) -> isize;
+
+    #[system_call = "fcntl_dupfd_cloexec"]
+    pub unsafe fn fcntl_dupfd_cloexec(number_1: u32, number_2: u32, number_3: u32) -> isize;
+
+    #[system_call = "ioctl_tiocgeta"]
+    pub unsafe fn ioctl_tiocgeta(number_1: u32, number_2: usize, buffer_3: *mut u8) -> isize;
+
+    #[system_call = "ioctl_fionbio"]
+    pub unsafe fn ioctl_fionbio(number_1: u32, number_2: usize, bytes_3: *const u8) -> isize;
+
+    #[system_call = "pipe"]
+    pub unsafe fn pipe(buffer_1: *mut u8) -> isize;
+
+    #[system_call = "fcopyfile_data"]
+    pub unsafe fn fcopyfile_data(number_1: u32, number_2: u32, number_3: usize, number_4: u32) -> isize;
+
+    #[system_call = "poll"]
+    pub unsafe fn poll(buffer_1: *mut u8, number_2: u32, number_3: u32) -> isize;
+
+    #[system_call = "kqueue"]
+    pub unsafe fn kqueue() -> isize;
+
+    #[system_call = "kevent"]
+    pub unsafe fn kevent(number_1: u32, bytes_2: *const u8, number_3: u32, buffer_4: *mut u8, number_5: u32, bytes_6: *const u8) -> isize;
+
+    #[system_call = "kevent_change"]
+    pub unsafe fn kevent_change(number_1: u32, bytes_2: *const u8, number_3: u32, number_4: usize, number_5: u32, number_6: usize) -> isize;
+
+    #[system_call = "socket"]
+    pub unsafe fn socket(number_1: u32, number_2: u32, number_3: u32) -> isize;
+
+    #[system_call = "socketpair"]
+    pub unsafe fn socketpair(number_1: u32, number_2: u32, number_3: u32, buffer_4: *mut u8) -> isize;
+
+    #[system_call = "bind"]
+    pub unsafe fn bind(number_1: u32, bytes_2: *const u8, number_3: u32) -> isize;
+
+    #[system_call = "connect"]
+    pub unsafe fn connect(number_1: u32, bytes_2: *const u8, number_3: u32) -> isize;
+
+    #[system_call = "listen"]
+    pub unsafe fn listen(number_1: u32, number_2: u32) -> isize;
+
+    #[system_call = "accept"]
+    pub unsafe fn accept(number_1: u32, buffer_2: *mut u8, buffer_3: *mut u8) -> isize;
+
+    #[system_call = "getsockname"]
+    pub unsafe fn getsockname(number_1: u32, buffer_2: *mut u8, buffer_3: *mut u8) -> isize;
+
+    #[system_call = "getpeername"]
+    pub unsafe fn getpeername(number_1: u32, buffer_2: *mut u8, buffer_3: *mut u8) -> isize;
+
+    #[system_call = "shutdown"]
+    pub unsafe fn shutdown(number_1: u32, number_2: u32) -> isize;
+
+    #[system_call = "recvfrom"]
+    pub unsafe fn recvfrom(number_1: u32, buffer_2: *mut u8, buffer_2_size: usize, number_3: u32, buffer_4: *mut u8, buffer_5: *mut u8) -> isize;
+
+    #[system_call = "sendto"]
+    pub unsafe fn sendto(number_1: u32, bytes_2: *const u8, bytes_2_size: usize, number_3: u32, bytes_4: *const u8, number_5: u32) -> isize;
+
+    #[system_call = "getsockopt_error"]
+    pub unsafe fn getsockopt_error(number_1: u32, number_2: u32, number_3: u32, buffer_4: *mut u8, buffer_5: *mut u8) -> isize;
+
+    #[system_call = "getsockopt_broadcast"]
+    pub unsafe fn getsockopt_broadcast(number_1: u32, number_2: u32, number_3: u32, buffer_4: *mut u8, buffer_5: *mut u8) -> isize;
+
+    #[system_call = "getsockopt_rcvtimeo"]
+    pub unsafe fn getsockopt_rcvtimeo(number_1: u32, number_2: u32, number_3: u32, buffer_4: *mut u8, buffer_5: *mut u8) -> isize;
+
+    #[system_call = "getsockopt_sndtimeo"]
+    pub unsafe fn getsockopt_sndtimeo(number_1: u32, number_2: u32, number_3: u32, buffer_4: *mut u8, buffer_5: *mut u8) -> isize;
+
+    #[system_call = "getsockopt_nodelay"]
+    pub unsafe fn getsockopt_nodelay(number_1: u32, number_2: u32, number_3: u32, buffer_4: *mut u8, buffer_5: *mut u8) -> isize;
+
+    #[system_call = "getsockopt_ip_ttl"]
+    pub unsafe fn getsockopt_ip_ttl(number_1: u32, number_2: u32, number_3: u32, buffer_4: *mut u8, buffer_5: *mut u8) -> isize;
+
+    #[system_call = "getsockopt_ip_multicast_ttl"]
+    pub unsafe fn getsockopt_ip_multicast_ttl(number_1: u32, number_2: u32, number_3: u32, buffer_4: *mut u8, buffer_5: *mut u8) -> isize;
+
+    #[system_call = "getsockopt_ip_multicast_loop"]
+    pub unsafe fn getsockopt_ip_multicast_loop(number_1: u32, number_2: u32, number_3: u32, buffer_4: *mut u8, buffer_5: *mut u8) -> isize;
+
+    #[system_call = "getsockopt_ipv6_multicast_loop"]
+    pub unsafe fn getsockopt_ipv6_multicast_loop(number_1: u32, number_2: u32, number_3: u32, buffer_4: *mut u8, buffer_5: *mut u8) -> isize;
+
+    #[system_call = "setsockopt_reuseaddr"]
+    pub unsafe fn setsockopt_reuseaddr(number_1: u32, number_2: u32, number_3: u32, bytes_4: *const u8, number_5: u32) -> isize;
+
+    #[system_call = "setsockopt_broadcast"]
+    pub unsafe fn setsockopt_broadcast(number_1: u32, number_2: u32, number_3: u32, bytes_4: *const u8, number_5: u32) -> isize;
+
+    #[system_call = "setsockopt_nosigpipe"]
+    pub unsafe fn setsockopt_nosigpipe(number_1: u32, number_2: u32, number_3: u32, bytes_4: *const u8, number_5: u32) -> isize;
+
+    #[system_call = "setsockopt_rcvtimeo"]
+    pub unsafe fn setsockopt_rcvtimeo(number_1: u32, number_2: u32, number_3: u32, bytes_4: *const u8, number_5: u32) -> isize;
+
+    #[system_call = "setsockopt_sndtimeo"]
+    pub unsafe fn setsockopt_sndtimeo(number_1: u32, number_2: u32, number_3: u32, bytes_4: *const u8, number_5: u32) -> isize;
+
+    #[system_call = "setsockopt_nodelay"]
+    pub unsafe fn setsockopt_nodelay(number_1: u32, number_2: u32, number_3: u32, bytes_4: *const u8, number_5: u32) -> isize;
+
+    #[system_call = "setsockopt_ip_ttl"]
+    pub unsafe fn setsockopt_ip_ttl(number_1: u32, number_2: u32, number_3: u32, bytes_4: *const u8, number_5: u32) -> isize;
+
+    #[system_call = "setsockopt_ip_multicast_ttl"]
+    pub unsafe fn setsockopt_ip_multicast_ttl(number_1: u32, number_2: u32, number_3: u32, bytes_4: *const u8, number_5: u32) -> isize;
+
+    #[system_call = "setsockopt_ip_multicast_loop"]
+    pub unsafe fn setsockopt_ip_multicast_loop(number_1: u32, number_2: u32, number_3: u32, bytes_4: *const u8, number_5: u32) -> isize;
+
+    #[system_call = "setsockopt_ip_add_membership"]
+    pub unsafe fn setsockopt_ip_add_membership(number_1: u32, number_2: u32, number_3: u32, bytes_4: *const u8, number_5: u32) -> isize;
+
+    #[system_call = "setsockopt_ip_drop_membership"]
+    pub unsafe fn setsockopt_ip_drop_membership(number_1: u32, number_2: u32, number_3: u32, bytes_4: *const u8, number_5: u32) -> isize;
+
+    #[system_call = "setsockopt_ipv6_v6only"]
+    pub unsafe fn setsockopt_ipv6_v6only(number_1: u32, number_2: u32, number_3: u32, bytes_4: *const u8, number_5: u32) -> isize;
+
+    #[system_call = "setsockopt_ipv6_multicast_loop"]
+    pub unsafe fn setsockopt_ipv6_multicast_loop(number_1: u32, number_2: u32, number_3: u32, bytes_4: *const u8, number_5: u32) -> isize;
+
+    #[system_call = "setsockopt_ipv6_add_membership"]
+    pub unsafe fn setsockopt_ipv6_add_membership(number_1: u32, number_2: u32, number_3: u32, bytes_4: *const u8, number_5: u32) -> isize;
+
+    #[system_call = "setsockopt_ipv6_drop_membership"]
+    pub unsafe fn setsockopt_ipv6_drop_membership(number_1: u32, number_2: u32, number_3: u32, bytes_4: *const u8, number_5: u32) -> isize;
+
+    #[system_call = "getentropy"]
+    pub unsafe fn getentropy(buffer_1: *mut u8, number_2: usize) -> isize;
+
+    #[system_call = "clock_gettime"]
+    pub unsafe fn clock_gettime(number_1: u32, buffer_2: *mut u8) -> isize;
+
+    #[system_call = "nanosleep"]
+    pub unsafe fn nanosleep(bytes_1: *const u8, buffer_2: *mut u8) -> isize;
+
+    #[system_call = "getpid"]
+    pub unsafe fn getpid() -> isize;
+
+    #[system_call = "getuid"]
+    pub unsafe fn getuid() -> isize;
+
+    #[system_call = "sysconf"]
+    pub unsafe fn sysconf(number_1: u32) -> isize;
+
+    #[system_call = "proc_pidpath"]
+    pub unsafe fn proc_pidpath(number_1: u32, buffer_2: *mut u8, number_3: u32) -> isize;
+
+    #[system_call = "sigprocmask_block"]
+    pub unsafe fn sigprocmask_block(number_1: u32, bytes_2: *const u8, number_3: usize) -> isize;
+}

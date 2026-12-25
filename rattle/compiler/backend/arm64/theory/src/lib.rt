@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! An arm64 processor follows the assembler's instructions, by the model in `../model`.
+
+#![targets("x86_64-linux", "aarch64-macos")]
+#![total]

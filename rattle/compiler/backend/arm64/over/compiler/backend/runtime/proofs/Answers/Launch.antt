@@ -1,0 +1,71 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod Launch {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ◌-◌
+from Rattle.assembler.specs.Assembler use Appends, Is, When
+from Rattle.assembler.specs.Lemmas.Appends use appends_nothing, with_label, ◌▸◌
+from Rattle.assembler.types use Bits64, Bits8, R11, Rax, Rsi, Store
+from Rattle.runtime.specs.Routines use offset_from
+from RattleIntegers.Integer use negsuc, pos
+from std.Logic use inl, inr
+use Rattle.runtime.crate.needs {𝓁} as goal
+
+pub launch-find_top-returns-clause-appends : goal.launch-find_top-returns-clause-appends-goal
+launch-find_top-returns-clause-appends known =
+    (rw known.at.ensures.value at known.emit.ensures.appends)
+    ▸ known.emit-2.ensures.appends
+    ▸ (rw known.at-2.ensures.value at known.emit-3.ensures.appends)
+    ▸ known.emit-4.ensures.appends
+    ▸ known.keep_highest.ensures.appends
+    ▸ known.emit-5.ensures.appends
+    ▸ known.skip_string.ensures.appends
+    ▸ known.emit-6.ensures.appends
+    ▸ known.emit-7.ensures.appends
+    ▸ known.emit-8.ensures.appends
+    ▸ known.keep_highest-2.ensures.appends
+    ▸ known.skip_string-2.ensures.appends
+    ▸ known.emit-9.ensures.appends
+    ▸ known.skip_string-3.ensures.appends
+    ▸ known.emit-10.ensures.appends
+    ▸ known.round_down_to_pages.ensures.appends
+    ▸ known.emit-11.ensures.appends
+
+pub inputs-pass_list-returns-clause-appends : goal.inputs-pass_list-returns-clause-appends-goal
+inputs-pass_list-returns-clause-appends known =
+    let first : Appends known.borrow-jump.new known.if-copies.asm
+        (When known.args.copies (Is (Store Bits64 (offset_from R11 (negsuc 7)) Rsi))) =
+      elim known.if-copies.branch [
+        | inl w ↦
+            rw (w.asm-is, w.if-copies.is)
+              (rw w.at-then-copies.ensures.value at w.emit-then-copies.ensures.appends)
+        | inr w ↦ rw (w.asm-is, w.if-copies.is) appends_nothing
+      ] in
+    let second : Appends known.borrow-emit-5.new known.if-copies-2.asm
+        (When known.args.copies (Is (Store Bits8 (offset_from Rsi (pos 0)) Rax))) =
+      elim known.if-copies-2.branch [
+        | inl w ↦
+            rw (w.asm-is, w.if-copies-2.is)
+              (rw w.at-then-copies-2.ensures.value at w.emit-then-copies-2.ensures.appends)
+        | inr w ↦ rw (w.asm-is, w.if-copies-2.is) appends_nothing
+      ] in
+    with_label _ known.label-to_done.result known.new_label-done.ensures.appends (
+      with_label _ known.label_here-next_string.result appends_nothing (
+        known.label_here-next_string.ensures.appends
+        ▸ known.emit.ensures.appends
+        ▸ known.emit-2.ensures.appends
+        ▸ (rw known.at.ensures.value at known.emit-3.ensures.appends)
+        ▸ known.emit-4.ensures.appends
+        ▸ known.jump.ensures.appends
+        ▸ first
+        ▸ with_label _ known.label_here-next_byte.result appends_nothing (
+            known.label_here-next_byte.ensures.appends
+            ▸ (rw known.at-2.ensures.value at known.emit-5.ensures.appends)
+            ▸ second
+            ▸ known.emit-6.ensures.appends
+            ▸ known.emit-7.ensures.appends
+            ▸ known.emit-8.ensures.appends
+            ▸ known.jump-2.ensures.appends
+            ▸ known.jump-3.ensures.appends
+            ▸ (rw (← known.label-to_done.ensures.value) at known.bind.ensures.appends))))

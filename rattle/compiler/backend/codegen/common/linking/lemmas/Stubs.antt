@@ -25,13 +25,13 @@ from Rattle.table_linking.specs.Codes use IsLoadedAt, Target
 use Rattle.table_linking.specs.Objects as Tables
 from Rattle.table_listings.types use Line
 from Rattle.tables.specs.Object use DefinesRuntime, HasRoutine
-from Rattle.x64_linking.specs.Fills use holes_at, holes_of
-from Rattle.x64_linking.specs.Foreign use HoldsForeign
-from Rattle.x64_linking.specs.Objects use
+from Rattle.linked.specs.Fills use holes_at, holes_of
+from Rattle.linked.specs.Foreign use HoldsForeign
+from Rattle.linked.specs.Objects use
     AreAdjacent, Choices, Defines, DefinesCode, DefinesDescriptor, DefinesLabel, DefinesRoutine,
     HoldsCode, HoldsFunction
-from Rattle.x64_linking.specs.Program use HoldsProgram
-from Rattle.x64_linking.specs.Statics use HoldsStatics
+from Rattle.linked.specs.Program use HoldsProgram
+from Rattle.linked.specs.Statics use HoldsStatics
 from Rattle.x64_refinement.specs.Internal.StaticDefinitions use HasBytes
 from RattleBehavior.Behavior use Source
 from RattleBehavior.Budget use RuntimeConfig

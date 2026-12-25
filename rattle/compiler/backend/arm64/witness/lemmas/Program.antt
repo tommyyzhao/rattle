@@ -1,0 +1,232 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A program in an arm64 processor's memory that meets every assumption of `arm64_linking`.
+--
+-- Its one function is `add_checked`, with the code that the compiler writes for it.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌<◌, ◌^◌
+use Rattle.arm64_linking.specs.Lemmas.Items
+from Rattle.arm64_linking.specs.Lemmas.Items use linked_of
+from Rattle.linked.specs.Lemmas.Foreign use holds_no_foreign
+from Rattle.arm64_linking.specs.Lemmas.Theorem use arm64_host, arm64_implements
+from Rattle.arm64_linking.specs.Mapped use Layout
+from Rattle.arm64_linking.specs.Objects use
+    Choices, DefinesCode, FitsBackend, HoldsCode, HoldsFunction
+from Rattle.arm64_witness.specs.Lemmas.Function use
+    add_checked, add_checked_code, add_checked_plan, is_compiled, no_needs
+from Rattle.arm64_witness.specs.Lemmas.Holding use
+    defines_runtime, has_compare_routine, has_copy_routine, has_fill_routine,
+    has_remainder_routine
+from Rattle.arm64_witness.specs.Lemmas.Layout use
+    definition_in, function_slot, is_laid_out, is_listed, items, mapped
+from Rattle.arm64_witness.specs.Lemmas.Listing use sample_limits
+from Rattle.assembler.specs.Lemmas.Running use the_processor
+from Rattle.object.types use symbol-Symbol as Symbol
+from Rattle.x64_refinement.specs.Convention use not_passed
+from Rattle.x64_refinement.specs.Internal.Planned use context_in
+from Rattle.x64_refinement.specs.Internal.Uses use body_uses
+from Rattle.x64_refinement.specs.Lemmas.Activation use Host, runner_of
+use RattleBehavior.Behavior
+from RattleDenotation.Context use Context
+from RattleDenotation.Denotation use context_of
+from RattleDenotation.Operations use call
+from RattleDenotation.Program use Program, no_foreign_code
+from RattleFunction.Function use Implements
+from RattleLanguage.Bytes use range
+from RattleLanguage.Options use all, is_some, only_if
+from RattleLanguage.Proofs.Options use only_if_found
+from RattleLanguage.Syntax use
+    Function, FunctionId, FunctionRef, Local, assign, function_pointer, unit
+from RattleLanguage.Target use x86_64
+from RattleLanguage.Types use Concrete, Declarations, Environment, scalar
+from RattleTables.Requests use Needs
+from RattleTables.Table use IsIn, Item, function_item
+from RattleThreads.Build use Region
+from native.Bool use eqb
+from native.List use length
+from std.Bool use false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, subst⁻¹, sym, ◌≡◌
+
+abbrev declarations : Declarations
+declarations = record {
+  target = x86_64;
+  limits = sample_limits;
+  types = λ _. none;
+  impls = λ _. none;
+  any_trait = 0;
+  thread_locals = λ _. none;
+}
+
+abbrev sample_program : Program
+sample_program = record {
+  declarations = declarations;
+  functions = λ id. only_if (eqb id 0) add_checked;
+  statics = [];
+  system_calls = λ _. none;
+  foreign = no_foreign_code;
+}
+
+abbrev source : Behavior.Source
+source = record {
+  program = sample_program;
+  main = call (record { id = 0; generic_args = [] }) [] (scalar unit);
+  config = record {
+    stack_size = 2 ^ 20;
+    thread_overhead = 2 ^ 16;
+    table_space = 4096;
+    uses_avx512 = false;
+    inputs = none;
+  };
+}
+
+abbrev needs_of : Item → Option Needs
+needs_of (function_item id) = only_if (eqb id 0) no_needs
+needs_of _ = none
+
+abbrev choices : Choices
+choices = record {
+  declared = λ _. record { parameters = []; result = not_passed };
+  tables = record {
+    needs = needs_of;
+    has_recipe = λ _. false;
+    has_globals = λ _. false;
+    has_thunk = λ _. false;
+    has_descriptor = λ _. false;
+    copies = λ _. [];
+    startup = [];
+  };
+}
+
+defined : DefinesCode (items add_checked_code is_compiled.0) (Symbol.Function 0)
+defined = record {
+  code = add_checked_code;
+  is_defined = record {
+    it = definition_in add_checked_code is_compiled.0 function_slot;
+    is_listed = is_listed add_checked_code is_compiled.0 function_slot (omega only);
+    has_symbol = refl;
+    has_contents = refl;
+  };
+  has_bytes = is_compiled.0.has_room.0;
+}
+
+holds_function : HoldsFunction sample_program choices (items add_checked_code is_compiled.0) 0
+unfolding defined
+holds_function = record {
+  plan = add_checked_plan;
+  is_planned = record {
+    Describes = λ _ _ _. ⊥;
+    has_function = refl;
+    has_values = λ environment may_run _. no_terms environment may_run.0 may_run.1;
+    has_shapes = λ _ _ _. record {
+      shape = λ _ _ never. absurd (cc only never);
+      layout = λ _ _ never. absurd never;
+      scalar_kind = λ _ _ _ never. absurd never;
+      field = λ _ _ _ _ _ never _. absurd never;
+      element = λ _ _ _ never _. absurd never;
+      vector = λ _ _ never _. absurd never;
+      tags = λ _ _ never _. absurd never;
+    };
+    has_system_calls = refl;
+    is_declared = λ never. absurd (omega only never);
+    has_signatures = λ _ _ never. absurd (cc only never);
+  };
+  has_needs = refl;
+  is_outermost = refl;
+  has_scopes = λ _ _ never. absurd (cc only never);
+  body = defined;
+  runs = inl is_compiled.1;
+  has_tables = λ never. absurd (omega only never);
+  thunk = λ never. absurd (cc only never);
+}
+  where
+    no_terms : (environment : Environment) (generic_args : List Concrete)
+        → context_of declarations add_checked generic_args
+          ≡ some (context_in sample_program environment)
+        → all is_some environment ≡ true
+    no_terms environment [] is =
+        ap (λ (it : Context). all is_some it.environment) (sym (some-injective _ _ is))
+    no_terms _ (first ∷ rest) is =
+        let too_many : eqb (length (first ∷ rest)) 0 ≡ false = grind_qf only tt in
+        absurd (cc only (rw too_many at is))
+
+only_one : (id : FunctionId) → is_some (sample_program.functions id) ≡ true → id ≡ 0
+only_one id exists = grind_qf only exists
+
+holds : HoldsCode sample_program choices (items add_checked_code is_compiled.0)
+holds = record {
+  function = λ id exists.
+      subst⁻¹ (HoldsFunction sample_program choices (items add_checked_code is_compiled.0))
+        (only_one id exists) holds_function;
+  tables = record {
+    recipe = λ _ never. absurd (cc only never);
+    globals = λ _ never. absurd (cc only never);
+    only_code = λ _. (refl, refl);
+    startup = λ _ never. absurd never;
+    descriptor = λ _ never. absurd (cc only never);
+    ids_differ = λ _ _ never _ _ _. absurd (cc only never);
+  };
+  needs_fit = needs_fit;
+  descriptor = λ _ never. absurd (cc only never);
+  thread_local = λ _ _ never. absurd (cc only never);
+  copy_routine = has_copy_routine add_checked_code is_compiled.0;
+  fill_routine = has_fill_routine add_checked_code is_compiled.0;
+  compare_routine = has_compare_routine add_checked_code is_compiled.0;
+  remainder_routine = has_remainder_routine add_checked_code is_compiled.0;
+  table_runtime = (items add_checked_code is_compiled.0, defines_runtime add_checked_code is_compiled.0, λ _ is. is);
+  has_named = names_nothing;
+  statics_name = λ _ _ never _. absurd never;
+  thunks_have_code = λ _ never. absurd (cc only never);
+}
+  where
+    needs_fit : (id : FunctionId) (needs : Needs)
+        → needs_of (function_item id) ≡ some needs
+        → (f : Function) × (sample_program.functions id ≡ some f) × (needs.generics ≡ f.generics)
+    needs_fit id needs found =
+        let (is, same) = only_if_found (eqb id 0) _ found in
+        (add_checked, rw is, ap (λ (it : Needs). it.generics) (sym same))
+
+    not_listed : (local : Local) (id : FunctionId)
+        → ¬ IsIn (assign local (function_pointer (FunctionRef.function id []))) (body_uses add_checked.body)
+    not_listed _ _ (inl never) = cc only never
+    not_listed _ _ (inr never) = absurd never
+
+    names_nothing : (caller id : FunctionId) (f : Function) (local : Local)
+        → sample_program.functions caller ≡ some f
+        → IsIn (assign local (function_pointer (FunctionRef.function id []))) (body_uses f.body)
+        → false ≡ true
+    names_nothing caller id f local found listed =
+        let (_, same) = only_if_found (eqb caller 0) _ found in
+        let pointer = assign local (function_pointer (FunctionRef.function id [])) in
+        absurd (
+          not_listed local id (subst⁻¹ (λ (it : Function). IsIn pointer (body_uses it.body)) same listed))
+
+fits : FitsBackend source
+fits = record { is_for_x86 = refl; depth_fits = omega only }
+
+abbrev region : Region
+region = record { stack = range (2 ^ 40) (2 ^ 24); locals = 2 ^ 41; first_local = 2 ^ 41 }
+
+abbrev laid_out : HoldsCode source.program choices (Items.items (mapped add_checked_code is_compiled.0))
+laid_out =
+    subst⁻¹ (λ (at : Layout). HoldsCode sample_program choices at.items)
+      (is_laid_out add_checked_code is_compiled.0) holds
+
+abbrev has_copies :
+    choices.tables.copies ≡ (mapped add_checked_code is_compiled.0).layout.instances
+has_copies = ap (λ (at : Layout). at.instances) (sym (is_laid_out add_checked_code is_compiled.0))
+
+-- No premise is left: a linked program whose runtime is all there, on the model of an arm64 processor.
+pub a_host : Host (linked_of (mapped add_checked_code is_compiled.0))
+a_host =
+    arm64_host source choices (mapped add_checked_code is_compiled.0) laid_out fits has_copies region
+
+-- In that program, the bytes that the compiler wrote for `add_checked` implement its MIR.
+pub add_checked_implements :
+    Implements (the_processor (runner_of a_host)) a_host.setting 0
+unfolding a_host
+add_checked_implements =
+    arm64_implements source choices (mapped add_checked_code is_compiled.0) laid_out fits has_copies
+      region (holds_no_foreign {uses_avx512 = false} _) 0

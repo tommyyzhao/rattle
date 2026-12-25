@@ -1,0 +1,84 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The count of ones, which the processor takes byte by byte in a vector register.
+
+from Arm64.Execute use ones, ones_by_byte, sum_bytes
+from Arm64.State use Registers, reg, vector
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_theory.specs.Lemmas.Decoding use is_count_by_byte, is_from_double, is_to_xmm, number-lt
+from Rattle.arm64_theory.specs.Lemmas.More use last_sets
+from Rattle.arm64_theory.specs.Lemmas.Registers use DoesIn, Site
+from Rattle.arm64_theory.specs.Lemmas.Steps use forgets_flags, is_no_hole, on, reads_register, register-lt
+from Rattle.arm64_theory.specs.Lemmas.Vectors use goes_vector, vector_aside, wide_is
+from Rattle.assembler.specs.Encoding use number
+from Rattle.assembler.specs.Instructions use Bits, Popcnt, Register
+from Rattle.assembler.specs.Machine use Core
+from RattleFunction.Processor use Cpu, Image
+from RattleLemmas.Bits use count_low_ones
+from native.Nat use div-div-eq-div-mul, pow-succ'
+from std.Bool use Bool
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+ones-eq : (count n : ℕ) → ones count n ≡ count_low_ones count n
+unfolding count_low_ones
+ones-eq zero _ = refl
+ones-eq (suc count) n = ap (n % 2 +◌) (ones-eq count (n / 2))
+
+ones-le : (count n : ℕ) → ones count n ≤ count
+ones-le zero _ = omega only
+ones-le (suc count) n = omega only (ones-le count (n / 2))
+
+splits : (first rest n : ℕ) → ones (first + rest) n ≡ ones first n + ones rest (n / 2 ^ first)
+splits zero rest n =
+    let same : n ≡ n / 2 ^ 0 = omega only in grind_qf only (ap (ones rest) same)
+splits (suc first) rest n =
+    let same : n / 2 / 2 ^ first ≡ n / 2 ^ suc first =
+      div-div-eq-div-mul n 2 (2 ^ first) ∙ ap (n /◌) (sym (pow-succ' 2 first)) in
+    let step = splits first rest (n / 2) ∙ ap (λ it. ones first (n / 2) + ones rest it) same in
+    ap (λ count. ones count n) {x = suc first + rest} {y = suc (first + rest)} (omega only) ∙ omega only step
+
+by_byte-lt : (count n : ℕ) → ones_by_byte count n < 256 ^ count
+by_byte-lt zero _ = omega only
+by_byte-lt (suc count) n = omega only (ones-le 8 n, by_byte-lt count (n / 256))
+
+sum_is : (count n : ℕ) → sum_bytes count (ones_by_byte count n) ≡ ones (count * 8) n
+sum_is zero _ = refl
+sum_is (suc count) n =
+    let few = ones-le 8 n in
+    let rest = ones_by_byte count (n / 256) in
+    let (low, high) : ((ones 8 n + 256 * rest) % 256 ≡ ones 8 n) × ((ones 8 n + 256 * rest) / 256 ≡ rest) =
+      (omega only few, omega only few) in
+    ap₂ ◌+◌ low (ap (sum_bytes count) high ∙ sum_is count (n / 256)) ∙ sym (splits 8 (count * 8) n)
+    ∙ ap (λ bits. ones bits n) {x = 8 + count * 8} {y = suc count * 8} (omega only)
+
+pub counts : (n : ℕ)
+    → n < 2 ^ 64
+    → sum_bytes 8 (ones_by_byte 8 (n % 2 ^ 128) % 2 ^ 128) % 256 % 2 ^ 128 % 2 ^ 64 % 2 ^ 64 ≡ count_low_ones 64 n
+counts n is_word =
+    let whole : n % 2 ^ 128 ≡ n = omega only is_word in
+    let short : ones_by_byte 8 n % 2 ^ 128 ≡ ones_by_byte 8 n = omega only (by_byte-lt 8 n) in
+    let total : sum_bytes 8 (ones_by_byte 8 (n % 2 ^ 128) % 2 ^ 128) ≡ ones 64 n =
+      ap (λ it. sum_bytes 8 (ones_by_byte 8 it % 2 ^ 128)) whole ∙ ap (sum_bytes 8) short ∙ sum_is 8 n in
+    ap (λ it. it % 256 % 2 ^ 128 % 2 ^ 64 % 2 ^ 64) total ∙ omega only (ones-le 64 n) ∙ ones-eq 64 n
+
+mod _ {image : Image} {readable writable : (address : ℕ) → Bool} where
+  pub does_count_ones : (r from : Register) (pc to : ℕ) (s : Core) (now : Cpu Registers)
+      → Site image readable writable (Bits Popcnt r from) pc to s now
+      → DoesIn image readable writable (Bits Popcnt r from) to s now
+  does_count_ones r from pc to s now site =
+      let sizes : (to ≡ pc + 16) × (pc % 4 ≡ 0) × (to < 2 ^ 47) = omega only (site.ends, site.sizes) in
+      let word = reg now.registers (number from) in
+      let same : word ≡ s.register from = reads_register from (is_no_hole from) site.stands in
+      let by_byte = ones_by_byte 8 (word % 2 ^ 128) in
+      let total = sum_bytes 8 (by_byte % 2 ^ 128) % 256 in
+      let count = count_low_ones 64 (s.register from) in
+      goes_vector 18 word (omega only) (is_to_xmm 18 (number from) (omega only (number-lt from))) refl tt refl
+        (omega only sizes) site.words site.stands λ words stands.
+      on (goes_vector 18 by_byte (omega only) is_count_by_byte.0 refl tt refl (omega only sizes) words
+        (wide_is s site.stands.wide stands) λ words stands.
+      on (goes_vector 18 total (omega only) is_count_by_byte.1 refl tt refl (omega only sizes) words
+        (wide_is s site.stands.wide stands) λ words stands.
+      on (last_sets (Bits Popcnt r from) count s s _ r count (total % 2 ^ 128 % 2 ^ 64) refl (refl, refl)
+        (λ _. forgets_flags) (is_from_double (number r) 18 (omega only (number-lt r))) (refl, refl) refl
+        (rw same (counts (s.register from) (register-lt from site.stands)))
+        (omega only sizes) words (wide_is s site.stands.wide stands))))

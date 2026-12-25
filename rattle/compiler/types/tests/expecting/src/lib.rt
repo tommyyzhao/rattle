@@ -3,7 +3,7 @@
 
 //! Readers for tests. Each aborts unless what it is asked for is there.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 
 mod inference;
 mod items;

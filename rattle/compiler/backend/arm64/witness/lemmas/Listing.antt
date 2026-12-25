@@ -1,0 +1,424 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The code of a listing, and a test that passes if that code can be used anywhere.
+--
+-- The test on the instructions' numbers is adapted from `Listing.antt` in `o3_witness`.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.assembler.specs.Assembler use
+    Appends, Draft, Is, IsValid, Meets, Nothing, RefersToSymbol, empty, label_offset
+from Rattle.assembler.specs.Encoding use
+    FitsTypes, IsI32, SourceFitsTypes, code_bytes, encode, relative_opcode, supports
+from Rattle.assembler.specs.Instructions use
+    Alu, EqualWide, Imm, Imul, Instruction, Jump, Lea, LeaWide, Load, LoadAddress, LoadWide,
+    Locked, Mem, Mov, MovAbs, Reg, Register, Relative, RelativeOp, Rorx, ShiftImm, Source, Store, StoreWide
+from Rattle.assembler.specs.Lemmas.Appends use
+    appends_binding, appends_instruction, appends_jump, appends_label, appends_nothing,
+    finished_meets, opcode_is_in_words, valid_bound_at, valid_with_instruction, valid_with_jump,
+    valid_with_label, weaken, with_binding, with_bytes, with_instruction, with_jump, ◌▸◌
+from Rattle.assembler.specs.Lemmas.Symbols use
+    appends_reference, valid_with_reference, with_reference
+from Rattle.object.specs.Code use AreInside, Code, distance, fill, is_close, little_endian, overwrite, relocate
+from Rattle.object.specs.Lemmas.Relocate use length-little_endian, length-relocate
+from Rattle.object.types use
+    AddressOrStub, NearOrStub, Overflow, Runtime, Settings, Table, relocation-Field as Field,
+    relocation-Relocation as Relocation, symbol-Symbol as Symbol
+from Rattle.table_listings.types use
+    Bind, Emit, Fail, FindOverflow, FindSettings, Goto, Limit, Line, LoadLimit, Refer
+from Rattle.tables.specs.Listings use AreListed, IsListed, limit_value
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from RattleLanguage.Limits use CompilationConfig
+from native.Bool use ltb
+from native.List use
+    drop, elements, get_elem?, get_or, length, length-append, lengths, set, take
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- What the program is built for.
+abbrev pub sample_limits : CompilationConfig
+sample_limits = record { max_type_depth = 128 }
+
+-- ## Numbers that fit
+
+abbrev pub is_i32 : ℤ → Bool
+is_i32 (pos n) = ltb n (2 ^ 31)
+is_i32 (negsuc n) = ltb n (2 ^ 31)
+
+abbrev pub is_source : Source → Bool
+is_source (Reg _) = true
+is_source (Mem a) = is_i32 a.offset
+is_source (Imm n) = is_i32 n
+
+abbrev pub is_in_range : Instruction → Bool
+is_in_range (Mov _ from) = is_source from
+is_in_range (MovAbs _ n) = ltb n (2 ^ 64)
+is_in_range (Lea _ a) = is_i32 a.offset
+is_in_range (Load _ _ a) = is_i32 a.offset
+is_in_range (Store _ a _) = is_i32 a.offset
+is_in_range (LoadWide a) = is_i32 a.offset
+is_in_range (StoreWide a) = is_i32 a.offset
+is_in_range (EqualWide a) = is_i32 a.offset
+is_in_range (Alu _ _ from) = is_source from
+is_in_range (Imul _ from) = is_source from
+is_in_range (ShiftImm _ _ count) = ltb count 256
+is_in_range (Locked _ _ a _) = is_i32 a.offset
+is_in_range (Relative _ n) = ltb n (2 ^ 32)
+is_in_range (LeaWide _ n) = ltb n (2 ^ 32)
+is_in_range (Rorx _ count) = ltb count 256
+is_in_range _ = true
+
+i32_fits : (n : ℤ) → is_i32 n ≡ true → IsI32 n
+i32_fits (pos _) passes = record { fits = grind_qf only passes }
+i32_fits (negsuc _) passes = record { fits = grind_qf only passes }
+
+source_fits : (from : Source) → is_source from ≡ true → SourceFitsTypes from
+source_fits (Reg _) _ = tt
+source_fits (Mem a) passes = i32_fits a.offset passes
+source_fits (Imm n) passes = i32_fits n passes
+
+pub instruction_fits : (i : Instruction) → is_in_range i ≡ true → FitsTypes i
+instruction_fits (Mov _ from) passes = source_fits from passes
+instruction_fits (MovAbs _ _) passes = grind_qf only passes
+instruction_fits (Lea _ a) passes = i32_fits a.offset passes
+instruction_fits (Load _ _ a) passes = i32_fits a.offset passes
+instruction_fits (Store _ a _) passes = i32_fits a.offset passes
+instruction_fits (LoadWide a) passes = i32_fits a.offset passes
+instruction_fits (StoreWide a) passes = i32_fits a.offset passes
+instruction_fits (EqualWide a) passes = i32_fits a.offset passes
+instruction_fits (Alu _ _ from) passes = source_fits from passes
+instruction_fits (Imul _ from) passes = source_fits from passes
+instruction_fits (ShiftImm _ _ _) passes = grind_qf only passes
+instruction_fits (Locked _ _ a _) passes = i32_fits a.offset passes
+instruction_fits (Relative _ _) passes = grind_qf only passes
+instruction_fits (LeaWide _ _) passes = grind_qf only passes
+instruction_fits (Rorx _ _) passes = grind_qf only passes
+instruction_fits _ _ = tt
+
+-- ## The code
+
+abbrev load_limit : Register → Limit → Instruction
+load_limit to which = MovAbs to (limit_value sample_limits which)
+
+-- A test's answer, for `omega`.
+is_below : (a b : ℕ) → ltb a b ≡ true → a < b
+is_below _ _ passes = grind_qf only passes
+
+abbrev with_line : Draft → Line → Draft
+with_line draft (Emit i) = with_instruction draft i
+with_line draft (Refer op index) = with_reference draft op (Runtime (Table index))
+with_line draft (FindSettings to) = with_reference draft (LoadAddress to) (Runtime Settings)
+with_line draft (LoadLimit to which) = with_instruction draft (load_limit to which)
+with_line draft (FindOverflow to) = with_reference draft (LoadAddress to) (Runtime Overflow)
+with_line draft Fail = with_reference draft Jump (Runtime Overflow)
+with_line draft (Goto op name) = with_jump draft (relative_opcode op) name
+with_line draft (Bind name) = with_binding draft name
+
+abbrev with_lines : Draft → List Line → Draft
+with_lines draft [] = draft
+with_lines draft (first ∷ rest) = with_lines (with_line draft first) rest
+
+-- A draft with this many labels, none of which is bound.
+abbrev opened : (count : ℕ) → Draft
+opened zero = empty
+opened (suc count) = record (opened count) { labels = (opened count).labels ++ [ none ] }
+
+abbrev label_count : ℕ
+label_count = 64
+
+unfoldable pub draft_of : List Line → Draft
+draft_of = with_lines (opened label_count)
+
+unfoldable pub code_of : List Line → Code
+code_of lines =
+    let draft = draft_of lines in
+    record draft.code {
+      bytes = relocate (label_offset draft.labels) 0 draft.jumps draft.code.bytes;
+    }
+
+-- ## The test
+
+abbrev pub size_of : Line → ℕ
+size_of (Emit i) = length (encode i)
+size_of (Refer op _) = length (relative_opcode op) + 4
+size_of (FindSettings to) = length (relative_opcode (LoadAddress to)) + 4
+size_of (LoadLimit to which) = length (encode (load_limit to which))
+size_of (FindOverflow to) = length (relative_opcode (LoadAddress to)) + 4
+size_of Fail = length (relative_opcode Jump) + 4
+size_of (Goto op _) = length (relative_opcode op) + 4
+size_of (Bind _) = 0
+
+abbrev pub total_size : List Line → ℕ
+total_size [] = 0
+total_size (first ∷ rest) = size_of first + total_size rest
+
+abbrev pub Labels : Type 0
+Labels = List (Option ℕ)
+
+abbrev is_unbound : Option (Option ℕ) → Bool
+is_unbound (some none) = true
+is_unbound _ = false
+
+which : (found : Option (Option ℕ)) → is_unbound found ≡ true → found ≡ some none
+which (some none) _ = refl
+which (some (some _)) never = absurd (cc only never)
+which none never = absurd (cc only never)
+
+abbrev is_fine : Line → (size : ℕ) → Labels → Bool
+is_fine (Emit i) _ _ = is_in_range i && supports i
+is_fine (Goto op _) size _ = ltb (size + (length (relative_opcode op) + 4)) (2 ^ 31)
+is_fine (Bind name) size labels = is_unbound (get_elem? labels name) && ltb size (2 ^ 31)
+is_fine _ _ _ = true
+
+abbrev labels_after : Line → (size : ℕ) → Labels → Labels
+labels_after (Bind name) size labels = set labels name (some size)
+labels_after _ _ labels = labels
+
+unfoldable pub are_fine : List Line → (size : ℕ) → Labels → Bool
+are_fine [] _ _ = true
+are_fine (first ∷ rest) size labels =
+    is_fine first size labels && are_fine rest (size + size_of first) (labels_after first size labels)
+
+abbrev pub slot_size : ℕ
+slot_size = 2 ^ 16
+
+-- The code is usable, has some bytes and fits a slot.
+unfoldable pub passes : List Line → Bool
+passes lines =
+    are_fine lines 0 (opened label_count).labels && ltb 0 (total_size lines)
+    && ltb (total_size lines) slot_size
+
+-- ## Bytes
+
+abbrev pub AreBytes : List ℕ → Type 0
+AreBytes bytes = (i : ℕ) → get_or bytes i 0 < 256
+
+joined_bytes : (first rest : List ℕ) → AreBytes first → AreBytes rest → AreBytes (first ++ rest)
+joined_bytes [] _ _ later i = later i
+joined_bytes (_ ∷ _) _ early _ zero = early 0
+joined_bytes (_ ∷ first) rest early later (suc i) =
+    joined_bytes first rest (λ j. early (suc j)) later i
+
+little_endian_bytes : (count n : ℕ) → AreBytes (little_endian count n)
+unfolding little_endian
+little_endian_bytes zero _ _ = omega only
+little_endian_bytes (suc _) _ zero = omega only
+little_endian_bytes (suc count) n (suc i) = little_endian_bytes count (n / 256) i
+
+words_have_bytes : (words : List ℕ) → AreBytes (code_bytes words)
+unfolding code_bytes
+words_have_bytes [] = λ _. omega only
+words_have_bytes (word ∷ rest) =
+    joined_bytes (little_endian 4 word) (code_bytes rest) (little_endian_bytes 4 word)
+      (words_have_bytes rest)
+
+opcode_has_bytes : (op : RelativeOp) → AreBytes (relative_opcode op)
+unfolding relative_opcode
+opcode_has_bytes _ = words_have_bytes _
+
+instruction_has_bytes : (i : Instruction) → AreBytes (encode i)
+unfolding encode
+instruction_has_bytes _ = words_have_bytes _
+
+overwritten_bytes :
+    (offset word : ℕ) (bytes : List ℕ) → AreBytes bytes → AreBytes (overwrite offset word bytes)
+unfolding overwrite
+overwritten_bytes offset word bytes are_bytes =
+    joined_bytes (take offset bytes ++ little_endian 4 word) (drop (offset + 4) bytes)
+      (joined_bytes (take offset bytes) (little_endian 4 word)
+        (λ i. grind (lengths, elements, are_bytes i)) (little_endian_bytes 4 word))
+      λ i. grind (lengths, elements, are_bytes (offset + 4 + i))
+
+filled_bytes : (field : Field) (offset place target : ℕ) (bytes : List ℕ)
+    → AreBytes bytes
+    → AreBytes (fill field offset place target bytes)
+filled_bytes (AddressOrStub gap) offset place target bytes are_bytes =
+    let direct = overwrite (offset + 3) (distance (place + 7) target) bytes in
+    let jump = overwrite (offset + 1) gap (overwrite offset 0xE9 bytes) in
+    elim (is_close (place + 7) target) as (λ close. AreBytes (cond close direct jump)) [
+      | true ↦ overwritten_bytes _ _ bytes are_bytes
+      | false ↦ overwritten_bytes _ gap _ (overwritten_bytes offset 0xE9 bytes are_bytes)
+    ]
+filled_bytes _ _ _ _ bytes are_bytes = overwritten_bytes _ _ bytes are_bytes
+
+pub relocated_bytes : {Target : Type 0}
+    (address : Target → ℕ) (base : ℕ) (relocations : List (Relocation Target)) (bytes : List ℕ)
+    → AreBytes bytes
+    → AreBytes (relocate address base relocations bytes)
+relocated_bytes _ _ [] _ are_bytes = are_bytes
+relocated_bytes address base (r ∷ rest) bytes are_bytes =
+    relocated_bytes address base rest _ (filled_bytes r.field r.offset _ _ bytes are_bytes)
+
+-- ## What passes is usable
+
+pub record Tracks (draft : Draft) (size : ℕ) (labels : Labels) : Type 0 where
+  pub valid : IsValid draft
+  pub has_size : length draft.code.bytes ≡ size
+  pub has_labels : draft.labels ≡ labels
+  pub is_supported : draft.is_supported ≡ true
+  pub are_bytes : AreBytes draft.code.bytes
+
+length-with : (draft : Draft) (op : RelativeOp)
+    → length ((draft.code.bytes ++ relative_opcode op) ++ little_endian 4 0)
+      ≡ length draft.code.bytes + (length (relative_opcode op) + 4)
+length-with draft op =
+    omega only (length-append (draft.code.bytes ++ relative_opcode op) (little_endian 4 0),
+      length-append draft.code.bytes (relative_opcode op), length-little_endian 4 0)
+
+bytes-with : (draft : Draft) (op : RelativeOp)
+    → AreBytes draft.code.bytes
+    → AreBytes ((draft.code.bytes ++ relative_opcode op) ++ little_endian 4 0)
+bytes-with draft op are_bytes =
+    joined_bytes (draft.code.bytes ++ relative_opcode op) (little_endian 4 0)
+      (joined_bytes draft.code.bytes (relative_opcode op) are_bytes (opcode_has_bytes op))
+      (little_endian_bytes 4 0)
+
+abbrev Follows : Draft → Line → (size : ℕ) → Labels → Type 0
+Follows draft line size labels =
+    Tracks (with_line draft line) (size + size_of line) (labels_after line size labels)
+    × Appends draft (with_line draft line) (IsListed sample_limits (λ name. name) line)
+
+mod _ {draft : Draft} {size : ℕ} {labels : Labels} (so_far : Tracks draft size labels) where
+  pub with_one : (i : Instruction) → FitsTypes i → supports i ≡ true
+      → Tracks (with_instruction draft i) (size + length (encode i)) labels
+        × Appends draft (with_instruction draft i) (Is i)
+  with_one i fits supported =
+      (record {
+        valid = valid_with_instruction i so_far.valid;
+        has_size = omega only (length-append draft.code.bytes (encode i), so_far.has_size);
+        has_labels = so_far.has_labels;
+        is_supported = grind_qf only (so_far.is_supported, supported);
+        are_bytes =
+            joined_bytes draft.code.bytes (encode i) so_far.are_bytes (instruction_has_bytes i);
+      },
+        appends_instruction i fits so_far.valid)
+
+  pub with_symbol : (op : RelativeOp) (symbol : Symbol)
+      → Tracks (with_reference draft op symbol) (size + (length (relative_opcode op) + 4)) labels
+        × Appends draft (with_reference draft op symbol) (RefersToSymbol op symbol)
+  with_symbol op symbol =
+      (record {
+        valid = valid_with_reference op symbol so_far.valid;
+        has_size = omega only (length-with draft op, so_far.has_size);
+        has_labels = so_far.has_labels;
+        is_supported = so_far.is_supported;
+        are_bytes = bytes-with draft op so_far.are_bytes;
+      },
+        appends_reference op symbol so_far.valid)
+
+  follows : (line : Line) → is_fine line size labels ≡ true → Follows draft line size labels
+  follows (Emit i) fine =
+      with_one i (instruction_fits i (grind_qf only fine)) (grind_qf only fine)
+  follows (LoadLimit to Limit.TypeDepth) _ =
+      with_one (load_limit to Limit.TypeDepth) (omega only) refl
+  follows (Refer op index) _ = with_symbol op (Runtime (Table index))
+  follows (FindSettings to) _ = with_symbol (LoadAddress to) (Runtime Settings)
+  follows (FindOverflow to) _ = with_symbol (LoadAddress to) (Runtime Overflow)
+  follows Fail _ = with_symbol Jump (Runtime Overflow)
+  follows (Goto op name) fine =
+      (record {
+        valid =
+            valid_with_jump (relative_opcode op) (opcode_is_in_words op) so_far.valid name;
+        has_size = omega only (length-with draft op, so_far.has_size);
+        has_labels = so_far.has_labels;
+        is_supported = so_far.is_supported;
+        are_bytes = bytes-with draft op so_far.are_bytes;
+      },
+        appends_jump op so_far.valid name
+          (omega only (length-append draft.code.bytes (relative_opcode op), so_far.has_size,
+            is_below (size + (length (relative_opcode op) + 4)) (2 ^ 31) fine)))
+  follows (Bind name) fine =
+      let unbound : get_elem? draft.labels name ≡ some none =
+        ap (λ all. get_elem? all name) so_far.has_labels
+        ∙ which (get_elem? labels name) (grind_qf only fine) in
+      let small : size < 2 ^ 31 = grind_qf only fine in
+      (record {
+        valid =
+            valid_bound_at so_far.valid name unbound (length draft.code.bytes)
+              (omega only (small, so_far.has_size));
+        has_size = omega only so_far.has_size;
+        has_labels = λ i. set (so_far.has_labels i) name (some (so_far.has_size i));
+        is_supported = so_far.is_supported;
+        are_bytes = so_far.are_bytes;
+      },
+        appends_binding so_far.valid name unbound)
+
+follow_all : (lines : List Line) {draft : Draft} {size : ℕ} {labels : Labels}
+    → Tracks draft size labels
+    → are_fine lines size labels ≡ true
+    → (after : Labels)
+      × Tracks (with_lines draft lines) (size + total_size lines) after
+      × Appends draft (with_lines draft lines) (AreListed sample_limits (λ name. name) lines)
+unfolding are_fine
+follow_all [] {draft} {size} {labels} so_far _ =
+    (labels, subst (λ n. Tracks draft n labels) {x = size} (omega only) so_far, appends_nothing)
+follow_all (first ∷ rest) {draft} {size} {labels} so_far fine =
+    let (now, adds) = follows so_far first (grind_qf only fine) in
+    let (after, last, adds_rest) = follow_all rest now (grind_qf only fine) in
+    (after,
+      subst (λ n. Tracks (with_lines draft (first ∷ rest)) n after)
+        {x = size + size_of first + total_size rest} (omega only) last,
+      adds ▸ adds_rest)
+
+pub starts_empty : Tracks empty 0 []
+starts_empty = record {
+  valid = record {
+    relocations = λ _ _ never. absurd (omega only never);
+    jumps = λ _ _ never. absurd (omega only never);
+    is_whole = refl;
+    labels = λ _ _ never. absurd (cc only never);
+  };
+  has_size = refl;
+  has_labels = refl;
+  is_supported = refl;
+  are_bytes = λ _. omega only;
+}
+
+starts : (count : ℕ)
+    → Tracks (opened count) 0 (opened count).labels × Appends empty (opened count) Nothing
+starts zero = (starts_empty, appends_nothing)
+starts (suc count) =
+    let (now, adds) = starts count in
+    (record {
+      valid = valid_with_label now.valid;
+      has_size = now.has_size;
+      has_labels = refl;
+      is_supported = now.is_supported;
+      are_bytes = now.are_bytes;
+    },
+      weaken (adds ▸ appends_label now.valid) λ _ _ _ both. both.rest ∙ both.first)
+
+pub record FitsSlot (code : Code) : Type 0 where
+  pub has_room : (0 < length code.bytes) × (length code.bytes < slot_size)
+  pub is_whole : length code.bytes % 4 ≡ 0
+  pub are_inside : AreInside code.relocations (length code.bytes)
+  pub are_bytes : AreBytes code.bytes
+
+pub record IsUsable (lines : List Line) : Type 0 where
+  pub fits : FitsSlot (code_of lines)
+  pub meets : Meets (code_of lines) (AreListed sample_limits (λ name. name) lines)
+
+pub is_usable : (lines : List Line) → passes lines ≡ true → IsUsable lines
+unfolding passes draft_of code_of
+is_usable lines good =
+    let (first, opens) = starts label_count in
+    let (_, last, adds) = follow_all lines first (grind_qf only good) in
+    let draft = with_lines (opened label_count) lines in
+    let offset = label_offset draft.labels in
+    let fits : (0 < total_size lines) × (total_size lines < slot_size) = grind_qf only good in
+    let same = length-relocate offset 0 draft.jumps draft.code.bytes last.valid.jumps in
+    record {
+      fits = record {
+        has_room = omega only (same, last.has_size, fits);
+        is_whole = omega only (same, last.valid.is_whole);
+        are_inside = subst (AreInside draft.code.relocations) (sym same) last.valid.relocations;
+        are_bytes = relocated_bytes offset 0 draft.jumps draft.code.bytes last.are_bytes;
+      };
+      meets =
+          finished_meets (AreListed sample_limits (λ name. name) lines) last.valid
+            (omega only (last.has_size, fits)) last.is_supported
+            (weaken (opens ▸ adds) λ at _ to both.
+              subst (λ from. AreListed sample_limits (λ name. name) lines at from to) both.first
+                both.rest);
+    }

@@ -1,0 +1,177 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Operands in memory.
+
+use crate::words::{ADDRESS, SPARE, Words, ZERO};
+use machine::{Scale, Size};
+use x64::Mem;
+
+#[derive(Clone, Copy)]
+pub enum At {
+    Near { base: u32, by: i32 },
+    Indexed { base: u32, index: u32, scaled: bool },
+}
+
+/// How an access goes, as the `opc` of a general register's.
+pub const STORE: u32 = 0;
+pub const LOAD: u32 = 1;
+pub const LOAD_SIGNED: u32 = 2;
+pub const LOAD_SIGNED_32: u32 = 3;
+
+fn shift_of(scale: Scale) -> u32 {
+    match scale {
+        Scale::X1 => 0,
+        Scale::X2 => 1,
+        Scale::X4 => 2,
+        Scale::X8 => 3,
+    }
+}
+
+fn is_near(by: i32, log: u32) -> bool {
+    if -256 <= by && by < 256 {
+        return true;
+    }
+    by >= 0 && by as u32 % (1 << log) == 0 && by as u32 >> log < 4096
+}
+
+impl Words {
+    fn reach(&mut self, base: u32, by: i32, log: u32) -> At {
+        if is_near(by, log) {
+            return At::Near { base, by };
+        }
+        let far = by.unsigned_abs();
+        if by > 0 && far < 1 << 24 && is_near((far % 4096) as i32, log) {
+            self.put(0x9140_0000 | (far >> 12) << 10 | base << 5 | ADDRESS);
+            return At::Near {
+                base: ADDRESS,
+                by: (far % 4096) as i32,
+            };
+        }
+        if base != ADDRESS {
+            self.constant(ADDRESS, by as i64 as u64);
+            return At::Indexed {
+                base,
+                index: ADDRESS,
+                scaled: false,
+            };
+        }
+        self.moved_by(Size::S64, ADDRESS, ADDRESS, by);
+        At::Near {
+            base: ADDRESS,
+            by: 0,
+        }
+    }
+
+    /// Makes ready for accesses of `1 << log` bytes. It may take X16 and X19.
+    pub fn at(&mut self, mem: Mem, log: u32) -> At {
+        match mem {
+            Mem::Base { base, disp } => {
+                let base = self.g(base);
+                self.reach(base, disp, log)
+            }
+            Mem::Indexed {
+                base,
+                index,
+                scale,
+                disp,
+            } => {
+                let (base, index, by) = (self.g(base), self.g(index), shift_of(scale));
+                if disp == 0 && (by == 0 || by == log) {
+                    let scaled = by != 0;
+                    return At::Indexed {
+                        base,
+                        index,
+                        scaled,
+                    };
+                }
+                self.scaled(Size::S64, ADDRESS, base, index, by);
+                self.reach(ADDRESS, disp, log)
+            }
+            Mem::Scaled { index, scale, disp } => {
+                let index = self.g(index);
+                self.constant(ADDRESS, disp as i64 as u64);
+                self.scaled(Size::S64, ADDRESS, ADDRESS, index, shift_of(scale));
+                At::Near {
+                    base: ADDRESS,
+                    by: 0,
+                }
+            }
+        }
+    }
+
+    /// `d` takes the address itself.
+    pub fn address(&mut self, s: Size, d: u32, mem: Mem) {
+        match mem {
+            Mem::Base { base, disp } => {
+                let base = self.g(base);
+                self.moved_by(s, d, base, disp);
+            }
+            Mem::Indexed {
+                base,
+                index,
+                scale,
+                disp,
+            } => {
+                let (base, index) = (self.g(base), self.g(index));
+                self.scaled(s, d, base, index, shift_of(scale));
+                if disp != 0 {
+                    self.moved_by(s, d, d, disp);
+                }
+            }
+            Mem::Scaled { index, scale, disp } => {
+                let index = self.g(index);
+                if disp == 0 {
+                    self.shift_left(s, d, index, shift_of(scale));
+                    return;
+                }
+                self.constant(SPARE, disp as i64 as u64);
+                self.scaled(s, d, SPARE, index, shift_of(scale));
+            }
+        }
+    }
+
+    fn access(&mut self, kind: u32, log: u32, t: u32, at: At) {
+        match at {
+            At::Near { base, by } => {
+                if by >= 0 && by as u32 % (1 << log) == 0 {
+                    self.put(kind | 1 << 24 | (by as u32 >> log) << 10 | base << 5 | t);
+                } else {
+                    let low = (by + 512) as u32 % 512;
+                    self.put(kind | low << 12 | base << 5 | t);
+                }
+            }
+            At::Indexed {
+                base,
+                index,
+                scaled,
+            } => {
+                let shift = if scaled { 1 << 12 } else { 0 };
+                self.put(kind | 0x0020_6800 | index << 16 | shift | base << 5 | t);
+            }
+        }
+    }
+
+    /// An access by a general register of `1 << log` bytes.
+    pub fn word_at(&mut self, opc: u32, log: u32, t: u32, at: At) {
+        self.access(0x3800_0000 | log << 30 | opc << 22, log, t, at);
+    }
+
+    /// The same by a vector register, of up to 16 bytes.
+    pub fn vector_at(&mut self, is_load: bool, log: u32, t: u32, at: At) {
+        let opc = if is_load { 1 } else { 0 } + if log == 4 { 2 } else { 0 };
+        self.access(0x3C00_0000 | log % 4 << 30 | opc << 22, log, t, at);
+    }
+
+    /// The address in one register.
+    pub fn whole_address(&mut self, mem: Mem) -> u32 {
+        if let Mem::Base { base, disp: 0 } = mem {
+            return self.g(base);
+        }
+        self.address(Size::S64, ADDRESS, mem);
+        ADDRESS
+    }
+
+    pub fn zero(&self) -> u32 {
+        ZERO
+    }
+}

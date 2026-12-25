@@ -6,7 +6,7 @@
 //!
 //! Its arguments are a folder for antt's cache, and then each library's name and folder.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 #![total(derives)]
 
 mod items;

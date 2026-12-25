@@ -1,0 +1,79 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod Encode {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ◌-◌
+use Rattle.assembler.crate.needs {𝓁} as goal
+from Rattle.assembler.specs.Encoding use code_bytes, encode, relative_opcode
+from Rattle.assembler.specs.Lemmas.Appends use code_bytes-append
+from Rattle.assembler.specs.Lemmas.Encoding use encoding
+use Rattle.goal_lemmas.specs.Bridge {𝓁} as bridge
+from Rattle.goal_lemmas.specs.Bridge {𝓁} use usual
+from Rattle.object.specs.Lemmas.Bytes use little_endian-4
+from std.List use append-nil
+
+pub encode-encode-returns-clause-bytes : goal.encode-encode-returns-clause-bytes-goal
+unfolding code_bytes encode
+encode-encode-returns-clause-bytes known = grind (usual, encoding, code_bytes-append)
+
+pub encode-alu-returns : goal.encode-alu-returns-goal
+unfolding code_bytes
+encode-alu-returns known = grind (usual, encoding, code_bytes-append)
+
+pub encode-constant-returns : goal.encode-constant-returns-goal
+unfolding code_bytes
+encode-constant-returns known = grind (usual, encoding, code_bytes-append)
+
+pub encode-distance-returns : goal.encode-distance-returns-goal
+unfolding code_bytes
+encode-distance-returns known = grind (usual, encoding, code_bytes-append)
+
+pub encode-relative_opcode-returns : goal.encode-relative_opcode-returns-goal
+unfolding code_bytes relative_opcode
+encode-relative_opcode-returns known = grind (usual, encoding, code_bytes-append)
+
+pub encode-relative_words-returns : goal.encode-relative_words-returns-goal
+unfolding code_bytes
+encode-relative_words-returns known = grind (usual, encoding, code_bytes-append)
+
+pub encode-word-returns : goal.encode-word-returns-goal
+unfolding code_bytes
+encode-word-returns known = grind (usual, append-nil)
+
+pub encode-four_bytes-returns : goal.encode-four_bytes-returns-goal
+encode-four_bytes-returns known = rw (little_endian-4,
+    bridge.appended known.extend_from_slice.ensures.value,
+    bridge.as_bytes_4 known.to_le_bytes.ensures.value)
+
+pub encode-top_bit-returns : goal.encode-top_bit-returns-goal
+unfolding code_bytes
+encode-top_bit-returns known = grind (usual, encoding, code_bytes-append)
+
+pub encode-signs_wide-returns : goal.encode-signs_wide-returns-goal
+unfolding code_bytes
+encode-signs_wide-returns known = grind (usual, encoding, code_bytes-append)
+
+pub encode-address-returns : goal.encode-address-returns-goal
+unfolding code_bytes
+encode-address-returns known = grind (usual, encoding, code_bytes-append)
+
+pub encode-compare-returns : goal.encode-compare-returns-goal
+unfolding code_bytes
+encode-compare-returns known = grind (usual, encoding, code_bytes-append)
+
+pub encode-truncate-returns : goal.encode-truncate-returns-goal
+unfolding code_bytes
+encode-truncate-returns known = grind (usual, encoding, code_bytes-append)
+
+pub encode-divide-returns : goal.encode-divide-returns-goal
+unfolding code_bytes
+encode-divide-returns known = grind (usual, encoding, code_bytes-append)
+
+pub encode-access-returns : goal.encode-access-returns-goal
+unfolding code_bytes
+encode-access-returns known = grind (usual, encoding, code_bytes-append)
+
+pub encode-wide_access-returns : goal.encode-wide_access-returns-goal
+unfolding code_bytes
+encode-wide_access-returns known = grind (usual, encoding, code_bytes-append)

@@ -17,7 +17,7 @@ from Rattle.runtime_theory.specs.Lemmas.Memory.Space use
 from Rattle.runtime_theory.specs.Lemmas.Start use Space
 from Rattle.table_linking.specs.Loaded use Loaded, executable_of
 from Rattle.tables.specs.Linking use HasConstant, HasSettings
-from Rattle.x64_linking.specs.Objects use Choices, system_call_id
+from Rattle.linked.specs.Objects use Choices, system_call_id
 use Rattle.x64_refinement.specs.Linking as Backend
 from Rattle.x64_refinement.specs.Linking use Growth, Linking
 use RattleBehavior.Behavior

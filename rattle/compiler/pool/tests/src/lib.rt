@@ -3,7 +3,7 @@
 
 //! Two callers that are proved from the pool's contract, and tests of what the contract doesn't say.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 #![total(derives)]
 #![dialect(Rust)]
 

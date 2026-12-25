@@ -1,0 +1,138 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A program in memory: where its definitions lie, and what they hold by the time `main` starts.
+--
+-- It doesn't say who put them there. Linux's runtime fills in the pointers itself, and macOS has
+-- `dyld` do it. To use the theorem, the loader of either has to be shown to give this.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_linking.specs.Objects use AreAdjacent
+from Rattle.assembler.specs.Machine use load
+from Rattle.object.specs.Code use has_near, relocate
+from Rattle.object.specs.Contents use align_of, pointers_of, relocations_of, size_of
+from Rattle.object.specs.Object use Definition, symbol_of
+from Rattle.object.specs.Types.Contents use Contents
+from Rattle.object.types use
+    Settings, contents-Contents as Kinds, symbol-Symbol as Symbol, symbol-Symbol as Symbols
+from Rattle.x64_refinement.specs.Internal.StaticDefinitions use with_pointers
+from Rattle.x64_refinement.specs.Lemmas.Statics.Writing use with_references
+from RattleInstances.Program use Instances
+from RattleLanguage.Bytes use Range, end_of, range
+from RattleTables.Table use IsIn
+from native.List use get_or, length
+from std.Bool use Bool, false, true
+from std.List use List, []
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+
+abbrev pub is_code : Contents → Bool
+is_code (Kinds.Code _) = true
+is_code _ = false
+
+abbrev pub is_cache : Contents → Bool
+is_cache (Kinds.Cache _ _) = true
+is_cache _ = false
+
+-- The linker takes a recipe for code, but it's data that the tables' runtime reads.
+abbrev pub runs : Symbol → Bool
+runs (Symbols.Recipe _) = false
+runs _ = true
+
+-- The program never writes these.
+abbrev pub is_fixed : Contents → Bool
+is_fixed (Kinds.Code _) = true
+is_fixed (Kinds.Constant _) = true
+is_fixed _ = false
+
+pub record Layout : Type 0 where
+  pub items : List Definition
+  pub address : Symbol → ℕ
+  pub base : ℕ
+  pub end : ℕ
+  pub text : Range  -- all of the code
+  pub cache : Range  -- the words that hold the addresses of tables
+  pub tables : ℕ  -- the size of the space for tables, which is part of the settings
+  pub instances : Instances
+  pub ram : (address : ℕ) → ℕ
+
+mod _ (at : Layout) where
+  abbrev pub place_of : Definition → Range
+  place_of it = range (at.address (symbol_of it)) (size_of it.contents)
+
+  abbrev pub settings_start : ℕ
+  settings_start = at.address (Symbols.Runtime Settings)
+
+  -- Two words say where the tables go and how much room they have.
+  abbrev pub settings_range : Range
+  settings_range = range settings_start 112
+
+  abbrev pub table_space : Range
+  table_space = range (settings_start + 128) at.tables
+
+  abbrev pub Holds : (start : ℕ) → Contents → Type 0
+  Holds start (Kinds.Code code) =
+      let linked = relocate at.address start code.relocations code.bytes in
+      (length linked ≡ length code.bytes)
+      × ((i : ℕ) → i < length code.bytes → at.ram (start + i) ≡ get_or linked i 0)
+  Holds start (Kinds.Constant value) =
+      (i : ℕ)
+      → i < length value.bytes
+      → at.ram (start + i)
+        ≡ with_references at.address (with_pointers value.pointers []) (λ k. get_or value.bytes k 0)
+            i
+  Holds _ _ = Unit
+
+  pub record IsPlaced (it : Definition) : Type 0 where
+    pub is_inside : (at.base ≤ (place_of it).start) × (end_of (place_of it) ≤ at.end)
+    pub is_aligned : (place_of it).start % align_of it.contents ≡ 0
+    pub starts_a_slot :
+        ((id : ℕ) × (symbol_of it ≡ Symbols.ThreadLocal id)) ⊎ ((place_of it).start % 16 ≡ 0)
+    pub holds : Holds (place_of it).start it.contents
+    -- A branch reaches this far by way of a register. Nothing here goes through a stub.
+    pub reaches : has_near (relocations_of it.contents) ≡ true → at.end < at.base + 2 ^ 31
+    pub if_code :
+        is_code it.contents ≡ true
+        → ((place_of it).start % 4 ≡ 0)
+          × (runs (symbol_of it) ≡ true → size_of it.contents % 4 ≡ 0)
+          × (at.text.start ≤ (place_of it).start)
+          × (end_of (place_of it) ≤ end_of at.text)
+    pub if_cache :
+        is_cache it.contents ≡ true
+        → (at.cache.start ≤ (place_of it).start) × (end_of (place_of it) ≤ end_of at.cache)
+    pub if_other :
+        is_cache it.contents ≡ false
+        → (end_of (place_of it) ≤ at.cache.start) ⊎ (end_of at.cache ≤ (place_of it).start)
+
+  abbrev pub AreApart : Definition → Definition → Type 0
+  AreApart a b =
+      (end_of (place_of a) ≤ (place_of b).start) ⊎ (end_of (place_of b) ≤ (place_of a).start)
+
+pub record Mapped : Type 0 where
+  pub layout : Layout
+  -- The first and the last page are never mapped.
+  pub is_low : (4096 ≤ layout.base) × (layout.end + 4096 ≤ 2 ^ 47)
+  pub has_symbol :
+      (symbol : Symbol) → (layout.base ≤ layout.address symbol) × (layout.address symbol ≤ layout.end)
+  pub is_placed : (it : Definition) → IsIn it layout.items → IsPlaced layout it
+  pub are_apart : (a b : Definition)
+      → IsIn a layout.items
+      → IsIn b layout.items
+      → (a ≡ b) ⊎ AreApart layout a b
+  -- Empty code is a label for the code after it.
+  pub has_labels : (a b : Definition)
+      → AreAdjacent a b layout.items
+      → is_code a.contents ≡ true
+      → size_of a.contents ≡ 0
+      → is_code b.contents ≡ true
+      → (place_of layout a).start ≡ (place_of layout b).start
+  pub has_cache : (layout.base ≤ layout.cache.start) × (end_of layout.cache ≤ layout.end)
+  pub are_bytes : (address : ℕ) → layout.ram address < 256
+  pub settings : Definition
+  pub has_settings :
+      IsIn settings layout.items
+      × (symbol_of settings ≡ Symbols.Runtime Settings)
+      × (settings.contents ≡ Kinds.Zeroed (128 + layout.tables) 8)
+  pub has_room : 4096 ≤ layout.tables
+  pub told :
+      (load 8 (settings_start layout) layout.ram ≡ (table_space layout).start)
+      × (load 8 (settings_start layout + 8) layout.ram ≡ layout.tables)

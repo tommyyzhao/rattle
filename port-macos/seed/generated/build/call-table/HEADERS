@@ -1,0 +1,141 @@
+Base/Bits.antt:
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+Base/Prelude.antt:
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+Init.antt:
+-- Copyright (c) 2020 Microsoft Corporation. All rights reserved.
+-- Released under Apache 2.0 license as described in the file LICENSE.
+-- Authors: Leonardo de Moura, Mario Carneiro
+-- Modified by Anthropic, 2026-12-13
+
+Init/Basic.antt:
+-- Copyright (c) 2020 Microsoft Corporation. All rights reserved.
+-- Released under Apache 2.0 license as described in the file LICENSE.
+-- Authors: Leonardo de Moura, Mario Carneiro
+-- Copyright (c) 2014 Microsoft Corporation. All rights reserved.
+-- Released under Apache 2.0 license as described in the file LICENSE.
+-- Authors: Leonardo de Moura
+-- Modified by Anthropic, 2026-12-13
+
+Std/BitVec.antt:
+-- Copyright (c) 2020 Microsoft Corporation. All rights reserved.
+-- Released under Apache 2.0 license as described in the file LICENSE.
+-- Authors: Leonardo de Moura, Mario Carneiro
+-- Copyright (c) 2024 Lean FRO, LLC. All rights reserved.
+-- Released under Apache 2.0 license as described in the file LICENSE.
+-- Authors: Joe Hendrix, Wojciech Nawrocki, Leonardo de Moura, Mario Carneiro, Alex Keizer, Harun Khan, Abdalrhman M Mohamed, Siddharth Bhat
+-- Copyright (c) 2024 Lean FRO, LLC. All rights reserved.
+-- Released under Apache 2.0 license as described in the file LICENSE.
+-- Authors: Joe Hendrix, Wojciech Nawrocki, Leonardo de Moura, Mario Carneiro, Alex Keizer, Harun Khan, Abdalrhman M Mohamed
+-- Copyright (c) 2023 Lean FRO, LLC. All rights reserved.
+-- Released under Apache 2.0 license as described in the file LICENSE.
+-- Authors: Joe Hendrix, Harun Khan, Alex Keizer, Abdalrhman M Mohamed, Siddharth Bhat
+-- Modified by Anthropic, 2026-12-13
+
+Std/Fin.antt:
+-- Copyright (c) 2020 Microsoft Corporation. All rights reserved.
+-- Released under Apache 2.0 license as described in the file LICENSE.
+-- Authors: Leonardo de Moura, Mario Carneiro
+-- Copyright (c) 2016 Microsoft Corporation. All rights reserved.
+-- Released under Apache 2.0 license as described in the file LICENSE.
+-- Author: Leonardo de Moura, Robert Y. Lewis, Keeley Hoek, Mario Carneiro
+-- Copyright (c) 2022 Mario Carneiro. All rights reserved.
+-- Released under Apache 2.0 license as described in the file LICENSE.
+-- Authors: Mario Carneiro, Leonardo de Moura
+-- Modified by Anthropic, 2026-12-13
+
+Std/Int.antt:
+-- Copyright (c) 2016 Jeremy Avigad. All rights reserved.
+-- Released under Apache 2.0 license as described in the file LICENSE.
+-- Authors: Jeremy Avigad, Leonardo de Moura
+-- Copyright (c) 2016 Jeremy Avigad. All rights reserved.
+-- Released under Apache 2.0 license as described in the file LICENSE.
+-- Authors: Jeremy Avigad, Mario Carneiro
+-- Modified by Anthropic, 2026-12-13
+
+Std/List.antt:
+-- Copyright (c) 2020 Microsoft Corporation. All rights reserved.
+-- Released under Apache 2.0 license as described in the file LICENSE.
+-- Authors: Leonardo de Moura, Mario Carneiro
+-- Copyright (c) 2016 Microsoft Corporation. All rights reserved.
+-- Released under Apache 2.0 license as described in the file LICENSE.
+-- Author: Leonardo de Moura
+-- Copyright (c) 2019 Microsoft Corporation. All rights reserved.
+-- Released under Apache 2.0 license as described in the file LICENSE.
+-- Author: Leonardo de Moura
+-- Copyright (c) 2024 François G. Dorais. All rights reserved.
+-- Released under Apache 2.0 license as described in the file LICENSE.
+-- Authors: François G. Dorais
+-- Copyright (c) 2014 Microsoft Corporation. All rights reserved.
+-- Released under Apache 2.0 license as described in the file LICENSE.
+-- Authors: Leonardo de Moura, Mario Carneiro
+-- Modified by Anthropic, 2026-12-13
+
+Std/Nat.antt:
+-- Copyright (c) 2020 Microsoft Corporation. All rights reserved.
+-- Released under Apache 2.0 license as described in the file LICENSE.
+-- Authors: Leonardo de Moura, Mario Carneiro
+-- Copyright (c) 2014 Microsoft Corporation. All rights reserved.
+-- Released under Apache 2.0 license as described in the file LICENSE.
+-- Authors: Floris van Doorn, Leonardo de Moura
+-- Copyright (c) 2021 Microsoft Corporation. All rights reserved.
+-- Released under Apache 2.0 license as described in the file LICENSE.
+-- Authors: Gabriel Ebner, Robin Arnez
+-- Copyright (c) 2016 Microsoft Corporation. All rights reserved.
+-- Released under Apache 2.0 license as described in the file LICENSE.
+-- Authors: Leonardo de Moura, Jeremy Avigad, Mario Carneiro
+-- Copyright (c) 2021 Microsoft Corporation. All rights reserved.
+-- Released under Apache 2.0 license as described in the file LICENSE.
+-- Authors: Dany Fabian, Sebastian Ullrich
+-- Modified by Anthropic, 2026-12-13
+
+Std/Option.antt:
+-- Copyright (c) 2014 Microsoft Corporation. All rights reserved.
+-- Released under Apache 2.0 license as described in the file LICENSE.
+-- Authors: Leonardo de Moura, Mario Carneiro
+-- Modified by Anthropic, 2026-12-13
+
+Abi/Commands.antt:
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+Abi/ElfNumbers.antt:
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+Abi/Errno.antt:
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+Abi/Flags.antt:
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+Abi/Sysno.antt:
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+Abi/Wait.antt:
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+Linux/External/Checks.antt:
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+Linux/External/Rows.antt:
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+Linux/External/Signature.antt:
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+Machine/Interface.antt:
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+

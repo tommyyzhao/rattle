@@ -10,7 +10,7 @@ from Rattle.object.specs.Object use Definition
 from Rattle.object.types use
     contents-Pointer as Pointer, symbol-Symbol as Symbol, symbol-Symbol as Symbols
 from Rattle.runtime.specs.Routines use Hole
-from Rattle.x64_linking.specs.Fills use hole_for, holes_among, holes_of
+from Rattle.linked.specs.Fills use hole_for, holes_among, holes_of
 from Rattle.x64_refinement.specs.Internal.StaticDefinitions use with_pointers
 from Rattle.x64_refinement.specs.Internal.Statics use Reference, is_table, tables_among
 from RattleLemmas.Lists use flat_map

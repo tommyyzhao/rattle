@@ -1,0 +1,67 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What is proved of an executable for arm64: `HasCodeOf`. The compiler's contracts promise this much.
+--
+-- It is less than x86's `IsCompiledFrom`, which is about a whole process. Here each function's code
+-- does what its MIR does, on any thread that calls it. Three things are left to whoever uses this:
+--
+-- - The start code has to give `Started`.
+-- - The threads have to see each other's writes as `refinement/threads` says.
+-- - The process has to be loaded as the model of x86's Linux says.
+
+from Prim.Native.Nat use ℕ
+from Rattle.arm64_linking.specs.Lemmas.Tables use setting_at
+from Rattle.arm64_linking.specs.Lemmas.Theorem use arm64_host
+from Rattle.arm64_linking.specs.Objects use Choices, FitsBackend, HoldsCode
+from Rattle.arm64_loading.specs.Image use Image
+from Rattle.arm64_loading.specs.Lemmas.Linux use ram_of
+from Rattle.arm64_loading.specs.Lemmas.Mapping use mapped
+from Rattle.arm64_loading.specs.Started use CanStart, Started
+from Rattle.arm64_theory.specs.Chip use arm64_chip
+from Rattle.assembler.specs.Lemmas.Running use processor_of
+from Rattle.base.specs.Text use Bytes
+from Rattle.link.specs.Link use definitions_of
+from Rattle.link.specs.Loading use file_of
+from Rattle.object.specs.Object use Object
+from Rattle.x64_refinement.specs.Linking use abi_of
+use RattleBehavior.Behavior
+from RattleFunction.Function use Implements
+from RattleInstances.Program use Instances
+from RattleLanguage.Syntax use FunctionId
+from RattleThreads.Build use Region
+from X86User.Linux.Execve.Loaded use
+    Launch, ProcessImage, ProcessImage-Valid, ProcessImage-machine, WellFormed
+from X86User.Linux.State use Boot
+from std.List use List
+from std.Path use refl, ◌≡◌
+
+mod _ (source : Behavior.Source) (choices : Choices) {objects : List Object}
+    (holds : HoldsCode source.program choices (definitions_of objects)) (fits : FitsBackend source)
+    (can : CanStart objects) (region : Region) where
+  -- Every function's code does what its MIR does, wherever the image is.
+  abbrev pub AllImplement : Image objects → Type 1
+  AllImplement image =
+      (ram : ℕ → ℕ) (started : Started can image ram) (id : FunctionId)
+      → let at = mapped can image ram started choices.tables.copies in
+        Implements
+          (processor_of arm64_chip
+            (abi_of arm64_chip (arm64_host source choices at holds fits refl region).linking))
+          (setting_at source choices at region)
+          id
+
+  abbrev pub WheneverLoaded : Bytes → Type 1
+  WheneverLoaded bytes =
+      (boot : Boot) (launch : Launch) (process : ProcessImage)
+      → ProcessImage-Valid process boot (file_of bytes) launch
+      → WellFormed (ProcessImage-machine process boot launch)
+      → (image : Image objects) × (image.ram ≡ ram_of process) × AllImplement image
+
+pub record HasCodeOf (source : Behavior.Source) (instances : Instances) (bytes : Bytes) : Type 1 where
+  pub objects : List Object
+  pub choices : Choices
+  pub holds : HoldsCode source.program choices (definitions_of objects)
+  pub fits : FitsBackend source
+  pub has_copies : choices.tables.copies ≡ instances
+  pub can_start : CanStart objects
+  pub implements :
+      (region : Region) → WheneverLoaded source choices holds fits can_start region bytes

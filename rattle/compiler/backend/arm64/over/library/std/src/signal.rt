@@ -1,0 +1,201 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+// Modified for macOS, 2026-12-23
+
+//! Receiving signals. No handler runs: a signal stays blocked, and a kqueue notes it until the program reads it.
+//!
+//! A program subscribes before it starts any thread, since each thread has to block the signals and a new one
+//! copies its parent. Until then a signal has its usual effect, and most kill the process. So it may in a
+//! process that has foreign threads, which this library can't see.
+
+use core::marker::Model;
+use core::mem::ManuallyDrop;
+use crate::fmt::Debug;
+use crate::io::{self, Error, ErrorKind, message};
+use crate::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
+use crate::os::macos;
+use crate::thread;
+
+const SIG_BLOCK: u32 = 1;
+
+/// `specs.signals.changes`: a `struct kevent` that adds `EVFILT_SIGNAL` for each signal here, in the order of their
+/// numbers. A kqueue notes a signal even while it is blocked or ignored.
+/// Each is `EV_SET(number, EVFILT_SIGNAL, EV_ADD, 0, 0, 0)`.
+const CHANGES: [u8; 224] = [
+    1, 0, 0, 0, 0, 0, 0, 0, 0xfa, 0xff, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    2, 0, 0, 0, 0, 0, 0, 0, 0xfa, 0xff, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    3, 0, 0, 0, 0, 0, 0, 0, 0xfa, 0xff, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    15, 0, 0, 0, 0, 0, 0, 0, 0xfa, 0xff, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    28, 0, 0, 0, 0, 0, 0, 0, 0xfa, 0xff, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    30, 0, 0, 0, 0, 0, 0, 0, 0xfa, 0xff, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    31, 0, 0, 0, 0, 0, 0, 0, 0xfa, 0xff, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+];
+const KNOWN: u32 = 7;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Signal {
+    /// `SIGHUP`
+    Hangup,
+    /// `SIGINT`
+    Interrupt,
+    /// `SIGQUIT`
+    Quit,
+    /// `SIGUSR1`
+    User1,
+    /// `SIGUSR2`
+    User2,
+    /// `SIGTERM`
+    Terminate,
+    /// `SIGWINCH`
+    WindowChange,
+}
+
+impl Signal {
+    pub fn number(self) -> u32
+        ensures value { result ≡ specs.signals.number self }
+        ensures range { 1 ≤ result × result ≤ 32 }
+    {
+        match self {
+            Signal::Hangup => 1,
+            Signal::Interrupt => 2,
+            Signal::Quit => 3,
+            Signal::User1 => 30,
+            Signal::User2 => 31,
+            Signal::Terminate => 15,
+            Signal::WindowChange => 28,
+        }
+    }
+
+    pub fn from_number(number: u32) -> Option<Signal>
+        ensures { (it : _) → (result ≡ Some it) ↔ (specs.signals.number it ≡ number) }
+    {
+        match number {
+            1 => Some(Signal::Hangup),
+            2 => Some(Signal::Interrupt),
+            3 => Some(Signal::Quit),
+            30 => Some(Signal::User1),
+            31 => Some(Signal::User2),
+            15 => Some(Signal::Terminate),
+            28 => Some(Signal::WindowChange),
+            _ => None,
+        }
+    }
+}
+
+/// A subscription to some signals. Its descriptor is a kqueue, which is ready while one of the signals here has
+/// come. It notes the others too, which `wait` skips. A signal that comes again before it is read counts once.
+///
+/// A contract sees the descriptor's number. A function with clauses about IO has to close it, or keep it in a
+/// `ManuallyDrop`.
+pub struct Signals {
+    file: OwnedFd,
+    /// Signal `n` is bit `n - 1`.
+    set: u32,
+}
+
+impl Model for Signals {
+    ghost Value = { ℕ };
+    ghost Signals = { λ file _. file.descriptor };
+}
+
+impl Signals {
+    /// The signals stay blocked for good, even after the result is dropped. One that was ignored, as under
+    /// `nohup`, now arrives too.
+    ///
+    /// It fails once the program has tried to start a thread.
+    #[partial]
+    #[never_panics]
+    #[unconfined]
+    pub fn new(signals: &[Signal]) -> io::Result<Signals>
+        always io { specs.io.Own (specs.signals.IsSubscribing signals.now io.old) io.log }
+        ensures io { specs.signals.Subscribes signals.now io.old io.new result }
+    {
+        if thread::has_spawned() {
+            return Err(Error::with_message(message!(Unsupported, "a thread was started before subscribing")));
+        }
+
+        let (set, bits) = set_of(signals);
+        let descriptor = io::described(io::decode(macos::kqueue()))? as u32;
+        let changes = CHANGES;
+        if let Err(error) = io::described(io::decode(macos::kevent_change(descriptor, Some(&changes), KNOWN, 0, 0, 0))) {
+            unsafe { macos::close(descriptor) };
+            return Err(error);
+        }
+        if let Err(error) = io::described(io::decode(macos::sigprocmask_block(SIG_BLOCK, Some(&set), 0))) {
+            unsafe { macos::close(descriptor) };
+            return Err(error);
+        }
+        Ok(Signals { file: OwnedFd { descriptor }, set: bits })
+    }
+
+    /// Waits for one of the signals, and takes it. One that is sent again before it is read may come only once.
+    #[partial]
+    #[never_panics]
+    #[unconfined]
+    pub fn wait(&self) -> io::Result<Signal>
+        always io { specs.io.Own (specs.signals.IsWaiting self.now io.old) io.log }
+        ensures io { (it : specs.signals.IsWaiting self.now io.old io.new) × specs.signals.Gives it.last.call result }
+    {
+        loop {
+            // A `struct kevent`, which starts with the signal's number. It starts as zeros each time, and no signal is 0.
+            let mut event: [u8; 32] = [0; 32];
+            match io::decode(macos::kevent(self.file.descriptor, None, 0, &mut event, 1, None)) {
+                Ok(0) => return Err(Error::from(ErrorKind::InvalidData)),
+                Ok(_) => {
+                    let Some(signal) = Signal::from_number(event[0] as u32) else {
+                        return Err(Error::from(ErrorKind::InvalidData));
+                    };
+                    if self.set >> (signal.number() - 1) & 1 == 1 {
+                        return Ok(signal);
+                    }
+                }
+                Err(errno) => Error::from_errno(errno).unless_interrupted()?,
+            }
+        }
+    }
+
+    /// Unlike a drop, this reports a failure. The descriptor is closed either way.
+    #[partial]
+    #[never_panics]
+    #[unconfined]
+    pub fn close(self) -> io::Result<usize>
+        always io { specs.io.Own (specs.macos.Appends (specs.signals.closing self) io.old) io.log }
+        ensures io { specs.signals.Answers (specs.signals.closing self) io.old io.new result }
+    {
+        let kept = ManuallyDrop::new(self);
+        io::described(io::decode(unsafe { macos::close(kept.file.descriptor) }))
+    }
+}
+
+impl Drop for Signals {
+    #[partial]
+    #[never_panics]
+    #[unconfined]
+    fn drop(&mut self);
+}
+
+impl AsFd for Signals {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.file.as_fd()
+    }
+}
+
+impl AsRawFd for Signals {
+    fn as_raw_fd(&self) -> RawFd {
+        self.file.as_raw_fd()
+    }
+}
+
+/// macOS's `sigset_t`, in which signal `n` is bit `n - 1`, and the bits.
+#[partial]
+#[never_panics]
+fn set_of(signals: &[Signal]) -> ([u8; 4], u32)
+    ensures value { result.0 ≡ specs.signals.as_bytes (specs.signals.bits signals.now) }
+{
+    let mut set: u32 = 0;
+    for signal in signals {
+        set |= 1 << (signal.number() - 1);
+    }
+    ([(set % 256) as u8, (set / 0x100 % 256) as u8, (set / 0x1_0000 % 256) as u8, (set / 0x100_0000) as u8], set)
+}
+

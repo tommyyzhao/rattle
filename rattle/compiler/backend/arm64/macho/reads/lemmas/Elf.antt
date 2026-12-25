@@ -1,0 +1,116 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What `arm64_macho`'s reading of the linker's file finds in the headers that the linker writes.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_macho.specs use aligns_fit, loads_of, read_le
+from native.Bool use leb, leb-eq-true_iff
+from std.Bool use and-eq-true_iff, true
+from Rattle.link.specs.Internal.Bytes use HasAt
+from std.List use [], ◌∷◌
+from Rattle.link.specs.Internal.Elf use Bounds, bounds_of, headers
+from Rattle.link.specs.Internal.Layout use address_in
+from Rattle.link.specs.Lemmas.Program use can_write
+from Rattle.link.specs.Lemmas.Sections use size_is_small
+from Rattle.link.specs.Shape use LaidOut
+from Rattle.link.types use Bss, Data, Pointers, Rodata, Tables, Text, ThreadLocals
+from Rattle.object.specs.Object use Object
+from Rattle.object.types use Runtime, Start
+from native.List use length
+from std.List use List
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Reads in a part are reads in the whole.
+pub read-in : (whole part : List ℕ) (offset : ℕ) → HasAt whole offset part
+    → (count i : ℕ) → i + count ≤ length part → read_le whole (offset + i) count ≡ read_le part i count
+read-in whole part offset has zero i _ = refl
+read-in whole part offset has (suc count) i fits =
+    let here = has.byte i (omega fits) in
+    let moved : offset + i + 1 ≡ offset + (i + 1) = omega in
+    rw (here, moved, read-in whole part offset has count (i + 1) (omega fits)) refl
+
+-- The linker's headers: the entry, and the three segments that are loaded, each from its address in the file.
+pub linker-loads : (file : List ℕ) (bounds : Bounds) (entry table : ℕ) → HasAt file 0 (headers bounds entry table)
+    → bounds.text ≤ bounds.variables → bounds.variables ≤ bounds.zeros → bounds.zeros ≤ bounds.end → bounds.end < 2 ^ 64
+    → entry < 2 ^ 64
+    → (read_le file 24 8 ≡ entry)
+      × (loads_of file (read_le file 32 8) 0 (read_le file 56 4 % 65536)
+        ≡ [ record { address = 0; size = bounds.text; offset = 0; stored = bounds.text },
+            record { address = bounds.text; size = bounds.variables - bounds.text; offset = bounds.text; stored = bounds.variables - bounds.text },
+            record { address = bounds.variables; size = bounds.end - bounds.variables; offset = bounds.variables;
+              stored = bounds.zeros - bounds.variables } ])
+linker-loads file bounds entry table has a b c d small =
+    let H = headers bounds entry table in
+    let sized : length H ≡ 456 = refl in
+    let r24 : read_le file 24 8 ≡ entry = read-in file H 0 has 8 24 (omega sized) ∙ omega (a, b, c, d, small) in
+    let r32 : read_le file 32 8 ≡ 64 = read-in file H 0 has 8 32 (omega sized) ∙ omega (a, b, c, d, small) in
+    let r56 = read-in file H 0 has 4 56 (omega sized) in
+    let r64 = read-in file H 0 has 4 64 (omega sized) in
+    let r120 = read-in file H 0 has 4 120 (omega sized) in
+    let r176 = read-in file H 0 has 4 176 (omega sized) in
+    let r232 = read-in file H 0 has 4 232 (omega sized) in
+    let r288 = read-in file H 0 has 4 288 (omega sized) in
+    let r344 = read-in file H 0 has 4 344 (omega sized) in
+    let r400 = read-in file H 0 has 4 400 (omega sized) in
+    let r128 : read_le file 128 8 ≡ 0 = read-in file H 0 has 8 128 (omega sized) ∙ omega (a, b, c, d, small) in
+    let r136 : read_le file 136 8 ≡ 0 = read-in file H 0 has 8 136 (omega sized) ∙ omega (a, b, c, d, small) in
+    let r152 : read_le file 152 8 ≡ bounds.text = read-in file H 0 has 8 152 (omega sized) ∙ omega (a, b, c, d, small) in
+    let r160 : read_le file 160 8 ≡ bounds.text = read-in file H 0 has 8 160 (omega sized) ∙ omega (a, b, c, d, small) in
+    let r184 : read_le file 184 8 ≡ bounds.text = read-in file H 0 has 8 184 (omega sized) ∙ omega (a, b, c, d, small) in
+    let r192 : read_le file 192 8 ≡ bounds.text = read-in file H 0 has 8 192 (omega sized) ∙ omega (a, b, c, d, small) in
+    let r208 : read_le file 208 8 ≡ bounds.variables - bounds.text = read-in file H 0 has 8 208 (omega sized) ∙ omega (a, b, c, d, small) in
+    let r216 : read_le file 216 8 ≡ bounds.variables - bounds.text = read-in file H 0 has 8 216 (omega sized) ∙ omega (a, b, c, d, small) in
+    let r240 : read_le file 240 8 ≡ bounds.variables = read-in file H 0 has 8 240 (omega sized) ∙ omega (a, b, c, d, small) in
+    let r248 : read_le file 248 8 ≡ bounds.variables = read-in file H 0 has 8 248 (omega sized) ∙ omega (a, b, c, d, small) in
+    let r264 : read_le file 264 8 ≡ bounds.zeros - bounds.variables = read-in file H 0 has 8 264 (omega sized) ∙ omega (a, b, c, d, small) in
+    let r272 : read_le file 272 8 ≡ bounds.end - bounds.variables = read-in file H 0 has 8 272 (omega sized) ∙ omega (a, b, c, d, small) in
+    (r24, rw (r32, r56, r64, r120, r176, r232, r288, r344, r400, r128, r136, r152, r160, r184, r192, r208, r216, r240, r248, r264, r272) refl)
+
+-- What `link` promises of its file, read as `arm64_macho` reads it.
+pub laid-loads : (objects : List Object) (file : List ℕ) (laid : LaidOut objects file)
+    → let sizes = laid.layout.sizes in
+      let bounds = bounds_of sizes in
+      (read_le file 24 8 ≡ address_in laid.layout (Runtime Start))
+      × (loads_of file (read_le file 32 8) 0 (read_le file 56 4 % 65536)
+        ≡ [ record { address = 0; size = bounds.text; offset = 0; stored = bounds.text },
+            record { address = bounds.text; size = bounds.variables - bounds.text; offset = bounds.text; stored = bounds.variables - bounds.text },
+            record { address = bounds.variables; size = bounds.end - bounds.variables; offset = bounds.variables;
+              stored = bounds.zeros - bounds.variables } ])
+laid-loads objects file laid =
+    let sizes = laid.layout.sizes in
+    let s0 = size_is_small sizes Pointers in
+    let s1 = size_is_small sizes Rodata in
+    let s2 = size_is_small sizes Text in
+    let s3 = size_is_small sizes Data in
+    let s4 = size_is_small sizes Bss in
+    let s5 = size_is_small sizes Tables in
+    let s6 = size_is_small sizes ThreadLocals in
+    let writes = can_write objects laid.is_layout laid.is_pointers laid.is_rodata laid.is_text laid.is_variables in
+    linker-loads file (bounds_of sizes) (address_in laid.layout (Runtime Start)) laid.table laid.has_headers
+      omega omega omega (omega (s0, s1, s2, s3, s4, s5, s6)) (omega (s0, s1, s2, s3, s4, s5, s6, writes.has_entry))
+
+-- What `link` promises of its file, with `mac.rt`'s check of each load's alignment: the layout's is at most a page.
+pub laid-align : (objects : List Object) (file : List ℕ) (laid : LaidOut objects file)
+    → aligns_fit file (read_le file 32 8) 0 (read_le file 56 4 % 65536) ≡ true
+    → laid.layout.sizes.align ≤ 16384
+laid-align objects file laid fits =
+    let sizes = laid.layout.sizes in
+    let H = headers (bounds_of sizes) (address_in laid.layout (Runtime Start)) laid.table in
+    let has = laid.has_headers in
+    let sized : length H ≡ 456 = refl in
+    let small : sizes.align < 2 ^ 64 = omega sizes.fits in
+    let r32 = read-in file H 0 has 8 32 (omega sized) in
+    let r56 = read-in file H 0 has 4 56 (omega sized) in
+    let k0 = read-in file H 0 has 4 64 (omega sized) in
+    let k1 = read-in file H 0 has 4 120 (omega sized) in
+    let k2 = read-in file H 0 has 4 176 (omega sized) in
+    let k3 = read-in file H 0 has 4 232 (omega sized) in
+    let k4 = read-in file H 0 has 4 288 (omega sized) in
+    let k5 = read-in file H 0 has 4 344 (omega sized) in
+    let k6 = read-in file H 0 has 4 400 (omega sized) in
+    let a1 : read_le file 168 8 ≡ sizes.align = read-in file H 0 has 8 168 (omega sized) ∙ omega small in
+    let a2 = read-in file H 0 has 8 224 (omega sized) in
+    let a3 = read-in file H 0 has 8 280 (omega sized) in
+    let opened = rw (r32, r56, k0, k1, k2, k3, k4, k5, k6, a1, a2, a3) at fits in
+    (leb-eq-true_iff _ _).0 ((and-eq-true_iff (leb sizes.align 16384) true).0 opened).0

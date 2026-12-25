@@ -1,0 +1,121 @@
+"""prove.py STEP CRATE...   STEP: logic | iface | contracts | theorem | all"""
+import os,sys,subprocess,hashlib,struct,time
+from concurrent.futures import ThreadPoolExecutor
+# Proves single crates of the arm64 backend, with a native compiler: RATTLE=... prove.py STEP CRATE...
+S=os.path.realpath(os.path.dirname(os.path.abspath(__file__))+'/../../../..'); P=S+'/port-macos'; R=os.environ.get('RATTLE',P+'/build/rattle-a64')
+from layer import lay_out
+import logic
+step,*names=sys.argv[1:]; tree=lay_out(); out=os.environ.get('OUT',P+('/build/proved' if logic.TARGET=='aarch64-macos' else '/build/proved-x86')); os.makedirs(out,exist_ok=True)
+ARM=logic.TARGET=='aarch64-macos' 
+C={l.split()[0]:l.split()[1:] for l in open(P+'/seed/crates.txt')}
+# The arm64 tree's own crates, and what it leaves out.
+if ARM:
+    C['arm64_theory']=['compiler/backend/arm64/theory/src/lib.rt','core','os','access','heap','global','alloc','std','std_lemmas','goal_lemmas','limits','base','object','assembler']
+    # On this branch the interface's processor is arm64, and nothing rests on the proof about x86's.
+    for n in('o3_interface','runtime_theory','x64_linking'): C[n].remove('assembler_theory')
+    # These say what x86's bytes are, and what its processor and a process of its Linux do, so only the x86
+    # compiler's proofs have them. The proofs about the runtime will come back once they have an arm64 process.
+    X86S={'parts','x64_performs','x86_processor','x64_encode','linux','runtime_theory','x64_linking'}
+    # A crate whose code uses one of them, as `flat` uses `x64_encode`, or whose logic does, keeps it.
+    def uses(n,d):
+        # The crate's own folders, in the target's tree: the overlay replaces some of upstream's files, and other
+        # crates can sit inside a crate's folder.
+        base=os.path.dirname(os.path.dirname(C[n][0])).removeprefix('build/')
+        said={'.rt':rf'(?<!::)\b{d}::','.antt':rf'\bRattle\.{d}\.'}
+        return any(re.search(said[e],open(os.path.join(q,f)).read()) for k in('src','specs','lemmas','proofs') for q,_,ff in os.walk(f'{tree}/{base}/{k}',followlinks=True) for f in ff for e in said if f.endswith(e))
+    import re
+    for n in C: C[n]=[C[n][0]]+[d for d in C[n][1:] if d not in X86S or uses(n,d)]
+    C['o3_interface'].insert(C['o3_interface'].index('assembler')+1,'arm64_theory')
+    C['arm64_linking']=['compiler/backend/arm64/linking/src/lib.rt','core','layout','tables','table_linking','table_listings','x64_refinement','x64_backend','o3_interface','linked','object','assembler','arm64_theory','base','mir','std']
+    C['arm64_witness']=['compiler/backend/arm64/witness/src/lib.rt',*C['arm64_linking'][1:-3],'arm64_linking','base','mir','std']
+    C['arm64_loading']=['compiler/backend/arm64/loading/src/lib.rt',*C['arm64_linking'][1:-3],'link','arm64_linking','base','mir','std']
+    C['codegen'].insert(C['codegen'].index('base'),'arm64_loading')
+    C['arm64_macho_reads']=['compiler/backend/arm64/macho/reads/src/lib.rt','core','object','base','goal_lemmas','std_lemmas','limits','pool','link','std','arm64_macho']
+    C['arm64_hosted']=['compiler/backend/arm64/hosted/src/lib.rt','core','x64','machine','x64_theory','assembler','arm64_theory','object','goal_lemmas','std_lemmas','std']
+    C['arm64_performs']=['compiler/backend/arm64/performs/src/lib.rt','core','x64','machine','x64_theory','assembler','arm64_theory','object','std']
+libs=logic.libraries()  # those that the compiler is built with come first
+b='compiler/backend/'
+libs+=[(n,p+'/src') for n,p in [('RattleBehavior',b+'refinement/behavior'),('RattleInstances',b+'refinement/instances'),('RattleFunction',b+'refinement/function'),('RattleThreads',b+'refinement/threads'),('RattleUsable',b+'abi/layout/usable'),('RattleTables',b+'abi/tables/model'),('RattleTableRuntime',b+'abi/tables/runtime'),('RattleTableAssembly',b+'abi/tables/assembly'),('RattleTableCache',b+'abi/tables/cache'),('RattleLists','compiler/base/lists'),('RattleLemmas','compiler/lemmas'),('Arm64',b+'arm64/model')]]
+if ARM: libs+=[('Arm64Process',b+'arm64/process/src')]  # a macOS process; it names macOS's calls
+libs+=[('X86','../x86-model/x86/antt/X86'),('X86User','../x86-model/x86-user/antt/X86User')]+[('RattleX86'+n.capitalize(),b+'refinement/model/'+n+'/src') for n in('words','arithmetic','floats','decoding','execution','instructions','process')]
+libs+=[('RattleMirOptimizer','compiler/backend/passes/common/theory/src'),('RattleTameRoutines','compiler/backend/passes/common/routines/src'),('RattlePruning','compiler/backend/passes/prune/theory/src'),('RattlePlans','compiler/backend/passes/optimize/plans/src'),('RattleStaticReads','compiler/backend/passes/statics/theory/src'),('RattleOneThread','compiler/backend/passes/atomics/theory/src'),('RattleRecursion','compiler/backend/passes/recursion/theory/src'),('RattleSpecializer','compiler/backend/passes/quick-specialize/theory/src')]  # the optimizer's
+def hashes(): open(out+'/hashes','w').write(logic.hashes(tree)+''.join(logic.line(tree,n,p) for n,p in libs[len(logic.libraries()):]))
+L=['--logic-hashes',out+'/hashes']+[w for n,p in libs for w in('--logic',f'{n}={p}')]
+def closure(n,s=None):
+    s=[] if s is None else s
+    for d in C[n][1:]:
+        closure(d,s)
+        if d not in s: s.append(d)
+    return s
+lib='core,os,access,heap,global,alloc,std'
+import re
+# A crate's folder. What is generated has its specs and proofs in the sources.
+def folder(n): return os.path.dirname(os.path.dirname(C[n][0])).removeprefix('build/')
+def unproved(n):
+    f=f'{tree}/{folder(n)}/BUILD.bazel'; m=re.search(r'\n    unproved = \[(.*?)\]',open(f).read(),re.S)
+    return [w for x in re.findall(r'"([^"]+)"',m[1]) for w in('--unproved-module',x)] if m else []
+# Upstream's proofs about a process of x86's Linux. They wait for an arm64 one, and nothing here may use them, so
+# they are left out with the lines that name them. `arm64_linking` and `arm64_loading` stand in for what's needed.
+WAITS={'runtime_theory':'*','x64_linking':'Compiled Functions Holes Loads Locals Recipes Runtime Serving Statics Stubs Tables Theorem Values Words'.split(),
+       'codegen':['AnyClaim']}
+if not ARM: WAITS={}
+def waits(n,rel): return n in WAITS and (WAITS[n]=='*' or rel.split('/')[0].removesuffix('.antt') in WAITS[n])
+def without_waiting(n,path):
+    f=f'{out}/{n}.Lemmas.antt'
+    t=''.join(l for l in open(path) if not(l.startswith('pub mod ') and waits(n,l.split()[2])))
+    if not os.path.exists(f) or open(f).read()!=t: open(f,'w').write(t)
+    return f
+def antt(opt,n,which):
+    base=folder(n); r=[]
+    for d,pre in which:
+        for q,_,ff in os.walk(f'{tree}/{base}/{d}'):
+            for f in sorted(ff):
+                if f.endswith('.antt'):
+                    full=os.path.join(q,f); rel=os.path.relpath(full,f'{tree}/{base}/{d}')
+                    if opt=='P-impls' and not(rel=='Impls.antt' or rel.startswith('Impls/')): continue
+                    key='../proofs/'+rel if opt=='P-impls' else pre+rel
+                    if waits(n,rel.removeprefix('Lemmas/') if d=='specs' and rel.startswith('Lemmas/') else rel) and (d=='lemmas' or rel.startswith('Lemmas/')): continue
+                    if d=='specs' and rel=='Lemmas.antt' and n in WAITS: full=without_waiting(n,full)
+                    r+=['--antt',f'{key}={os.path.relpath(full,tree)}']
+    return r
+def run(name,st,args,o):
+    t=time.time(); r=subprocess.run([R,st,'--target',logic.TARGET,'--library-crates',lib,'--crate-name',name,'--output',o,*args],cwd=tree,capture_output=True,text=True)
+    print(f'{name} {st} exit {r.returncode} {time.time()-t:.0f}s',flush=True)
+    if r.returncode or r.stderr: open(f'{o}.log','w').write(r.stdout+r.stderr); print((r.stdout+r.stderr)[:int(os.environ.get("SHOW","1500"))],flush=True)
+    return r.returncode
+def ifs(n): return [w for d in C[n][1:] for w in('--interface',f'{out}/{d}.interface','--codegen-interface',f'{out}/{d}.codegen-interface')]
+J=os.environ.get('J','4')
+if step=='logic':
+    old=open(out+'/hashes').read() if os.path.exists(out+'/hashes') else ''
+    hashes()
+    if old!=open(out+'/hashes').read(): subprocess.run(f'rm -rf {out}/logic {out}/*.contracts* {out}/*.theorem*',shell=True)
+    sys.exit(run('checked','logic',['--threads','12',*L],out+'/logic'))
+order=[]
+for n in names:
+    for d in closure(n)+[n]:
+        if d not in order: order.append(d)
+if step=='iface':
+    for n in order:
+        for k in('interface','codegen-interface'):
+            if run(n,k,[*ifs(n),C[n][0]],f'{out}/{n}.{k}'): sys.exit(1)
+ck=['--checked-logic',out+'/logic']
+def cons(n): return [w for d in closure(n) for w in('--contracts',f'{out}/{d}.contracts')]
+def newest(n):
+    base=f'{tree}/{folder(n)}'
+    return max([os.path.getmtime(os.path.join(d,f)) for k in('src','specs','lemmas','proofs') for d,_,ff in os.walk(f'{base}/{k}') for f in ff]+[0])
+def fresh(n):
+    f=f'{out}/{n}.contracts'
+    # A build of the compiler has its own antt, which can't read what another wrote.
+    return os.path.exists(f) and os.path.getmtime(f)>max([newest(n),os.path.getmtime(R)]+[os.path.getmtime(f'{out}/{d}.contracts') for d in closure(n)])
+if step=='contracts':
+    # A crate that rests on one that failed is skipped; the others go on, and the step fails at the end.
+    failed=[]
+    for n in order:
+        if any(d in failed for d in closure(n)): failed.append(n); print(f'{n} contracts skipped',flush=True); continue
+        if fresh(n): continue
+        subprocess.run(f'rm -rf {out}/{n}.contracts* {out}/{n}.theorem*',shell=True)
+        if run(n,'contracts',['--threads','12',*ck,*L,*ifs(n),*cons(n),*antt('S',n,[('specs',''),('lemmas','Lemmas/')]),*antt('P-impls',n,[('proofs','')]),'--untracked',C[n][0]],f'{out}/{n}.contracts'): failed.append(n)
+    sys.exit(1 if failed else 0)
+if step=='theorem':
+    for n in names:
+        if run(n,'theorem',['--threads','12',*ck,*L,*ifs(n),*cons(n),'--contracts',f'{out}/{n}.contracts',*unproved(n),*antt('T',n,[('proofs','')]),'--untracked',C[n][0]],f'{out}/{n}.theorem'): sys.exit(1)

@@ -1,0 +1,6 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The wrappers of macOS's calls, and what the tactic leaves of `signal`. They share `System.Linux`'s rules and steps.
+mod Macos {𝓁} where
+pub mod Wrappers
+pub mod Signals

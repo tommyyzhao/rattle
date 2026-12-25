@@ -1,0 +1,25 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The goals that the generator leaves for `usable` and `decode_message`.
+from RattleGenerated.Prelude use ThisTarget
+mod Answers {𝓁} ⦃this_target : ThisTarget⦄ where
+use Rattle.std.crate.needs {𝓁} as needs
+from native.Bool use eqb
+from std.Bool use false, true, ◌&&◌
+from std.Logic use inl, inr
+from std.Path use ◌≡◌
+
+pub io-vectored-usable : needs.io-vectored-usable-needs
+io-vectored-usable = record {
+  returns = λ it. elim it.if-count-lt1024.branch [
+    | inl way ↦ omega only (way.value-is, way.if-count-lt1024.is)
+    | inr way ↦ omega only (way.value-is, way.if-count-lt1024.is)
+  ];
+}
+
+pub io-messages-decode_message : needs.io-messages-decode_message-needs
+io-messages-decode_message = record {
+  decode-requires = λ it. it.requires;
+  returns = λ it. elim it.match-decode.branch [ inl way ↦ grind | inr way ↦ grind ];
+}

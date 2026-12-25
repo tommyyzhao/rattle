@@ -3,7 +3,7 @@
 
 //! In the last crate, each function's first line has to end with its summary, as a comment.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 #![total(derives)]
 
 use crate_loader::Crate;

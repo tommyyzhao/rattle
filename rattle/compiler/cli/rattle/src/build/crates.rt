@@ -7,7 +7,7 @@ use cli::arguments::{Arguments, has_name, name_and_path, parse_name};
 use cli::disk;
 use link_versions::Versions;
 use mir_library::Layouts;
-use resolve::Interface;
+use resolve::{BuildTarget, Interface};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -24,6 +24,8 @@ pub struct Crate<'a> {
     pub has_debug_assertions: bool,
     /// Whether its operators, indices and panics check and print at run time, as the Rust dialect's do.
     pub has_checks: bool,
+    /// The build's processor and system.
+    pub target: BuildTarget,
     pub edition: Option<u16>,
     pub variables: Vec<(String, String)>,
     /// Whether a `.windows.rt` file stands in for its `.rt` file.
@@ -225,6 +227,7 @@ fn parse_one<'a>(
         features: arguments.features_of(name),
         has_debug_assertions: arguments.has_debug_assertions(name),
         has_checks: arguments.has_checks(name),
+        target: arguments.target,
         edition: arguments.edition_of(name),
         variables: arguments.variables_of(name),
         is_windows: arguments.is_windows,

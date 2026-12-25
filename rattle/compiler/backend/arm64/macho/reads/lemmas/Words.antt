@@ -1,0 +1,42 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The words that the loader takes apart: a pointer of the chain and an import's.
+
+from Prim.Native.Nat use bit_or, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_macho.specs use chain_word
+from native.Bits use bit_or_comm, mul-two-pow-bit_or
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- How many 4-byte steps there are to the next pointer.
+abbrev pub step_of : (count i : ℕ) → ℕ
+step_of count i = cond (eqb (i + 1) count) 0 2
+
+pub step-small : (b : Bool) → cond b 0 2 ≤ 2
+step-small true = omega
+step-small false = omega
+
+-- A pointer: the top bit, the steps to the next in bits 51 to 62, and the import's number below.
+pub chain-word : (count i : ℕ) → i < 2 ^ 24 → chain_word count i ≡ 2 ^ 63 + step_of count i * 2 ^ 51 + i
+chain-word count i small =
+    let next = step_of count i in
+    let few : next ≤ 2 = step-small (eqb (i + 1) count) in
+    let kept : next * 2 ^ 51 % 2 ^ 64 ≡ next * 2 ^ 51 = omega few in
+    let top : 2 ^ 63 ≡ 1 * 2 ^ 63 = omega in
+    let below : next * 2 ^ 51 < 2 ^ 63 = omega few in
+    let high : bit_or (2 ^ 63) (next * 2 ^ 51) ≡ 1 * 2 ^ 63 + next * 2 ^ 51 =
+        ap (λ a. bit_or a (next * 2 ^ 51)) top ∙ mul-two-pow-bit_or 63 1 (next * 2 ^ 51) below in
+    let moved : 1 * 2 ^ 63 + next * 2 ^ 51 ≡ (2 ^ 39 + next * 2 ^ 27) * 2 ^ 24 = omega in
+    ap (λ x. bit_or (bit_or (2 ^ 63) x) i) kept
+    ∙ ap (λ x. bit_or x i) (high ∙ moved)
+    ∙ mul-two-pow-bit_or 24 (2 ^ 39 + next * 2 ^ 27) i small
+    ∙ omega
+
+-- An import's word: its library, 1, and where its name is, above.
+pub import-word : (at : ℕ) → at < 2 ^ 23 → bit_or 1 (at * 2 ^ 9 % 2 ^ 32) ≡ at * 2 ^ 9 + 1
+import-word at small =
+    let kept : at * 2 ^ 9 % 2 ^ 32 ≡ at * 2 ^ 9 = omega small in
+    let one : 1 < 2 ^ 9 = omega in
+    ap (λ x. bit_or 1 x) kept ∙ bit_or_comm 1 (at * 2 ^ 9) ∙ mul-two-pow-bit_or 9 at 1 one

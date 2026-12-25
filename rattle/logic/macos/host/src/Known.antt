@@ -1,0 +1,71 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- macOS has what crates ask of a host: Linux's `RattleLinuxHost.Proofs.known_linux`, with macOS's table.
+--
+-- The loader is Linux's `known_linux_loader`. It is about the program's arguments and environment only, and macOS
+-- gives them as Linux does: as strings of bytes that end in 0, which the runtime makes into the same statics. macOS
+-- allows at most 1 MiB of them (`kern.argmax`), so they fit the 2^31 bytes that `are_possible` asks for.
+
+mod Known {𝓁} where
+from Prim.Native.String use String
+from RattleDescriptions.Linking.HostFacts {𝓁} use
+    Has64BitPointers, HasSystemCall, HasTarget, Supports, SupportsAtomicPointers, SupportsMapping,
+    SupportsSystemCalls, SupportsThreads, fact_for_call
+from RattleDescriptions.Use {𝓁} use Host
+from RattleLanguage.Limits use CompilationConfig
+from RattleLanguage.Target use x86_64
+from RattleLinuxHost.Loading {𝓁} use known_linux_loader
+from RattleLinuxHost.Proofs {𝓁} use x86_64_is_valid
+from RattleMacos.Calls use Row, every_row
+from RattleMacosHost.Host {𝓁} use macos_host
+from RattleMacosHost.Proofs use Described, described
+from RattleSpecs.ThisTarget use targeting
+from RattleStatements.Linking.Programs {𝓁} use HostFact, KnownHost, nothing_foreign
+from std.List use List, map, ◌++◌, ◌∷◌, []
+from std.Option use Option, none, some
+from std.Path use refl
+
+abbrev Offers : (name : String) → Option (Described name) → Host → Type 0
+Offers name (some it) = HasSystemCall name it.0
+Offers _ none = λ _. Unit {0}
+
+pub offered : (limits : CompilationConfig) (name : String) (found : Option (Described name))
+    → Offers name found (macos_host limits)
+offered _ _ (some it) = it.1
+offered _ _ none = tt
+
+abbrev pub call_fact : (limits : CompilationConfig) (name : String) → HostFact (macos_host limits)
+call_fact limits name = record {
+  id = fact_for_call name;
+  Holds = Offers name (described name);
+  proof = offered limits name (described name);
+}
+
+pub supports_core : (limits : CompilationConfig) → Supports (macos_host limits)
+supports_core _ = record { aligns_atomics = omega; aligns_pages = refl }
+
+pub supports_atomic_pointers :
+    (limits : CompilationConfig) → SupportsAtomicPointers (macos_host limits)
+supports_atomic_pointers _ = record { aligned = refl; wide = omega; aligns_words = omega }
+
+-- Each function of the table, and the two that the runtime gives: `exit`, and `report`, which writes to stderr.
+abbrev pub call_names : List String
+call_names = map (λ (row : Row). row.name) every_row ++ [ "exit", "report" ]
+
+abbrev pub known_macos : (limits : CompilationConfig) → KnownHost (macos_host limits)
+known_macos limits = record {
+  valid = x86_64_is_valid;
+  foreign = nothing_foreign;
+  loading = known_linux_loader;
+  facts =
+      [
+        record { id = 0; Holds = Supports; proof = supports_core limits },
+        record { id = 1; Holds = SupportsAtomicPointers; proof = supports_atomic_pointers limits },
+        record { id = 2; Holds = Has64BitPointers; proof = record { size = refl } },
+        record { id = 3; Holds = HasTarget (targeting x86_64); proof = record { it = refl } },
+        record { id = 4; Holds = SupportsMapping; proof = record { it = refl } },
+        record { id = 5; Holds = SupportsThreads; proof = record { it = refl } },
+        record { id = 6; Holds = SupportsSystemCalls; proof = record { it = refl } },
+      ]
+      ++ map (call_fact limits) call_names;
+}

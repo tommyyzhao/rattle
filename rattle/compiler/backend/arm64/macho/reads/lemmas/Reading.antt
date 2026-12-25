@@ -1,0 +1,32 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Numbers read out of bytes, as the loader reads them.
+
+from Arm64Process.Loading use byte_at, little, u32_at, u64_at
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.Bits use little_endian
+from native.List use get_or, get_or-append_right, length
+from std.List use List, ◌++◌, ◌∷◌
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+-- Reading past what comes before.
+pub read-past : (pre rest : List ℕ) (count k : ℕ) → little count (pre ++ rest) (length pre + k) ≡ little count rest k
+unfolding little byte_at
+read-past pre rest zero k = refl
+read-past pre rest (suc count) k =
+    let after : length pre ≤ length pre + k = omega in
+    let back : length pre + k - length pre ≡ k = omega in
+    let here : get_or (pre ++ rest) (length pre + k) 0 ≡ get_or rest k 0 =
+        get_or-append_right pre rest 0 (length pre + k) after ∙ ap (λ i. get_or rest i 0) back in
+    let next : length pre + k + 1 ≡ length pre + (k + 1) = omega in
+    rw (here, next, read-past pre rest count (k + 1)) refl
+
+-- A number's 4 or 8 bytes, low byte first, read back.
+pub read4 : (a : ℕ) (rest : List ℕ) → u32_at (little_endian 4 a ++ rest) 0 ≡ a % 2 ^ 32
+unfolding u32_at little byte_at
+read4 a rest = omega
+
+pub read8 : (a : ℕ) (rest : List ℕ) → u64_at (little_endian 8 a ++ rest) 0 ≡ a % 2 ^ 64
+unfolding u64_at little byte_at
+read8 a rest = omega

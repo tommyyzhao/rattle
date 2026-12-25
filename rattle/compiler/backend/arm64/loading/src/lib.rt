@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The proof that a file from the linker, once it is loaded and started, is laid out as `arm64_linking` asks.
+//!
+//! `specs/Image.antt` says what a loader gives, and `specs/Started.antt` what the start code has to
+//! do. Neither names an operating system. `lemmas/Linux.antt` gets the first from the model of Linux's
+//! loader that the linker's own contract uses. `lemmas/Theorem.antt` has the result.
+
+#![targets("x86_64-linux", "aarch64-macos")]
+#![total]

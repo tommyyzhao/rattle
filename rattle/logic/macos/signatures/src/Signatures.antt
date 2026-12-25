@@ -1,0 +1,65 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What a crate assumes of each call of macOS's. The link checks it against what `host/` proves of the table.
+
+from Prim.Native.String use String
+from RattleLanguage.Options use bind
+from RattleMacos.Calls use Row, rows
+use RattleMacos.Calls as table
+from RattleMacos.SystemCalls use receiving_flags, row_test, same_name, sending_flags
+-- What std's contracts say of an open's flags, as the table has it.
+pub from RattleLinux.SystemCalls use has_flag
+pub from RattleMacos.SystemCalls use has_only_the_bits, may_open
+from RattleMacosSignatures.Shapes use Test, shapes
+from RattleSpecs.SystemCalls use CallSignature, stops_program
+from native.Bool use eqb
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Option use Option, get_or, none, some
+
+abbrev pub look_up : {A : Type 0} → List (String × A) → String → Option A
+look_up [] _ = none
+look_up (first ∷ rest) name = elim (same_name first.0 name) [ true ↦ some first.1 | false ↦ look_up rest name ]
+
+-- A row's own test, from the table. The others take any arguments.
+abbrev pub test_of : (name : String) → Test
+test_of name =
+    elim (look_up [ ("report", tt), ("readv", tt), ("writev", tt), ("preadv", tt), ("pwritev", tt), ("exit", tt) ] name) [
+      | some _ ↦ λ _. true
+      | none ↦ elim (look_up [ ("sendmsg", sending_flags), ("recvmsg", receiving_flags) ] name) [
+          | some may_pass ↦ λ argument. may_pass (argument 2)
+          | none ↦ row_test name
+        ]
+    ]
+
+abbrev pub signature_of : (name : String) → Option CallSignature
+signature_of name = bind (look_up shapes name) λ shape. some (shape (test_of name))
+
+-- The link refuses a name that has no signature.
+abbrev pub named : String → CallSignature
+named name = get_or (signature_of name) stops_program
+
+abbrev pub row_named : String → List Row → Option Row
+row_named _ [] = none
+row_named name (row ∷ rest) = elim (same_name row.name name) [ true ↦ some row | false ↦ row_named name rest ]
+
+abbrev pub is_command_first : table.Test → Bool
+is_command_first (table.Test.has_command index _) = eqb index 0
+is_command_first _ = false
+
+-- The command that picks the row is the call's first argument, as `sysconf`'s is.
+abbrev pub starts_with_command : String → Bool
+starts_with_command name = elim (row_named name rows) [ some row ↦ is_command_first row.test | none ↦ false ]
+
+-- The calls whose signatures proofs about files name most.
+abbrev pub openat : CallSignature
+openat = named "openat"
+
+abbrev pub close : CallSignature
+close = named "close"
+
+abbrev pub fstat : CallSignature
+fstat = named "fstat"
+
+abbrev pub renameatx_np : CallSignature
+renameatx_np = named "renameatx_np"

@@ -1,0 +1,424 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Instructions on lanes of vector registers.
+
+use crate::bitmask;
+use crate::words::{ADDRESS, VALUE, Words};
+use machine::{Float, FloatUn, Size, Width};
+use x64::{FloatLaneOp, LaneOp, Mix, Op, PackedOp, ShiftOp, Whole, Xm};
+
+const T: u32 = 16;
+const U: u32 = 17;
+const S: u32 = 18;
+const R: u32 = 19;
+const LOADED: u32 = 20;
+
+fn code(width: Width) -> u32 {
+    match width {
+        Width::W8 => 0,
+        Width::W16 => 1,
+        Width::W32 => 2,
+        Width::W64 => 3,
+    }
+}
+
+fn read(w: &mut Words, xm: Xm) -> u32 {
+    match xm {
+        Xm::Xmm { xmm } => w.v(xmm),
+        Xm::Mem { mem } => {
+            let at = w.at(mem, 4);
+            w.vector_at(true, 4, LOADED, at);
+            LOADED
+        }
+    }
+}
+
+fn copy(w: &mut Words, d: u32, n: u32) {
+    if d != n {
+        w.three(0x4EA0_1C00, d, n, n);
+    }
+}
+
+/// Where the mask in `mask` is set `a`, and else `b`.
+fn choose(w: &mut Words, d: u32, mask: u32, a: u32, b: u32) {
+    w.three(0x6E60_1C00, mask, a, b);
+    copy(w, d, mask);
+}
+
+/// A constant of 8 bits, in the form that `opcode` says.
+fn spread(w: &mut Words, opcode: u32, d: u32, imm: u32) {
+    w.put(opcode | (imm >> 5) << 16 | (imm % 32) << 5 | d);
+}
+
+fn on_lanes(w: &mut Words, op: LaneOp, width: Width, d: u32, a: u32, b: u32) {
+    let size = code(width) << 22;
+    let opcode = match op {
+        LaneOp::Add => 0x4E20_8400,
+        LaneOp::Sub => 0x6E20_8400,
+        LaneOp::Mul => 0x4E20_9C00,
+        LaneOp::Eq => 0x6E20_8C00,
+        LaneOp::Gt => 0x4E20_3400,
+        LaneOp::MinSigned => 0x4E20_6C00,
+        LaneOp::MaxSigned => 0x4E20_6400,
+        LaneOp::MinUnsigned => 0x6E20_6C00,
+        LaneOp::MaxUnsigned => 0x6E20_6400,
+        LaneOp::UnpackLow => 0x4E00_3800,
+        LaneOp::UnpackHigh => 0x4E00_7800,
+        LaneOp::AddClamped => 0x6E20_0C00,
+        LaneOp::SubClamped => 0x6E20_2C00,
+        LaneOp::AddClampedSigned => 0x4E20_0C00,
+        LaneOp::SubClampedSigned => 0x4E20_2C00,
+        LaneOp::Magnitude => {
+            w.two(0x4E20_B800 | size, d, b);
+            return;
+        }
+        LaneOp::Extend => {
+            w.two(0x0F00_A400 | 8 << code(width) << 16, d, b);
+            return;
+        }
+    };
+    let is_missing = width == Width::W64
+        && matches!(
+            op,
+            LaneOp::Mul
+                | LaneOp::MinSigned
+                | LaneOp::MaxSigned
+                | LaneOp::MinUnsigned
+                | LaneOp::MaxUnsigned
+        );
+    if is_missing {
+        w.is_bad = true;
+    }
+    w.three(opcode | size, d, a, b);
+}
+
+fn on_floats(w: &mut Words, op: FloatLaneOp, f: Float, d: u32, a: u32, b: u32) {
+    let t = match f {
+        Float::F32 => 0,
+        Float::F64 => 1 << 22,
+    };
+    match op {
+        FloatLaneOp::Add => w.three(0x4E20_D400 | t, d, a, b),
+        FloatLaneOp::Sub => w.three(0x4EA0_D400 | t, d, a, b),
+        FloatLaneOp::Mul => w.three(0x6E20_DC00 | t, d, a, b),
+        FloatLaneOp::Div => w.three(0x6E20_FC00 | t, d, a, b),
+        FloatLaneOp::Eq => w.three(0x4E20_E400 | t, d, a, b),
+        FloatLaneOp::Lt => w.three(0x6EA0_E400 | t, d, b, a),
+        FloatLaneOp::Le => w.three(0x6E20_E400 | t, d, b, a),
+        FloatLaneOp::Ne => {
+            w.three(0x4E20_E400 | t, d, a, b);
+            w.two(0x6E20_5800, d, d);
+        }
+        FloatLaneOp::Min => {
+            w.three(0x6EA0_E400 | t, T, b, a);
+            choose(w, d, T, a, b);
+        }
+        FloatLaneOp::Max => {
+            w.three(0x6EA0_E400 | t, T, a, b);
+            choose(w, d, T, a, b);
+        }
+        FloatLaneOp::Of { op } => match op {
+            FloatUn::Sqrt => w.two(0x6EA1_F800 | t, d, b),
+            FloatUn::RoundEven => w.two(0x4E21_8800 | t, d, b),
+            FloatUn::Floor => w.two(0x4E21_9800 | t, d, b),
+            FloatUn::Ceil => w.two(0x4EA1_8800 | t, d, b),
+            FloatUn::Trunc => w.two(0x4EA1_9800 | t, d, b),
+            FloatUn::Round => w.is_bad = true,
+        },
+    }
+}
+
+/// Floats to signed numbers of 32 bits. A NaN, and what doesn't fit, gives the least.
+fn singles_to_ints(w: &mut Words, d: u32, b: u32) {
+    spread(w, 0x4F00_6400, U, 0x4F);
+    w.three(0x6EA0_E400, S, U, b);
+    w.two(0x4EA1_B800, T, b);
+    spread(w, 0x4F00_6400, U, 0x80);
+    choose(w, d, S, T, U);
+}
+
+fn doubles_to_ints(w: &mut Words, d: u32, b: u32) {
+    w.put(0xD2E0_0000 | 0x41E0 << 5 | ADDRESS);
+    w.two(0x4E08_0C00, U, ADDRESS);
+    w.three(0x6EE0_E400, S, U, b);
+    w.two(0x4EE1_B800, T, b);
+    w.two(0x0EA1_4800, T, T);
+    w.two(0x0EA1_2800, S, S);
+    spread(w, 0x0F00_6400, U, 0x80);
+    w.three(0x2E60_1C00, S, T, U);
+    copy(w, d, S);
+}
+
+fn packed(w: &mut Words, op: PackedOp, d: u32, a: u32, b: u32) {
+    match op {
+        PackedOp::Andps => w.three(0x4E20_1C00, d, a, b),
+        PackedOp::Andnps => w.three(0x4E60_1C00, d, b, a),
+        PackedOp::Orps => w.three(0x4EA0_1C00, d, a, b),
+        PackedOp::Xorps => w.three(0x6E20_1C00, d, a, b),
+        PackedOp::Packsswb => narrow(w, 0x0E21_4800, d, a, b),
+        PackedOp::Packssdw => narrow(w, 0x0E61_4800, d, a, b),
+        PackedOp::Packuswb => narrow(w, 0x2E21_2800, d, a, b),
+        PackedOp::Packusdw => narrow(w, 0x2E61_2800, d, a, b),
+        PackedOp::Pshufb => {
+            spread(w, 0x4F00_E400, T, 0x8F);
+            w.three(0x4E20_1C00, T, T, b);
+            w.three(0x4E00_0000, d, a, T);
+        }
+        PackedOp::Pmulhuw => {
+            w.three(0x2E60_C000, T, a, b);
+            w.three(0x6E60_C000, U, a, b);
+            w.three(0x4E40_5800, d, T, U);
+        }
+        PackedOp::Pmulhw => {
+            w.three(0x0E60_C000, T, a, b);
+            w.three(0x4E60_C000, U, a, b);
+            w.three(0x4E40_5800, d, T, U);
+        }
+        PackedOp::Pmuludq | PackedOp::Pmuldq => {
+            w.two(0x0EA1_2800, T, a);
+            w.two(0x0EA1_2800, U, b);
+            let opcode = if op == PackedOp::Pmuldq { 0x0EA0_C000 } else { 0x2EA0_C000 };
+            w.three(opcode, d, T, U);
+        }
+        PackedOp::Pmaddwd => {
+            w.three(0x0E60_C000, T, a, b);
+            w.three(0x4E60_C000, U, a, b);
+            w.three(0x4EA0_BC00, d, T, U);
+        }
+        PackedOp::Psadbw => {
+            w.three(0x6E20_7400, T, a, b);
+            w.two(0x6E20_2800, T, T);
+            w.two(0x6E60_2800, T, T);
+            w.two(0x6EA0_2800, d, T);
+        }
+        PackedOp::Cvtdq2ps => w.two(0x4E21_D800, d, b),
+        PackedOp::Cvttps2dq => singles_to_ints(w, d, b),
+        PackedOp::Cvtps2pd => w.two(0x0E61_7800, d, b),
+        PackedOp::Cvtpd2ps => w.two(0x0E61_6800, d, b),
+        PackedOp::Cvtdq2pd => {
+            w.two(0x0F20_A400, T, b);
+            w.two(0x4E61_D800, d, T);
+        }
+        PackedOp::Cvttpd2dq => doubles_to_ints(w, d, b),
+        PackedOp::Pmaddubsw => {
+            w.two(0x2F08_A400, T, a);
+            w.two(0x0F08_A400, U, b);
+            w.three(0x4E60_9C00, T, T, U);
+            w.two(0x6F08_A400, S, a);
+            w.two(0x4F08_A400, R, b);
+            w.three(0x4E60_9C00, S, S, R);
+            w.three(0x4E40_1800, U, T, S);
+            w.three(0x4E40_5800, R, T, S);
+            w.three(0x4E60_0C00, d, U, R);
+        }
+    }
+}
+
+/// The lanes of both, each cut to half with the nearest number.
+fn narrow(w: &mut Words, opcode: u32, d: u32, a: u32, b: u32) {
+    w.two(opcode, T, a);
+    w.two(opcode | 1 << 30, T, b);
+    copy(w, d, T);
+}
+
+/// Shifts by counts that are negative for a shift right.
+fn shift_lanes(w: &mut Words, op: ShiftOp, size: u32, d: u32, a: u32, counts: u32) {
+    let opcode = if op == ShiftOp::Sar { 0x4E20_4400 } else { 0x6E20_4400 };
+    w.three(opcode | size, d, a, counts);
+}
+
+fn shift_by(w: &mut Words, op: ShiftOp, width: Width, d: u32, a: u32, b: u32) {
+    let size = code(width) << 22;
+    match width {
+        Width::W32 => {
+            spread(w, 0x4F00_0400, U, 32);
+            w.three(0x6EA0_6C00, U, b, U);
+        }
+        Width::W64 => {
+            w.put(0xD280_0800 | ADDRESS);
+            w.two(0x4E08_0C00, U, ADDRESS);
+            w.three(0x6EE0_3400, S, U, b);
+            choose(w, U, S, b, U);
+        }
+        Width::W8 | Width::W16 => w.is_bad = true,
+    }
+    if op != ShiftOp::Shl {
+        w.two(0x6E20_B800 | size, U, U);
+    }
+    shift_lanes(w, op, size, d, a, U);
+}
+
+fn shift_all(w: &mut Words, op: ShiftOp, width: Width, d: u32, a: u32, b: u32) {
+    w.two(0x2EA1_4800, U, b);
+    w.two(0x2E61_4800, U, U);
+    w.two(0x2E21_4800, U, U);
+    spread(w, 0x0F00_E400, S, 64);
+    w.three(0x2E20_6C00, U, U, S);
+    w.two(0x4E01_0400, U, U);
+    if op != ShiftOp::Shl {
+        w.two(0x6E20_B800, U, U);
+    }
+    shift_lanes(w, op, code(width) << 22, d, a, U);
+}
+
+fn shift_constant(w: &mut Words, op: ShiftOp, width: Width, d: u32, n: u32, by: u32) {
+    let bits = 8 << code(width);
+    if op == ShiftOp::Rol {
+        w.is_bad = true;
+    } else if by == 0 {
+        copy(w, d, n);
+    } else if by >= bits && op != ShiftOp::Sar {
+        w.put(0x4F00_0400 | d);
+    } else if op == ShiftOp::Shl {
+        w.two(0x4F00_5400 | (bits + by) << 16, d, n);
+    } else {
+        let by = if by > bits { bits } else { by };
+        let opcode = if op == ShiftOp::Sar { 0x4F00_0400 } else { 0x6F00_0400 };
+        w.two(opcode | (2 * bits - by) << 16, d, n);
+    }
+}
+
+fn align(w: &mut Words, skip: u32, d: u32, a: u32, b: u32) {
+    if skip < 16 {
+        w.three(0x6E00_0000 | skip << 11, d, b, a);
+        return;
+    }
+    w.put(0x4F00_0400 | T);
+    if skip < 32 {
+        w.three(0x6E00_0000 | (skip - 16) << 11, d, a, T);
+    } else {
+        copy(w, d, T);
+    }
+}
+
+fn shuffle(w: &mut Words, d: u32, n: u32, order: u32) {
+    match order {
+        0x00 => w.two(0x4E04_0400, d, n),
+        0x55 => w.two(0x4E0C_0400, d, n),
+        0xAA => w.two(0x4E14_0400, d, n),
+        0xFF => w.two(0x4E1C_0400, d, n),
+        0x44 => w.two(0x4E08_0400, d, n),
+        0xEE => w.two(0x4E18_0400, d, n),
+        0x4E => w.three(0x6E00_4000, d, n, n),
+        0x39 => w.three(0x6E00_2000, d, n, n),
+        0x93 => w.three(0x6E00_6000, d, n, n),
+        0xE4 => copy(w, d, n),
+        0xB1 => w.two(0x4EA0_0800, d, n),
+        0xA0 => w.three(0x4E80_2800, d, n, n),
+        0xF5 => w.three(0x4E80_6800, d, n, n),
+        0x50 => w.three(0x4E80_3800, d, n, n),
+        0xFA => w.three(0x4E80_7800, d, n, n),
+        0x88 => w.three(0x4E80_1800, d, n, n),
+        0xDD => w.three(0x4E80_5800, d, n, n),
+        _ => {
+            for k in 0..4 {
+                let from = order >> (2 * k) & 3;
+                w.two(0x6E00_0400 | (k << 3 | 4) << 16 | from << 13, T, n);
+            }
+            copy(w, d, T);
+        }
+    }
+}
+
+/// The top bit of each lane.
+fn signs(w: &mut Words, width: Width, d: u32, n: u32) {
+    match width {
+        Width::W8 => {
+            w.constant(ADDRESS, 0x8040_2010_0804_0201);
+            w.two(0x4E08_0C00, U, ADDRESS);
+            w.two(0x4F09_0400, T, n);
+            w.three(0x4E20_1C00, T, T, U);
+            w.three(0x6E00_4000, U, T, T);
+            w.three(0x4E00_3800, T, T, U);
+            w.two(0x4E71_B800, T, T);
+            w.two(0x0E02_3C00, d, T);
+        }
+        Width::W32 => {
+            w.two(0x6F21_0400, T, n);
+            w.two(0x4E08_3C00, ADDRESS, T);
+            w.two(0x4E18_3C00, VALUE, T);
+            w.three(0xAA40_0000 | 31 << 10, ADDRESS, ADDRESS, ADDRESS);
+            w.three(0xAA40_0000 | 31 << 10, VALUE, VALUE, VALUE);
+            if let Some(three) = bitmask::fields(3) {
+                w.two(0x9200_0000 | three, ADDRESS, ADDRESS);
+            }
+            w.field(0x3300_0000, Size::S64, ADDRESS, VALUE, 62, 1);
+            w.copy(Size::S64, d, ADDRESS);
+        }
+        Width::W64 => {
+            w.two(0x4E08_3C00, ADDRESS, n);
+            w.two(0x4E18_3C00, VALUE, n);
+            w.shift_right(Size::S64, ADDRESS, ADDRESS, 63);
+            w.shift_right(Size::S64, VALUE, VALUE, 63);
+            w.three(0xAA00_0000 | 1 << 10, d, ADDRESS, VALUE);
+        }
+        Width::W16 => w.is_bad = true,
+    }
+}
+
+fn whole(w: &mut Words, by: Whole, d: u32, a: u32, b: u32) {
+    match by {
+        Whole::Lanes { op, w: width } => on_lanes(w, op, width, d, a, b),
+        Whole::Floats { op, f } => on_floats(w, op, f, d, a, b),
+        Whole::Packed { op } => packed(w, op, d, a, b),
+        Whole::Align { skip } => align(w, skip as u32, d, a, b),
+        Whole::ShiftBy { op, w: width } => shift_by(w, op, width, d, a, b),
+        Whole::ShiftAll { op, w: width } => shift_all(w, op, width, d, a, b),
+        Whole::Spread { w: width } => w.two(0x4E00_0400 | 1 << code(width) << 16, d, b),
+    }
+}
+
+pub fn operation(w: &mut Words, op: Op) {
+    match op {
+        Op::Movaps { dst, src } => {
+            let (d, n) = (w.v(dst), w.v(src));
+            copy(w, d, n);
+        }
+        Op::Vector {
+            by,
+            dst,
+            first,
+            src,
+        } => {
+            let (d, a) = (w.v(dst), w.v(first));
+            let b = read(w, src);
+            whole(w, by, d, a, b);
+        }
+        Op::ShiftLanes {
+            op,
+            w: width,
+            dst,
+            src,
+            count,
+        } => {
+            let (d, n) = (w.v(dst), w.v(src));
+            shift_constant(w, op, width, d, n, count as u32);
+        }
+        Op::Pshufd { dst, src, order } => {
+            let (d, n) = (w.v(dst), w.v(src));
+            shuffle(w, d, n, order as u32);
+        }
+        Op::Signs { w: width, dst, src } => {
+            let (d, n) = (w.g(dst), w.v(src));
+            signs(w, width, d, n);
+        }
+        Op::MixLanes {
+            f,
+            dst,
+            first,
+            src,
+        } => {
+            let (d, a) = (w.v(dst), w.v(first));
+            let b = read(w, src);
+            match f {
+                Mix::Singles => w.three(0x4E20_CC00, d, a, b),
+                Mix::Doubles => w.three(0x4E60_CC00, d, a, b),
+                Mix::Tops => {
+                    w.two(0x4F09_0400, T, d);
+                    choose(w, d, T, b, a);
+                }
+            }
+        }
+        _ => w.is_bad = true,
+    }
+}

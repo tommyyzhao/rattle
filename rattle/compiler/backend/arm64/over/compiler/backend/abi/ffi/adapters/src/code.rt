@@ -1,0 +1,424 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! An adapter's code, in words of arm64. Rattle's code keeps its own stack at X4, with the address to return to on
+//! it, and C's runs on the thread's stack at SP, which Rattle's code doesn't use. So an adapter makes its frame below
+//! SP:
+//!
+//! | From SP up | |
+//! | --- | --- |
+//! | C's stack arguments | |
+//! | X3, X4, X5, X12, X13, X14, X15 and X11 | which Rattle's callers keep, and the address for a large result |
+//! | X7, X6, X2, X1, X8 and X9 | Rattle's word arguments |
+//! | D0 to D7 | Rattle's float arguments |
+//! | Each argument | gathered from Rattle's slots, or copied from its address |
+//! | The result | where C writes it, or where it is put from C's registers |
+//!
+//! It gathers each argument, then fills C's registers and stack from those, so a value that Rattle split between a
+//! register and its stack, or that C wants in float registers, is no other case. C keeps X19 to X29 and SP, and
+//! Rattle's own code uses none of those but SP.
+
+use crate::classes::Value;
+use crate::plan::{Argument, MAX_RETURNED, Place, Plan, Slot, aligned};
+use assembler::Instruction::Mov;
+use assembler::Register::Rax;
+use assembler::Source::Imm;
+use assembler::Instruction;
+use base::ItemId;
+use object::{Code, Field, Relocation, Symbol};
+
+/// x86's adapters keep this much below the return address. arm64's keep nothing below X4.
+pub const RED_ZONE_BYTES: i32 = 128;
+
+/// For x86's stubs of an image's imports. arm64's adapters don't use it.
+pub fn bound_floats() -> Instruction {
+    Mov(Rax, Imm(8))
+}
+
+/// Rattle's word arguments, in its order.
+const WORD_ARGUMENTS: [u32; 6] = [7, 6, 2, 1, 8, 9];
+
+/// Where Rattle wants the words of a result of up to 56 bytes.
+const WIDE_RESULT: [u32; 7] = [0, 2, 1, 6, 7, 8, 9];
+
+const SP: u32 = 31;
+const X4: u32 = 4;
+const X8: u32 = 8;
+const X9: u32 = 9;
+const X10: u32 = 10;
+const X11: u32 = 11;
+const X12: u32 = 12;
+const X16: u32 = 16;
+const X17: u32 = 17;
+
+/// The bytes of the saved registers, of Rattle's word arguments, and of its float arguments.
+const SAVED_BYTES: u64 = 64;
+const WORDS_BYTES: u64 = 48;
+const FLOATS_BYTES: u64 = 64;
+
+/// The largest frame that an adapter makes.
+const MAX_FRAME: u64 = 1 << 30;
+
+/// Rattle calls this, and it calls a C function, or else its own first argument.
+pub fn call(plan: &Plan, callee: Option<ItemId>) -> Option<Code> {
+    let frame = Frame::of(plan)?;
+    let mut out = Out::new();
+    out.open(&frame);
+    out.gather(plan, &frame)?;
+    out.pass(plan, &frame)?;
+    match callee {
+        Some(id) => {
+            out.relocated(Field::PageHigh(X16 as u8), Symbol::Function(id), 0x9000_0010); // adrp x16
+            out.relocated(Field::PageLow(X16 as u8), Symbol::Function(id), 0x9100_0210); // add x16, x16
+        }
+        None => {
+            out.point(X16, SP, frame.words);
+            out.word(ldr(8, false, X16, X16));
+        }
+    }
+    if frame.result_in_memory {
+        out.point(X8, SP, frame.result);
+    }
+    out.word(0xD63F_0200); // blr x16
+    out.take_result(plan, &frame)?;
+    out.give_result(plan, &frame)?;
+    out.close(&frame);
+    if out.is_too_long {
+        return None;
+    }
+    Code::checked(&out.bytes, out.relocations)
+}
+
+/// C calls this, and it calls a Rattle function. On arm64 no adapter is made yet for C to call Rattle's code, so a
+/// program with exports, callbacks or locals that C drops can't be linked.
+pub fn entry(_plan: &Plan, _function: ItemId) -> Option<Code> {
+    None
+}
+
+/// Offsets from SP.
+#[derive(Drop)]
+struct Frame {
+    size: u64,
+    saved: u64,
+    words: u64,
+    floats: u64,
+    /// The start of each argument's place.
+    arguments: Vec<u64>,
+    result: u64,
+    result_in_memory: bool,
+}
+
+impl Frame {
+    fn of(plan: &Plan) -> Option<Frame> {
+        let saved = aligned(plan.stack_bytes);
+        let words = saved.checked_add(SAVED_BYTES)?;
+        let floats = words.checked_add(WORDS_BYTES)?;
+        let mut at = floats.checked_add(FLOATS_BYTES)?;
+        let mut arguments = Vec::new();
+        for argument in &plan.arguments {
+            at = aligned(at);
+            arguments.push(at);
+            at = at.checked_add(argument.value.size.max(8).checked_add(7)? & !7)?;
+        }
+        let result = aligned(at);
+        let size = aligned(result.checked_add(plan.returned.size.max(16).checked_add(7)? & !7)?);
+        if size > MAX_FRAME {
+            return None;
+        }
+        Some(Frame {
+            size,
+            saved,
+            words,
+            floats,
+            arguments,
+            result,
+            result_in_memory: plan.result.is_none() && plan.returned.size > 0,
+        })
+    }
+}
+
+#[derive(Drop)]
+struct Out {
+    bytes: Vec<u8>,
+    relocations: Vec<Relocation<Symbol>>,
+    /// The code grew past 4 GiB, so a relocation's offset was lost.
+    is_too_long: bool,
+}
+
+impl Out {
+    fn new() -> Out {
+        Out { bytes: Vec::new(), relocations: Vec::new(), is_too_long: false }
+    }
+
+    fn word(&mut self, word: u32) {
+        self.bytes.extend_from_slice(&word.to_le_bytes());
+    }
+
+    fn relocated(&mut self, field: Field, target: Symbol, word: u32) {
+        match u32::try_from(self.bytes.len()) {
+            Ok(offset) => self.relocations.push(Relocation::new(offset, field, target)),
+            Err(_) => self.is_too_long = true,
+        }
+        self.word(word);
+    }
+
+    /// Puts `base` + `offset` in `to`. `base` may be SP.
+    fn point(&mut self, to: u32, base: u32, offset: u64) {
+        if offset < 4096 {
+            self.word(0x9100_0000 | (offset as u32) << 10 | base << 5 | to); // add to, base, #offset
+        } else {
+            self.number(to, offset);
+            self.word(0x8B20_6000 | to << 16 | base << 5 | to); // add to, base, to
+        }
+    }
+
+    /// Puts a number of up to 32 bits in `to`.
+    fn number(&mut self, to: u32, value: u64) {
+        self.word(0xD280_0000 | ((value & 0xFFFF) as u32) << 5 | to); // movz to, #low
+        let high = (value >> 16) & 0xFFFF;
+        if high != 0 {
+            self.word(0xF2A0_0000 | (high as u32) << 5 | to); // movk to, #high, lsl #16
+        }
+    }
+
+    /// Makes the frame, and saves the registers and the arguments.
+    fn open(&mut self, frame: &Frame) {
+        self.number(X16, frame.size);
+        self.word(0xCB20_63FF | X16 << 16); // sub sp, sp, x16
+        self.point(X16, SP, frame.saved);
+        self.word(stp(3, 4, X16, 0));
+        self.word(stp(5, 12, X16, 16));
+        self.word(stp(13, 14, X16, 32));
+        self.word(stp(15, 11, X16, 48));
+        self.point(X16, SP, frame.words);
+        self.word(stp(7, 6, X16, 0));
+        self.word(stp(2, 1, X16, 16));
+        self.word(stp(8, 9, X16, 32));
+        self.point(X16, SP, frame.floats);
+        for pair in 0..4u32 {
+            // stp d(2p), d(2p + 1), [x16, #16p]
+            self.word(0x6D00_0000 | (pair * 2) << 15 | (pair * 2 + 1) << 10 | X16 << 5 | pair * 2);
+        }
+    }
+
+    /// Puts each argument's value in its place in the frame.
+    fn gather(&mut self, plan: &Plan, frame: &Frame) -> Option<()> {
+        for index in 0..plan.arguments.len() {
+            let (argument, at) = (plan.arguments.get(index)?, *frame.arguments.get(index)?);
+            if argument.value.is_large() {
+                // Rattle gives its address.
+                self.slot_address(X9, argument.ours.0, frame);
+                self.word(ldr(8, false, X9, X9));
+                self.point(X10, SP, at);
+                self.copy(argument.value.size);
+                continue;
+            }
+            self.slot_address(X16, argument.ours.0, frame);
+            self.point(X17, SP, at);
+            self.word(ldr(8, false, X9, X16));
+            self.word(str(8, X9, X17));
+            if let Some(second) = argument.ours.1 {
+                self.slot_address(X16, second, frame);
+                self.word(ldr(8, false, X9, X16));
+                self.word(0xF900_0400 | X17 << 5 | X9); // str x9, [x17, #8]
+            }
+        }
+        Some(())
+    }
+
+    /// Fills C's registers and stack from the frame.
+    fn pass(&mut self, plan: &Plan, frame: &Frame) -> Option<()> {
+        for index in 0..plan.arguments.len() {
+            let (argument, at) = (plan.arguments.get(index)?, *frame.arguments.get(index)?);
+            self.pass_one(argument, at)?;
+        }
+        Some(())
+    }
+
+    fn pass_one(&mut self, argument: &Argument, at: u64) -> Option<()> {
+        let value = argument.value;
+        if argument.is_copied {
+            return match argument.theirs {
+                Place::Words(first, _) => {
+                    self.point(first as u32, SP, at);
+                    Some(())
+                }
+                Place::Stack(offset) => {
+                    self.point(X9, SP, at);
+                    self.point(X16, SP, offset);
+                    self.word(str(8, X9, X16));
+                    Some(())
+                }
+                Place::Floats(..) => None,
+            };
+        }
+        self.point(X16, SP, at);
+        match argument.theirs {
+            Place::Words(first, count) => {
+                if count == 1 {
+                    self.load_number(first as u32, X16, value);
+                } else {
+                    self.word(ldr(8, false, first as u32, X16));
+                    self.word(0xF940_0400 | X16 << 5 | (first as u32 + 1)); // ldr x, [x16, #8]
+                }
+            }
+            Place::Floats(first, count, width) => {
+                for k in 0..count as u32 {
+                    self.word(load_float(width, first as u32 + k, X16, k));
+                }
+            }
+            Place::Stack(offset) => {
+                self.point(X17, SP, offset);
+                let size = if value.is_scalar { value.size } else { value.size.saturating_add(7) & !7 };
+                self.move_bytes(size);
+            }
+        }
+        Some(())
+    }
+
+    /// The address of one of Rattle's slots. Its stack arguments are past the address to return to.
+    fn slot_address(&mut self, to: u32, slot: Slot, frame: &Frame) {
+        match slot {
+            Slot::Word(index) => self.point(to, SP, frame.words.saturating_add(8 * index as u64)),
+            Slot::Float(index) => self.point(to, SP, frame.floats.saturating_add(8 * index as u64)),
+            Slot::Stack(offset) => self.point(to, X4, offset.saturating_add(8)),
+        }
+    }
+
+    /// Loads a number of up to 8 bytes from `[base]`, extended as Rattle and C both want it.
+    fn load_number(&mut self, to: u32, base: u32, value: Value) {
+        if value.is_bool {
+            self.word(ldr(1, false, to, base));
+            self.word(0x9240_0000 | to << 5 | to); // and to, to, #1
+            return;
+        }
+        let size = if value.is_scalar { value.size } else { 8 };
+        self.word(ldr(size, value.is_signed, to, base));
+    }
+
+    /// Copies `size` bytes from X16 to X17, a word at a time, and then bytes.
+    fn move_bytes(&mut self, size: u64) {
+        for _ in 0..size / 8 {
+            self.word(0xF840_8609); // ldr x9, [x16], #8
+            self.word(0xF800_8629); // str x9, [x17], #8
+        }
+        for _ in 0..size % 8 {
+            self.word(0x3840_1609); // ldrb w9, [x16], #1
+            self.word(0x3800_1629); // strb w9, [x17], #1
+        }
+    }
+
+    /// Copies `size` bytes from X9 to X10 in a loop, with X11 and X12.
+    fn copy(&mut self, size: u64) {
+        if size == 0 {
+            return;
+        }
+        self.number(X11, size);
+        self.word(0x3840_152C); // ldrb w12, [x9], #1
+        self.word(0x3800_154C); // strb w12, [x10], #1
+        self.word(0xF100_056B); // subs x11, x11, #1
+        self.word(0x54FF_FFA1); // b.ne back 3
+    }
+
+    /// Puts C's result in the frame, where it isn't already.
+    fn take_result(&mut self, plan: &Plan, frame: &Frame) -> Option<()> {
+        let Some(place) = plan.result else {
+            return Some(());
+        };
+        self.point(X16, SP, frame.result);
+        match place {
+            Place::Words(..) => self.word(stp(0, 1, X16, 0)),
+            Place::Floats(_, count, width) => {
+                for k in 0..count as u32 {
+                    self.word(store_float(width, k, X16, k));
+                }
+            }
+            Place::Stack(_) => return None,
+        }
+        Some(())
+    }
+
+    /// Gives the result from the frame to where Rattle wants it.
+    fn give_result(&mut self, plan: &Plan, frame: &Frame) -> Option<()> {
+        let value = plan.returned;
+        if value.size == 0 {
+            return Some(());
+        }
+        if value.size > MAX_RETURNED {
+            // To the address that Rattle gave, which it also gets back.
+            self.point(X9, SP, frame.result);
+            self.point(X16, SP, frame.saved);
+            self.word(0xF940_1E0A); // ldr x10, [x16, #56]: X11 as it was given
+            self.word(0xAA0A_03E0); // mov x0, x10
+            self.copy(value.size);
+            return Some(());
+        }
+        self.point(X16, SP, frame.result);
+        if value.is_float && !value.is_large() {
+            self.word(load_float(value.size, 0, X16, 0));
+            return Some(());
+        }
+        if value.is_large() {
+            for k in 0..7u32 {
+                if value.size > 8 * k as u64 {
+                    let to = *WIDE_RESULT.get(k as usize)?;
+                    self.word(0xF940_0000 | k << 10 | X16 << 5 | to); // ldr x, [x16, #8k]
+                }
+            }
+            return Some(());
+        }
+        self.load_number(0, X16, value);
+        if value.size > 8 {
+            self.word(0xF940_0400 | X16 << 5 | 2); // ldr x2, [x16, #8]
+        }
+        Some(())
+    }
+
+    /// Restores what the caller keeps, and returns to the address on Rattle's stack.
+    fn close(&mut self, frame: &Frame) {
+        self.point(X16, SP, frame.saved);
+        self.word(0xA940_1203); // ldp x3, x4, [x16]
+        self.word(0xA941_3205); // ldp x5, x12, [x16, #16]
+        self.word(0xA942_3A0D); // ldp x13, x14, [x16, #32]
+        self.word(0xF940_1A0F); // ldr x15, [x16, #48]
+        self.number(X16, frame.size);
+        self.word(0x8B20_63FF | X16 << 16); // add sp, sp, x16
+        self.word(0xF840_8490); // ldr x16, [x4], #8
+        self.word(0xD61F_0200); // br x16
+    }
+}
+
+/// `stp a, b, [base, #offset]`, with an offset of up to 504 that is a multiple of 8.
+fn stp(a: u32, b: u32, base: u32, offset: u32) -> u32 {
+    0xA900_0000 | ((offset / 8) & 0x7F) << 15 | b << 10 | base << 5 | a
+}
+
+/// `ldr` of 1, 2, 4 or 8 bytes from `[base]`, signed to 64 bits or not.
+fn ldr(size: u64, signed: bool, to: u32, base: u32) -> u32 {
+    let opcode = match (size, signed) {
+        (1, false) => 0x3940_0000,
+        (1, true) => 0x3980_0000,
+        (2, false) => 0x7940_0000,
+        (2, true) => 0x7980_0000,
+        (4, false) => 0xB940_0000,
+        (4, true) => 0xB980_0000,
+        _ => 0xF940_0000,
+    };
+    opcode | base << 5 | to
+}
+
+/// `str` of 8 bytes to `[base]`.
+fn str(size: u64, from: u32, base: u32) -> u32 {
+    let opcode = if size == 8 { 0xF900_0000 } else { 0xB900_0000 };
+    opcode | base << 5 | from
+}
+
+/// `ldr s` or `ldr d` of the `index`th float at `[base]`.
+fn load_float(width: u64, to: u32, base: u32, index: u32) -> u32 {
+    let opcode = if width == 4 { 0xBD40_0000 } else { 0xFD40_0000 };
+    opcode | (index & 0xFFF) << 10 | base << 5 | to
+}
+
+fn store_float(width: u64, from: u32, base: u32, index: u32) -> u32 {
+    let opcode = if width == 4 { 0xBD00_0000 } else { 0xFD00_0000 };
+    opcode | (index & 0xFFF) << 10 | base << 5 | from
+}

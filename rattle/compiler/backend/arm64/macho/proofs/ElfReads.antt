@@ -1,0 +1,68 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod ElfReads {𝓁} ⦃this_target : ThisTarget⦄ where
+use Rattle.arm64_macho.crate.needs as goal
+from Rattle.arm64_macho.crate.proofs use aligns_fit-snoc, loads_of-snoc
+from Rattle.arm64_macho.specs use loads_of, read_le
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, leb, leb-eq-true_iff
+from Prim.Native.Nat use ◌≤◌
+from Prim.Native.Nat use suc, ◌%◌, ◌*◌, ◌+◌, ◌^◌
+from std.Bool use false, true
+from std.List use append-nil
+from std.Logic use ◌≢◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- A header that isn't a load.
+pub loads_of-loop-k-preserved : goal.loads_of-loop-k-preserved-goal {𝓁}
+loads_of-loop-k-preserved known =
+    let program = known.args.program.now in
+    let table = known.in_ok-table.field-0 in
+    let k = known.loop-k.k in
+    let at_is : known.in_ok-at.field-0 ≡ table + 56 * (0 + k) =
+        (rw known.in_ok-at.is at known.checked_add-at.ensures.value).1
+        ∙ ap (λ m. table + m) ((rw known.in_ok-checked_mul.is at known.checked_mul.ensures.value).1 ∙ omega) in
+    let kind = known.u32_at-2.ensures.value known.in_ok-u32_at-2.field-0 known.in_ok-u32_at-2.is in
+    let not_load : eqb (read_le program (table + 56 * (0 + k)) 4) 1 ≡ false =
+        (eqb-eq-false_iff _ _).1 (subst (λ n. n ≢ 1) (kind.0 ∙ ap (λ a. read_le program a 4) at_is) known.if-u32_at-ne1.is) in
+    let next : (k + 1) % 2 ^ 64 ≡ suc k = omega (known.loop-k-test.is, known.count.is) in
+    rw (known.wide_words.address_space, next)
+      (rw (loads_of-snoc program table 0 k, not_load, append-nil (loads_of program table 0 k)) known.loop-k.invariant.0,
+       aligns_fit-snoc program table 0 k known.loop-k.invariant.1 (rw not_load refl))
+
+-- A load.
+pub loads_of-loop-k-preserved-2 : goal.loads_of-loop-k-preserved-2-goal {𝓁}
+loads_of-loop-k-preserved-2 known =
+    let program = known.args.program.now in
+    let table = known.in_ok-table.field-0 in
+    let k = known.loop-k.k in
+    let at = table + 56 * (0 + k) in
+    let at_is : known.in_ok-at.field-0 ≡ at =
+        (rw known.in_ok-at.is at known.checked_add-at.ensures.value).1
+        ∙ ap (λ m. table + m) ((rw known.in_ok-checked_mul.is at known.checked_mul.ensures.value).1 ∙ omega) in
+    let kind = known.u32_at-2.ensures.value known.in_ok-u32_at-2.field-0 known.in_ok-u32_at-2.is in
+    let is_load : eqb (read_le program at 4) 1 ≡ true =
+        (eqb-eq-true_iff _ _).1 (sym (kind.0 ∙ ap (λ a. read_le program a 4) at_is) ∙ known.if-u32_at-ne1.is) in
+    let offset : known.in_ok-u64_at-3.field-0 ≡ read_le program (at + 8) 8 =
+        known.u64_at-3.ensures.value known.in_ok-u64_at-3.field-0 known.in_ok-u64_at-3.is
+        ∙ ap (λ a. read_le program a 8) ((rw known.in_ok-checked_add-2.is at known.checked_add-2.ensures.value).1 ∙ ap (λ a. a + 8) at_is) in
+    let address : known.in_ok-u64_at-4.field-0 ≡ read_le program (at + 16) 8 =
+        known.u64_at-4.ensures.value known.in_ok-u64_at-4.field-0 known.in_ok-u64_at-4.is
+        ∙ ap (λ a. read_le program a 8) ((rw known.in_ok-checked_add-3.is at known.checked_add-3.ensures.value).1 ∙ ap (λ a. a + 16) at_is) in
+    let stored : known.in_ok-u64_at-5.field-0 ≡ read_le program (at + 32) 8 =
+        known.u64_at-5.ensures.value known.in_ok-u64_at-5.field-0 known.in_ok-u64_at-5.is
+        ∙ ap (λ a. read_le program a 8) ((rw known.in_ok-checked_add-4.is at known.checked_add-4.ensures.value).1 ∙ ap (λ a. a + 32) at_is) in
+    let size : known.in_ok-u64_at-6.field-0 ≡ read_le program (at + 40) 8 =
+        known.u64_at-6.ensures.value known.in_ok-u64_at-6.field-0 known.in_ok-u64_at-6.is
+        ∙ ap (λ a. read_le program a 8) ((rw known.in_ok-checked_add-5.is at known.checked_add-5.ensures.value).1 ∙ ap (λ a. a + 40) at_is) in
+    let next : (k + 1) % 2 ^ 64 ≡ suc k = omega (known.loop-k-test.is, known.count.is) in
+    let align : known.in_ok-u64_at-2.field-0 ≡ read_le program (at + 48) 8 =
+        known.u64_at-2.ensures.value known.in_ok-u64_at-2.field-0 known.in_ok-u64_at-2.is
+        ∙ ap (λ a. read_le program a 8) ((rw known.in_ok-checked_add.is at known.checked_add.ensures.value).1 ∙ ap (λ a. a + 48) at_is) in
+    let small : leb (read_le program (at + 48) 8) 16384 ≡ true =
+        (leb-eq-true_iff _ _).1 (subst (λ n. n ≤ 16384) align known.if-u64_at-gt16384.is) in
+    rw (known.wide_words.address_space, next)
+      (rw (loads_of-snoc program table 0 k, is_load, known.push.ensures.value, known.loop-k.invariant.0, offset, address, stored, size)
+         refl,
+       aligns_fit-snoc program table 0 k known.loop-k.invariant.1 (rw (is_load, small) refl))

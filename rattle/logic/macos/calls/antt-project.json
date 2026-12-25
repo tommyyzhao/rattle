@@ -1,0 +1,13 @@
+{
+  "name": "RattleMacos",
+  "mounts": {
+    "RattleCallTable": "../../linux/table",
+    "RattleDenotation": "../../semantics/denotation",
+    "RattleIntegers": "../../semantics/integers",
+    "RattleLanguage": "../../semantics/language",
+    "RattleLinux": "../../linux/calls",
+    "native": "../../../antt/lib/native",
+    "std": "../../../antt/lib"
+  },
+  "native-extensions": ["nat", "char", "string"]
+}

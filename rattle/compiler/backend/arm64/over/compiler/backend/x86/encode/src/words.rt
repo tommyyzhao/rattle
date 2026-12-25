@@ -1,0 +1,188 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The words of one instruction, and the shortest ways to common values.
+
+use crate::bitmask;
+use machine::{Reg, Size, Vreg};
+
+pub const ADDRESS: u32 = 16;
+pub const VALUE: u32 = 17;
+pub const SPARE: u32 = 19;
+pub const LEFT: u32 = 20;
+pub const RIGHT: u32 = 21;
+pub const ZERO: u32 = 31;
+
+const ROOM: usize = 63;
+
+#[derive(Drop)]
+pub struct Words {
+    pub words: [u32; ROOM],
+    pub len: usize,
+    /// It names a register that has no number here, or is of a kind with no code.
+    pub is_bad: bool,
+}
+
+/// An operation's bit for 64 bits.
+pub fn sf(s: Size) -> u32 {
+    match s {
+        Size::S32 => 0,
+        Size::S64 => 1 << 31,
+    }
+}
+
+pub fn bits(s: Size) -> u32 {
+    match s {
+        Size::S32 => 32,
+        Size::S64 => 64,
+    }
+}
+
+impl Words {
+    pub fn new() -> Words {
+        Words {
+            words: [0; ROOM],
+            len: 0,
+            is_bad: false,
+        }
+    }
+
+    pub fn put(&mut self, word: u32) {
+        if self.len == ROOM {
+            self.is_bad = true;
+            return;
+        }
+        self.words[self.len] = word;
+        self.len += 1;
+    }
+
+    pub fn g(&mut self, reg: Reg) -> u32 {
+        if reg.n >= 16 {
+            self.is_bad = true;
+        }
+        reg.n % 16
+    }
+
+    pub fn v(&mut self, reg: Vreg) -> u32 {
+        if reg.n >= 16 {
+            self.is_bad = true;
+        }
+        reg.n % 16
+    }
+
+    pub fn two(&mut self, opcode: u32, d: u32, n: u32) {
+        self.put(opcode | n << 5 | d);
+    }
+
+    pub fn three(&mut self, opcode: u32, d: u32, n: u32, m: u32) {
+        self.put(opcode | m << 16 | n << 5 | d);
+    }
+
+    pub fn copy(&mut self, s: Size, d: u32, m: u32) {
+        if d != m || matches!(s, Size::S32) {
+            self.three(0x2A00_0000 | sf(s), d, ZERO, m);
+        }
+    }
+
+    /// Any word.
+    pub fn constant(&mut self, d: u32, v: u64) {
+        let (mut zeros, mut ones) = (0, 0);
+        for k in 0..4 {
+            let part = v >> (16 * k) & 0xFFFF;
+            if part == 0 {
+                zeros += 1;
+            }
+            if part == 0xFFFF {
+                ones += 1;
+            }
+        }
+        if zeros < 3 && ones < 3 {
+            if let Some(fields) = bitmask::fields(v) {
+                self.two(0xB200_0000 | fields, d, ZERO);
+                return;
+            }
+        }
+        let flips = ones > zeros;
+        let plain: u64 = if flips { 0xFFFF } else { 0 };
+        let mut is_first = true;
+        for k in 0..4u32 {
+            let part = v >> (16 * k) & 0xFFFF;
+            if part != plain {
+                if !is_first {
+                    self.put(0xF280_0000 | k << 21 | (part as u32) << 5 | d);
+                } else if flips {
+                    self.put(0x9280_0000 | k << 21 | (part as u32 ^ 0xFFFF) << 5 | d);
+                } else {
+                    self.put(0xD280_0000 | k << 21 | (part as u32) << 5 | d);
+                }
+                is_first = false;
+            }
+        }
+        if is_first {
+            self.put(if flips { 0x9280_0000 } else { 0xD280_0000 } | d);
+        }
+    }
+
+    /// `d` takes `n` and a distance, and the flags stay. It may take `SPARE`.
+    pub fn moved_by(&mut self, s: Size, d: u32, n: u32, by: i32) {
+        let far = by.unsigned_abs();
+        let opcode = if by < 0 { 0x5100_0000 } else { 0x1100_0000 } | sf(s);
+        if far == 0 {
+            self.copy(s, d, n);
+        } else if far < 4096 {
+            self.put(opcode | far << 10 | n << 5 | d);
+        } else if far < 1 << 24 {
+            self.put(opcode | 1 << 22 | (far >> 12) << 10 | n << 5 | d);
+            if far % 4096 != 0 {
+                self.put(opcode | (far % 4096) << 10 | d << 5 | d);
+            }
+        } else {
+            self.constant(SPARE, by as i64 as u64);
+            self.three(0x0B00_0000 | sf(s), d, n, SPARE);
+        }
+    }
+
+    /// `d` takes `n + (m << by)`.
+    pub fn scaled(&mut self, s: Size, d: u32, n: u32, m: u32, by: u32) {
+        self.put(0x0B00_0000 | sf(s) | m << 16 | by << 10 | n << 5 | d);
+    }
+
+    pub fn shift_left(&mut self, s: Size, d: u32, n: u32, by: u32) {
+        let w = bits(s);
+        self.field(0x5300_0000, s, d, n, (w - by) % w, w - 1 - by);
+    }
+
+    pub fn shift_right(&mut self, s: Size, d: u32, n: u32, by: u32) {
+        self.field(0x5300_0000, s, d, n, by, bits(s) - 1);
+    }
+
+    pub fn shift_signed(&mut self, s: Size, d: u32, n: u32, by: u32) {
+        self.field(0x1300_0000, s, d, n, by, bits(s) - 1);
+    }
+
+    /// SBFM, BFM or UBFM.
+    pub fn field(&mut self, opcode: u32, s: Size, d: u32, n: u32, immr: u32, imms: u32) {
+        let wide = sf(s) | sf(s) >> 9;
+        self.put(opcode | wide | immr << 16 | imms << 10 | n << 5 | d);
+    }
+
+    /// The low `count` bits of `n` replace those of `d`.
+    pub fn insert_low(&mut self, d: u32, n: u32, count: u32) {
+        self.field(0x3300_0000, Size::S64, d, n, 0, count - 1);
+    }
+
+    /// Turns C into its opposite.
+    pub fn flip_carry(&mut self) {
+        self.put(0xD500_401F);
+    }
+
+    /// CF takes a bit of `n`, and the other flags stay.
+    pub fn carry_from(&mut self, n: u32, bit: u32) {
+        self.three(0xAA20_0000, SPARE, ZERO, n);
+        self.put(0xBA00_0400 | (bit + 63) % 64 << 15 | SPARE << 5 | 2);
+    }
+
+    /// CF and OF are set unless Z is, and nothing is known of the rest.
+    pub fn spilled_unless_equal(&mut self) {
+        self.put(0xFA40_0800 | ZERO << 5 | 1);
+    }
+}

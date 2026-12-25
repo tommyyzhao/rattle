@@ -166,3 +166,75 @@ fn push_four(out: &mut Vec<u8>, word: u32)
 {
     out.extend_from_slice(&word.to_le_bytes());
 }
+
+// ## arm64's stubs
+
+/// The bytes of a stub of arm64's: `adrp x16, target; add x16, x16, target; br x16`.
+const A64_STUB: [u32; 3] = [0x9000_0010, 0x9100_0210, 0xD61F_0200];
+
+impl Code {
+    /// Gives each `BL` and `B` of arm64's code a stub after its end, which reaches 4 GiB, and the field a
+    /// `CallOrStub` or `JumpOrStub` that goes to it only if the target is too far. Code stays as it is if it has
+    /// no branch, if it has a near field of x86's, or if its relocations overlap or are out of order. The fields'
+    /// fills are stated; where the stubs lie is checked here, and not stated.
+    pub fn with_a64_stubs(&self) -> Code {
+        if !takes_a64_stubs(self) {
+            return self.clone();
+        }
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(self.bytes());
+        let (mut fields, mut parts) = (Vec::new(), Vec::new());
+        for relocation in self.relocations() {
+            let field = relocation.field();
+            let (offset, target) = (relocation.offset(), relocation.target());
+            if !matches!(field, Field::Call | Field::Jump) {
+                fields.push(*relocation);
+                continue;
+            }
+            let Ok(start) = u32::try_from(bytes.len()) else {
+                return self.clone();
+            };
+            let (Some(end), Some(second)) = (offset.checked_add(4), start.checked_add(4)) else {
+                return self.clone();
+            };
+            let Some(gap) = start.checked_sub(end) else {
+                return self.clone();
+            };
+            let stubbed = match field {
+                Field::Call => Field::CallOrStub(gap),
+                _ => Field::JumpOrStub(gap),
+            };
+            fields.push(Relocation::new(offset, stubbed, target));
+            parts.push(Relocation::new(start, Field::PageHigh(16), target));
+            parts.push(Relocation::new(second, Field::PageLow(16), target));
+            for word in A64_STUB {
+                push_four(&mut bytes, word);
+            }
+        }
+        fields.append(&mut parts);
+        match Code::checked(&bytes, fields) {
+            Some(code) => code,
+            None => self.clone(),
+        }
+    }
+}
+
+/// Whether arm64's stubs would do: it has a branch and no near field of x86's, its relocations lie in order inside
+/// it, and the stubs wouldn't make it too long.
+fn takes_a64_stubs(code: &Code) -> bool {
+    let (size, relocations) = (code.bytes().len() as u64, code.relocations());
+    let most = size as u128 + 12 * relocations.len() as u128;
+    let (mut from, mut has_branch) = (0u64, false);
+    for relocation in relocations {
+        match relocation.field() {
+            Field::Near | Field::Address(_) => return false,
+            Field::Call | Field::Jump => has_branch = true,
+            _ => {}
+        }
+        if from > relocation.offset() as u64 {
+            return false;
+        }
+        from = relocation.end();
+    }
+    has_branch && from <= size && most <= MAX_OFFSET as u128
+}

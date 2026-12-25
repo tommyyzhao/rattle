@@ -1,0 +1,147 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What a process that dyld starts of `write`'s file holds where the image's segments are.
+
+from Arm64Process.Loading use rights_of, Bind, IsBoundIn, Launch, Places, PlacesAll, Segment, Starts, byte_at, drop_first
+from Rattle.arm64_macho.specs use Writes, code_place, constants_place, file_fixups, link_after, sizes_of, table_place, variables_place
+from Rattle.arm64_macho_reads.specs.Lemmas.Loads use image-bytes, writes-loads
+from native.List use length
+from std.Option use none, some, some-injective
+from Arm64Process.Process use Process
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_macho_reads.specs.Lemmas.Chain use binds_from
+from native.Bool use leb, leb-eq-false_iff, ltb, ltb-eq-true_iff
+from native.List use get_or
+from Rattle.arm64_macho.types use Placed
+from Rattle.arm64_macho_reads.specs.Lemmas.Lies use cond-split
+from Rattle.arm64_macho_reads.specs.Lemmas.Parse use segment_of
+from std.Bool use cond, true
+from std.Bool use false, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- No bind fills a byte below the table.
+pub below-binds : (table j base slide address : ℕ) (names : List (List ℕ)) → address < base + table
+    → IsBoundIn (binds_from table j names) base slide address ≡ false
+below-binds table j base slide address [] _ = refl
+below-binds table j base slide address (name ∷ rest) below =
+    let not_here : leb (base + (table + 8 * j)) address ≡ false = (leb-eq-false_iff _ _).1 (omega below) in
+    rw (not_here, below-binds table (suc j) base slide address rest below) refl
+
+-- The image's three segments, from the places of all but `__PAGEZERO`.
+pub image-places : {file : List ℕ} {slide : ℕ} {p : Process} {binds : List Bind} {base : ℕ}
+    {text c k v : Segment} {rest : List Segment}
+    → PlacesAll file slide p binds base (text ∷ c ∷ k ∷ v ∷ rest)
+    → Places file slide p binds base c × Places file slide p binds base k × Places file slide p binds base v
+image-places (PlacesAll.one_more _ (PlacesAll.one_more pc (PlacesAll.one_more pk (PlacesAll.one_more pv _)))) = (pc, pk, pv)
+
+-- One of the image's segments in memory: its bytes from where the file has them, and zeros after them.
+pub segment-memory : {file : List ℕ} {slide : ℕ} {p : Process} {binds : List Bind} {base : ℕ}
+    (at : Placed) (rights flags : ℕ) (bytes : List ℕ) → Places file slide p binds base (segment_of at rights flags)
+    → ((i : ℕ) → i < at.stored → get_or file (at.offset + i) 0 ≡ get_or bytes i 0)
+    → ((i : ℕ) → i < at.size → IsBoundIn binds base slide (2 ^ 32 + at.address + i) ≡ false)
+    → 2 ^ 32 + at.address + at.size < 2 ^ 64 → at.offset + at.stored < 2 ^ 64
+    → (i : ℕ) → i < at.size
+    → p.bytes (2 ^ 32 + at.address + slide + i) % 256 ≡ cond (ltb i at.stored) (get_or bytes i 0 % 256) 0
+segment-memory {file} {slide} {p} {binds} {base} at rights flags bytes placed in_file unbound fits stored_fits i early =
+    let m_address : (2 ^ 32 + at.address) % 2 ^ 64 ≡ 2 ^ 32 + at.address = omega fits in
+    let m_size : at.size % 2 ^ 64 ≡ at.size = omega fits in
+    let m_stored : at.stored % 2 ^ 64 ≡ at.stored = omega stored_fits in
+    let m_offset : at.offset % 2 ^ 64 ≡ at.offset = omega stored_fits in
+    let got = placed.bytes i (subst (λ n. i < n) (sym m_size) early)
+        (subst (λ a. IsBoundIn binds base slide (a + i) ≡ false) (sym m_address) (unbound i early)) in
+    let got' = rw (m_address, m_stored, m_offset) at got in
+    got' ∙ cond-split (ltb i at.stored)
+      (λ inside. rw (inside, in_file i ((ltb-eq-true_iff _ _).0 inside)) refl)
+      (λ outside. rw outside refl)
+
+-- One of the image's segments in memory: each of its pages has its rights.
+pub segment-pages : {file : List ℕ} {slide : ℕ} {p : Process} {binds : List Bind} {base : ℕ}
+    (at : Placed) (rights flags : ℕ) → Places file slide p binds base (segment_of at rights flags)
+    → 2 ^ 32 + at.address + at.size < 2 ^ 64 → at.address % 16384 ≡ 0 → at.size % 16384 ≡ 0 → slide % 16384 ≡ 0
+    → (i : ℕ) → i < at.size → p.pages ((2 ^ 32 + at.address + slide + i) / 16384) ≡ some (rights_of (segment_of at rights flags))
+segment-pages {file} {slide} {p} at rights flags placed fits aligned whole slid i early =
+    let m_address : (2 ^ 32 + at.address) % 2 ^ 64 ≡ 2 ^ 32 + at.address = omega fits in
+    let m_size : at.size % 2 ^ 64 ≡ at.size = omega fits in
+    let got = placed.pages ((2 ^ 32 + at.address + slide + i) / 16384) (rw m_address (omega (aligned, slid)))
+        (rw (m_address, m_size) (omega (early, aligned, whole, slid))) in
+    got
+
+-- A process that dyld starts of `write`'s file, with no other library, has the image's three segments, each a page
+-- past the last, from 16 KiB past the header, which is at 2^32 and the slide: each its bytes, then zeros.
+pub image-memory : (constants code variables : List ℕ) (constants_size code_size variables_size entry name : ℕ)
+    (imports : List (List ℕ)) (file : List ℕ) (launch : Launch) (frame_room : ℕ) (p : Process)
+    → Writes constants constants_size code code_size variables variables_size entry imports [] none name file
+    → (st : Starts file launch frame_room p)
+    → let s = sizes_of (length constants) constants_size (length code) code_size (length variables) variables_size in
+      let C = constants_place s in let K = code_place s in let V = variables_place s in
+      ((i : ℕ) → i < C.size → p.bytes (2 ^ 32 + C.address + st.slide + i) % 256 ≡ cond (ltb i C.stored) (get_or constants i 0 % 256) 0)
+      × ((i : ℕ) → i < K.size → p.bytes (2 ^ 32 + K.address + st.slide + i) % 256 ≡ cond (ltb i K.stored) (get_or code i 0 % 256) 0)
+      × ((i : ℕ) → i < V.size → p.bytes (2 ^ 32 + V.address + st.slide + i) % 256 ≡ cond (ltb i V.stored) (get_or variables i 0 % 256) 0)
+image-memory constants code variables constants_size code_size variables_size entry name imports file launch frame_room p
+    w st =
+    let s = sizes_of (length constants) constants_size (length code) code_size (length variables) variables_size in
+    let C = constants_place s in let K = code_place s in let V = variables_place s in let T = table_place s in
+    let F = length (file_fixups s imports []) in
+    let L = link_after T F name in
+    let parts = w in
+    let id = parts.0 in
+    let tail = parts.1 in
+    let id_size = parts.2 in
+    let is_file = parts.4 in
+    let end = parts.8 in
+    let memory = parts.9 in
+    let loaded = writes-loads constants code variables constants_size code_size variables_size entry name imports file w in
+    let same = some-injective _ _ (sym st.parses ∙ loaded) in
+    let places = subst (λ e. PlacesAll file st.slide p e.binds e.base (drop_first e.segments)) same st.places in
+    let three = image-places places in
+    let in_file = image-bytes constants code variables constants_size code_size variables_size entry name imports id tail id_size in
+    let C_file : (i : ℕ) → i < C.stored → get_or file (C.offset + i) 0 ≡ get_or constants i 0 =
+        subst (λ f. (i : ℕ) → i < C.stored → get_or f (C.offset + i) 0 ≡ get_or constants i 0) (sym is_file) in_file.0 in
+    let C_free : (i : ℕ) → i < C.size → IsBoundIn (binds_from T.address 0 imports) (2 ^ 32) st.slide (2 ^ 32 + C.address + i) ≡ false =
+        λ i early. below-binds T.address 0 (2 ^ 32) st.slide (2 ^ 32 + C.address + i) imports (omega early) in
+    let C_memory = segment-memory C 1 0 constants three.0 C_file C_free (omega memory) (omega end) in
+    let K_file : (i : ℕ) → i < K.stored → get_or file (K.offset + i) 0 ≡ get_or code i 0 =
+        subst (λ f. (i : ℕ) → i < K.stored → get_or f (K.offset + i) 0 ≡ get_or code i 0) (sym is_file) in_file.1 in
+    let K_free : (i : ℕ) → i < K.size → IsBoundIn (binds_from T.address 0 imports) (2 ^ 32) st.slide (2 ^ 32 + K.address + i) ≡ false =
+        λ i early. below-binds T.address 0 (2 ^ 32) st.slide (2 ^ 32 + K.address + i) imports (omega early) in
+    let K_memory = segment-memory K 5 0 code three.1 K_file K_free (omega memory) (omega end) in
+    let V_file : (i : ℕ) → i < V.stored → get_or file (V.offset + i) 0 ≡ get_or variables i 0 =
+        subst (λ f. (i : ℕ) → i < V.stored → get_or f (V.offset + i) 0 ≡ get_or variables i 0) (sym is_file) in_file.2 in
+    let V_free : (i : ℕ) → i < V.size → IsBoundIn (binds_from T.address 0 imports) (2 ^ 32) st.slide (2 ^ 32 + V.address + i) ≡ false =
+        λ i early. below-binds T.address 0 (2 ^ 32) st.slide (2 ^ 32 + V.address + i) imports (omega early) in
+    let V_memory = segment-memory V 3 0 variables three.2 V_file V_free (omega memory) (omega end) in
+    (C_memory, K_memory, V_memory)
+
+-- The same process's pages there have each segment's rights.
+pub image-pages : (constants code variables : List ℕ) (constants_size code_size variables_size entry name : ℕ)
+    (imports : List (List ℕ)) (file : List ℕ) (launch : Launch) (frame_room : ℕ) (p : Process)
+    → Writes constants constants_size code code_size variables variables_size entry imports [] none name file
+    → (st : Starts file launch frame_room p)
+    → let s = sizes_of (length constants) constants_size (length code) code_size (length variables) variables_size in
+      let C = constants_place s in let K = code_place s in let V = variables_place s in
+      ((i : ℕ) → i < C.size → p.pages ((2 ^ 32 + C.address + st.slide + i) / 16384) ≡ some (rights_of (segment_of C 1 0)))
+      × ((i : ℕ) → i < K.size → p.pages ((2 ^ 32 + K.address + st.slide + i) / 16384) ≡ some (rights_of (segment_of K 5 0)))
+      × ((i : ℕ) → i < V.size → p.pages ((2 ^ 32 + V.address + st.slide + i) / 16384) ≡ some (rights_of (segment_of V 3 0)))
+image-pages constants code variables constants_size code_size variables_size entry name imports file launch frame_room p
+    w st =
+    let s = sizes_of (length constants) constants_size (length code) code_size (length variables) variables_size in
+    let C = constants_place s in let K = code_place s in let V = variables_place s in let T = table_place s in
+    let F = length (file_fixups s imports []) in
+    let L = link_after T F name in
+    let parts = w in
+    let id = parts.0 in
+    let tail = parts.1 in
+    let id_size = parts.2 in
+    let is_file = parts.4 in
+    let end = parts.8 in
+    let memory = parts.9 in
+    let loaded = writes-loads constants code variables constants_size code_size variables_size entry name imports file w in
+    let same = some-injective _ _ (sym st.parses ∙ loaded) in
+    let places = subst (λ e. PlacesAll file st.slide p e.binds e.base (drop_first e.segments)) same st.places in
+    let three = image-places places in
+    let C_memory = segment-pages C 1 0 three.0 (omega memory) omega omega st.slides_by_pages in
+    let K_memory = segment-pages K 5 0 three.1 (omega memory) omega omega st.slides_by_pages in
+    let V_memory = segment-pages V 3 0 three.2 (omega memory) omega omega st.slides_by_pages in
+    (C_memory, K_memory, V_memory)

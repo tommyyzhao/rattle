@@ -21,12 +21,12 @@ use crate::Session;
 use crate::error::Error;
 pub use again::Change;
 use base::{ItemId, SourceFile, Span};
-use expansion::{Conditions, Configuration, ErasedFile};
+use expansion::{Conditions, Configuration, ErasedFile, Platform};
 use files::Files;
 pub(crate) use paths::Asked;
 use paths::{Declared, children_of};
 use pool::Pool;
-use resolve::{Extension, Surroundings};
+use resolve::{BuildTarget, Extension, Surroundings};
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::sync::Arc;
@@ -341,6 +341,21 @@ impl Session {
     pub fn set_edition(&mut self, year: Option<u16>) {
         if let Some(year) = year {
             self.configuration.edition = year;
+        }
+    }
+
+    /// And here: the processor and system that the build is for, which `cfg` sees too.
+    pub fn set_target(&mut self, target: BuildTarget) {
+        self.configuration.platform = match target {
+            BuildTarget::X64Linux => Platform::X64Linux,
+            BuildTarget::Arm64Macos => Platform::Arm64Macos,
+        };
+    }
+
+    pub fn target(&self) -> BuildTarget {
+        match self.configuration.platform {
+            Platform::X64Linux => BuildTarget::X64Linux,
+            Platform::Arm64Macos => BuildTarget::Arm64Macos,
         }
     }
 

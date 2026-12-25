@@ -3,7 +3,7 @@
 
 //! What is read off the table of signatures.
 
-#![targets("x86_64-linux", "x86_64-windows")]
+#![targets("x86_64-linux", "x86_64-windows", "aarch64-macos")]
 #![total]
 
 ghost { from Rattle.ids.specs.Rows use rows };

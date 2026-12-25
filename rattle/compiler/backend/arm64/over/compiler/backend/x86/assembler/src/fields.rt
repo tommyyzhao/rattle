@@ -1,0 +1,206 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! The numbers that go in an instruction's words.
+
+ghost { use Rattle.assembler.specs.Encoding as spec };
+
+use crate::instruction::{Address, Condition, Precision, Register, ShiftOp, Width, Xmm};
+
+#[inline(always)]
+pub fn number(r: Register) -> u8
+    ensures value { result ≡ spec.number r }
+    ensures range { result < 16 }
+{
+    r as u8
+}
+
+#[inline(always)]
+pub fn xmm_number(x: Xmm) -> u8
+    ensures value { result ≡ spec.xmm_number x }
+    ensures range { result < 8 }
+{
+    x as u8
+}
+
+/// An instruction on three registers.
+#[inline(always)]
+pub fn three_registers(opcode: u32, d: u8, n: u8, m: u8) -> u32
+    requires { (opcode ≤ 0xFA000000) × (d < 32) × (n < 32) × (m < 32) }
+    ensures value { result ≡ spec.three_registers opcode d n m }
+    ensures range { result ≤ opcode + 0x1FFFFF }
+{
+    opcode + m as u32 * 65536 + n as u32 * 32 + d as u32
+}
+
+#[inline(always)]
+pub fn size_code(width: Width) -> u8
+    ensures value { result ≡ spec.size_code width }
+    ensures range { result < 4 }
+{
+    match width {
+        Width::Bits8 => 0,
+        Width::Bits16 => 1,
+        Width::Bits32 => 2,
+        Width::Bits64 => 3,
+    }
+}
+
+#[inline(always)]
+pub fn last_bit(width: Width) -> u8
+    ensures value { result ≡ spec.last_bit width }
+    ensures range { result < 64 }
+{
+    match width {
+        Width::Bits8 => 7,
+        Width::Bits16 => 15,
+        Width::Bits32 => 31,
+        Width::Bits64 => 63,
+    }
+}
+
+/// A load or a store. The opcode is the one for bytes.
+#[inline(always)]
+pub fn memory_word(opcode: u32, width: Width, t: u8, address: Address) -> u32
+    requires { (opcode ≤ 0x38400000) × (t < 32) }
+    ensures { result ≡ spec.memory_word opcode width t address }
+{
+    let offset = low_bits(address.offset) % 512;
+    opcode
+        + size_code(width) as u32 * 0x4000_0000
+        + offset * 4096
+        + number(address.base) as u32 * 32
+        + t as u32
+}
+
+/// What to add to a float instruction's opcode for doubles.
+#[inline(always)]
+pub fn double_bit(precision: Precision) -> u32
+    ensures value { result ≡ spec.double_bit precision }
+    ensures range { result ≤ 0x400000 }
+{
+    match precision {
+        Precision::Single => 0,
+        Precision::Double => 0x40_0000,
+    }
+}
+
+/// Puts 2^63 in X16, as a float.
+#[inline(always)]
+pub fn limit_word(precision: Precision) -> u32
+    ensures { result ≡ spec.limit_word precision }
+{
+    match precision {
+        Precision::Single => 0xD2AB_E010,
+        Precision::Double => 0xD2E8_7C10,
+    }
+}
+
+/// An atomic update of what X16 points at.
+#[inline(always)]
+pub fn atomic_word(opcode: u32, width: Width, own: u8, t: u8) -> u32
+    requires { (opcode ≤ 0x38E08000) × (own < 32) × (t < 32) }
+    ensures { result ≡ spec.atomic_word opcode width own t }
+{
+    opcode + size_code(width) as u32 * 0x4000_0000 + own as u32 * 65536 + 512 + t as u32
+}
+
+#[inline(always)]
+pub fn condition_code(condition: Condition) -> u8
+    ensures value { result ≡ spec.condition_code condition }
+    ensures range { result < 14 }
+{
+    match condition {
+        Condition::Equal => 0,
+        Condition::NotEqual => 1,
+        Condition::AboveOrEqual => 2,
+        Condition::Below => 3,
+        Condition::Parity => 6,
+        Condition::NoParity => 7,
+        Condition::Above => 8,
+        Condition::BelowOrEqual => 9,
+        Condition::GreaterOrEqual => 10,
+        Condition::Less => 11,
+        Condition::Greater => 12,
+        Condition::LessOrEqual => 13,
+    }
+}
+
+#[inline(always)]
+pub fn inverted_code(condition: Condition) -> u8
+    ensures value { result ≡ spec.inverted_code condition }
+    ensures range { result < 14 }
+{
+    match condition {
+        Condition::Equal => 1,
+        Condition::NotEqual => 0,
+        Condition::AboveOrEqual => 3,
+        Condition::Below => 2,
+        Condition::Parity => 7,
+        Condition::NoParity => 6,
+        Condition::Above => 9,
+        Condition::BelowOrEqual => 8,
+        Condition::GreaterOrEqual => 11,
+        Condition::Less => 10,
+        Condition::Greater => 13,
+        Condition::LessOrEqual => 12,
+    }
+}
+
+#[inline(always)]
+pub fn shift_opcode(op: ShiftOp) -> u32
+    ensures value { result ≡ spec.shift_opcode op }
+    ensures range { result ≤ 0x9AC02800 }
+{
+    match op {
+        ShiftOp::Shl => 0x9AC0_2000,
+        ShiftOp::Shr => 0x9AC0_2400,
+        ShiftOp::Sar => 0x9AC0_2800,
+    }
+}
+
+#[inline(always)]
+pub fn low_bits(n: i32) -> u32
+    ensures { result ≡ spec.low_bits n }
+{
+    n.cast_unsigned()
+}
+
+#[inline(always)]
+pub fn sign_extended(n: i32) -> u64
+    ensures { result ≡ spec.sign_extended n }
+{
+    let low = low_bits(n) as u64;
+    if low < 1 << 31 {
+        low
+    } else {
+        low + 0xFFFF_FFFF_0000_0000
+    }
+}
+
+/// A load or a store of half of `ymm15`. The other half is 16 bytes ahead.
+#[inline(always)]
+pub fn wide_word(opcode: u32, t: u8, ahead: u32, address: Address) -> u32
+    requires { (opcode ≤ 0x3CC00000) × (t < 32) × (ahead ≤ 16) }
+    ensures { result ≡ spec.wide_word opcode t ahead address }
+{
+    let offset = (low_bits(address.offset) % 512 + ahead) % 512;
+    opcode + offset * 4096 + number(address.base) as u32 * 32 + t as u32
+}
+
+#[inline(always)]
+pub fn is_near_wide(address: Address) -> bool
+    ensures { result ≡ spec.is_near_wide address }
+{
+    let offset = low_bits(address.offset);
+    offset < 240 || offset >= 0xFFFF_FF00
+}
+
+/// Whether a load or a store has room for the offset.
+#[inline(always)]
+pub fn is_near_base(address: Address) -> bool
+    ensures { result ≡ spec.is_near_base address }
+{
+    let offset = low_bits(address.offset);
+    offset < 256 || offset >= 0xFFFF_FF00
+}

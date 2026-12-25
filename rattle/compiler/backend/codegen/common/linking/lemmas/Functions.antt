@@ -17,13 +17,13 @@ from Rattle.runtime_theory.specs.Lemmas.Memory.Items use
     Mapped, address_of, items, linked_of, local_has_offset
 from Rattle.runtime_theory.specs.Lemmas.Start use Space
 from Rattle.runtime_theory.specs.Lemmas.Theorem.Compiled use build_for
-from Rattle.x64_linking.specs.Foreign use HoldsForeign
+from Rattle.linked.specs.Foreign use HoldsForeign
 from Rattle.x64_linking.specs.Lemmas.Loads use is_item, is_loaded, label_is_at
-from Rattle.x64_linking.specs.Lemmas.Optimized.Ways use direct_code_implements
+from Rattle.linked.specs.Lemmas.Optimized.Ways use direct_code_implements
 from Rattle.x64_linking.specs.Lemmas.Statics use has_descriptor
 from Rattle.x64_linking.specs.Lemmas.Tables use image_in, linking_for, setting_at, symbols_in
 from Rattle.x64_linking.specs.Lemmas.Words use HasLinkedTables, HasSharedWords, filled_word
-from Rattle.x64_linking.specs.Objects use Choices, FitsBackend, HoldsCode, HoldsFunction
+from Rattle.linked.specs.Objects use Choices, FitsBackend, HoldsCode, HoldsFunction
 from Rattle.x64_refinement.specs.Host use HasSteps
 from Rattle.x64_refinement.specs.Internal.Planned use context_in
 from Rattle.x64_refinement.specs.Internal.Statics use AreUnique, IsConstantDescriptor

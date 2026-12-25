@@ -1,0 +1,138 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What the loader binds, from the fixups that `write` puts after the table.
+
+from Arm64Process.Loading use Bind, Segment, binds_of, chain_from, file_offset_of, pages_from, segments_from, u16_at, u32_at, u64_at
+from Prim.Native.Nat use bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_macho.specs use chain_words, fixups_body, functions_of, import_names, import_words, names_fit, names_of, starts_of, wides, words
+from Rattle.arm64_macho_reads.specs.Lemmas.Chain use binds_from, chain-reads
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.arm64_macho_reads.specs.Lemmas.Lies use Lies, lies-halves, lies-left, lies-read8, lies-right, lies-words
+from native.Bits use bit_or_comm, mul-two-pow-bit_or
+from native.List use get_or, length, length-append
+from std.Bool use true
+from native.Bool use leb, leb-eq-true_iff
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ (file : List ℕ) (base fixups table stored : ℕ) (segments : List Segment) (imports : List (List ℕ))
+    (found : (i : ℕ) → i < length imports → file_offset_of base segments (table + 8 * i) ≡ some (stored + 8 * i))
+    (few : length imports ≤ 2048) where
+
+  pub length-words : (numbers : List ℕ) → length (words numbers) ≡ 4 * length numbers
+  length-words [] = refl
+  length-words (x ∷ rest) =
+      let four : length (little_endian 4 x) ≡ 4 = refl in
+      rw (length-append (little_endian 4 x) (words rest), four, length-words rest) omega
+
+  pub length-import_words : (library at : ℕ) (names : List (List ℕ)) → length (import_words library at names) ≡ length names
+  length-import_words library at [] = refl
+  length-import_words library at (name ∷ rest) = ap suc (length-import_words library (at + length name + 2) rest)
+
+  pub binds-read : Lies file fixups (fixups_body imports [] table)
+      → Lies file stored (wides (chain_words (length imports) 0 (length imports)))
+      → length segments ≡ 7 → names_fit 1 imports ≡ true → 0 < length imports → table < 2 ^ 64
+      → (size : ℕ) → fixups + size ≤ length file → length (fixups_body imports [] table) ≤ size
+      → binds_of file base segments fixups size ≡ some (binds_from table 0 imports)
+  unfolding segments_from pages_from
+  binds-read body pointers seven fits some_imports small size in_file whole =
+      let region : fixups_body imports [] table ≡ words [ 0, 32, 88, 88 + length (functions_of imports []), length imports + length {A = List ℕ} [], 1, 0, 0 ] ++ (words [ 7, 0, 0, 0, 0, 0, 32, 0 ] ++ (words [ 24, bit_or 16384 (6 * 2 ^ 16 % 2 ^ 32) ] ++ (wides [ table ] ++ (words [ 0, 1 ] ++ (words (import_words 1 1 imports) ++ (0 ∷ import_names imports)))))) =
+          simp (append_assoc, append-nil) refl in
+      let all = subst (Lies file fixups) region body in
+      let header = lies-left file fixups (words [ 0, 32, 88, 88 + length (functions_of imports []), length imports + length {A = List ℕ} [], 1, 0, 0 ]) (words [ 7, 0, 0, 0, 0, 0, 32, 0 ] ++ (words [ 24, bit_or 16384 (6 * 2 ^ 16 % 2 ^ 32) ] ++ (wides [ table ] ++ (words [ 0, 1 ] ++ (words (import_words 1 1 imports) ++ (0 ∷ import_names imports)))))) all in
+      let after1 : Lies file (fixups + 32) (words [ 7, 0, 0, 0, 0, 0, 32, 0 ] ++ (words [ 24, bit_or 16384 (6 * 2 ^ 16 % 2 ^ 32) ] ++ (wides [ table ] ++ (words [ 0, 1 ] ++ (words (import_words 1 1 imports) ++ (0 ∷ import_names imports)))))) = lies-right file fixups (words [ 0, 32, 88, 88 + length (functions_of imports []), length imports + length {A = List ℕ} [], 1, 0, 0 ]) (words [ 7, 0, 0, 0, 0, 0, 32, 0 ] ++ (words [ 24, bit_or 16384 (6 * 2 ^ 16 % 2 ^ 32) ] ++ (wides [ table ] ++ (words [ 0, 1 ] ++ (words (import_words 1 1 imports) ++ (0 ∷ import_names imports)))))) all in
+      let starts1 = lies-left file (fixups + 32) (words [ 7, 0, 0, 0, 0, 0, 32, 0 ]) (words [ 24, bit_or 16384 (6 * 2 ^ 16 % 2 ^ 32) ] ++ (wides [ table ] ++ (words [ 0, 1 ] ++ (words (import_words 1 1 imports) ++ (0 ∷ import_names imports))))) after1 in
+      let after2 : Lies file (fixups + 64) (words [ 24, bit_or 16384 (6 * 2 ^ 16 % 2 ^ 32) ] ++ (wides [ table ] ++ (words [ 0, 1 ] ++ (words (import_words 1 1 imports) ++ (0 ∷ import_names imports))))) =
+          let sized : length (words [ 7, 0, 0, 0, 0, 0, 32, 0 ]) ≡ 32 = refl in
+          subst (λ k. Lies file k (words [ 24, bit_or 16384 (6 * 2 ^ 16 % 2 ^ 32) ] ++ (wides [ table ] ++ (words [ 0, 1 ] ++ (words (import_words 1 1 imports) ++ (0 ∷ import_names imports)))))) (rw sized omega) (lies-right file (fixups + 32) (words [ 7, 0, 0, 0, 0, 0, 32, 0 ]) (words [ 24, bit_or 16384 (6 * 2 ^ 16 % 2 ^ 32) ] ++ (wides [ table ] ++ (words [ 0, 1 ] ++ (words (import_words 1 1 imports) ++ (0 ∷ import_names imports))))) after1) in
+      let starts2 = lies-left file (fixups + 64) (words [ 24, bit_or 16384 (6 * 2 ^ 16 % 2 ^ 32) ]) (wides [ table ] ++ (words [ 0, 1 ] ++ (words (import_words 1 1 imports) ++ (0 ∷ import_names imports)))) after2 in
+      let after3 : Lies file (fixups + 72) (wides [ table ] ++ (words [ 0, 1 ] ++ (words (import_words 1 1 imports) ++ (0 ∷ import_names imports)))) =
+          let sized : length (words [ 24, bit_or 16384 (6 * 2 ^ 16 % 2 ^ 32) ]) ≡ 8 = refl in
+          subst (λ k. Lies file k (wides [ table ] ++ (words [ 0, 1 ] ++ (words (import_words 1 1 imports) ++ (0 ∷ import_names imports))))) (rw sized omega) (lies-right file (fixups + 64) (words [ 24, bit_or 16384 (6 * 2 ^ 16 % 2 ^ 32) ]) (wides [ table ] ++ (words [ 0, 1 ] ++ (words (import_words 1 1 imports) ++ (0 ∷ import_names imports)))) after2) in
+      let first_page = lies-left file (fixups + 72) (wides [ table ]) (words [ 0, 1 ] ++ (words (import_words 1 1 imports) ++ (0 ∷ import_names imports))) after3 in
+      let after4 : Lies file (fixups + 80) (words [ 0, 1 ] ++ (words (import_words 1 1 imports) ++ (0 ∷ import_names imports))) =
+          let sized : length (wides [ table ]) ≡ 8 = refl in
+          subst (λ k. Lies file k (words [ 0, 1 ] ++ (words (import_words 1 1 imports) ++ (0 ∷ import_names imports)))) (rw sized omega) (lies-right file (fixups + 72) (wides [ table ]) (words [ 0, 1 ] ++ (words (import_words 1 1 imports) ++ (0 ∷ import_names imports))) after3) in
+      let pages = lies-left file (fixups + 80) (words [ 0, 1 ]) (words (import_words 1 1 imports) ++ (0 ∷ import_names imports)) after4 in
+      let after5 : Lies file (fixups + 88) (words (import_words 1 1 imports) ++ (0 ∷ import_names imports)) =
+          let sized : length (words [ 0, 1 ]) ≡ 8 = refl in
+          subst (λ k. Lies file k (words (import_words 1 1 imports) ++ (0 ∷ import_names imports))) (rw sized omega) (lies-right file (fixups + 80) (words [ 0, 1 ]) (words (import_words 1 1 imports) ++ (0 ∷ import_names imports)) after4) in
+      let head : (k p : ℕ) → p ≡ fixups + 4 * k → k < 8 → u32_at file p ≡ get_or [ 0, 32, 88, 88 + length (functions_of imports []), length imports + length {A = List ℕ} [], 1, 0, 0 ] k 0 % 2 ^ 32 =
+          λ k p e early. ap (u32_at file) e ∙ lies-words file fixups [ 0, 32, 88, 88 + length (functions_of imports []), length imports + length {A = List ℕ} [], 1, 0, 0 ] header k early in
+      let h0 : u32_at file fixups ≡ 0 = head 0 fixups omega omega in
+      let h1 : u32_at file (fixups + 4) ≡ 32 = head 1 (fixups + 4) omega omega in
+      let h2 : u32_at file (fixups + 8) ≡ 88 = head 2 (fixups + 8) omega omega in
+      let h3 : u32_at file (fixups + 12) ≡ (88 + length (functions_of imports [])) % 2 ^ 32 = head 3 (fixups + 12) omega omega in
+      let h4 : u32_at file (fixups + 16) ≡ (length imports + length {A = List ℕ} []) % 2 ^ 32 = head 4 (fixups + 16) omega omega in
+      let h5 : u32_at file (fixups + 20) ≡ 1 = head 5 (fixups + 20) omega omega in
+      let h6 : u32_at file (fixups + 24) ≡ 0 = head 6 (fixups + 24) omega omega in
+      let at0 : fixups + 32 ≡ fixups + 32 + 4 * 0 = omega in
+      let s0 : u32_at file (fixups + 32) ≡ 7 = ap (u32_at file) at0 ∙ lies-words file (fixups + 32) [ 7, 0, 0, 0, 0, 0, 32, 0 ] starts1 0 omega in
+      let e0 : fixups + 32 + 4 + 0 ≡ fixups + 32 + 4 * 1 = omega in
+      let i0 : u32_at file (fixups + 32 + 4 + 0) ≡ 0 = ap (u32_at file) e0 ∙ lies-words file (fixups + 32) [ 7, 0, 0, 0, 0, 0, 32, 0 ] starts1 1 omega in
+      let e1 : fixups + 32 + 4 + 4 ≡ fixups + 32 + 4 * 2 = omega in
+      let i1 : u32_at file (fixups + 32 + 4 + 4) ≡ 0 = ap (u32_at file) e1 ∙ lies-words file (fixups + 32) [ 7, 0, 0, 0, 0, 0, 32, 0 ] starts1 2 omega in
+      let e2 : fixups + 32 + 4 + 8 ≡ fixups + 32 + 4 * 3 = omega in
+      let i2 : u32_at file (fixups + 32 + 4 + 8) ≡ 0 = ap (u32_at file) e2 ∙ lies-words file (fixups + 32) [ 7, 0, 0, 0, 0, 0, 32, 0 ] starts1 3 omega in
+      let e3 : fixups + 32 + 4 + 12 ≡ fixups + 32 + 4 * 4 = omega in
+      let i3 : u32_at file (fixups + 32 + 4 + 12) ≡ 0 = ap (u32_at file) e3 ∙ lies-words file (fixups + 32) [ 7, 0, 0, 0, 0, 0, 32, 0 ] starts1 4 omega in
+      let e4 : fixups + 32 + 4 + 16 ≡ fixups + 32 + 4 * 5 = omega in
+      let i4 : u32_at file (fixups + 32 + 4 + 16) ≡ 0 = ap (u32_at file) e4 ∙ lies-words file (fixups + 32) [ 7, 0, 0, 0, 0, 0, 32, 0 ] starts1 5 omega in
+      let e5 : fixups + 32 + 4 + 20 ≡ fixups + 32 + 4 * 6 = omega in
+      let i5 : u32_at file (fixups + 32 + 4 + 20) ≡ 32 = ap (u32_at file) e5 ∙ lies-words file (fixups + 32) [ 7, 0, 0, 0, 0, 0, 32, 0 ] starts1 6 omega in
+      let e6 : fixups + 32 + 4 + 24 ≡ fixups + 32 + 4 * 7 = omega in
+      let i6 : u32_at file (fixups + 32 + 4 + 24) ≡ 0 = ap (u32_at file) e6 ∙ lies-words file (fixups + 32) [ 7, 0, 0, 0, 0, 0, 32, 0 ] starts1 7 omega in
+      let flags : bit_or 16384 (6 * 2 ^ 16 % 2 ^ 32) ≡ 6 * 2 ^ 16 + 16384 =
+          let kept : 6 * 2 ^ 16 % 2 ^ 32 ≡ 6 * 2 ^ 16 = omega in
+          let below : 16384 < 2 ^ 16 = omega in
+          ap (bit_or 16384) kept ∙ bit_or_comm 16384 (6 * 2 ^ 16) ∙ mul-two-pow-bit_or 16 6 16384 below in
+      let second = lies-halves file (fixups + 64) [ 24, bit_or 16384 (6 * 2 ^ 16 % 2 ^ 32) ] starts2 1 omega in
+      let m4 : fixups + 32 + 32 + 4 ≡ fixups + 64 + 4 * 1 = omega in
+      let m6 : fixups + 32 + 32 + 6 ≡ fixups + 64 + 4 * 1 + 2 = omega in
+      let page_size : u16_at file (fixups + 32 + 32 + 4) ≡ 16384 = ap (u16_at file) m4 ∙ second.0 ∙ ap (λ x. x % 2 ^ 16) flags ∙ omega in
+      let format : u16_at file (fixups + 32 + 32 + 6) ≡ 6 = ap (u16_at file) m6 ∙ second.1 ∙ ap (λ x. x / 2 ^ 16 % 2 ^ 16) flags ∙ omega in
+      let count_half = lies-halves file (fixups + 80) [ 0, 1 ] pages 1 omega in
+      let m20 : fixups + 32 + 32 + 20 ≡ fixups + 80 + 4 * 1 = omega in
+      let m22 : fixups + 32 + 32 + 22 ≡ fixups + 80 + 4 * 1 + 2 = omega in
+      let one_page : u16_at file (fixups + 32 + 32 + 20) ≡ 1 = ap (u16_at file) m20 ∙ count_half.0 in
+      let first_start : u16_at file (fixups + 32 + 32 + 22) ≡ 0 = ap (u16_at file) m22 ∙ count_half.1 in
+      let m8 : fixups + 32 + 32 + 8 ≡ fixups + 72 = omega in
+      let segment_offset : u64_at file (fixups + 32 + 32 + 8) ≡ table =
+          ap (u64_at file) m8 ∙ lies-read8 file (fixups + 72) table (lies-left file (fixups + 72) (little_endian 8 table) [] first_page) ∙ omega small in
+      let n = length imports in
+      let count = (length imports + length {A = List ℕ} []) % 2 ^ 32 in
+      let names = (88 + length (functions_of imports [])) % 2 ^ 32 in
+      let count_is : count ≡ n = omega few in
+      let functions_size : length (functions_of imports []) ≡ 4 * n =
+          ap length (append-nil (words (import_words 1 1 imports))) ∙ length-words (import_words 1 1 imports) ∙ ap (λ m. 4 * m) (length-import_words 1 1 imports) in
+      let found' : (i : ℕ) → i < count → file_offset_of base segments (table + 8 * i) ≡ some (stored + 8 * i) =
+          λ i early. found i (omega (early, few)) in
+      let pointers' : Lies file (stored + 8 * 0) (wides (chain_words count 0 n)) =
+          let here : stored ≡ stored + 8 * 0 = omega in
+          subst (λ c. Lies file (stored + 8 * 0) (wides (chain_words c 0 n))) (sym count_is) (subst (λ k. Lies file k (wides (chain_words n 0 n))) here pointers) in
+      let words' : Lies file (fixups + 88 + 4 * 0) (words (import_words 1 1 imports)) =
+          let here : fixups + 88 ≡ fixups + 88 + 4 * 0 = omega in
+          subst (λ k. Lies file k (words (import_words 1 1 imports))) here (lies-left file (fixups + 88) (words (import_words 1 1 imports)) (0 ∷ import_names imports) after5) in
+      let names' : Lies file (fixups + names + 1) (import_names imports) =
+          let zero_at = lies-right file (fixups + 88) (words (import_words 1 1 imports)) (0 ∷ import_names imports) after5 in
+          let past = lies-right file (fixups + 88 + length (words (import_words 1 1 imports))) [ 0 ] (import_names imports) zero_at in
+          let sized : length (words (import_words 1 1 imports)) ≡ 4 * n = length-words (import_words 1 1 imports) ∙ ap (λ m. 4 * m) (length-import_words 1 1 imports) in
+          let here : fixups + 88 + length (words (import_words 1 1 imports)) + length {A = ℕ} [ 0 ] ≡ fixups + names + 1 = rw (sized, functions_size) (omega few) in
+          subst (λ k. Lies file k (import_names imports)) here past in
+      let chain = chain-reads file base fixups 88 names count table stored segments found' (omega few) imports 0 1 4096 pointers' words' names'
+          fits (omega count_is) (omega few) some_imports in
+      let start : table + 0 + 0 ≡ table + 8 * 0 = omega in
+      let chain' = subst (λ o. chain_from 4096 file base fixups 88 names count segments o ≡ some (binds_from table 0 imports)) (sym start) chain in
+      let body_size : length (fixups_body imports [] table) ≡ 88 + 4 * n + (1 + length (import_names imports)) =
+          ap length region
+          ∙ simp (length-append) (rw (length-words (import_words 1 1 imports), length-import_words 1 1 imports) omega) in
+      let t_file : leb (fixups + size) (length file) ≡ true = (leb-eq-true_iff _ _).1 in_file in
+      let t_header : leb 28 size ≡ true = (leb-eq-true_iff _ _).1 (omega (whole, body_size)) in
+      let t_starts : leb (32 + 4) size ≡ true = (leb-eq-true_iff _ _).1 (omega (whole, body_size)) in
+      let t_imports : leb (88 + 4 * count) size ≡ true = (leb-eq-true_iff _ _).1 (omega (whole, body_size, few)) in
+      let t_names : leb names size ≡ true = (leb-eq-true_iff _ _).1 (omega (whole, body_size, functions_size, few)) in
+      rw (h1, h2, h3, h4, h5, h6, h0, s0, seven, t_file, t_header, t_starts, t_imports, t_names,
+          i0, i1, i2, i3, i4, i5, i6, page_size, format, one_page, segment_offset, first_start, chain')
+        (simp (append-nil) refl)

@@ -1,0 +1,120 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What the float instructions give, by Rattle's definition of IEEE 754, which says nothing of which NaN. That part
+-- follows `FPProcessNaNs` and the like in the Arm Architecture Reference Manual. The control register is as Linux
+-- sets it: it rounds to nearest, keeps subnormals, and has no default NaN.
+
+from Arm64.Decode use
+    Arithmetic, Single, fadd, fdiv, fmul, frintm, frintn, frintp, frintz, fsqrt, fsub
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+use RattleIeee.Arithmetic as Ieee
+use RattleIeee.Compare as Compare
+use RattleIeee.Convert as Convert
+from RattleIeee.Bits use hid, nan_bits, of_bits, ones, quiet, to_bits, top
+from RattleIeee.Float use Float, Format, binary32, binary64, inf, fin, is_nan, nan
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+
+abbrev pub width_of : Format → ℕ
+width_of binary32 = 32
+width_of binary64 = 64
+
+-- The low bits of a vector register.
+abbrev pub lane : Format → (vector : ℕ) → ℕ
+lane f vector = vector % 2 ^ width_of f
+
+abbrev pub default_nan : Format → ℕ
+default_nan f = ones f * hid f + quiet f
+
+abbrev pub is_quiet : Format → (bits : ℕ) → Bool
+is_quiet f bits = eqb (bits / quiet f % 2) 1
+
+abbrev pub is_signaling : Format → (bits : ℕ) → Bool
+is_signaling f bits = nan_bits f bits && not (is_quiet f bits)
+
+abbrev pub quieted : Format → (bits : ℕ) → ℕ
+quieted f bits = cond (is_quiet f bits) bits (bits + quiet f)
+
+-- The first that signals, or else the first that is a NaN.
+abbrev pub first_signaling : Format → List ℕ → (other : ℕ) → ℕ
+first_signaling f [] other = other
+first_signaling f (bits ∷ rest) other =
+    cond (is_signaling f bits) (quieted f bits) (first_signaling f rest other)
+
+abbrev pub first_nan : Format → List ℕ → ℕ
+first_nan f [] = default_nan f
+first_nan f (bits ∷ rest) = cond (nan_bits f bits) (quieted f bits) (first_nan f rest)
+
+abbrev pub chosen_nan : Format → List ℕ → ℕ
+chosen_nan f operands = first_signaling f operands (first_nan f operands)
+
+-- A result, or this NaN in place of one.
+abbrev pub given : Format → (instead : ℕ) → Float → ℕ
+given f instead x = cond (is_nan x) instead (to_bits f x)
+
+abbrev pub operate : Arithmetic → Format → Float → Float → Float
+operate fadd = Ieee.add
+operate fsub = Ieee.sub
+operate fmul = Ieee.mul
+operate fdiv = Ieee.div
+
+abbrev pub operate_on_one : Single → Format → Float → Float
+operate_on_one fsqrt = Ieee.sqrt
+operate_on_one frintn = Ieee.to_whole Ieee.ties_even
+operate_on_one frintm = Ieee.to_whole Ieee.toward_negative
+operate_on_one frintp = Ieee.to_whole Ieee.toward_positive
+operate_on_one frintz = Ieee.to_whole Ieee.toward_zero
+
+abbrev pub binary_result : Arithmetic → Format → (a b : ℕ) → ℕ
+binary_result op f a b =
+    given f (chosen_nan f [ a, b ]) (operate op f (of_bits f a) (of_bits f b))
+
+abbrev pub unary_result : Single → Format → (a : ℕ) → ℕ
+unary_result op f a = given f (chosen_nan f [ a ]) (operate_on_one op f (of_bits f a))
+
+abbrev pub is_infinite : Float → Bool
+is_infinite (inf _) = true
+is_infinite _ = false
+
+abbrev pub is_zero : Float → Bool
+is_zero (fin _ m _) = eqb m 0
+is_zero _ = false
+
+-- `a * b + c`. An infinity times zero is invalid, even beside a quiet NaN.
+abbrev pub fused_result : Format → (a b c : ℕ) → ℕ
+fused_result f a b c =
+    let x = of_bits f a in
+    let y = of_bits f b in
+    let is_invalid = (is_infinite x && is_zero y) || (is_zero x && is_infinite y) in
+    let instead =
+      cond (is_invalid && nan_bits f c && is_quiet f c) (default_nan f) (chosen_nan f [ c, a, b ]) in
+    given f instead (Ieee.mul_add f x y (of_bits f c))
+
+abbrev pub signed_word : ℕ → ℤ
+signed_word a = cond (ltb a (2 ^ 63)) (pos a) (negsuc (2 ^ 64 - 1 - a))
+
+abbrev pub of_word : Format → (a : ℕ) → ℕ
+of_word f a = to_bits f (Convert.of_int f (signed_word a))
+
+-- Toward zero. What is out of range gives the nearest word, and a NaN gives 0.
+abbrev pub to_word : Format → (a : ℕ) → ℕ
+to_word f a =
+    let x = of_bits f a in
+    elim (Convert.to_signed 65 x) [
+      | pos n ↦ cond (is_nan x) 0 (cond (ltb n (2 ^ 63)) n (2 ^ 63 - 1))
+      | negsuc n ↦ cond (ltb n (2 ^ 63)) (2 ^ 64 - 1 - n) (2 ^ 63)
+    ]
+
+abbrev pub other : Format → Format
+other binary32 = binary64
+other binary64 = binary32
+
+-- A NaN keeps its sign and the top of its payload.
+abbrev pub converted : (to : Format) (a : ℕ) → ℕ
+converted f a =
+    let from = other f in
+    let moved =
+      cond (leb (top from) a) (top f) 0 + ones f * hid f + a % hid from * hid f / hid from in
+    given f (quieted f moved) (Convert.rounded f (of_bits from a))

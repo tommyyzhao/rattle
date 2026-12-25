@@ -12,7 +12,7 @@ from Rattle.object.types use symbol-Symbol as Symbols
 from Rattle.x64_assembly.specs.Assembly use AreDefined, IsAssembled, IsDefinitionOf
 from Rattle.x64_assembly.specs.Lemmas.Chip use x86_obeys
 from Rattle.x64_assembly.specs.Lemmas.Trees use makes_no_system_call
-from Rattle.x64_linking.specs.Foreign use HoldsForeign
+from Rattle.linked.specs.Foreign use HoldsForeign
 from Rattle.x64_routines.specs.Lemmas.Theorem use routine_implements
 from RattleDenotation.Program use no_foreign_code
 from RattleGuarantees.Crates use with_id

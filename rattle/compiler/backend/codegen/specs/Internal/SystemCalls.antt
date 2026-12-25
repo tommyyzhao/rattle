@@ -12,7 +12,7 @@ from Rattle.mir.specs.Bodies use body_of
 from Rattle.mir.specs.Types.Items.ItemFunction use Function
 from Rattle.runtime.specs.Object use wanted_by
 from Rattle.runtime.types use wanted-Calls as Calls
-from Rattle.x64_linking.specs.Objects use system_call_id
+from Rattle.linked.specs.Objects use system_call_id
 from RattleInstances.Calls use calls_only, rvalue_calls_only
 from RattleLanguage.Syntax use Body, Statement, assign
 from std.Bool use Bool, true

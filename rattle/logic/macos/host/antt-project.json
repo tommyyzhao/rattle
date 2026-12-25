@@ -1,0 +1,32 @@
+{
+  "name": "RattleMacosHost",
+  "mounts": {
+    "RattleAssertions": "../../assertions",
+    "RattleCallTable": "../../linux/table",
+    "RattleContracts": "../../contracts",
+    "RattleDenotation": "../../semantics/denotation",
+    "RattleDescriptions": "../../descriptions",
+    "RattleGuarantees": "../../guarantees",
+    "RattleIntegers": "../../semantics/integers",
+    "RattleLanguage": "../../semantics/language",
+    "RattleLinux": "../../linux/calls",
+    "RattleLinuxHost": "../../linux/host",
+    "RattleLinuxInputs": "../../linux/inputs",
+    "RattleMachine": "../../semantics/machine",
+    "RattleMacos": "../calls",
+    "RattleMacosSignatures": "../signatures",
+    "RattleMemory": "../../semantics/memory",
+    "RattleOwnership": "../../ownership",
+    "RattleSep": "../../sep",
+    "RattleSpecs": "../../specs",
+    "RattleStatements": "../../statements",
+    "RattleTriples": "../../triples",
+    "native": "../../../antt/lib/native",
+    "std": "../../../antt/lib"
+  },
+  "native-extensions": [
+    "nat",
+    "char",
+    "string"
+  ]
+}

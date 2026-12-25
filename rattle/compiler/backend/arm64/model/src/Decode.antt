@@ -1,0 +1,227 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What a word of code means. Any other word has no meaning here, though a processor may give it one.
+
+from Arm64.Richer use Richer, decode_richer
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌^◌
+from RattleIeee.Float use Format, binary32, binary64
+from native.Bool use eqb, leb
+from std.Bool use Bool, cond, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+
+pub data Logic : Type 0 where
+  and orr eor ands : Logic
+
+pub data Sum : Type 0 where
+  add adds sub subs adcs sbcs : Sum
+
+pub data ShiftBy : Type 0 where
+  lslv lsrv asrv rorv : ShiftBy
+
+pub data Size : Type 0 where
+  bits8 bits16 bits32 bits64 : Size
+
+pub data Index : Type 0 where
+  unscaled post pre : Index
+
+pub data Arithmetic : Type 0 where
+  fadd fsub fmul fdiv : Arithmetic
+
+pub data Single : Type 0 where
+  fsqrt frintn frintm frintp frintz : Single
+
+-- A register's number is below 32. Immediates are as the word has them, with no sign yet.
+pub data Instr : Type 0 where
+  logic : Logic → (d n m : ℕ) → Instr
+  sum : Sum → (d n m : ℕ) → Instr
+  shift_by : ShiftBy → (d n m : ℕ) → Instr
+  madd : (d n m a : ℕ) → Instr
+  msub : (d n m a : ℕ) → Instr
+  umulh sdiv udiv : (d n m : ℕ) → Instr
+  csel csinc : (d n m condition : ℕ) → Instr
+  clz rbit : (d n : ℕ) → Instr
+  extr : (d n m low : ℕ) → Instr
+  movz movk : (d imm16 part : ℕ) → Instr
+  ubfm sbfm bfm : (d n imms : ℕ) → Instr  -- with `immr` 0
+  ldr : Size → Index → (t n imm9 : ℕ) → Instr
+  str : Size → Index → (t n imm9 : ℕ) → Instr
+  ldrsw_literal : (t imm19 : ℕ) → Instr
+  adr : (d imm21 : ℕ) → Instr
+  branch : (imm26 : ℕ) → Instr
+  branch_if : (condition imm19 : ℕ) → Instr
+  br : (n : ℕ) → Instr
+  branch_nonzero : (t imm19 : ℕ) → Instr
+  sub_immediate : (d n imm12 : ℕ) → Instr
+  ccmp : (n m condition nzcv : ℕ) → Instr
+  cfinv : Instr
+  -- Atomic, with acquire and release semantics. The base has no offset.
+  swpal ldaddal casal : Size → (s t n : ℕ) → Instr
+  hint : Instr  -- `NOP` and `YIELD`
+  -- On the vector registers.
+  ldur_q stur_q : (t n imm9 : ℕ) → Instr
+  cmeq_2d : (d n m : ℕ) → Instr
+  dup_2d : (d n : ℕ) → Instr  -- of the low half
+  umov_d : (d n half : ℕ) → Instr
+  cnt_8b addv_8b : (d n : ℕ) → Instr
+  arithmetic : Arithmetic → Format → (d n m : ℕ) → Instr
+  single : Single → Format → (d n : ℕ) → Instr
+  fmadd : Format → (d n m a : ℕ) → Instr
+  fcmp : Format → (n m : ℕ) → Instr
+  scvtf fcvtzs : Format → (d n : ℕ) → Instr
+  fcvt : (to : Format) (d n : ℕ) → Instr
+  mrs_nzcv msr_nzcv : (t : ℕ) → Instr
+  fmov_to_d fmov_from_d fmov_from_s : (d n : ℕ) → Instr
+  -- What only the optimizer's code has.
+  richer : Richer → Instr
+
+abbrev pub bits_from : (word low count : ℕ) → ℕ
+bits_from word low count = word / 2 ^ low % 2 ^ count
+
+abbrev pub size_of : ℕ → Size
+size_of code = cond (eqb code 0) bits8 (cond (eqb code 1) bits16 (cond (eqb code 2) bits32 bits64))
+
+abbrev pub when : {A : Type 0} → Bool → A → Option A → Option A
+when test it other = cond test (some it) other
+
+-- `LDUR` and `STUR`, and the forms that change the base.
+abbrev pub indexed : (word : ℕ) (make : Size → Index → (t n imm9 : ℕ) → Instr) → Option Instr
+indexed w make =
+    let it = λ (index : Index).
+      make (size_of (bits_from w 30 2)) index (bits_from w 0 5) (bits_from w 5 5)
+        (bits_from w 12 9) in
+    let mode = bits_from w 10 2 in
+    when (eqb mode 0) (it unscaled) (when (eqb mode 1) (it post) (when (eqb mode 3) (it pre) none))
+
+-- The first that fits, or `other`.
+abbrev pub choose : List (Bool × Instr) → (other : Option Instr) → Option Instr
+choose [] other = other
+choose ((fits, it) ∷ rest) other = cond fits (some it) (choose rest other)
+
+unfoldable pub decode_more : (word : ℕ) → Option Instr
+decode_more w =
+    let d = bits_from w 0 5 in
+    let n = bits_from w 5 5 in
+    let m = bits_from w 16 5 in
+    let imm9 = bits_from w 12 9 in
+    let top = λ (code : ℕ). eqb (bits_from w 21 11) code in
+    let low = λ (code : ℕ). eqb (bits_from w 10 6) code in
+    let mode = λ (code : ℕ). eqb (bits_from w 10 2) code in
+    let all = λ (code : ℕ). eqb (bits_from w 10 22) code in
+    let size = size_of (bits_from w 30 2) in
+    let format = cond (eqb (bits_from w 22 2) 0) binary32 binary64 in
+    let float = λ (code : ℕ). (eqb (bits_from w 24 8) code && leb (bits_from w 22 2) 1) in
+    let two = λ (code : ℕ). (float 0b00011110 && eqb (bits_from w 21 1) 1 && low code) in
+    let one = λ (code : ℕ).
+      (float 0b00011110 && eqb (bits_from w 21 1) 1 && eqb (bits_from w 10 11) code) in
+    let wide = λ (code : ℕ).
+      (float 0b10011110 && eqb (bits_from w 21 1) 1 && eqb (bits_from w 10 11) code) in
+    choose [
+      (two 0b001010, arithmetic fadd format d n m),
+      (two 0b001110, arithmetic fsub format d n m),
+      (two 0b000010, arithmetic fmul format d n m),
+      (two 0b000110, arithmetic fdiv format d n m),
+      (one 0b00001110000, single fsqrt format d n),
+      (one 0b00100010000, single frintn format d n),
+      (one 0b00100110000, single frintp format d n),
+      (one 0b00101010000, single frintm format d n),
+      (one 0b00101110000, single frintz format d n),
+      (float 0b00011111 && eqb (bits_from w 21 1) 0 && eqb (bits_from w 15 1) 0,
+        fmadd format d n m (bits_from w 10 5)),
+      (two 0b001000 && eqb d 0, fcmp format n m),
+      (wide 0b00010000000, scvtf format d n),
+      (wide 0b11000000000, fcvtzs format d n),
+      (all 0b0001111001100010010000, fcvt binary32 d n),
+      (all 0b0001111000100010110000, fcvt binary64 d n),
+      (eqb (bits_from w 5 27) 0b110101010011101101000010000, mrs_nzcv d),
+      (eqb (bits_from w 5 27) 0b110101010001101101000010000, msr_nzcv d),
+      (eqb (bits_from w 24 8) 0b10110101, branch_nonzero d (bits_from w 5 19)),
+      -- Register 31 would be the stack pointer.
+      (eqb (bits_from w 22 10) 0b1101000100 && not (eqb d 31) && not (eqb n 31),
+        sub_immediate d n (bits_from w 10 12)),
+      (top 0b11111010010 && mode 0 && eqb (bits_from w 4 1) 0,
+        ccmp n m (bits_from w 12 4) (bits_from w 0 4)),
+      (all 0b0000111000100000010110, cnt_8b d n),
+      (all 0b0000111000110001101110, addv_8b d n),
+      (eqb (bits_from w 21 9) 0b111000111 && low 0b100000, swpal size m d n),
+      (eqb (bits_from w 21 9) 0b111000111 && low 0, ldaddal size m d n),
+      (eqb (bits_from w 21 9) 0b001000111 && low 0b111111, casal size m d n),
+      (top 0b10111010000 && low 0, sum adcs d n m),
+      (top 0b11111010000 && low 0, sum sbcs d n m),
+      (top 0b10011010110 && low 0b001011, shift_by rorv d n m),
+      (top 0b10011010110 && low 0b000010, udiv d n m),
+      (top 0b10011010110 && low 0b000011, sdiv d n m),
+      (top 0b10011011000 && eqb (bits_from w 15 1) 1, msub d n m (bits_from w 10 5)),
+      (top 0b10011011110 && low 0b011111, umulh d n m),
+      (top 0b10011010100 && mode 1, csinc d n m (bits_from w 12 4)),
+      (top 0b10010011110, extr d n m (bits_from w 10 6)),
+      (all 0b1101101011000000000100, clz d n),
+      (all 0b1101101011000000000000, rbit d n),
+      (eqb (bits_from w 16 16) 0b1011001101000000, bfm d n (bits_from w 10 6)),
+      (eqb w 0xD503201F || eqb w 0xD503203F, hint),
+      (top 0b00111100110 && mode 0, ldur_q d n imm9),
+      (top 0b00111100100 && mode 0, stur_q d n imm9),
+      (top 0b01101110111 && low 0b100011, cmeq_2d d n m),
+      (all 0b0100111000001000000001, dup_2d d n),
+      (all 0b0100111000001000001111, umov_d d n 0),
+      (all 0b0100111000011000001111, umov_d d n 1),
+      (all 0b1001111001100111000000, fmov_to_d d n),
+      (all 0b1001111001100110000000, fmov_from_d d n),
+      (all 0b0001111000100110000000, fmov_from_s d n)
+    ]
+      (elim (decode_richer w) [ some it ↦ some (richer it) | none ↦ none ])
+
+unfoldable pub decode : (word : ℕ) → Option Instr
+decode w =
+    let d = bits_from w 0 5 in
+    let n = bits_from w 5 5 in
+    let m = bits_from w 16 5 in
+    let top = bits_from w 21 11 in
+    let plain = eqb (bits_from w 10 6) 0 in  -- no shift
+    when (eqb top 0b10001010000 && plain) (logic and d n m) (
+      when (eqb top 0b10101010000 && plain) (logic orr d n m) (
+        when (eqb top 0b11001010000 && plain) (logic eor d n m) (
+          when (eqb top 0b11101010000 && plain) (logic ands d n m) (
+            when (eqb top 0b10001011000 && plain) (sum add d n m) (
+              when (eqb top 0b10101011000 && plain) (sum adds d n m) (
+                when (eqb top 0b11001011000 && plain) (sum sub d n m) (
+                  when (eqb top 0b11101011000 && plain) (sum subs d n m) (
+                    when (eqb top 0b10011010110 && eqb (bits_from w 10 6) 0b001000)
+                      (shift_by lslv d n m)
+                      (when (eqb top 0b10011010110 && eqb (bits_from w 10 6) 0b001001)
+                        (shift_by lsrv d n m)
+                        (when (eqb top 0b10011010110 && eqb (bits_from w 10 6) 0b001010)
+                          (shift_by asrv d n m)
+                          (when (eqb top 0b10011011000 && eqb (bits_from w 15 1) 0)
+                            (madd d n m (bits_from w 10 5))
+                            (when (eqb top 0b10011010100 && eqb (bits_from w 10 2) 0)
+                              (csel d n m (bits_from w 12 4))
+                              (when (eqb (bits_from w 23 9) 0b110100101)
+                                (movz d (bits_from w 5 16) (bits_from w 21 2))
+                                (when (eqb (bits_from w 23 9) 0b111100101)
+                                  (movk d (bits_from w 5 16) (bits_from w 21 2))
+                                  (when (eqb (bits_from w 16 16) 0b1101001101000000)
+                                    (ubfm d n (bits_from w 10 6))
+                                    (when (eqb (bits_from w 16 16) 0b1001001101000000)
+                                      (sbfm d n (bits_from w 10 6))
+                                      (when (eqb (bits_from w 24 8) 0b10011000)
+                                        (ldrsw_literal d (bits_from w 5 19))
+                                        (when
+                                          (eqb (bits_from w 24 5) 0b10000
+                                            && eqb (bits_from w 31 1) 0)
+                                          (adr d (bits_from w 29 2 + 4 * bits_from w 5 19))
+                                          (when (eqb (bits_from w 26 6) 0b000101)
+                                            (branch (bits_from w 0 26))
+                                            (when
+                                              (eqb (bits_from w 24 8) 0b01010100
+                                                && eqb (bits_from w 4 1) 0)
+                                              (branch_if (bits_from w 0 4) (bits_from w 5 19))
+                                              (when
+                                                (eqb (bits_from w 10 22) 0b1101011000011111000000
+                                                  && eqb d 0)
+                                                (br n)
+                                                (when (eqb w 0xD500401F) cfinv (
+                                                  cond (eqb (bits_from w 21 9) 0b111000010)
+                                                    (indexed w ldr)
+                                                    (cond (eqb (bits_from w 21 9) 0b111000000)
+                                                      (indexed w str) (decode_more w)))))))))))))))))))))))))

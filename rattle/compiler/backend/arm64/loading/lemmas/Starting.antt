@@ -1,0 +1,102 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Any image can be started: fill in every pointer, then say where the tables go.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_linking.specs.Mapped use is_fixed
+from Rattle.arm64_loading.specs.Image use Image, address_in
+from Rattle.arm64_loading.specs.Lemmas.Mapping use apart, item, is_below_end
+from Rattle.arm64_loading.specs.Started use CanStart, Started, fill_all, fill_in, fill_pointers
+from Rattle.assembler.specs.Lemmas.Bytes use load-stored, load_unchanged, stored_writes
+from Rattle.assembler.specs.Machine use load, stored
+from Rattle.link.specs.Link use definitions_of
+from Rattle.object.specs.Contents use pointers_of, size_of
+from Rattle.object.specs.Object use Definition, Object, symbol_of
+from Rattle.object.types use
+    LocalsEnd, Marker, Settings, contents-Pointer as Pointer, symbol-Symbol as Symbol,
+    symbol-Symbol as Symbols
+from RattleTables.Table use IsIn
+from native.List use get_or
+from std.Bool use true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+stored_is_byte : (count start word : ℕ) (ram : ℕ → ℕ) (at : ℕ)
+    → ram at < 256
+    → stored count start word ram at < 256
+unfolding stored
+stored_is_byte zero _ _ _ _ is = is
+stored_is_byte (suc count) start word ram at is =
+    grind_qf only (stored_is_byte count (start + 1) (word / 256) ram at is)
+
+mod _ (address : Symbol → ℕ) (at : ℕ) where
+  pointers_are_bytes : (start : ℕ) (pointers : List Pointer) (ram : ℕ → ℕ)
+      → ram at < 256
+      → fill_pointers address start pointers ram at < 256
+  pointers_are_bytes _ [] _ is = is
+  pointers_are_bytes start (it ∷ rest) ram is =
+      pointers_are_bytes start rest _ (stored_is_byte 8 (start + it.offset) _ ram at is)
+
+  filled_is_byte : (all : List Definition) (ram : ℕ → ℕ)
+      → ram at < 256
+      → fill_all address all ram at < 256
+  filled_is_byte [] _ is = is
+  filled_is_byte (it ∷ rest) ram is =
+      filled_is_byte rest (fill_in address it ram)
+        (pointers_are_bytes (address (symbol_of it)) (pointers_of it.contents) ram is)
+
+mod _ {objects : List Object} (can : CanStart objects) (image : Image objects) where
+  abbrev settings_at : ℕ
+  settings_at = address_in image (Symbols.Runtime Settings)
+
+  abbrev pub first_ram : (address : ℕ) → ℕ
+  first_ram =
+      stored 8 (settings_at + 8) can.tables
+        (stored 8 settings_at (settings_at + 128)
+          (fill_all (address_in image) (definitions_of objects) image.ram))
+
+  pub can_be_started : Started can image first_ram
+  can_be_started =
+      let all = definitions_of objects in
+      let filled = fill_all (address_in image) all image.ram in
+      let one = stored 8 settings_at (settings_at + 128) filled in
+      let (listed, named, zeroed) = can.has_settings in
+      let own = item can image can.settings listed in
+      let is_at : settings_at ≡ image.base + image.offset (symbol_of can.settings) =
+        ap (address_in image) (sym named) ∙ own.starts in
+      let fits : settings_at + 128 + can.tables + 4096 ≤ 2 ^ 47 =
+        omega only (is_at, ap size_of zeroed, image.has_bounds.in_user_space,
+          is_below_end can image can.settings.contents _ _ own.holds.is_in_range) in
+      record {
+        are_bytes = λ at.
+            stored_is_byte 8 (settings_at + 8) can.tables one at (
+              stored_is_byte 8 settings_at (settings_at + 128) filled at
+                (filled_is_byte (address_in image) at all image.ram (image.are_bytes at)));
+        fills = λ it i inside fixed within.
+            let other = item can image it inside in
+            let at = address_in image (symbol_of it) + i in
+            let cases : (other.at.index ≡ own.at.index) ⊎ ¬ (other.at.index ≡ own.at.index) = omega in
+            let outside : (at < settings_at) ⊎ (settings_at + 16 ≤ at) =
+              elim cases [
+                | inl same ↦
+                    let is_settings : it ≡ can.settings =
+                      sym (other.at.is_at it) ∙ ap (λ k. get_or all k it) same ∙ own.at.is_at it in
+                    absurd (
+                      cc only
+                        (sym fixed ∙ ap (λ (a : Definition). is_fixed a.contents) is_settings
+                          ∙ ap is_fixed zeroed))
+                | inr differs ↦ omega only
+                    (rw (other.at.is_at it, own.at.is_at it) at
+                        (apart can image other.at.index own.at.index it other.at.is_index
+                          own.at.is_index differs),
+                      within, ap size_of zeroed, ap (address_in image) named)
+              ] in
+            (stored_writes 8 (settings_at + 8) can.tables one).keeps at (omega only outside)
+            ∙ (stored_writes 8 settings_at (settings_at + 128) filled).keeps at (omega only outside);
+        told =
+            (load_unchanged 8 settings_at (stored_writes 8 (settings_at + 8) can.tables one) (omega only)
+                ∙ load-stored 8 settings_at (settings_at + 128) filled
+                ∙ omega only fits,
+              load-stored 8 (settings_at + 8) can.tables one ∙ omega only fits);
+      }

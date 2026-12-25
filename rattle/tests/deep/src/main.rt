@@ -3,7 +3,7 @@
 
 //! Writes a program for each way in which source can nest or chain, to the given depth.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 #![total]
 
 mod shapes;

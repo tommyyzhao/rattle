@@ -1,0 +1,102 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The theorem about an executable on arm64 macOS: it does only what its MIR allows. **This file is trusted.**
+--
+-- It is `refinement/linux/specs/Executable.antt`'s `IsCompiledFrom` for the process of `Process`: every state that a
+-- process reaches is one that some run of MIR explains, and every fair run that the world doesn't kill is one that
+-- MIR allows. It covers programs with one thread, and with no foreign code.
+
+from Arm64Process.Loading use Launch, Starts, all_named, executable_of
+from Arm64Process.Process use Process, snapshot
+from Arm64Process.Runs use Defined, IsFair, IsNeverKilled, Reachable, Run
+from Prim.Native.Nat use min, ℕ, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌≤◌
+from RattleBehavior.Behavior use Allows, Explains, HangingCalls, IsSafe, Snapshot, Source, StartsIn
+from RattleBehavior.Budget use RuntimeConfig, bytes_for
+from RattleBehavior.Locals use LocalsNeed
+from RattleDenotation.Operations use call
+from RattleDenotation.Program use Program
+from RattleLanguage.Syntax use Function, FunctionId, Ty, u8
+from RattleLanguage.Target use x86_64
+from RattleLanguage.Types use scalar
+from RattleLinuxInputs.Inputs use Inputs
+from RattleMacos.SystemCalls use macos_calls
+from native.Bool use leb
+from std.Bool use cond, true
+from std.List use List, []
+from std.Option use some
+from std.Path use ◌≡◌
+use RattleMachine.Fairness as Mir
+
+-- ## What is assumed
+
+-- A function of libSystem uses at most this much of the stack below SP. **Assumed**: Apple promises no bound, and
+-- the tests on this Mac measure what each function that a program may call uses.
+abbrev pub frame_room_bound : ℕ
+frame_room_bound = 16384
+
+-- ## The sizes and inputs that it runs with
+
+-- The most that the runtime takes for the first stack, which is all that 6 of them leave of the address space.
+abbrev pub largest_stack : ℕ
+largest_stack = (2 ^ 47 - 4096) / 6
+
+-- RLIMIT_STACK's soft limit, which `ulimit -s` sets. Above `largest_stack`, the default applies.
+abbrev pub stack_size_at : Launch → (default : ℕ) → ℕ
+stack_size_at launch default =
+    cond (leb launch.stack_limit.0 largest_stack) launch.stack_limit.0 (min default largest_stack)
+
+abbrev pub inputs_of : Launch → Inputs
+inputs_of launch = record { arguments = launch.arguments; environment = launch.environment }
+
+abbrev pub config_at : Launch → (locals_size : ℕ) (defaults : RuntimeConfig) → RuntimeConfig
+config_at launch locals_size defaults = record defaults {
+  stack_size = stack_size_at launch defaults.stack_size;
+  thread_overhead = bytes_for defaults.thread_overhead + bytes_for locals_size;
+  inputs = some (inputs_of launch);
+}
+
+abbrev pub launched : Launch → (locals_size : ℕ) → Source → Source
+launched launch locals_size source = record source { config = config_at launch locals_size source.config }
+
+-- ## What is proved
+
+-- Some run of MIR looks like this at some time.
+abbrev pub MayShow : Source → Snapshot → Type 0
+MayShow source seen = ∥ (
+    (run : Mir.Run source.program) × (time : ℕ) × StartsIn source (run.state 0)
+    × Explains source run time seen) ∥₁
+
+pub record RunsAs (source : Source) (may_hang : HangingCalls) (start : Process) : Type 0 where
+  -- No run does anything that the model doesn't describe.
+  pub is_defined : Defined start
+  -- On any run, even one that is killed.
+  pub is_explained : (now : Process) → Reachable start now → MayShow source (snapshot now)
+  pub is_allowed : (run : Run start) → IsFair may_hang run → IsNeverKilled run
+      → Allows source may_hang λ time. snapshot (run.state time)
+
+pub record IsExecutableOf (source : Source) (file : List ℕ) : Type 0 where
+  pub loads : (some_executable : _) × (executable_of file ≡ some some_executable) × (all_named some_executable.binds ≡ true)
+  pub locals_size : ℕ
+  pub locals_need_it : LocalsNeed source.program.declarations locals_size
+  pub runs : (launch : Launch) (frame_room : ℕ) (may_hang : HangingCalls) (start : Process)
+      → IsSafe (launched launch locals_size source)
+      → frame_room ≤ frame_room_bound
+      → Starts file launch frame_room start
+      → RunsAs (launched launch locals_size source) may_hang start
+
+-- What the compiler proves of an executable for arm64 macOS.
+pub record IsCompiledFrom (defaults : RuntimeConfig) (program : Program) (main : FunctionId) (file : List ℕ) : Type 0 where
+  -- MIR's layouts are still x86-64's: `../MULTI-TARGET.md` says why.
+  pub is_for_macos : (program.declarations.target ≡ x86_64) × (program.system_calls ≡ macos_calls)
+  pub has_signature : (f : Function)
+      → program.functions main ≡ some f
+      → (f.generics.parameter_count ≡ 0) × (f.parameters ≡ []) × (f.result ≡ Ty.int u8)
+  pub is_executable :
+      IsExecutableOf
+        (record {
+          program = program;
+          main = call (record { id = main; generic_args = [] }) [] (scalar (Ty.int u8));
+          config = defaults;
+        })
+        file

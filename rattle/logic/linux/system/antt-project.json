@@ -1,0 +1,20 @@
+{
+  "name": "RattleSystem",
+  "mounts": {
+    "RattleCallTable": "../table",
+    "RattleDenotation": "../../semantics/denotation",
+    "RattleGuarantees": "../../guarantees",
+    "RattleIntegers": "../../semantics/integers",
+    "RattleLanguage": "../../semantics/language",
+    "RattleLinux": "../calls",
+    "RattleLinuxSignatures": "../signatures",
+    "RattleSpecs": "../../specs",
+    "native": "../../../antt/lib/native",
+    "std": "../../../antt/lib"
+  },
+  "native-extensions": [
+    "nat",
+    "char",
+    "string"
+  ]
+}

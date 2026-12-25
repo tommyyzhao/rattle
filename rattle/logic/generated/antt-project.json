@@ -9,7 +9,7 @@
     "RattleIntegers": "../semantics/integers",
     "RattleLanguage": "../semantics/language",
     "RattleLinuxInputs": "../linux/inputs",
-    "RattleLinuxSignatures": "../linux/signatures",
+    "RattleSystem": "../linux/system",
     "RattleMachine": "../semantics/machine",
     "RattleOwnership": "../ownership",
     "RattleSpecs": "../specs",

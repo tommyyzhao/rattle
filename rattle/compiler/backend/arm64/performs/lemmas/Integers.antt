@@ -1,0 +1,60 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Instructions on general registers.
+
+from Arm64.Decode use add, logic, orr, sum
+from Arm64.State use reg
+from Prim.Native.Nat use bit_or, ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌
+from Rattle.arm64_performs.specs.Lemmas.Stepping use Lies, forgets, goes, granted, moves_on, reads, sets
+from Rattle.arm64_performs.specs.Shown use From, Stands, permissions
+from Rattle.assembler.specs.Follows use arrives
+from Rattle.machine.types use Reg, Size, Width
+from Rattle.x64.specs.Exec use exec, meaning
+from Rattle.x64.specs.State use State
+from Rattle.x64.specs.Values use alu_val
+from Rattle.x64.types use A64-Type as A64, AluOp, Inst, Keeps, Op-Type as Op, Rm
+from Rattle.x64_theory.specs.Lemmas.Alu use add_is
+from RattleFunction.Processor use Image, plain
+from RattleLemmas.Instructions use perform
+from RattleLemmas.Widths use w64
+from RattleLists.Cases use same_some
+from native.Bits use zero-bit_or
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev r : ℕ → Reg
+r n = record { n = n }
+
+mod _ (image : Image) (pc : ℕ) where
+  pub move_word : (d n : ℕ)
+      → n < 16
+      → Lies image pc (logic orr d 31 n)
+      → From image pc
+          (exec (Inst.A64 (A64.Coded Keeps.Quiet (Op.Mov Size.S64 (r d) (Rm.Reg (r n))))) (pc + 4))
+  unfolding exec perform meaning
+  move_word d n is_ours it readable writable core cpu after well stands ran =
+      goes it stands.is_at refl (arrives (
+        subst (λ (last : State). Stands last.core last.pc _) (same_some ran)
+          (forgets (sets (moves_on it stands) same (granted (permissions (plain readable writable)) stands)))))
+    where
+      same : bit_or 0 (reg cpu.registers n) % 2 ^ 64 ≡ core.gpr n
+      same =
+          ap (λ (it : ℕ). it % 2 ^ 64)
+            (ap (bit_or 0) (reads n is_ours stands) ∙ zero-bit_or (core.gpr n))
+          ∙ omega only (well.0 n)
+
+  pub add_word : (d n : ℕ)
+      → (d < 16) × (n < 16)
+      → Lies image pc (sum add d d n)
+      → From image pc
+          (exec (Inst.A64 (A64.Coded Keeps.Quiet (Op.Alu AluOp.Add Width.W64 (r d) (Rm.Reg (r n))))) (pc + 4))
+  unfolding exec perform meaning
+  add_word d n are_ours it readable writable core cpu after _ stands ran =
+      goes it stands.is_at refl (arrives (
+        subst (λ (last : State). Stands last.core last.pc _) (same_some ran)
+          (forgets (sets (moves_on it stands) same (granted (permissions (plain readable writable)) stands)))))
+    where
+      same : (reg cpu.registers d + reg cpu.registers n + 0) % 2 ^ 64 % 2 ^ 64
+          ≡ alu_val AluOp.Add 0 w64 (core.gpr d) (core.gpr n)
+      same =
+          omega only (reads d are_ours.0 stands, reads n are_ours.1 stands)
+          ∙ sym (add_is w64 (core.gpr d) (core.gpr n))

@@ -3,7 +3,7 @@
 
 //! Lowers bodies that elaboration never writes. Each has to be refused, or follow the spec.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 #![dialect(Rust)]
 
 #[cfg(test)]

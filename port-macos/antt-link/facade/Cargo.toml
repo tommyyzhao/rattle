@@ -1,0 +1,15 @@
+[package]
+name = "antt-facade"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+path = "../../../rattle/compiler/antt-facade/src/lib.rs"
+
+[dependencies]
+antt-elab = { path = "../../../antt/crates/antt-elab" }
+antt-meter = { path = "../../../antt/crates/antt-meter" }
+antt-native = { path = "../../../antt/crates/antt-native" }
+antt-process-sys = { path = "../../../antt/crates/antt-process-sys" }
+antt-terms = { path = "../../../antt/crates/antt-terms" }
+antt-text = { path = "../../../antt/crates/antt-text" }

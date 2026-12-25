@@ -2,5 +2,5 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! What is known of a register, computed on small numbers.
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 #![total]

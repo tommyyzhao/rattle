@@ -1,0 +1,467 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Starting the process, and starting a thread.
+//!
+//! A spawned thread has a region. It begins with `reserve` bytes for code that doesn't check the
+//! stack's limit, and then has the stack and the thread locals. The main thread's region has a stack
+//! with the same reserve, and it uses the executable's own copy of the thread locals.
+//!
+//! macOS starts the process and each thread as C code, on a stack of its own at SP. The program's stack
+//! is the region's, at X4, and SP stays for the calls to macOS's library. The proofs of these are still
+//! Linux's, and don't hold of them.
+
+ghost { from Rattle.assembler.specs.Assembler use Appends, Meets };
+ghost { from Rattle.assembler.specs.Labels use SettlesWithin };
+ghost { from Rattle.runtime.specs.Launch use RecordsSettings, RunsProgram, StartCode };
+ghost { use Rattle.runtime.specs.Routines as spec };
+
+use crate::linux;
+use crate::macos::{self, Host};
+use crate::{Fills, at, inputs, launch, pages, slots};
+use assembler::AluOp::{Add, And, Cmp, Sub};
+use assembler::Instruction::{Alu, CallIndirect, Cmov, Div, Lea, Mov, MovAbs, Ret, Store};
+use assembler::Register::{
+    R8, R9, R10, R12, R13, R14, R15, Rax, Rbp, Rbx, Rcx, Rdi, Rdx, Rsi, Rsp,
+};
+use assembler::RelativeOp::{Call, Jump, JumpIf, LoadAddress};
+use assembler::Source::{Imm, Mem, Reg};
+use assembler::{Assembler, Condition, Register, Width};
+use object::{Code, Marker, Runtime, Symbol};
+
+const SIGPIPE: i32 = 13;
+
+/// `SIG_IGN`.
+const IGNORE: i32 = 1;
+
+/// Room at the top of a stack for the return address of the thread's first call, with padding.
+pub const ENTRY_BYTES: i32 = 16;
+
+// Offsets into `Runtime::Settings`.
+const TABLES_START: i32 = 0;
+
+const TABLES_SIZE: i32 = 8;
+
+const STACK_SIZE: i32 = 16;
+
+pub const CLOCK: i32 = 24;
+
+/// The lowest mapping so far, or 0. See `pages::call_mmap`.
+pub const LOWEST_MAPPING: i32 = 32;
+
+/// The settings first hold the answer of `getrlimit`, and then the lowest mapping. The slots and the space
+/// for tables follow.
+pub const SETTINGS_BYTES: i32 = 112;
+
+/// The process's first instructions, which macOS calls as C's `main`. They end it as an overflow if
+/// there is no room for a stack.
+pub fn start(
+    has_clock: bool,
+    main: Symbol,
+    stack: u64,
+    tables: u64,
+    reserve: i32,
+    fills: &Fills,
+) -> Code
+    requires few { spec.AreFew fills.now.ids fills.now.holes }
+    ensures {
+        Meets result (
+          StartCode main stack tables reserve (spec.FillsTables fills.now.ids fills.now.holes))
+    }
+{
+    let mut asm = Assembler::new();
+    // `main` has the number of arguments, their list and the environment's in X0, X1 and X2. Then
+    // `rbx` points a word before the list of arguments, as Linux's first stack pointer did, and `r13`
+    // has the environment's.
+    macos::raw(&mut asm, &[0xD100_2023, 0xAA02_03ED]); // sub x3, x1, #8; mov x13, x2
+    inputs::copy_strings(&mut asm);
+    inputs::record_bounds(&mut asm);
+    run_program(&mut asm, has_clock, main, stack, tables, reserve, fills);
+    asm.finish_short()
+}
+
+/// The same once libc's frames are on the stack, and C's `main` has put in `rbx` the stack pointer
+/// that Linux gave. `rdx` still has `main`'s third argument, the environment.
+pub fn start_hosted(
+    has_clock: bool,
+    main: Symbol,
+    stack: u64,
+    tables: u64,
+    reserve: i32,
+    fills: &Fills,
+) -> Code
+    requires few { spec.AreFew fills.now.ids fills.now.holes }
+{
+    let mut asm = Assembler::new();
+    asm.emit(Alu(And, Rsp, Imm(-16)));
+    asm.emit(Mov(R13, Reg(Rdx)));
+    launch::find_top(&mut asm);
+    inputs::copy_strings(&mut asm);
+    inputs::record_bounds(&mut asm);
+    run_program(&mut asm, has_clock, main, stack, tables, reserve, fills);
+    asm.finish_short()
+}
+
+fn run_program(
+    asm: &mut Assembler,
+    _has_clock: bool,
+    main: Symbol,
+    stack: u64,
+    tables: u64,
+    reserve: i32,
+    fills: &Fills,
+)
+    requires few { spec.AreFew fills.now.ids fills.now.holes }
+    ensures appends {
+        Appends asm.old asm.new (
+          RunsProgram main stack tables reserve (spec.FillsTables fills.now.ids fills.now.holes))
+    }
+    ensures settles { SettlesWithin asm.old asm.new (2 ^ 30 + 65536) }
+{
+    let failed = asm.new_label();
+    let to_failed = failed.label();
+
+    launch::ask_for_limit(asm);
+    launch::pick_size(asm, stack);
+    launch::claim_stack(asm, stack, reserve, to_failed);
+    record_settings(asm, tables);
+    run_main(asm, main, reserve, fills);
+
+    asm.bind(failed);
+    asm.refer(Jump, Symbol::Runtime(Runtime::Overflow));
+}
+
+pub fn record_settings(asm: &mut Assembler, tables: u64)
+    ensures appends { Appends asm.old asm.new (RecordsSettings tables) }
+    ensures settles { SettlesWithin asm.old asm.new 1024 }
+{
+    load_settings(asm, Rdi);
+    asm.emit(Lea(Rax, at(Rdi, slots::END)));
+    asm.emit(MovAbs(Rcx, tables));
+    asm.emit(Store(Width::Bits64, at(Rdi, TABLES_START), Rax));
+    asm.emit(Store(Width::Bits64, at(Rdi, TABLES_SIZE), Rcx));
+    asm.emit(Store(Width::Bits64, at(Rdi, STACK_SIZE), R12));
+}
+
+/// `r13` has the stack's lowest address.
+fn run_main(asm: &mut Assembler, main: Symbol, reserve: i32, fills: &Fills)
+    requires few { spec.AreFew fills.now.ids fills.now.holes }
+    ensures appends {
+        Appends asm.old asm.new
+          (spec.RunsMain main reserve (spec.FillsTables fills.now.ids fills.now.holes))
+    }
+    ensures settles { SettlesWithin asm.old asm.new (2 ^ 30 + 24576) }
+{
+    fill_in_pointers(asm);
+
+    asm.emit(Mov(Rbx, Reg(R13)));
+    asm.emit(Lea(R15, at(Rbx, reserve)));
+    asm.emit(Mov(Rbp, Imm(0)));
+    asm.emit(Mov(R14, Imm(0)));
+    fills.make_tables(asm);
+
+    // This comes last, since it also empties the store buffer, which the proof needs before `main`.
+    ignore_broken_pipes(asm);
+
+    asm.refer(Call, main);
+    asm.emit(Mov(Rdi, Reg(Rax)));
+    macos::call(asm, Host::Exit);
+}
+
+/// Writing to a closed pipe then gives an error, where it would have killed the process.
+fn ignore_broken_pipes(asm: &mut Assembler)
+    ensures appends { Appends asm.old asm.new (spec.IgnoresBrokenPipes) }
+    ensures settles { SettlesWithin asm.old asm.new 1024 }
+{
+    asm.emit(Mov(Rdi, Imm(SIGPIPE)));
+    asm.emit(Mov(Rsi, Imm(IGNORE)));
+    macos::call(asm, Host::Signal);
+}
+
+/// Each entry of the linker's list has three words: where the pointer goes, a tag, and what it
+/// points to. The first and last count from the load address.
+pub fn fill_in_pointers(asm: &mut Assembler)
+    ensures appends { Appends asm.old asm.new spec.FillsInPointers }
+    ensures settles { SettlesWithin asm.old asm.new 4096 }
+{
+    let done = asm.new_label();
+    let to_done = done.label();
+
+    load_marker(asm, Rbx, Marker::LoadAddress);
+    load_marker(asm, Rsi, Marker::PointersStart);
+    load_marker(asm, Rdi, Marker::PointersEnd);
+
+    let next = asm.label_here();
+    asm.emit(Alu(Cmp, Rsi, Reg(Rdi)));
+    asm.jump(JumpIf(Condition::Equal), to_done);
+    fill_in_pointer(asm);
+    asm.emit(Alu(Add, Rsi, Imm(24)));
+    asm.jump(Jump, next);
+    asm.bind(done);
+}
+
+fn fill_in_pointer(asm: &mut Assembler)
+    ensures appends { Appends asm.old asm.new spec.FillsInPointer }
+    ensures settles { SettlesWithin asm.old asm.new 512 }
+{
+    asm.emit(Mov(Rax, Mem(at(Rsi, 0))));
+    asm.emit(Mov(Rcx, Mem(at(Rsi, 16))));
+    asm.emit(Alu(Add, Rax, Reg(Rbx)));
+    asm.emit(Alu(Add, Rcx, Reg(Rbx)));
+    asm.emit(Store(Width::Bits64, at(Rax, 0), Rcx));
+}
+
+/// `fn(entry: fn(*mut u8), argument: *mut u8, size: u64) -> bool`, which is false if macOS refuses.
+/// `size` is the stack's, in bytes, and 0 means the default. The entry can't be a stand-in for a
+/// descriptor that isn't built yet.
+///
+/// The thread starts as C code that macOS calls with the region in X0. The region's first words hold
+/// what the thread needs until it reads them: the entry, the argument, the region and its stack's end.
+pub fn spawn(reserve: i32) -> Code
+    ensures { Meets result (spec.SpawnCode reserve) }
+{
+    let mut asm = Assembler::new();
+    let child = asm.new_label();
+    let to_child = child.label();
+    let spawn_failed = asm.new_label();
+    let to_spawn_failed = spawn_failed.label();
+    let map_failed = asm.new_label();
+    let to_map_failed = map_failed.label();
+
+    load_settings(&mut asm, Rax);
+    asm.emit(Mov(Rax, Mem(at(Rax, STACK_SIZE))));
+    asm.emit(Alu(Cmp, Rdx, Imm(0)));
+    asm.emit(Cmov(Condition::Equal, Rdx, Rax));
+    asm.emit(Mov(R9, Reg(Rax)));
+
+    // `mmap` takes all six argument registers, so the entry and the argument wait on the stack.
+    asm.emit(Store(Width::Bits64, at(Rsp, -8), Rdi));
+    asm.emit(Store(Width::Bits64, at(Rsp, -16), Rsi));
+    asm.emit(Mov(Rsi, Reg(Rdx)));
+    find_region_size(&mut asm, reserve);
+    find_region(&mut asm);
+    asm.emit(Mov(R8, Mem(at(Rsp, -16))));
+    asm.emit(Mov(R9, Mem(at(Rsp, -8))));
+    linux::jump_if_failed(&mut asm, to_map_failed);
+    asm.emit(Mov(Rdx, Reg(Rax)));
+    find_stack_end(&mut asm, Rdx);
+    asm.emit(Store(Width::Bits64, at(Rdx, 0), R9));
+    asm.emit(Store(Width::Bits64, at(Rdx, 8), R8));
+    asm.emit(Store(Width::Bits64, at(Rdx, 16), Rdx));
+    asm.emit(Store(Width::Bits64, at(Rdx, 24), Rsi));
+
+    // `pthread_create(&thread, NULL, child, region)`, with the thread's handle below the stack.
+    asm.emit(Mov(R10, Reg(Rdx)));
+    asm.emit(Lea(Rdi, at(Rsp, -24)));
+    asm.emit(Mov(Rsi, Imm(0)));
+    asm.jump(LoadAddress(Rdx), to_child);
+    macos::call(&mut asm, Host::Spawn);
+    asm.emit(Alu(Cmp, Rax, Imm(0)));
+    asm.jump(JumpIf(Condition::NotEqual), to_spawn_failed);
+    asm.emit(Mov(Rdi, Mem(at(Rsp, -24))));
+    macos::call(&mut asm, Host::Detach);
+    asm.emit(Mov(Rax, Imm(1)));
+    asm.emit(Ret);
+
+    asm.bind(spawn_failed);
+    asm.emit(Mov(Rdx, Reg(R10)));
+    asm.emit(Mov(Rsi, Mem(at(Rdx, 24))));
+    unmap(&mut asm, Rdx);
+    asm.bind(map_failed);
+    slots::make_room(&mut asm, reserve);
+    asm.emit(Mov(Rax, Imm(0)));
+    asm.emit(Ret);
+
+    asm.bind(child);
+    // ldr x9, [x0]; ldr x8, [x0, #8]; ldr x2, [x0, #16]; ldr x6, [x0, #24]: the entry in `r9`, the argument in
+    // `r8`, the region in `rdx` and the stack's end in `rsi`.
+    macos::raw(&mut asm, &[0xF940_0009, 0xF940_0408, 0xF940_0802, 0xF940_0C06]);
+    run_child(&mut asm, reserve);
+
+    asm.finish_short()
+}
+
+/// Puts in `rax` a region whose size is in `rsi`, or an error. It may come from a slot if the
+/// stack's size in `rdx` is the default, in `r9`.
+fn find_region(asm: &mut Assembler)
+    ensures appends { Appends asm.old asm.new (spec.FindsRegion) }
+    ensures settles { SettlesWithin asm.old asm.new 16384 }
+{
+    let fresh = asm.new_label();
+    let to_fresh = fresh.label();
+    let taken = asm.new_label();
+    let to_taken = taken.label();
+    let found = asm.new_label();
+    let to_found = found.label();
+
+    asm.emit(Alu(Cmp, Rdx, Reg(R9)));
+    asm.jump(JumpIf(Condition::NotEqual), to_fresh);
+    slots::take(asm, slots::FIRST, R8);
+    asm.jump(JumpIf(Condition::NotEqual), to_taken);
+    slots::take(asm, slots::SECOND, R8);
+    asm.jump(JumpIf(Condition::Equal), to_fresh);
+
+    asm.bind(taken);
+    slots::clear_locals(asm);
+    asm.emit(Mov(Rax, Reg(R8)));
+    asm.jump(Jump, to_found);
+
+    asm.bind(fresh);
+    pages::map_stack(asm);
+    asm.bind(found);
+}
+
+fn run_child(asm: &mut Assembler, reserve: i32)
+    ensures appends { Appends asm.old asm.new (spec.RunsChild reserve) }
+    ensures settles { SettlesWithin asm.old asm.new 32768 }
+{
+    asm.emit(Mov(Rbx, Reg(Rdx)));
+    enter_region(asm, reserve);
+
+    // A function pointer points to a descriptor, just after the address of its code. The
+    // callee finds its generic arguments there, through `r10`.
+    asm.emit(Mov(Rdi, Reg(R8)));
+    asm.emit(Mov(R10, Reg(R9)));
+    asm.emit(Mov(Rax, Mem(at(R10, -8))));
+    asm.emit(CallIndirect(Rax));
+    end_child(asm, reserve);
+}
+
+/// The thread gives up its own stack, and doesn't touch it again before it exits. macOS's functions
+/// run on the stack at SP, which isn't in the region.
+fn end_child(asm: &mut Assembler, reserve: i32)
+    ensures appends { Appends asm.old asm.new (spec.EndsChild reserve) }
+    ensures settles { SettlesWithin asm.old asm.new 24576 }
+{
+    let not_left = asm.new_label();
+    let to_not_left = not_left.label();
+    let gone = asm.new_label();
+    let to_gone = gone.label();
+
+    slots::find_size(asm, reserve);
+    find_stack_end(asm, Rbx);
+    asm.emit(Alu(Cmp, Rsi, Reg(Rsp)));
+    asm.jump(JumpIf(Condition::NotEqual), to_not_left);
+    slots::offer(asm, slots::FIRST, to_gone);
+    slots::offer(asm, slots::SECOND, to_gone);
+
+    asm.bind(not_left);
+    asm.emit(Mov(Rsi, Reg(Rsp)));
+    unmap(asm, Rbx);
+    asm.bind(gone);
+    asm.emit(Mov(Rdi, Imm(0)));
+    macos::call(asm, Host::EndThread);
+}
+
+/// Sets up the region that starts at `rbx`, whose stack ends at `rsi`.
+pub fn enter_region(asm: &mut Assembler, reserve: i32)
+    ensures appends { Appends asm.old asm.new (spec.EntersRegion reserve) }
+    ensures settles { SettlesWithin asm.old asm.new 3072 }
+{
+    enter_stack(asm, reserve);
+    find_thread_pointer(asm);
+}
+
+/// Puts in `r14` the distance from a thread local's symbol to this thread's copy. The room for the
+/// copy starts at the page in `rsi`. This also changes `rax`, `rcx` and `rdx`.
+pub fn find_thread_pointer(asm: &mut Assembler)
+    ensures appends { Appends asm.old asm.new spec.FindsThreadPointer }
+    ensures settles { SettlesWithin asm.old asm.new 2560 }
+{
+    load_marker(asm, Rcx, Marker::LocalsAlign);
+    load_marker(asm, Rax, Marker::LoadAddress);
+    asm.emit(Alu(Sub, Rcx, Reg(Rax)));
+
+    // Rounds `rsi` up to a multiple of the alignment.
+    asm.emit(Lea(Rax, at(Rsi, -1)));
+    asm.emit(Alu(Add, Rax, Reg(Rcx)));
+    asm.emit(Mov(R14, Reg(Rax)));
+    asm.emit(Mov(Rdx, Imm(0)));
+    asm.emit(Div(Rcx));
+    asm.emit(Alu(Sub, R14, Reg(Rdx)));
+
+    load_marker(asm, Rax, Marker::FirstLocal);
+    asm.emit(Alu(Sub, R14, Reg(Rax)));
+}
+
+/// Uses the stack from `rbx` to `rsi`. `r15` is its limit, and a 0 in `rbp` ends a backtrace.
+fn enter_stack(asm: &mut Assembler, reserve: i32)
+    ensures appends { Appends asm.old asm.new (spec.EntersStack reserve) }
+    ensures settles { SettlesWithin asm.old asm.new 256 }
+{
+    asm.emit(Lea(R15, at(Rbx, reserve)));
+    asm.emit(Mov(Rsp, Reg(Rsi)));
+    asm.emit(Mov(Rbp, Imm(0)));
+}
+
+/// Turns the region's size in `rsi` into the address where its stack ends.
+pub fn find_stack_end(asm: &mut Assembler, region: Register)
+    ensures appends { Appends asm.old asm.new (spec.FindsStackEnd region) }
+    ensures settles { SettlesWithin asm.old asm.new 4096 }
+{
+    asm.emit(Alu(Add, Rsi, Reg(region)));
+    load_locals_size(asm);
+    asm.emit(Alu(Sub, Rsi, Reg(Rcx)));
+}
+
+/// Unmaps a region whose stack ends at `rsi`.
+fn unmap(asm: &mut Assembler, region: Register)
+    ensures appends { Appends asm.old asm.new (spec.UnmapsRegion region) }
+    ensures settles { SettlesWithin asm.old asm.new 4096 }
+{
+    asm.emit(Mov(Rdi, Reg(region)));
+    load_locals_size(asm);
+    asm.emit(Alu(Add, Rsi, Reg(Rcx)));
+    asm.emit(Alu(Sub, Rsi, Reg(Rdi)));
+    macos::call(asm, Host::Unmap);
+}
+
+/// Turns the stack's size in `rsi` into its region's, in whole pages. A size beyond the address
+/// space is first lowered to that, so the sum can't wrap and Linux still refuses.
+pub fn find_region_size(asm: &mut Assembler, reserve: i32)
+    ensures appends { Appends asm.old asm.new (spec.FindsRegionSize reserve) }
+    ensures settles { SettlesWithin asm.old asm.new 8192 }
+{
+    asm.emit(MovAbs(Rcx, pages::ADDRESS_SPACE_BYTES));
+    asm.emit(Alu(Cmp, Rsi, Reg(Rcx)));
+    asm.emit(Cmov(Condition::Above, Rsi, Rcx));
+
+    load_locals_size(asm);
+    asm.emit(Alu(Add, Rsi, Reg(Rcx)));
+    asm.emit(Alu(Add, Rsi, Imm(reserve)));
+    asm.emit(Alu(Add, Rsi, Imm(ENTRY_BYTES)));
+    pages::round_up_to_pages(asm);
+}
+
+/// Puts in `rcx` the size of the thread locals.
+pub fn load_locals_size(asm: &mut Assembler)
+    ensures appends { Appends asm.old asm.new spec.LoadsLocalsSize }
+    ensures settles { SettlesWithin asm.old asm.new 2048 }
+{
+    load_marker(asm, Rcx, Marker::LocalsEnd);
+    load_marker(asm, Rax, Marker::LocalsStart);
+    asm.emit(Alu(Sub, Rcx, Reg(Rax)));
+}
+
+/// Loads the default size of a stack.
+pub fn load_stack_size(asm: &mut Assembler, register: Register)
+    ensures appends { Appends asm.old asm.new (spec.LoadsStackSize register) }
+    ensures settles { SettlesWithin asm.old asm.new 1024 }
+{
+    load_settings(asm, register);
+    asm.emit(Mov(register, Mem(at(register, STACK_SIZE))));
+}
+
+pub fn load_settings(asm: &mut Assembler, register: Register)
+    ensures appends { Appends asm.old asm.new (spec.LoadsSettings register) }
+    ensures settles { SettlesWithin asm.old asm.new 64 }
+{
+    asm.refer(LoadAddress(register), Symbol::Runtime(Runtime::Settings));
+}
+
+fn load_marker(asm: &mut Assembler, register: Register, marker: Marker)
+    ensures appends { Appends asm.old asm.new (spec.LoadsMarker register marker) }
+    ensures settles { SettlesWithin asm.old asm.new 512 }
+{
+    asm.refer(LoadAddress(register), Symbol::Marker(marker));
+}

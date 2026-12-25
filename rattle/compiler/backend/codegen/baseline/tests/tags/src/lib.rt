@@ -3,7 +3,7 @@
 
 //! Tests of how much code reads an enum's variant.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 #![dialect(Rust)]
 
 #[cfg(test)]

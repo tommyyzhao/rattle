@@ -5,7 +5,7 @@
 //!
 //! `README.md` says what that means.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 #![total(derives)]
 
 mod components;

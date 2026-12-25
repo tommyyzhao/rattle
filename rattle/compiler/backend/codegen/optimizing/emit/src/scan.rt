@@ -62,7 +62,7 @@ fn item_is_ordinary(graph: &Graph, item: &Item, written: &mut Locs) -> bool
             has_code(graph, *callee)
         }
         Item::Inst {
-            inst: Inst::Push { .. } | Inst::Pop { .. },
+            inst: Inst::Push { .. } | Inst::Pop { .. } | Inst::A64 { .. },
         } => false,
         _ => true,
     }

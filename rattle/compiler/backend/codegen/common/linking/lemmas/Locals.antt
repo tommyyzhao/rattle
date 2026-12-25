@@ -9,8 +9,8 @@ from Rattle.object.specs.Object use Definition, Object, symbol_of
 from Rattle.object.types use symbol-Symbol as Symbol, symbol-Symbol as Symbols
 from Rattle.runtime_theory.specs.Lemmas.Memory.Locals use FitsRoom
 from Rattle.x64_linking.specs.Lemmas.Loads use as_indexed
-from Rattle.x64_linking.specs.Objects use HoldsLocals
-from Rattle.x64_linking.specs.Program use DeclaresLocals
+from Rattle.linked.specs.Objects use HoldsLocals
+from Rattle.linked.specs.Program use DeclaresLocals
 from RattleDenotation.Program use Program
 from RattleLemmas.Quantifiers use All, AllPairs
 from RattleTables.Table use IsIn

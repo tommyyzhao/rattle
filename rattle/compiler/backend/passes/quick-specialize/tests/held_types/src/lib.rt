@@ -3,7 +3,7 @@
 
 //! Checks that a function may name a type that holds many others, as long as it has a layout.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 #![dialect(Rust)]
 
 #[cfg(test)]

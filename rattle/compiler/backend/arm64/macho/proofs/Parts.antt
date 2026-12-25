@@ -1,0 +1,33 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod Parts {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ◌+◌, ◌-◌
+from Rattle.arm64_macho.crate.proofs use named-after
+from Rattle.arm64_macho.specs use zeros
+from Rattle.goal_lemmas.specs.Bridge {𝓁} use appended
+from native.List use length, take_of_length-le
+from std.List use append_assoc, ◌++◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+use Rattle.arm64_macho.crate.needs as goal
+
+-- The end of the segment's pages fits in a `usize`, since `checked_add` gave it.
+pub put_part-cast-checked_add : goal.put_part-cast-checked_add-goal {𝓁}
+put_part-cast-checked_add known =
+    let it = rw known.in_ok-checked_add.is at known.checked_add.ensures.value in
+    rw (it.1, known.wide_words.address_space) it.0
+
+-- The bytes, then zeros up to the segment's pages: as `put_name` pads a name.
+pub put_part-returns : goal.put_part-returns-goal {𝓁}
+put_part-returns known _ sized fits =
+    let grown : known.borrow-extend_from_slice.new ≡ known.args.file.old ++ known.args.bytes.now =
+        appended known.extend_from_slice.ensures.value in
+    let end : known.in_ok-checked_add.field-0 ≡ length known.args.file.old + known.args.at.stored =
+        (rw known.in_ok-checked_add.is at known.checked_add.ensures.value).1 ∙ ap (λ n. n + known.args.at.stored) (sym sized) in
+    let filled = rw (grown, end) at known.fill.ensures.value in
+    filled
+    ∙ named-after known.args.file.old known.args.bytes.now known.args.at.stored
+    ∙ ap (λ first. known.args.file.old ++ (first ++ zeros (known.args.at.stored - length known.args.bytes.now)))
+        (take_of_length-le known.args.bytes.now fits)
+    ∙ sym (append_assoc known.args.file.old known.args.bytes.now (zeros (known.args.at.stored - length known.args.bytes.now)))

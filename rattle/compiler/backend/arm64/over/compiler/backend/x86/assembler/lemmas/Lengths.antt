@@ -1,0 +1,12 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- How long instructions are.
+
+from Prim.Native.Nat use ℕ, ◌<◌
+from Rattle.assembler.specs.Assembler use Is, Placement
+from Rattle.assembler.specs.Instructions use Instruction
+pub from Rattle.assembler.specs.Lemmas.Words use has_bytes, is_brief, length-words, opcode_is_brief
+
+pub takes_room : {i : Instruction} {at : Placement} {from to : ℕ} → Is i at from to → from < to
+takes_room {i} code = omega only (code.ends, has_bytes i)

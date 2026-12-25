@@ -19,7 +19,7 @@ from Rattle.recipes.specs.Slots use IsFresh
 from Rattle.recipes.specs.Types.Slots use Slots
 from Rattle.x64_backend.specs.Compiled use HaveShapes
 from Rattle.x64_backend.specs.Thunks use IsThunk
-from Rattle.x64_linking.specs.Objects use Defines
+from Rattle.linked.specs.Objects use Defines
 from Rattle.x64_refinement.specs.Internal.Layouts use shapes_of
 from RattleLanguage.Types use Declarations
 from std.Bool use Bool, false, true

@@ -15,15 +15,15 @@ from Rattle.runtime_theory.specs.Lemmas.Runs use ◌◁◌
 from Rattle.runtime_theory.specs.Lemmas.Start use Space
 from Rattle.runtime_theory.specs.Lemmas.Theorem.Compiled use IsCompiled
 from Rattle.table_linking.specs.Loaded use executable_of
-from Rattle.x64_linking.specs.Fills use HoldsFills, holes_of
-from Rattle.x64_linking.specs.Foreign use HoldsForeign
+from Rattle.linked.specs.Fills use HoldsFills, holes_of
+from Rattle.linked.specs.Foreign use HoldsForeign
 from Rattle.x64_linking.specs.Lemmas.Functions use
     ServesTables, all_implement, has_descriptors, has_tables
 from Rattle.x64_linking.specs.Lemmas.Holes use holes_fit
 from Rattle.x64_linking.specs.Lemmas.Tables use IsConstantIn, loaded_for
 from Rattle.x64_linking.specs.Lemmas.Values use all_distinct, loads_statics, statics_are_typed
-from Rattle.x64_linking.specs.Objects use Choices, FitsBackend, HoldsCode, system_call_id
-from Rattle.x64_linking.specs.Statics use HoldsStatics
+from Rattle.linked.specs.Objects use Choices, FitsBackend, HoldsCode, system_call_id
+from Rattle.linked.specs.Statics use HoldsStatics
 from Rattle.x64_refinement.specs.Lemmas.Activation use Host
 from Rattle.x64_refinement.specs.Linking use Growth
 use Rattle.x86_processor.specs.Instruction as Processor

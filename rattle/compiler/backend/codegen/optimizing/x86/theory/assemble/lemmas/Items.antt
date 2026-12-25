@@ -27,3 +27,4 @@ ends_exec Inst.Pause e a b c = absurd e
 ends_exec (Inst.Sync o w m r) e a b c = absurd e
 ends_exec (Inst.Push r) e a b c = absurd e
 ends_exec (Inst.Pop r) e a b c = absurd e
+ends_exec (Inst.A64 f) e a b c = absurd e

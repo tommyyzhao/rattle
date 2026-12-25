@@ -3,7 +3,7 @@
 
 //! Elaborates a crate's functions, for `run` and `bench`.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 
 use base::{Diagnostics, ItemId, Span};
 use body::{Coroutine, Home, Note, Point, Rvalue, Slots, Statement, Step, Variable};

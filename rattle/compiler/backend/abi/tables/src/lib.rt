@@ -6,7 +6,7 @@
 //! The compiler emits a recipe for each item, and a runtime builds tables from those. `README.md`
 //! has the design.
 
-#![targets("x86_64-linux", "x86_64-windows")]
+#![targets("x86_64-linux", "x86_64-windows", "aarch64-macos")]
 #![total]
 
 mod line;

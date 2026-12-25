@@ -698,7 +698,7 @@ fn known_logic_of(arguments: &Arguments<'_>) -> Result<(KnownLogic, Vec<Files>),
         libraries.push(name_and_path(word)?);
     }
 
-    match KnownLogic::new(&declared, &libraries) {
+    match KnownLogic::new(arguments.target.name(), &declared, &libraries) {
         Ok(known) => Ok(known),
         Err(known_logic::Error::TooFewLibraries) => Err(String::from(
             "error: this step needs more of the logic's libraries",

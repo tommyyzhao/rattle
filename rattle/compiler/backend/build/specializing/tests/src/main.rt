@@ -4,7 +4,7 @@
 //! Tests of what `build`'s contract leaves open: when it succeeds, and what it specializes.
 //! It runs none of the executables.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 #![total(derives)]
 
 mod programs;

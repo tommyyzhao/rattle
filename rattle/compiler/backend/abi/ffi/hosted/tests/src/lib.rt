@@ -3,7 +3,7 @@
 
 //! Tests of what the join accepts as an image.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 #![dialect(Rust)]
 
 #[cfg(test)]

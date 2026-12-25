@@ -1,0 +1,2 @@
+#![dialect(Rust)]
+fn main() { println!("hello from rattle, {}", 6 * 7); }

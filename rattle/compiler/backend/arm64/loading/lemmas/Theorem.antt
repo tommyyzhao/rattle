@@ -1,0 +1,45 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What the linker writes, once it is loaded and started, runs as its MIR says.
+--
+-- `linked_implements` takes `link`'s contract as it stands: `WhenLoaded` is what `link` ensures of the
+-- bytes that it returns, and `CanLink` is when it succeeds. The processor is arm64's. But the loader
+-- is the model of x86's Linux, so this isn't yet about a process on any real system.
+
+from Prim.Native.Nat use ℕ
+from Rattle.arm64_linking.specs.Lemmas.Theorem use arm64_implements
+from Rattle.arm64_linking.specs.Objects use Choices, FitsBackend, HoldsCode, HoldsForeign
+from Rattle.arm64_loading.specs.Image use Image
+from Rattle.arm64_loading.specs.Lemmas.Linux use image_from
+from Rattle.arm64_loading.specs.Lemmas.Mapping use mapped
+from Rattle.arm64_loading.specs.Runs use AllImplement, WheneverLoaded
+from Rattle.arm64_loading.specs.Started use CanStart
+from Rattle.base.specs.Text use Bytes
+from Rattle.link.specs.Link use definitions_of
+from Rattle.link.specs.Loading use WhenLoaded
+from Rattle.link.specs.Memory use HasProgram
+from Rattle.object.specs.Object use Object
+use RattleBehavior.Behavior
+from RattleThreads.Build use Region
+from std.Bool use Bool
+from std.List use List
+from std.Path use refl
+
+mod _ (source : Behavior.Source) (choices : Choices) {objects : List Object}
+    (holds : HoldsCode source.program choices (definitions_of objects)) (fits : FitsBackend source)
+    {uses_avx512 : Bool}
+    (foreign : HoldsForeign uses_avx512 source.program.foreign (definitions_of objects))
+    (can : CanStart objects) (region : Region) where
+  -- Whoever loads it.
+  pub image_implements :
+      (image : Image objects) → AllImplement source choices holds fits can region image
+  image_implements image ram started =
+      arm64_implements source choices (mapped can image ram started choices.tables.copies) holds fits
+        refl region foreign
+
+  pub linked_implements : (bytes : Bytes)
+      → WhenLoaded bytes (HasProgram objects)
+      → WheneverLoaded source choices holds fits can region bytes
+  linked_implements _ loads boot launch process valid formed =
+      let image = image_from valid (loads boot launch process valid formed) in
+      (image, refl, image_implements image)

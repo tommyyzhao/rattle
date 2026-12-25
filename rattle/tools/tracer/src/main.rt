@@ -6,7 +6,7 @@
 //! `README.md` has the commands.
 
 #![dialect(Rust)]
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 
 mod events;
 mod format;

@@ -1,0 +1,553 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What the instructions of `Richer` do, after the Arm Architecture Reference Manual.
+
+from Arm64.Floats use binary_result, converted, fused_result, lane, unary_result, width_of
+use Arm64.Decode as Plain
+from Arm64.Richer use
+    Alone, Bitwise, Cut, Field, FloatAlone, FloatPair, Lanewise, MoveWide, Place, Richer, Shift,
+    Shuffle, Transfer, Turn, Whole, abs, add, add_long_pairs, add_pairs, after_moving, ahead,
+    alone, asr, before_moving, bfm, bitwise, bitwise_constant, branch_zero, call, call_register,
+    clz, cmeq, cmgt, cmhi, compare_constant, compare_floats_if, cut, extract, fadd, fcmeq, fcmge,
+    fcmgt, fcvtzs, fdiv, field, fill, float_alone, float_of_int, float_of_word, floats, fmul,
+    frintm, frintn, frintp, frintz, fsqrt, fsub, fused_floats, grow, high_product, indexed,
+    int_of_float, join_at, lanewise, load, load_acquire, load_signed, load_signed_32, long,
+    long_product, lsl, lsr, move_wide, moves, moves_vector, movk, movn, movz, mul, narrow_floats,
+    neg, page_address, prefetch, product, put_lane, quotient, rbit, repeat, repeat_word, return,
+    rev, reverse_words, ror, sbfm, scvtf, select, set_flags, shift_by, shift_left, shift_right,
+    shift_right_signed, shuffle, shuffle_table, smax, smin, sqadd, sqsub, sqxtn, sqxtun, sshl,
+    store, store_release, sub, sum, sum_carry, sum_constant, sum_halves, sum_of_half, take_half,
+    trn1, trn2, turn, uabd, ubfm, umax, umin, uqadd, uqsub, uqxtn, ushl, uzp1, uzp2, whole,
+    whole_not, widen_floats, xtn, zip1, zip2
+from Arm64.State use
+    Registers, base, reg, vector, with_base, with_pc, with_reg, with_vector
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from RattleIeee.Bits use of_bits, to_bits
+use RattleIeee.Compare as Compare
+use RattleIeee.Convert as Convert
+from RattleIeee.Float use Format, binary32, binary64, is_nan
+from RattleIntegers.Integer use negsuc, pos
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+
+abbrev pub Bytes : Type 0
+Bytes = (address : ℕ) → ℕ
+
+-- ## Words
+
+abbrev pub bits_of : (wide : Bool) → ℕ
+bits_of wide = cond wide 64 32
+
+abbrev pub cut_to : (wide : Bool) → ℕ → ℕ
+cut_to wide a = a % 2 ^ bits_of wide
+
+-- What the low part of a register holds.
+abbrev pub low : (wide : Bool) → Registers → (number : ℕ) → ℕ
+low wide s number = cut_to wide (reg s number)
+
+-- Each bit is the opposite.
+abbrev pub flipped : (count a : ℕ) → ℕ
+flipped count a = 2 ^ count - 1 - a
+
+abbrev pub is_top_set : (count a : ℕ) → Bool
+is_top_set count a = leb (2 ^ (count - 1)) a
+
+-- A number of `count` bits with a sign, in `more` bits.
+abbrev pub extended : (count more a : ℕ) → ℕ
+extended count more a = cond (is_top_set count a) (a + (2 ^ more - 2 ^ count)) a
+
+-- Larger exactly if it is larger as a number with a sign.
+abbrev pub ranked : (count a : ℕ) → ℕ
+ranked count a = (a + 2 ^ (count - 1)) % 2 ^ count
+
+abbrev pub size_of_signed : (count a : ℕ) → ℕ
+size_of_signed count a = cond (is_top_set count a) (2 ^ count - a) a
+
+abbrev pub negated : (count a : ℕ) → ℕ
+negated count a = (2 ^ count - a) % 2 ^ count
+
+abbrev pub shifted : Shift → (count a amount : ℕ) → ℕ
+shifted lsl count a amount = a * 2 ^ amount % 2 ^ count
+shifted lsr count a amount = a / 2 ^ amount
+shifted asr count a amount =
+    cond (is_top_set count a) (flipped count (flipped count a / 2 ^ amount)) (a / 2 ^ amount)
+shifted ror count a amount = a / 2 ^ amount + a % 2 ^ amount * 2 ^ (count - amount)
+
+abbrev pub bitwise_result : Bitwise → ℕ → ℕ → ℕ
+bitwise_result Bitwise.and a b = bit_and a b
+bitwise_result Bitwise.orr a b = bit_or a b
+bitwise_result Bitwise.eor a b = bit_xor a b
+bitwise_result Bitwise.ands a b = bit_and a b
+
+-- ## Flags
+
+abbrev pub flags_of : (count a b carry : ℕ) → Registers → Registers
+flags_of count a b carry s =
+    let total = a + b + carry in
+    let result = total % 2 ^ count in
+    let sign = is_top_set count in
+    record s {
+      n = sign result;
+      z = eqb result 0;
+      c = leb (2 ^ count) total;
+      v = cond (sign a) (sign b && not (sign result)) (not (sign b) && sign result);
+    }
+
+abbrev pub flags_of_result : (count result : ℕ) → Registers → Registers
+flags_of_result count result s = record s {
+  n = is_top_set count result;
+  z = eqb result 0;
+  c = false;
+  v = false;
+}
+
+abbrev pub flags_from : (nzcv : ℕ) → Registers → Registers
+flags_from nzcv s =
+    let bit = λ (place : ℕ). eqb (nzcv / 2 ^ place % 2) 1 in
+    record s { n = bit 3; z = bit 2; c = bit 1; v = bit 0 }
+
+-- `ConditionHolds`. The low bit inverts a test, but for 15.
+abbrev pub test : (kind : ℕ) → Registers → Bool
+test kind s =
+    let same = cond s.n s.v (not s.v) in
+    cond (eqb kind 0) s.z (
+      cond (eqb kind 1) s.c (
+        cond (eqb kind 2) s.n (
+          cond (eqb kind 3) s.v (
+            cond (eqb kind 4) (s.c && not s.z)
+              (cond (eqb kind 5) same (cond (eqb kind 6) (same && not s.z) true))))))
+
+abbrev pub holds : (condition : ℕ) → Registers → Bool
+holds condition s =
+    cond (eqb (condition % 2) 1 && not (eqb condition 15)) (not (test (condition / 2) s))
+      (test (condition / 2) s)
+
+abbrev pub added : (wide subtracts sets : Bool) (d a b carry : ℕ) → Registers → Registers
+added wide subtracts sets d a b carry s =
+    let count = bits_of wide in
+    let other = cond subtracts (flipped count b) b in
+    let done = with_reg d ((a + other + carry) % 2 ^ count) s in
+    cond sets (flags_of count a other carry done) done
+
+abbrev pub of_bool : Bool → ℕ
+of_bool b = cond b 1 0
+
+-- ## Fields
+
+-- `SBFM`, `BFM` and `UBFM`: a field moves to the bottom, or from the bottom up.
+abbrev pub moved_field : Field → (count immr imms old a : ℕ) → ℕ
+moved_field op count immr imms old a =
+    let falls = leb immr imms in
+    let size = cond falls (imms - immr + 1) (imms + 1) in
+    let start = cond falls 0 (count - immr) in
+    let part = cond falls (a / 2 ^ immr % 2 ^ size) (a % 2 ^ size) in
+    elim op [
+      | ubfm ↦ part * 2 ^ start % 2 ^ count
+      | sbfm ↦ extended size 64 part * 2 ^ start % 2 ^ count
+      | bfm ↦
+          (old / 2 ^ (start + size) * 2 ^ (start + size) + part * 2 ^ start + old % 2 ^ start)
+          % 2 ^ count
+    ]
+
+unfoldable pub reversed_bits : (count a : ℕ) → ℕ
+reversed_bits zero _ = 0
+reversed_bits (suc count) a = a % 2 * 2 ^ count + reversed_bits count (a / 2)
+
+unfoldable pub reversed_bytes : (count a : ℕ) → ℕ
+reversed_bytes zero _ = 0
+reversed_bytes (suc count) a = a % 256 * 256 ^ count + reversed_bytes count (a / 256)
+
+unfoldable pub zeros_above : (count a : ℕ) → ℕ
+zeros_above zero _ = 0
+zeros_above (suc count) a = cond (eqb (a / 2 ^ count % 2) 1) 0 (suc (zeros_above count a))
+
+abbrev pub turned : Turn → (wide : Bool) → ℕ → ℕ
+turned rbit wide a = reversed_bits (bits_of wide) a
+turned rev wide a = reversed_bytes (cond wide 8 4) a
+turned clz wide a = zeros_above (bits_of wide) a
+
+abbrev pub quotient_of : (signed : Bool) (count a b : ℕ) → ℕ
+quotient_of signed count a b =
+    cond (eqb b 0) 0 (
+      cond signed
+        (let size = size_of_signed count a / size_of_signed count b in
+          let differ = cond (is_top_set count a) (not (is_top_set count b)) (is_top_set count b) in
+          cond differ (negated count size) (size % 2 ^ count))
+        (a / b))
+
+abbrev pub moved_wide : MoveWide → (count value part old : ℕ) → ℕ
+moved_wide movz count value part _ = value * 2 ^ (16 * part)
+moved_wide movn count value part _ = flipped count (value * 2 ^ (16 * part))
+moved_wide movk count value part old =
+    old / 2 ^ (16 * part + 16) * 2 ^ (16 * part + 16) + value * 2 ^ (16 * part) + old % 2 ^ (16 * part)
+
+-- ## Memory
+
+unfoldable pub load_bytes : (count address : ℕ) → Bytes → ℕ
+load_bytes zero _ _ = 0
+load_bytes (suc count) address bytes = bytes address % 256 + 256 * load_bytes count (address + 1) bytes
+
+unfoldable pub stored : (count address word : ℕ) → Bytes → Bytes
+stored zero _ _ bytes a = bytes a
+stored (suc count) address word bytes a =
+    cond (eqb a address) (word % 256) (stored count (address + 1) (word / 256) bytes a)
+
+abbrev pub address_of : Place → Registers → ℕ
+address_of (ahead n offset) s = (base s n + offset) % 2 ^ 64
+address_of (before_moving n offset) s = (base s n + offset) % 2 ^ 64
+address_of (after_moving n _) s = base s n
+address_of (indexed n m shift) s = (base s n + reg s m * 2 ^ shift) % 2 ^ 64
+
+abbrev pub moves_base : Place → Registers → Registers
+moves_base (before_moving n offset) s = with_base n ((base s n + offset) % 2 ^ 64) s
+moves_base (after_moving n offset) s = with_base n ((base s n + offset) % 2 ^ 64) s
+moves_base _ s = s
+
+abbrev pub loaded : Transfer → (log word : ℕ) → ℕ
+loaded load_signed log word = extended (8 * 2 ^ log) 64 word
+loaded load_signed_32 log word = extended (8 * 2 ^ log) 32 word
+loaded _ log word = word
+
+-- ## Lanes
+
+abbrev pub lane_at : (count vector index : ℕ) → ℕ
+lane_at count vector index = vector / 2 ^ (count * index) % 2 ^ count
+
+-- The lanes that `f` gives, with the first lowest.
+unfoldable pub gathered : (count number : ℕ) (f : (index : ℕ) → ℕ) → ℕ
+gathered count zero f = 0
+gathered count (suc number) f = gathered count number f + f number % 2 ^ count * 2 ^ (count * number)
+
+abbrev pub summed : (number : ℕ) (f : (index : ℕ) → ℕ) → ℕ
+summed zero f = 0
+summed (suc number) f = summed number f + f number
+
+abbrev pub mask_if : Bool → (count : ℕ) → ℕ
+mask_if holds count = cond holds (2 ^ count - 1) 0
+
+-- The nearest number of `count` bits to a sum of two that have a sign.
+abbrev pub clamped_sum : (count a b : ℕ) → ℕ
+clamped_sum count a b =
+    let half = 2 ^ (count - 1) in
+    -- Both moved up by a half, so that none is below zero.
+    let sum = ranked count a + ranked count b in
+    cond (ltb sum half) half (cond (leb (3 * half) sum) (half - 1) (ranked count ((sum - half) % 2 ^ count)))
+
+abbrev pub clamped_difference : (count a b : ℕ) → ℕ
+clamped_difference count a b =
+    let half = 2 ^ (count - 1) in
+    let sum = ranked count a + 2 * half - ranked count b in
+    cond (ltb sum half) half (cond (leb (3 * half) sum) (half - 1) (ranked count ((sum - half) % 2 ^ count)))
+
+-- By the low byte of `by`, which has a sign: a count below zero shifts right.
+abbrev pub shifted_lane : (signed : Bool) (count a by : ℕ) → ℕ
+shifted_lane signed count a by =
+    let amount = by % 256 in
+    let back = 256 - amount in
+    cond (ltb amount 128)
+      (cond (ltb amount count) (a * 2 ^ amount % 2 ^ count) 0)
+      (cond (ltb back count) (shifted (cond signed asr lsr) count a back)
+        (cond (signed && is_top_set count a) (2 ^ count - 1) 0))
+
+abbrev pub lanewise_result : Lanewise → (count a b : ℕ) → ℕ
+lanewise_result add count a b = a + b
+lanewise_result sub count a b = a + (2 ^ count - b)
+lanewise_result mul count a b = a * b
+lanewise_result cmeq count a b = mask_if (eqb a b) count
+lanewise_result cmgt count a b = mask_if (ltb (ranked count b) (ranked count a)) count
+lanewise_result cmhi count a b = mask_if (ltb b a) count
+lanewise_result smin count a b = cond (ltb (ranked count a) (ranked count b)) a b
+lanewise_result smax count a b = cond (ltb (ranked count a) (ranked count b)) b a
+lanewise_result umin count a b = cond (ltb a b) a b
+lanewise_result umax count a b = cond (ltb a b) b a
+lanewise_result sqadd count a b = clamped_sum count a b
+lanewise_result uqadd count a b = min (a + b) (2 ^ count - 1)
+lanewise_result sqsub count a b = clamped_difference count a b
+lanewise_result uqsub count a b = a - b
+lanewise_result sshl count a b = shifted_lane true count a b
+lanewise_result ushl count a b = shifted_lane false count a b
+lanewise_result uabd count a b = (a - b) + (b - a)
+
+abbrev pub shuffled : Shuffle → (number index : ℕ) (x y : ℕ → ℕ) → ℕ
+shuffled zip1 number i x y = cond (eqb (i % 2) 0) (x (i / 2)) (y (i / 2))
+shuffled zip2 number i x y =
+    cond (eqb (i % 2) 0) (x (number / 2 + i / 2)) (y (number / 2 + i / 2))
+shuffled uzp1 number i x y =
+    cond (ltb i (number / 2)) (x (2 * i)) (y (2 * (i - number / 2)))
+shuffled uzp2 number i x y =
+    cond (ltb i (number / 2)) (x (2 * i + 1)) (y (2 * (i - number / 2) + 1))
+shuffled trn1 number i x y = cond (eqb (i % 2) 0) (x i) (y (i - 1))
+shuffled trn2 number i x y = cond (eqb (i % 2) 0) (x (i + 1)) (y i)
+
+-- `a` has twice `count` bits.
+abbrev pub cut_lane : Cut → (count a : ℕ) → ℕ
+cut_lane xtn count a = a
+cut_lane uqxtn count a = min a (2 ^ count - 1)
+cut_lane sqxtn count a =
+    let moved = ranked (2 * count) a in
+    let middle = 2 ^ (2 * count - 1) in
+    let half = 2 ^ (count - 1) in
+    cond (ltb moved (middle - half)) half (cond (leb (middle + half) moved) (half - 1) a)
+cut_lane sqxtun count a = cond (is_top_set (2 * count) a) 0 (min a (2 ^ count - 1))
+
+abbrev pub to_plain : FloatPair → Plain.Arithmetic
+to_plain fadd = Plain.Arithmetic.fadd
+to_plain fsub = Plain.Arithmetic.fsub
+to_plain fmul = Plain.Arithmetic.fmul
+to_plain _ = Plain.Arithmetic.fdiv
+
+abbrev pub paired_floats : FloatPair → Format → (a b : ℕ) → ℕ
+paired_floats fcmeq f a b = mask_if (Compare.eq (of_bits f a) (of_bits f b)) (width_of f)
+paired_floats fcmge f a b = mask_if (Compare.le (of_bits f b) (of_bits f a)) (width_of f)
+paired_floats fcmgt f a b = mask_if (Compare.lt (of_bits f b) (of_bits f a)) (width_of f)
+paired_floats op f a b = binary_result (to_plain op) f a b
+
+abbrev pub float_from : (count : ℕ) → Format → (a : ℕ) → ℕ
+float_from count f a =
+    to_bits f (Convert.of_int f (cond (is_top_set count a) (negsuc (2 ^ count - 1 - a)) (pos a)))
+
+-- Toward zero. What is out of range gives the nearest number, and a NaN gives 0.
+abbrev pub int_from : (count : ℕ) → Format → (a : ℕ) → ℕ
+int_from count f a =
+    let half = 2 ^ (count - 1) in
+    let x = of_bits f a in
+    elim (Convert.to_signed 65 x) [
+      | pos n ↦ cond (is_nan x) 0 (cond (ltb n half) n (half - 1))
+      | negsuc n ↦ cond (ltb n half) (2 ^ count - 1 - n) half
+    ]
+
+abbrev pub float_alone_result : FloatAlone → Format → (a : ℕ) → ℕ
+float_alone_result fsqrt f a = unary_result Plain.Single.fsqrt f a
+float_alone_result frintn f a = unary_result Plain.Single.frintn f a
+float_alone_result frintm f a = unary_result Plain.Single.frintm f a
+float_alone_result frintp f a = unary_result Plain.Single.frintp f a
+float_alone_result frintz f a = unary_result Plain.Single.frintz f a
+float_alone_result scvtf f a = float_from (width_of f) f a
+float_alone_result fcvtzs f a = int_from (width_of f) f a
+
+abbrev pub vector_bits : (all : Bool) → ℕ
+vector_bits all = cond all 128 64
+
+mod _ (s : Registers) where
+  -- Lanes of `8 * 2 ^ log` bits, over 128 bits or 64.
+  abbrev pub by_lane : (all : Bool) (log d n m : ℕ) (f : (a b : ℕ) → ℕ) → Registers
+  by_lane all log d n m f =
+      let count = 8 * 2 ^ log in
+      with_vector d
+        (gathered count (vector_bits all / count)
+          λ i. f (lane_at count (vector s n) i) (lane_at count (vector s m) i)) s
+
+  abbrev pub by_float : Format → (d n m : ℕ) (f : (a b : ℕ) → ℕ) → Registers
+  by_float t d n m f =
+      let count = width_of t in
+      with_vector d
+        (gathered count (128 / count) λ i. f (lane_at count (vector s n) i) (lane_at count (vector s m) i)) s
+
+  abbrev pub half_of : (upper : Bool) (n : ℕ) → ℕ
+  half_of upper n = lane_at 64 (vector s n) (cond upper 1 0)
+
+-- ## Instructions
+
+-- The registers after it, but for the program counter.
+abbrev pub set_richer : Richer → Bytes → Registers → Registers
+set_richer (bitwise wide op flips kind amount d n m) _ s =
+    let count = bits_of wide in
+    let other = shifted kind count (low wide s m) amount in
+    let result = bitwise_result op (low wide s n) (cond flips (flipped count other) other) in
+    let done = with_reg d result s in
+    elim op [ Bitwise.ands ↦ flags_of_result count result done | _ ↦ done ]
+set_richer (bitwise_constant wide op value d n) _ s =
+    let result = bitwise_result op (low wide s n) value in
+    let done = with_reg d result s in
+    elim op [ Bitwise.ands ↦ flags_of_result (bits_of wide) result done | _ ↦ done ]
+set_richer (sum wide subtracts sets kind amount d n m) _ s =
+    added wide subtracts sets d (low wide s n) (shifted kind (bits_of wide) (low wide s m) amount)
+      (of_bool subtracts) s
+set_richer (sum_of_half wide subtracts sets signed d n m) _ s =
+    let half = low false s m in
+    added wide subtracts sets d (low wide s n)
+      (cut_to wide (cond signed (extended 32 64 half) half)) (of_bool subtracts) s
+set_richer (sum_constant wide subtracts sets value d n) _ s =
+    added wide subtracts sets d (low wide s n) value (of_bool subtracts) s
+set_richer (sum_carry wide subtracts sets d n m) _ s =
+    added wide subtracts sets d (low wide s n) (low wide s m) (of_bool s.c) s
+set_richer (move_wide wide op value part d) _ s =
+    with_reg d (moved_wide op (bits_of wide) value part (low wide s d)) s
+set_richer (field wide op immr imms d n) _ s =
+    with_reg d (moved_field op (bits_of wide) immr imms (low wide s d) (low wide s n)) s
+set_richer (extract wide from d n m) _ s =
+    let count = bits_of wide in
+    with_reg d ((low wide s n * 2 ^ count + low wide s m) / 2 ^ from % 2 ^ count) s
+set_richer (shift_by wide op d n m) _ s =
+    let count = bits_of wide in
+    with_reg d (shifted op count (low wide s n) (low wide s m % count) % 2 ^ count) s
+set_richer (product wide subtracts d n m a) _ s =
+    let count = bits_of wide in
+    let result = low wide s n * low wide s m % 2 ^ count in
+    with_reg d ((low wide s a + cond subtracts (2 ^ count - result) result) % 2 ^ count) s
+set_richer (long_product signed d n m a) _ s =
+    let one = λ (number : ℕ). cond signed (extended 32 64 (low false s number)) (low false s number) in
+    with_reg d ((reg s a + one n * one m) % 2 ^ 64) s
+set_richer (high_product signed d n m) _ s =
+    let one = λ (number : ℕ). cond signed (extended 64 128 (reg s number)) (reg s number) in
+    with_reg d (one n * one m % 2 ^ 128 / 2 ^ 64) s
+set_richer (quotient wide signed d n m) _ s =
+    with_reg d (quotient_of signed (bits_of wide) (low wide s n) (low wide s m)) s
+set_richer (turn wide op d n) _ s = with_reg d (turned op wide (low wide s n)) s
+set_richer (select wide flips increments condition d n m) _ s =
+    let count = bits_of wide in
+    let b = low wide s m in
+    let other = (cond flips (flipped count b) b + of_bool increments) % 2 ^ count in
+    with_reg d (cond (holds condition s) (low wide s n) other) s
+set_richer (compare_constant wide value condition nzcv n) _ s =
+    let count = bits_of wide in
+    cond (holds condition s) (flags_of count (low wide s n) (flipped count value) 1 s)
+      (flags_from nzcv s)
+set_richer (set_flags amount mask n) _ s =
+    let turned = shifted ror 64 (reg s n) amount in
+    let pick = λ (place : ℕ) (old : Bool).
+      cond (eqb (mask / 2 ^ place % 2) 1) (eqb (turned / 2 ^ place % 2) 1) old in
+    record s { n = pick 3 s.n; z = pick 2 s.z; c = pick 1 s.c; v = pick 0 s.v }
+set_richer (page_address imm21 d) _ s =
+    with_reg d ((s.pc / 4096 * 4096 + extended 21 64 imm21 * 4096) % 2 ^ 64) s
+set_richer (call _) _ s = with_reg 30 ((s.pc + 4) % 2 ^ 64) s
+set_richer (call_register _) _ s = with_reg 30 ((s.pc + 4) % 2 ^ 64) s
+set_richer (return _) _ s = s
+set_richer (branch_zero _ _ _) _ s = s
+set_richer prefetch _ s = s
+set_richer (moves store _ place _) _ s = moves_base place s
+set_richer (moves op log place t) bytes s =
+    with_reg t (loaded op log (load_bytes (2 ^ log) (address_of place s) bytes)) (moves_base place s)
+set_richer (moves_vector true log place t) bytes s =
+    with_vector t (load_bytes (2 ^ log) (address_of place s) bytes) (moves_base place s)
+set_richer (moves_vector false _ place _) _ s = moves_base place s
+set_richer (load_acquire log t n) bytes s = with_reg t (load_bytes (2 ^ log) (base s n) bytes) s
+set_richer (store_release _ _ _) _ s = s
+set_richer (compare_floats_if f condition nzcv n m) _ s =
+    let x = of_bits f (lane f (s.q n)) in
+    let y = of_bits f (lane f (s.q m)) in
+    cond (holds condition s)
+      (record s {
+        n = Compare.lt x y;
+        z = Compare.eq x y;
+        c = not (Compare.lt x y);
+        v = is_nan x || is_nan y;
+      })
+      (flags_from nzcv s)
+set_richer (float_of_int wide f d n) _ s =
+    with_vector d (float_from (bits_of wide) f (low wide s n)) s
+set_richer (int_of_float wide f d n) _ s =
+    with_reg d (int_from (bits_of wide) f (lane f (s.q n))) s
+set_richer (float_of_word d n) _ s = with_vector d (low false s n) s
+set_richer (lanewise all op log d n m) _ s =
+    by_lane s all log d n m (lanewise_result op (8 * 2 ^ log))
+set_richer (add_pairs d n m) _ s =
+    let from = λ (i : ℕ). lane_at 32 (vector s (cond (ltb i 4) n m)) (i % 4) in
+    with_vector d (gathered 32 4 λ i. from (2 * i) + from (2 * i + 1)) s
+set_richer (shuffle_table d n m) _ s =
+    with_vector d
+      (gathered 8 16 λ i.
+        let index = lane_at 8 (vector s m) i in cond (ltb index 16) (lane_at 8 (vector s n) index) 0)
+      s
+set_richer (add_long_pairs log d n) _ s =
+    let count = 8 * 2 ^ log in
+    with_vector d
+      (gathered (2 * count) (64 / count)
+        λ i. lane_at count (vector s n) (2 * i) + lane_at count (vector s n) (2 * i + 1)) s
+set_richer (shuffle op log d n m) _ s =
+    let count = 8 * 2 ^ log in
+    let number = 128 / count in
+    with_vector d
+      (gathered count number
+        λ i. shuffled op number i (lane_at count (vector s n)) (lane_at count (vector s m))) s
+set_richer (whole all op d n m) _ s =
+    let count = vector_bits all in
+    let one = λ (number : ℕ). vector s number % 2 ^ count in
+    let not_one = λ (number : ℕ). flipped count (one number) in
+    let result : ℕ = elim op [
+      | Whole.and ↦ bit_and (one n) (one m)
+      | Whole.orr ↦ bit_or (one n) (one m)
+      | Whole.eor ↦ bit_xor (one n) (one m)
+      | Whole.bic ↦ bit_and (one n) (not_one m)
+      | Whole.bsl ↦ bit_or (bit_and (one d) (one n)) (bit_and (not_one d) (one m))
+    ] in
+    with_vector d result s
+set_richer (whole_not d n) _ s = with_vector d (flipped 128 (vector s n)) s
+set_richer (alone op log d n) _ s =
+    by_lane s true log d n n λ a _. elim op [
+      | abs ↦ size_of_signed (8 * 2 ^ log) a
+      | neg ↦ 2 ^ (8 * 2 ^ log) - a
+    ]
+set_richer (reverse_words d n) _ s =
+    with_vector d (gathered 32 4 λ i. lane_at 32 (vector s n) (i + 1 - 2 * (i % 2))) s
+set_richer (cut upper op log d n) _ s =
+    let count = 8 * 2 ^ log in
+    let half = gathered count (64 / count) λ i. cut_lane op count (lane_at (2 * count) (vector s n) i) in
+    with_vector d (cond upper (vector s d % 2 ^ 64 + 2 ^ 64 * half) half) s
+set_richer (long upper signed log d n m) _ s =
+    let count = 8 * 2 ^ log in
+    let one = λ (number i : ℕ).
+      let a = lane_at count (half_of s upper number) i in cond signed (extended count (2 * count) a) a in
+    with_vector d (gathered (2 * count) (64 / count) λ i. one n i * one m i) s
+set_richer (grow upper signed log d n) _ s =
+    let count = 8 * 2 ^ log in
+    with_vector d
+      (gathered (2 * count) (64 / count) λ i.
+        let a = lane_at count (half_of s upper n) i in cond signed (extended count (2 * count) a) a)
+      s
+set_richer (shift_left log amount d n) _ s = by_lane s true log d n n λ a _. a * 2 ^ amount
+set_richer (shift_right log amount d n) _ s = by_lane s true log d n n λ a _. a / 2 ^ amount
+set_richer (shift_right_signed log amount d n) _ s =
+    by_lane s true log d n n λ a _. shifted asr (8 * 2 ^ log) a amount
+set_richer (repeat log from d n) _ s =
+    let count = 8 * 2 ^ log in
+    with_vector d (gathered count (128 / count) λ _. lane_at count (vector s n) from) s
+set_richer (repeat_word d n) _ s = with_vector d (reg s n + 2 ^ 64 * reg s n) s
+set_richer (put_lane log to from d n) _ s =
+    let count = 8 * 2 ^ log in
+    with_vector d
+      (gathered count (128 / count)
+        λ i. cond (eqb i to) (lane_at count (vector s n) from) (lane_at count (vector s d) i)) s
+set_richer (take_half d n) _ s = with_reg d (vector s n % 2 ^ 16) s
+set_richer (join_at skip d n m) _ s =
+    with_vector d ((vector s n + 2 ^ 128 * vector s m) / 2 ^ (8 * skip) % 2 ^ 128) s
+set_richer (fill all log value d) _ s =
+    let count = 8 * 2 ^ log in
+    with_vector d (gathered count (vector_bits all / count) λ _. value) s
+set_richer (sum_halves d n) _ s =
+    with_vector d (summed 8 (lane_at 16 (vector s n)) % 2 ^ 16) s
+set_richer (floats op f d n m) _ s = by_float s f d n m (paired_floats op f)
+set_richer (fused_floats f d n m) _ s =
+    let count = width_of f in
+    let one = λ (number : ℕ). lane_at count (vector s number) in
+    with_vector d (gathered count (128 / count) λ i. fused_result f (one n i) (one m i) (one d i)) s
+set_richer (float_alone op f d n) _ s = by_float s f d n n λ a _. float_alone_result op f a
+set_richer (widen_floats d n) _ s =
+    with_vector d (gathered 64 2 λ i. converted binary64 (lane_at 32 (vector s n) i)) s
+set_richer (narrow_floats d n) _ s =
+    with_vector d (gathered 32 2 λ i. converted binary32 (lane_at 64 (vector s n) i)) s
+
+abbrev pub next_richer : Richer → Registers → ℕ
+next_richer (call imm26) s = (s.pc + extended 28 64 (4 * imm26)) % 2 ^ 64
+next_richer (call_register n) s = reg s n
+next_richer (return n) s = reg s n
+next_richer (branch_zero wide imm19 t) s =
+    cond (eqb (low wide s t) 0) ((s.pc + extended 21 64 (4 * imm19)) % 2 ^ 64) ((s.pc + 4) % 2 ^ 64)
+next_richer _ s = (s.pc + 4) % 2 ^ 64
+
+abbrev pub bytes_after : Richer → Registers → Bytes → Bytes
+bytes_after (moves store log place t) s bytes = stored (2 ^ log) (address_of place s) (reg s t) bytes
+bytes_after (moves_vector false log place t) s bytes =
+    stored (2 ^ log) (address_of place s) (vector s t) bytes
+bytes_after (store_release log t n) s bytes = stored (2 ^ log) (base s n) (reg s t) bytes
+bytes_after _ _ bytes = bytes
+
+-- The manual leaves open what a load or a store does that changes its own base.
+abbrev pub keeps_base : Place → (t : ℕ) → Bool
+keeps_base (before_moving n _) t = not (eqb t n && not (eqb n 31))
+keeps_base (after_moving n _) t = not (eqb t n && not (eqb n 31))
+keeps_base _ _ = true
+
+abbrev pub is_settled : Richer → Bool
+is_settled (moves _ _ place t) = keeps_base place t
+is_settled _ = true

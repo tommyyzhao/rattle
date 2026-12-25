@@ -5,7 +5,7 @@
 //!
 //! ```text
 //! #![edition = "2026"]         // only in a crate's root
-//! #![targets("x86_64-linux")]  // likewise, and `"x86_64-windows"` may stand beside it
+//! #![targets("x86_64-linux")]  // likewise, and `"x86_64-windows"` or `"aarch64-macos"` may stand beside it
 //! #![dialect(Rust)]            // in any module
 //! ```
 
@@ -50,7 +50,7 @@ impl Edition {
     /// none supports those of them that all its dependencies do.
     fn known_targets(self) -> Vec<BuildTarget> {
         match self {
-            Edition::Year2026 => vec![BuildTarget::X64Linux, BuildTarget::X64Windows],
+            Edition::Year2026 => vec![BuildTarget::X64Linux, BuildTarget::X64Windows, BuildTarget::Arm64Macos],
         }
     }
 }
@@ -183,13 +183,16 @@ impl CrateSettings {
 pub enum BuildTarget {
     X64Linux,
     X64Windows,
+    /// Apple's arm64 processors, under macOS.
+    Arm64Macos,
 }
 
 impl BuildTarget {
-    fn named(name: &str) -> Option<BuildTarget> {
+    pub fn named(name: &str) -> Option<BuildTarget> {
         match name {
             "x86_64-linux" => Some(BuildTarget::X64Linux),
             "x86_64-windows" => Some(BuildTarget::X64Windows),
+            "aarch64-macos" => Some(BuildTarget::Arm64Macos),
             _ => None,
         }
     }
@@ -198,6 +201,7 @@ impl BuildTarget {
         match self {
             BuildTarget::X64Linux => "x86_64-linux",
             BuildTarget::X64Windows => "x86_64-windows",
+            BuildTarget::Arm64Macos => "aarch64-macos",
         }
     }
 }
@@ -449,6 +453,7 @@ impl Encode for BuildTarget {
         match self {
             BuildTarget::X64Linux => 0u8.encode(out),
             BuildTarget::X64Windows => 1u8.encode(out),
+            BuildTarget::Arm64Macos => 2u8.encode(out),
         }
     }
 
@@ -457,6 +462,7 @@ impl Encode for BuildTarget {
         match u8::decode(input)? {
             0 => Ok(BuildTarget::X64Linux),
             1 => Ok(BuildTarget::X64Windows),
+            2 => Ok(BuildTarget::Arm64Macos),
             _ => Err(input.error(DecodeErrorKind::InvalidValue)),
         }
     }

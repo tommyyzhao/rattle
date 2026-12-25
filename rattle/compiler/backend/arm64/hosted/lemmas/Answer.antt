@@ -1,0 +1,302 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What a call of libSystem's leaves in memory: the buffers it fills are where the pages let the thread write, so a
+-- byte that the thread can't write, outside the call's frame and `errno`, is as it was.
+
+from Arm64.Execute use Bytes, stored, wrap
+from Arm64Process.Calls use Answers, Range, Reading, error_of, filled_in, in_frame, with_error, written
+from Arm64Process.Process use Callee, KeepsOf, Own, OwnStep, Process, ReturnsFrom, running
+from Arm64.State use with_pc, with_reg
+from Arm64.Decode use Instr, Sum
+from Arm64.Richer use Place, Richer, Transfer
+from Rattle.arm64_hosted.specs.Lemmas.Calling use left
+from RattleFunction.Processor use Cpu
+from Rattle.assembler.specs.Follows use HasImage, core_of
+from Rattle.arm64_theory.specs.Chip use arm64_chip
+from Rattle.arm64_theory.specs.Lemmas.Steps use Stands, no_hole
+from Rattle.arm64_hosted.specs.Lemmas.Steps use ProcRuns, own-call
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from std.Bool use and-eq-true_iff
+from Arm64.State use Registers
+from RattleDenotation.Platform use Exchange
+from RattleMacos.Calls use Row
+from RattleFunction.Processor use Image, Rights
+from Rattle.arm64_hosted.specs.Lemmas.Steps use Agrees, answered
+from Arm64Process.Process use AllWritable, Pages, Writable, can_write
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_hosted.specs.Lemmas.Bridge use cond-split, stored-outside
+from native.Bool use ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from native.List use length
+from std.Bool use Bool, cond, false, false≢true, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- A write of bytes from an address reaches only the bytes it writes.
+pub written-outside : (got : List ℕ) (address : ℕ) (bytes : Bytes) (a : ℕ) → a < 2 ^ 64
+    → ((j : ℕ) → j < length got → wrap (address + j) ≡ a → ⊥)
+    → written got address bytes a ≡ bytes a
+unfolding written
+written-outside [] address bytes a _ _ = refl
+written-outside (byte ∷ more) address bytes a small apart =
+    written-outside more (wrap (address + 1)) (stored 1 address byte bytes) a small
+      (λ j short hits. apart (suc j) (omega short) (omega hits))
+    ∙ stored-outside 1 address byte bytes a
+        (cond-split (ltb a address) (λ below. inl ((ltb-eq-true_iff _ _).0 below))
+          (λ above.
+            let not_same : a ≡ address → ⊥ = λ same. apart 0 (omega) (omega (same, small)) in
+            inr (omega ((ltb-eq-false_iff _ _).0 above, not_same))))
+
+-- A byte that no buffer covers.
+pub data Misses (a : ℕ) : List Range → Type 0 where
+  none_left : Misses a []
+  one_more : {range : Range} {rest : List Range}
+      → ((j : ℕ) → j < range.size → wrap (range.start + j) ≡ a → ⊥) → Misses a rest → Misses a (range ∷ rest)
+
+-- A byte that no buffer covers is as it was.
+pub filled-misses : (fills : List Range) (got : List (List ℕ)) (bytes filled : Bytes) (a : ℕ)
+    → filled_in fills got bytes ≡ some filled → Misses a fills → a < 2 ^ 64
+    → filled a ≡ bytes a
+unfolding filled_in
+filled-misses [] got bytes filled a is _ _ = ap (λ f. f a) (sym (some-injective _ _ is))
+filled-misses (range ∷ ranges) [] bytes filled a is (Misses.one_more _ rest) small =
+    filled-misses ranges [] bytes filled a is rest small
+filled-misses (range ∷ ranges) (got ∷ more) bytes filled a is (Misses.one_more apart rest) small =
+    cond-split (ltb range.size (length got))
+      (λ long. absurd (none-ne-some filled (subst (λ b. cond b none (filled_in ranges more (written got range.start bytes)) ≡ some filled) long is)))
+      (λ fits.
+        let inner = subst (λ b. cond b none (filled_in ranges more (written got range.start bytes)) ≡ some filled) fits is in
+        filled-misses ranges more (written got range.start bytes) filled a inner rest small
+        ∙ written-outside got range.start bytes a small (λ j short hits.
+            apart j (omega ((ltb-eq-false_iff _ _).0 fits, short)) hits))
+
+-- Every buffer that a call fills is writable, so a byte that isn't is as it was.
+pub filled-outside : {pages : Pages} (fills : List Range) (got : List (List ℕ)) (bytes filled : Bytes) (a : ℕ)
+    → filled_in fills got bytes ≡ some filled → AllWritable pages fills
+    → can_write pages a ≡ false → a < 2 ^ 64
+    → filled a ≡ bytes a
+unfolding filled_in
+filled-outside [] got bytes filled a is _ _ _ = ap (λ f. f a) (sym (some-injective _ _ is))
+filled-outside (range ∷ ranges) [] bytes filled a is (AllWritable.one_more _ rest) fixed small =
+    filled-outside ranges [] bytes filled a is rest fixed small
+filled-outside {pages} (range ∷ ranges) (got ∷ more) bytes filled a is (AllWritable.one_more room rest) fixed small =
+    cond-split (ltb range.size (length got))
+      (λ long. absurd (none-ne-some filled (subst (λ b. cond b none (filled_in ranges more (written got range.start bytes)) ≡ some filled) long is)))
+      (λ fits.
+        let inner = subst (λ b. cond b none (filled_in ranges more (written got range.start bytes)) ≡ some filled) fits is in
+        filled-outside ranges more (written got range.start bytes) filled a inner rest fixed small
+        ∙ written-outside got range.start bytes a small (λ j short hits.
+            false≢true (sym fixed ∙ ap (can_write pages) (sym hits) ∙ room j (omega ((ltb-eq-false_iff _ _).0 fits, short)))))
+
+-- `errno`'s four bytes, on a failure, and no others.
+pub with-error-outside : (errno_at : ℕ) (error : Option ℕ) (bytes : Bytes) (a : ℕ)
+    → (a < errno_at) ⊎ (errno_at + 4 ≤ a) → with_error errno_at error bytes a ≡ bytes a
+with-error-outside errno_at (some e) bytes a apart = stored-outside 4 errno_at e bytes a apart
+with-error-outside errno_at none bytes a _ = refl
+
+-- An image byte isn't in a function's frame, whose pages the thread may write.
+pub image-outside-frame : {image : Image} {rights : Rights} {p : Process} (a x : ℕ)
+    → Agrees image rights p
+    → Writable p.pages (record { start = p.registers.sp % 2 ^ 64 - p.frame_room; size = p.frame_room })
+    → image.bytes a ≡ some x
+    → in_frame (p.registers.sp % 2 ^ 64) p.frame_room a ≡ false
+image-outside-frame {image} {rights} {p} a x agrees room holds =
+    let (unwritable, small, _) = agrees.fixed a x holds in
+    let sp = p.registers.sp % 2 ^ 64 in
+    let inside : ltb a sp ≡ true → ltb a (sp - p.frame_room) ≡ false → ⊥ = λ below above.
+        let at : a ≡ wrap (sp - p.frame_room + (a - (sp - p.frame_room))) =
+            omega ((ltb-eq-true_iff _ _).0 below, (ltb-eq-false_iff _ _).0 above, small) in
+        false≢true (sym unwritable
+          ∙ ap (can_write p.pages) at
+          ∙ room (a - (sp - p.frame_room)) (omega ((ltb-eq-true_iff _ _).0 below, (ltb-eq-false_iff _ _).0 above))) in
+    cond-split (ltb a sp)
+      (λ below. cond-split (ltb a (sp - p.frame_room))
+        (λ deeper. rw (below, deeper) refl)
+        (λ above. absurd (inside below above)))
+      (λ above. rw above refl)
+
+-- After the world answers a call made where the process agreed, it agrees again: the image's bytes are on pages the
+-- thread can't write, so they are outside the call's frame and buffers, and apart from `errno`.
+pub answered-agrees : {image : Image} {rights : Rights} {p : Process} (r : Row) (it : Reading) (reply : Exchange)
+    (registers : Registers) (bytes : Bytes)
+    → Agrees image rights p
+    → Writable p.pages (record { start = p.registers.sp % 2 ^ 64 - p.frame_room; size = p.frame_room })
+    → AllWritable p.pages it.fills
+    → Answers r it reply p.errno_at p.frame_room p.registers p.bytes registers bytes
+    → Agrees image rights (answered p r it reply registers bytes)
+answered-agrees {image} {rights} {p} r it reply registers bytes agrees room fills answers = record {
+  is_running = refl;
+  holds_bytes = answers.are_bytes;
+  code = λ a x holds.
+      let (unwritable, small, apart) = agrees.fixed a x holds in
+      let sp = p.registers.sp % 2 ^ 64 in
+      let outside : in_frame sp p.frame_room a ≡ false → bytes a ≡ p.bytes a = λ out.
+          answers.memory a out ∙ with-error-outside p.errno_at (error_of reply.result) answers.filled a apart
+          ∙ filled-outside it.fills reply.received p.bytes answers.filled a answers.fills fills unwritable small in
+      let inside : ltb a sp ≡ true → ltb a (sp - p.frame_room) ≡ false → ⊥ = λ below above.
+          let at : a ≡ wrap (sp - p.frame_room + (a - (sp - p.frame_room))) =
+              omega ((ltb-eq-true_iff _ _).0 below, (ltb-eq-false_iff _ _).0 above, small) in
+          false≢true (sym unwritable
+            ∙ ap (can_write p.pages) at
+            ∙ room (a - (sp - p.frame_room)) (omega ((ltb-eq-true_iff _ _).0 below, (ltb-eq-false_iff _ _).0 above))) in
+      let same : bytes a ≡ p.bytes a =
+          cond-split (ltb a sp)
+            (λ below. cond-split (ltb a (sp - p.frame_room))
+              (λ deeper. outside (rw (below, deeper) refl))
+              (λ above. absurd (inside below above)))
+            (λ above. outside (rw above refl)) in
+      ap (λ b. b % 256) same ∙ agrees.code a x holds;
+  fetch = agrees.fetch;
+  reads = agrees.reads;
+  writes = agrees.writes;
+  fixed = agrees.fixed;
+  errno_apart = agrees.errno_apart;
+}
+
+-- ## `__error`, one of the runtime's own functions in the model
+
+abbrev pub is_error : Own → Bool
+is_error Own.error_address = true
+is_error _ = false
+
+-- The same, as `ReturnsFrom` says it.
+pub stored-error-outside : (errno_at : ℕ) (error : Option ℕ) (bytes : Bytes) (a : ℕ)
+    → (a < errno_at) ⊎ (errno_at + 4 ≤ a)
+    → (elim error as (λ _. Bytes) [ some e ↦ stored 4 errno_at e bytes | none ↦ bytes ]) a ≡ bytes a
+stored-error-outside errno_at (some e) bytes a apart = stored-outside 4 errno_at e bytes a apart
+stored-error-outside errno_at none bytes a _ = refl
+
+-- After a function of the runtime's own returns, with memory as it was but in its frame, the process agrees.
+pub returns-agrees : {image : Image} {rights : Rights} {p g : Process} {x0 : ℕ} {error : Option ℕ}
+    → Agrees image rights p
+    → Writable p.pages (record { start = p.registers.sp % 2 ^ 64 - p.frame_room; size = p.frame_room })
+    → ReturnsFrom p p.bytes x0 error g
+    → g ≡ record p { registers = g.registers; bytes = g.bytes; activity = running }
+    → Agrees image rights g
+returns-agrees {image} {rights} {p} {g} {error = error} agrees room returned same =
+    let (_, _, outside, _, bytes) = returned in
+    let there : Agrees image rights (record p { registers = g.registers; bytes = g.bytes; activity = running }) = record {
+      is_running = refl;
+      holds_bytes = bytes;
+      code = λ a x holds.
+          ap (λ b. b % 256) (outside a (image-outside-frame a x agrees room holds)
+            ∙ stored-error-outside p.errno_at error p.bytes a (agrees.fixed a x holds).2)
+          ∙ agrees.code a x holds;
+      fetch = agrees.fetch;
+      reads = agrees.reads;
+      writes = agrees.writes;
+      fixed = agrees.fixed;
+      errno_apart = agrees.errno_apart;
+    } in
+    subst (Agrees image rights) (sym same) there
+
+pub not-error : (w : Own) → is_error w ≡ false → Own.error_address ≡ w → ⊥
+not-error w other is = false≢true (sym (ap is_error is ∙ other))
+
+pub error-returns : {e g : Process} → OwnStep e Own.error_address g
+    → ReturnsFrom e e.bytes e.errno_at none g × (g ≡ record e { registers = g.registers; bytes = g.bytes; activity = running })
+error-returns (OwnStep.gives_errno returned same) = (returned, same)
+error-returns (OwnStep.waits_on which _ _) = absurd (elim which [ inl is ↦ not-error _ refl is | inr is ↦ not-error _ refl is ])
+error-returns (OwnStep.stops_waiting _ _ which _ _) =
+    absurd (elim which [ inl is ↦ not-error _ refl is | inr is ↦ not-error _ refl is ])
+error-returns (OwnStep.wakes _ _ which _ _) = absurd (elim which [ inl is ↦ not-error _ refl is | inr is ↦ not-error _ refl is ])
+
+-- Where PC is `__error`, with room for its frame, the process calls it, and it returns with `errno`'s address in X0.
+pub error-call : {image : Image} {rights : Rights} {P : Process → Type 0} (e : Process)
+    → Agrees image rights e
+    → e.bound e.registers.pc ≡ some (Callee.own Own.error_address)
+    → Writable e.pages (record { start = e.registers.sp % 2 ^ 64 - e.frame_room; size = e.frame_room })
+    → e.errno_at < 2 ^ 64
+    → ((g : Process) → Agrees image rights g → ReturnsFrom e e.bytes e.errno_at none g
+        → g ≡ record e { registers = g.registers; bytes = g.bytes; activity = running } → ProcRuns P g)
+    → ProcRuns P e
+error-call {image} {rights} {P} e agrees bound room small rest =
+    let after0 = record e {
+      registers = with_pc (e.registers.x 30 % 2 ^ 64) (with_reg 0 e.errno_at e.registers);
+      activity = running;
+    } in
+    let keeps : KeepsOf e.registers after0.registers = record {
+      saved = λ n range.
+          let low : 17 < n = (ltb-eq-true_iff 17 n).0 ((and-eq-true_iff (ltb 17 n) (ltb n 30)).0 range).0 in
+          rw ((eqb-eq-false_iff _ _).1 (omega low)) refl;
+      stack = refl;
+      vectors = λ _ _. refl;
+      returns_to = refl;
+    } in
+    let returned0 : ReturnsFrom e e.bytes e.errno_at none after0 = (keeps, omega small, λ a _. refl, refl, agrees.holds_bytes) in
+    own-call Own.error_address agrees.is_running bound room (λ is. false≢true (sym (ap is_error is)))
+      (after0, OwnStep.gives_errno returned0 refl)
+      (λ g step. let (returned, same) = error-returns step in rest g (returns-agrees {error = none} agrees room returned same) returned same)
+
+-- ## `Wide`'s answer: `cmn x0, #1; b.ne` past the nine words that read `errno`
+
+abbrev pub checked : Cpu Registers → Cpu Registers
+checked now = left (Instr.branch_if 1 10) (left (Instr.richer (Richer.sum_constant true false true 1 31 0)) now)
+
+-- X0 isn't -1: the branch is taken, past the nine words.
+pub checked-passes : (now : Cpu Registers) (pc : ℕ) → now.registers.pc ≡ pc → pc + 44 < 2 ^ 47
+    → eqb (now.registers.x 0 % 2 ^ 64) (2 ^ 64 - 1) ≡ false
+    → (checked now).registers.pc ≡ pc + 44
+checked-passes now pc at low other =
+    let z : eqb ((now.registers.x 0 % 2 ^ 64 % 2 ^ 64 + 1 + 0) % 2 ^ 64) 0 ≡ false =
+        (eqb-eq-false_iff _ _).1 (omega ((eqb-eq-false_iff _ _).0 other)) in
+    rw z (omega (at, low))
+
+-- X0 is -1: on to the words that read `errno`.
+pub checked-fails : (now : Cpu Registers) (pc : ℕ) → now.registers.pc ≡ pc → pc + 44 < 2 ^ 47
+    → eqb (now.registers.x 0 % 2 ^ 64) (2 ^ 64 - 1) ≡ true
+    → (checked now).registers.pc ≡ pc + 8
+checked-fails now pc at low failed =
+    let z : eqb ((now.registers.x 0 % 2 ^ 64 % 2 ^ 64 + 1 + 0) % 2 ^ 64) 0 ≡ true =
+        (eqb-eq-true_iff _ _).1 (omega ((eqb-eq-true_iff _ _).0 failed)) in
+    rw z (omega (at, low))
+
+pub checked-keeps : (now : Cpu Registers)
+    → ((n : ℕ) → eqb n 31 ≡ false → (checked now).registers.x n ≡ now.registers.x n)
+      × ((checked now).registers.sp ≡ now.registers.sp) × ((checked now).bytes ≡ now.bytes)
+checked-keeps now = (λ n other. rw other refl, refl, refl)
+
+abbrev pub read_errno : Cpu Registers → Cpu Registers
+read_errno now = left (Instr.sum Sum.sub 0 31 0) (left (Instr.richer (Richer.moves Transfer.load_signed 2 (Place.ahead 0 0) 0)) now)
+
+-- What it leaves in X0, from `errno`'s address and memory: minus the 32-bit value there, in 64 bits.
+abbrev pub errno_answer : (errno_at : ℕ) → Bytes → ℕ
+errno_answer errno_at bytes = (read_errno (record {
+  registers = record { x = λ _. errno_at; sp = 0; pc = 0; n = false; z = false; c = false; v = false; q = λ _. 0 };
+  bytes = bytes;
+})).registers.x 0
+
+pub read-errno-x0 : (now : Cpu Registers) (errno_at : ℕ) → now.registers.x 0 % 2 ^ 64 ≡ errno_at % 2 ^ 64
+    → (read_errno now).registers.x 0 ≡ errno_answer errno_at now.bytes
+read-errno-x0 now errno_at same = rw same refl
+
+-- The image is in memory where the process agrees.
+pub agrees-has-image : {image : Image} {rights : Rights} {p : Process} → Agrees image rights p → HasImage image p.bytes
+agrees-has-image agrees a n holds = omega (agrees.code a n holds, agrees.holds_bytes a)
+
+-- The chip stands for the core that its own registers make.
+pub stands-self : (c : Cpu Registers) (pc : ℕ) → c.registers.pc ≡ pc → Stands no_hole (core_of arm64_chip c) pc c
+stands-self c pc at = record {
+  is_at = at;
+  register = λ r _. refl;
+  xmm = λ x. refl;
+  wide = refl;
+  flags = λ cond known. absurd (false≢true known);
+  bytes = refl;
+}
+
+-- `errno`'s answer reads only `errno`'s four bytes.
+pub errno-answer-same : (errno_at : ℕ) (f g : Bytes) → errno_at < 2 ^ 64
+    → ((i : ℕ) → i < 4 → f (errno_at + i) ≡ g (errno_at + i))
+    → errno_answer errno_at f ≡ errno_answer errno_at g
+unfolding Arm64.RicherRuns.load_bytes
+errno-answer-same errno_at f g small same =
+    let at : (errno_at % 2 ^ 64 + 0) % 2 ^ 64 ≡ errno_at = omega small in
+    let byte : (k j : ℕ) → j < 4 → errno_at + j ≡ k → f k ≡ g k = λ k j small_j is. subst (λ m. f m ≡ g m) is (same j small_j) in
+    let e0 : f errno_at ≡ g errno_at = byte errno_at 0 omega omega in
+    let e1 : f (errno_at + 1) ≡ g (errno_at + 1) = byte (errno_at + 1) 1 omega omega in
+    let e2 : f (errno_at + 1 + 1) ≡ g (errno_at + 1 + 1) = byte (errno_at + 1 + 1) 2 omega omega in
+    let e3 : f (errno_at + 1 + 1 + 1) ≡ g (errno_at + 1 + 1 + 1) = byte (errno_at + 1 + 1 + 1) 3 omega omega in
+    rw (at, e0, e1, e2, e3) refl

@@ -1,0 +1,118 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The table's chain of pointers, as the loader follows it: each binds its slot to an import's name.
+
+from Arm64Process.Loading use Bind, Segment, chain_from, file_offset_of, name_at, u32_at, u64_at
+from Prim.Native.Nat use bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_macho.specs use chain_word, chain_words, import_names, import_words, name_bytes, names_fit, wides, words
+from Rattle.arm64_macho_reads.specs.Lemmas.Lies use Lies, lies-left, lies-name, lies-read4, lies-read8, lies-right, passes-3
+from Rattle.arm64_macho_reads.specs.Lemmas.Words use chain-word, import-word, step-small, step_of
+from Rattle.core.specs.Numbers.Bits use little_endian
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from native.List use length, length-append
+from std.Bool use Bool, and-eq-true_iff, false, not, true, ◌&&◌
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Each import's bind, from the `j`th pointer of the table, which is at `table` from the header.
+abbrev pub binds_from : (table j : ℕ) → List (List ℕ) → List Bind
+binds_from _ _ [] = []
+binds_from table j (name ∷ rest) = record { slot = table + 8 * j; name = 95 ∷ name } ∷ binds_from table (suc j) rest
+
+mod _ (file : List ℕ) (base fixups imports names count table stored : ℕ) (segments : List Segment)
+    (found : (i : ℕ) → i < count → file_offset_of base segments (table + 8 * i) ≡ some (stored + 8 * i))
+    (few : count < 2 ^ 23) where
+
+  -- The `j`th pointer, its import's word, and its name.
+  pub here : (name : List ℕ) (more : List (List ℕ)) (j at : ℕ)
+      → Lies file (stored + 8 * j) (wides (chain_words count j (suc (length more))))
+      → Lies file (fixups + imports + 4 * j) (words (import_words 1 at (name ∷ more)))
+      → Lies file (fixups + names + at) (import_names (name ∷ more))
+      → names_fit at (name ∷ more) ≡ true → j < count
+      → (u64_at file (stored + 8 * j) ≡ 2 ^ 63 + step_of count j * 2 ^ 51 + j)
+        × (u32_at file (fixups + imports + 4 * j) ≡ at * 2 ^ 9 + 1)
+        × (name_at 4096 file (fixups + names + at) ≡ some (95 ∷ name))
+  here name more j at pointers words_at names_at fits early =
+      let parts = (and-eq-true_iff _ _).0 fits in
+      let mine = passes-3 _ _ _ parts.0 in
+      let starts : at < 2 ^ 23 = (ltb-eq-true_iff _ _).0 mine.0 in
+      let short : length name < 4095 = (ltb-eq-true_iff _ _).0 mine.1 in
+      let step = step-small (eqb (j + 1) count) in
+      let pointer : u64_at file (stored + 8 * j) ≡ chain_word count j % 2 ^ 64 =
+          lies-read8 file _ (chain_word count j)
+            (lies-left file _ (little_endian 8 (chain_word count j)) (wides (chain_words count (suc j) (length more))) pointers) in
+      let word : u32_at file (fixups + imports + 4 * j) ≡ bit_or 1 (at * 2 ^ 9 % 2 ^ 32) % 2 ^ 32 =
+          lies-read4 file _ (bit_or 1 (at * 2 ^ 9 % 2 ^ 32))
+            (lies-left file _ (little_endian 4 (bit_or 1 (at * 2 ^ 9 % 2 ^ 32))) (words (import_words 1 (at + length name + 2) more))
+              words_at) in
+      let shape : import_names (name ∷ more) ≡ (95 ∷ name) ++ (0 ∷ import_names more) =
+          append_assoc (95 ∷ name) [ 0 ] (import_names more) in
+      (pointer ∙ ap (λ w. w % 2 ^ 64) (chain-word count j (omega early)) ∙ omega step,
+       word ∙ ap (λ w. w % 2 ^ 32) (import-word at starts) ∙ omega starts,
+       lies-name file _ 4096 (95 ∷ name) (import_names more) (subst (Lies file (fixups + names + at)) shape names_at) mine.2
+         (omega short))
+
+  -- From the `j`th pointer on, with the imports from there and where their names start.
+  pub chain-reads : (rest : List (List ℕ)) (j at room : ℕ)
+      → Lies file (stored + 8 * j) (wides (chain_words count j (length rest)))
+      → Lies file (fixups + imports + 4 * j) (words (import_words 1 at rest))
+      → Lies file (fixups + names + at) (import_names rest)
+      → names_fit at rest ≡ true → j + length rest ≡ count → length rest ≤ room → 0 < length rest
+      → chain_from room file base fixups imports names count segments (table + 8 * j) ≡ some (binds_from table j rest)
+  unfolding chain_from
+  chain-reads [] j at room _ _ _ _ _ _ some_left = absurd (omega some_left)
+  chain-reads (name ∷ more) j at zero _ _ _ _ _ room_left _ = absurd (omega room_left)
+  chain-reads (name ∷ []) j at (suc room) pointers words_at names_at fits total room_left _ =
+      let early : j < count = omega total in
+      let it = here name [] j at pointers words_at names_at fits early in
+      let step = step-small (eqb (j + 1) count) in
+      let S = 2 ^ 63 + step_of count j * 2 ^ 51 + j in
+      let index : S % 2 ^ 24 ≡ j = omega (step, early, few) in
+      let top : ltb S (2 ^ 63) ≡ false = (ltb-eq-false_iff _ _).1 (omega step) in
+      let middle : eqb (S / 2 ^ 24 % 2 ^ 27) 0 ≡ true = (eqb-eq-true_iff _ _).1 (omega (step, early, few)) in
+      let counted : ltb j count ≡ true = (ltb-eq-true_iff _ _).1 early in
+      let library : eqb ((at * 2 ^ 9 + 1) % 512) 1 ≡ true = (eqb-eq-true_iff _ _).1 omega in
+      let place : (at * 2 ^ 9 + 1) / 512 ≡ at = omega in
+      let next : S / 2 ^ 51 % 2 ^ 12 ≡ step_of count j = omega (step, early, few) in
+
+      let last : eqb (j + 1) count ≡ true = (eqb-eq-true_iff _ _).1 (omega total) in
+      let none_next : step_of count j ≡ 0 = rw last refl in
+      rw (found j early, it.0, index, top, middle, counted, it.1, library, place, it.2, next, none_next) refl
+  chain-reads (name ∷ (m ∷ ms)) j at (suc room) pointers words_at names_at fits total room_left _ =
+      let early : j < count = omega total in
+      let it = here name (m ∷ ms) j at pointers words_at names_at fits early in
+      let step = step-small (eqb (j + 1) count) in
+      let S = 2 ^ 63 + step_of count j * 2 ^ 51 + j in
+      let index : S % 2 ^ 24 ≡ j = omega (step, early, few) in
+      let top : ltb S (2 ^ 63) ≡ false = (ltb-eq-false_iff _ _).1 (omega step) in
+      let middle : eqb (S / 2 ^ 24 % 2 ^ 27) 0 ≡ true = (eqb-eq-true_iff _ _).1 (omega (step, early, few)) in
+      let counted : ltb j count ≡ true = (ltb-eq-true_iff _ _).1 early in
+      let library : eqb ((at * 2 ^ 9 + 1) % 512) 1 ≡ true = (eqb-eq-true_iff _ _).1 omega in
+      let place : (at * 2 ^ 9 + 1) / 512 ≡ at = omega in
+      let next : S / 2 ^ 51 % 2 ^ 12 ≡ step_of count j = omega (step, early, few) in
+
+      let not_last : eqb (j + 1) count ≡ false = (eqb-eq-false_iff _ _).1 (omega total) in
+      let two_next : step_of count j ≡ 2 = rw not_last refl in
+      let w = chain_word count j in
+      let pointers' : Lies file (stored + 8 * suc j) (wides (chain_words count (suc j) (length (m ∷ ms)))) =
+          let shifted = lies-right file _ (little_endian 8 w) (wides (chain_words count (suc j) (length (m ∷ ms)))) pointers in
+          let eight : length (little_endian 8 w) ≡ 8 = refl in
+          subst (λ k. Lies file k (wides (chain_words count (suc j) (length (m ∷ ms))))) (rw eight omega) shifted in
+      let v = bit_or 1 (at * 2 ^ 9 % 2 ^ 32) in
+      let at' = at + length name + 2 in
+      let words' : Lies file (fixups + imports + 4 * suc j) (words (import_words 1 at' (m ∷ ms))) =
+          let shifted = lies-right file _ (little_endian 4 v) (words (import_words 1 at' (m ∷ ms))) words_at in
+          let four : length (little_endian 4 v) ≡ 4 = refl in
+          subst (λ k. Lies file k (words (import_words 1 at' (m ∷ ms)))) (rw four omega) shifted in
+      let names' : Lies file (fixups + names + at') (import_names (m ∷ ms)) =
+          let shifted = lies-right file _ (95 ∷ name ++ [ 0 ]) (import_names (m ∷ ms)) names_at in
+          let sized : length (95 ∷ name ++ [ 0 ]) ≡ length name + 2 = rw (length-append name [ 0 ]) omega in
+          subst (λ k. Lies file k (import_names (m ∷ ms))) (rw sized omega) shifted in
+      let fits' : names_fit at' (m ∷ ms) ≡ true = ((and-eq-true_iff _ _).0 fits).1 in
+      let later = chain-reads (m ∷ ms) (suc j) at' room pointers' words' names' fits' (omega total) (omega room_left) omega in
+      let moved : table + 8 * j + 4 * 2 ≡ table + 8 * suc j = omega in
+      let later' = subst (λ o. chain_from room file base fixups imports names count segments o ≡ some (binds_from table (suc j) (m ∷ ms)))
+          (sym moved) later in
+      rw (found j early, it.0, index, top, middle, counted, it.1, library, place, it.2, next, two_next, later') refl

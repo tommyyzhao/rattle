@@ -10,6 +10,7 @@ rattle_library(
     const_eval = True,
     logic = "//compiler:logic",
     deps = [
+        "//compiler/backend/codegen/common/linked",
         "//compiler/backend/codegen",
         "//compiler/backend/codegen/common/linking:x64_linking",
         "//compiler/backend/link",

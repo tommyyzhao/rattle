@@ -1,0 +1,74 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod Mac {𝓁} ⦃this_target : ThisTarget⦄ where
+use Rattle.cli.crate.needs {𝓁} as goal
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌
+from Rattle.arm64_macho.specs use Writes, between, pages, read_le
+from Rattle.arm64_macho.types use Placed
+from native.List use get_elem?, length
+from std.List use List, [], ◌∷◌
+from std.Option use Option, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- A list of three, from each of them.
+three : (l : List Placed) (a b c : Placed) → length l ≡ 3
+    → get_elem? l 0 ≡ some a → get_elem? l 1 ≡ some b → get_elem? l 2 ≡ some c → l ≡ a ∷ b ∷ c ∷ []
+three [] a b c sized _ _ _ = absurd (omega sized)
+three (x ∷ []) a b c sized _ _ _ = absurd (omega sized)
+three (x ∷ y ∷ []) a b c sized _ _ _ = absurd (omega sized)
+three (x ∷ y ∷ z ∷ []) a b c _ first second third =
+    let xa = some-injective x a first in
+    let yb = some-injective y b second in
+    let zc = some-injective z c third in
+    subst (λ p. x ∷ y ∷ z ∷ [] ≡ p ∷ b ∷ c ∷ []) xa
+      (subst (λ q. x ∷ y ∷ z ∷ [] ≡ x ∷ q ∷ c ∷ []) yb (subst (λ r. x ∷ y ∷ z ∷ [] ≡ x ∷ y ∷ r ∷ []) zc refl))
+three (x ∷ y ∷ z ∷ w ∷ more) a b c sized _ _ _ = absurd (omega sized)
+
+-- What `write` promises, of equal bytes and entry.
+writes-move : {c c' k k' v v' : List ℕ} {e e' : ℕ} (cs ks vs : ℕ) (imports foreign : List (List ℕ)) (library : Option (List ℕ))
+    (name : ℕ) (file : List ℕ) → c ≡ c' → k ≡ k' → v ≡ v' → e ≡ e'
+    → Writes c cs k ks v vs e imports foreign library name file → Writes c' cs k' ks v' vs e' imports foreign library name file
+writes-move {c} {c'} {k} {k'} {v} {v'} {e} {e'} cs ks vs imports foreign library name file pc pk pv pe w =
+    subst (λ x. Writes c' cs k' ks v' vs x imports foreign library name file) pe
+      (subst (λ x. Writes c' cs k' ks x vs e imports foreign library name file) pv
+        (subst (λ x. Writes c' cs x ks v vs e imports foreign library name file) pk
+          (subst (λ x. Writes x cs k ks v vs e imports foreign library name file) pc w)))
+
+-- The file is what `write` gives of the three loaded segments.
+pub mac-made_of-returns : goal.mac-made_of-returns-goal
+mac-made_of-returns known file found =
+    let program = known.args.program.now in
+    let parts = known.in_ok-parts.field-0 in
+    let c = known.in_ok-c.field-0.now in
+    let k = known.in_ok-k.field-0.now in
+    let v = known.in_ok-v.field-0.now in
+    let read = known.loads_of-parts.ensures.value parts known.in_ok-parts.is in
+    let listed = read.0 in
+    let sized : length parts ≡ 3 = sym known.len.ensures.value ∙ known.if-len-ne3.is in
+    let at0 = subst (λ l. get_elem? l 0 ≡ some c) known.deref.ensures.value (rw known.in_ok-c.is at known.get-c.ensures.value).1 in
+    let at1 = subst (λ l. get_elem? l 1 ≡ some k) known.deref-2.ensures.value (rw known.in_ok-k.is at known.get-k.ensures.value).1 in
+    let at2 = subst (λ l. get_elem? l 2 ≡ some v) known.deref-3.ensures.value (rw known.in_ok-v.is at known.get-v.ensures.value).1 in
+    let entry : known.in_ok-entry.field-0 ≡ read_le program 24 8 - c.address =
+        (rw known.in_ok-entry.is at known.checked_sub-entry.ensures.value).1
+        ∙ ap (λ x. x - c.address) (known.u64_at.ensures.value known.in_ok-u64_at.field-0 known.in_ok-u64_at.is) in
+    (known.in_ok-c.field-0.now, known.in_ok-k.field-0.now, known.in_ok-v.field-0.now,
+     sym listed ∙ three parts c k v sized at0 at1 at2,
+     writes-move _ _ _ _ _ _ _ file
+       (known.bytes_of.ensures.value known.in_ok-bytes_of.field-0 known.in_ok-bytes_of.is)
+       (known.bytes_of-2.ensures.value known.in_ok-bytes_of-2.field-0 known.in_ok-bytes_of-2.is)
+       (known.bytes_of-3.ensures.value known.in_ok-bytes_of-3.field-0 known.in_ok-bytes_of-3.is)
+       entry (known.write.ensures.value file found),
+     known.if-address-checked_add.is
+       ∙ (rw known.in_ok-checked_add.is at known.checked_add.ensures.value).1
+       ∙ ap (λ n. c.address + n) (known.in_pages.ensures.value known.in_ok-in_pages.field-0 known.in_ok-in_pages.is
+           ∙ ap pages known.max.ensures.value),
+     known.if-address-checked_add-else-address-checked_add.is
+       ∙ (rw known.in_ok-checked_add-2.is at known.checked_add-else-address-checked_add.ensures.value).1
+       ∙ ap (λ n. k.address + n) (known.in_pages-else-address-checked_add.ensures.value known.in_ok-in_pages-2.field-0 known.in_ok-in_pages-2.is
+           ∙ ap pages known.max-else-address-checked_add.ensures.value),
+     subst (λ n. c.address ≤ n) (known.u64_at.ensures.value known.in_ok-u64_at.field-0 known.in_ok-u64_at.is)
+       (rw known.in_ok-entry.is at known.checked_sub-entry.ensures.value).0,
+     read.1)

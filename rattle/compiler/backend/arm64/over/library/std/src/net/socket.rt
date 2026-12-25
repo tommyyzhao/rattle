@@ -1,0 +1,377 @@
+// Copyright 2015 The Rust Project Developers.
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// https://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your
+// option. This file may not be copied, modified, or distributed
+// except according to those terms.
+// Modified by Anthropic, 2026-12-14
+
+//! The system calls on a socket of any family. An address here is the bytes that macOS takes or gives.
+
+#![dialect(Rattle)]
+
+mod address;
+mod options;
+
+pub(crate) use address::RawAddress;
+
+use core::time::Duration;
+use crate::io::{self, Error, ErrorKind, IoSlice, Write, message};
+use crate::net::Shutdown;
+use crate::os::fd::{OwnedFd, checked};
+use crate::os::macos;
+use crate::time::Instant;
+use crate::vec::Vec;
+
+// macOS's numbers.
+pub(crate) const AF_UNIX: u8 = 1;
+pub(crate) const AF_INET: u8 = 2;
+pub(crate) const AF_INET6: u8 = 30;
+
+/// macOS's types of socket take no flags, so `FD_CLOEXEC` comes after.
+const STREAM: u32 = 1;
+const DATAGRAMS: u32 = 2;
+
+const F_SETFD: u32 = 2;
+const FD_CLOEXEC: u32 = 1;
+const SOL_SOCKET: u32 = 0xffff;
+const SO_NOSIGPIPE: u32 = 0x1022;
+const MSG_PEEK: u32 = 2;
+const MSG_NOSIGNAL: u32 = 0x8_0000;
+const POLLOUT: u8 = 4;
+
+const INTERRUPTED: isize = -4;
+const ALREADY_CONNECTED: isize = -56;
+const IN_PROGRESS: isize = -36;
+
+#[derive(Clone, Copy)]
+pub(crate) enum Family {
+    Unix,
+    V4,
+    V6,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Kind {
+    Stream,
+    Datagrams,
+}
+
+pub(crate) struct Socket(pub(crate) OwnedFd);
+
+/// A derived drop can't do IO in this crate, so each type that holds a socket writes its own.
+impl Drop for Socket {
+    #[partial]
+    #[never_panics]
+    #[unconfined]
+    fn drop(&mut self);
+}
+
+impl Socket {
+    // ---- Making one
+
+    #[partial]
+    #[never_panics]
+    #[unconfined]
+    pub(crate) fn new(family: Family, kind: Kind) -> io::Result<Socket> {
+        Socket::from_answer(match (family, kind) {
+            (Family::Unix, Kind::Stream) => macos::socket(AF_UNIX as u32, STREAM, 0),
+            (Family::Unix, Kind::Datagrams) => macos::socket(AF_UNIX as u32, DATAGRAMS, 0),
+            (Family::V4, Kind::Stream) => macos::socket(AF_INET as u32, STREAM, 0),
+            (Family::V4, Kind::Datagrams) => macos::socket(AF_INET as u32, DATAGRAMS, 0),
+            (Family::V6, Kind::Stream) => macos::socket(AF_INET6 as u32, STREAM, 0),
+            (Family::V6, Kind::Datagrams) => macos::socket(AF_INET6 as u32, DATAGRAMS, 0),
+        })
+    }
+
+    /// A process that another thread starts meanwhile may get the descriptor, as macOS has no `SOCK_CLOEXEC`. A write
+    /// to a closed peer gives an error, and no `SIGPIPE`.
+    #[partial]
+    #[never_panics]
+    #[unconfined]
+    fn from_answer(answer: isize) -> io::Result<Socket> {
+        let socket = Socket(OwnedFd::from_answer(answer)?);
+        socket.prepare()?;
+        Ok(socket)
+    }
+
+    #[partial]
+    #[never_panics]
+    #[unconfined]
+    fn prepare(&self) -> io::Result<()> {
+        checked(macos::fcntl_setfd(self.0.descriptor, F_SETFD, FD_CLOEXEC))?;
+        let yes = 1u32.to_le_bytes();
+        done(macos::setsockopt_nosigpipe(self.0.descriptor, SOL_SOCKET, SO_NOSIGPIPE, Some(&yes), 4))
+    }
+
+    /// Two Unix sockets that are connected to each other.
+    #[partial]
+    #[never_panics]
+    #[unconfined]
+    pub(crate) fn pair(kind: Kind) -> io::Result<(Socket, Socket)> {
+        let mut both = [0; 8];
+        checked(match kind {
+            Kind::Stream => macos::socketpair(AF_UNIX as u32, STREAM, 0, &mut both),
+            Kind::Datagrams => macos::socketpair(AF_UNIX as u32, DATAGRAMS, 0, &mut both),
+        })?;
+
+        let [a, b, c, d, e, f, g, h] = both;
+        let first = Socket(OwnedFd { descriptor: u32::from_le_bytes([a, b, c, d]) });
+        let second = Socket(OwnedFd { descriptor: u32::from_le_bytes([e, f, g, h]) });
+        first.prepare()?;
+        second.prepare()?;
+        Ok((first, second))
+    }
+
+    #[partial]
+    #[never_panics]
+    #[unconfined]
+    pub(crate) fn try_clone(&self) -> io::Result<Socket> {
+        Ok(Socket(self.0.try_clone()?))
+    }
+
+    // ---- Connecting
+
+    #[partial]
+    #[never_panics]
+    #[unconfined]
+    pub(crate) fn bind(&self, address: &[u8]) -> io::Result<()> {
+        let size = address.len();
+        if size == 0 || size > 128 {
+            return Err(Error::from(ErrorKind::InvalidInput));
+        }
+        done(macos::bind(self.0.descriptor, Some(address), size as u32))
+    }
+
+    #[partial]
+    #[never_panics]
+    #[unconfined]
+    pub(crate) fn listen(&self, backlog: u32) -> io::Result<()> {
+        done(macos::listen(self.0.descriptor, backlog))
+    }
+
+    #[partial]
+    #[never_panics]
+    #[unconfined]
+    pub(crate) fn accept(&self) -> io::Result<(Socket, RawAddress)> {
+        loop {
+            let mut address = [0; 128];
+            let mut size = [128, 0, 0, 0];
+            let answer = macos::accept(self.0.descriptor, &mut address, &mut size);
+            if answer != INTERRUPTED {
+                return Ok((Socket::from_answer(answer)?, RawAddress::filled(address, size)));
+            }
+        }
+    }
+
+    #[partial]
+    #[never_panics]
+    #[unconfined]
+    pub(crate) fn connect(&self, address: &[u8]) -> io::Result<()> {
+        let mut answer = self.try_connect(address)?;
+        while answer == INTERRUPTED {
+            answer = self.try_connect(address)?;
+        }
+        if answer == ALREADY_CONNECTED { Ok(()) } else { done(answer) }
+    }
+
+    #[partial]
+    #[never_panics]
+    #[unconfined]
+    fn try_connect(&self, address: &[u8]) -> io::Result<isize> {
+        let size = address.len();
+        if size == 0 || size > 128 {
+            return Err(Error::from(ErrorKind::InvalidInput));
+        }
+        Ok(macos::connect(self.0.descriptor, Some(address), size as u32))
+    }
+
+    #[partial]
+    #[never_panics]
+    #[unconfined]
+    pub(crate) fn connect_timeout(&self, address: &[u8], timeout: Duration) -> io::Result<()> {
+        self.set_nonblocking(true)?;
+        let answer = self.try_connect(address)?;
+        self.set_nonblocking(false)?;
+        if answer != IN_PROGRESS {
+            return done(answer);
+        }
+        if timeout.is_zero() {
+            return Err(zero_timeout());
+        }
+
+        let start = Instant::try_now()?;
+        while let Some(left) = timeout.checked_sub(Instant::try_now()?.duration_since(start)) {
+            if self.becomes_writable(left)? {
+                return match self.take_error()? {
+                    Some(error) => Err(error),
+                    None => Ok(()),
+                };
+            }
+        }
+        Err(Error::with_message(message!(TimedOut, "connection timed out")))
+    }
+
+    /// A failed connection counts too. It may give up early.
+    #[partial]
+    #[never_panics]
+    #[unconfined]
+    fn becomes_writable(&self, timeout: Duration) -> io::Result<bool> {
+        let millis = timeout.as_millis();
+        let millis = if millis < 0x7fff_ffff { millis as u32 + 1 } else { 0x7fff_ffff };
+
+        let [a, b, c, d] = self.0.descriptor.to_le_bytes();
+        let mut entry = [a, b, c, d, POLLOUT, 0, 0, 0];
+        let answer = macos::poll(&mut entry, 1, millis);
+        Ok(answer != INTERRUPTED && checked(answer)? > 0)
+    }
+
+    #[partial]
+    #[never_panics]
+    #[unconfined]
+    pub(crate) fn shutdown(&self, how: Shutdown) -> io::Result<()> {
+        let how = match how {
+            Shutdown::Read => 0,
+            Shutdown::Write => 1,
+            Shutdown::Both => 2,
+        };
+        done(macos::shutdown(self.0.descriptor, how))
+    }
+
+    #[partial]
+    #[never_panics]
+    #[unconfined]
+    pub(crate) fn local_address(&self) -> io::Result<RawAddress> {
+        let mut address = [0; 128];
+        let mut size = [128, 0, 0, 0];
+        done(macos::getsockname(self.0.descriptor, &mut address, &mut size))?;
+        Ok(RawAddress::filled(address, size))
+    }
+
+    #[partial]
+    #[never_panics]
+    #[unconfined]
+    pub(crate) fn peer_address(&self) -> io::Result<RawAddress> {
+        let mut address = [0; 128];
+        let mut size = [128, 0, 0, 0];
+        done(macos::getpeername(self.0.descriptor, &mut address, &mut size))?;
+        Ok(RawAddress::filled(address, size))
+    }
+
+    // ---- Streams
+
+    #[partial]
+    #[never_panics]
+    #[unconfined]
+    pub(crate) fn read(&self, buffer: &mut [u8]) -> io::Result<usize>
+        ensures { specs.streams.AtMost buffer.old result }
+    {
+        io::described(io::read(self.0.descriptor, buffer))
+    }
+
+    #[partial]
+    #[never_panics]
+    #[unconfined]
+    pub(crate) fn read_to_end(&self, bytes: &mut Vec<u8>) -> io::Result<usize>
+        ensures { specs.streams.AppendsRest tt bytes.old bytes.new result tt }
+    {
+        io::described(io::read_to_end(self.0.descriptor, bytes))
+    }
+
+    /// A closed peer gives an error and no `SIGPIPE`, which a library's host may not ignore.
+    #[partial]
+    #[never_panics]
+    #[unconfined]
+    pub(crate) fn write(&self, bytes: &[u8]) -> io::Result<usize>
+        ensures { specs.streams.AtMost bytes.now result }
+    {
+        let answer = macos::sendto(self.0.descriptor, bytes, MSG_NOSIGNAL, None, 0);
+        io::described(io::decode(answer))
+    }
+
+    /// It acts as `writev` does, which takes no flags and so could raise that signal.
+    #[partial]
+    #[never_panics]
+    #[unconfined]
+    pub(crate) fn write_vectored(&self, buffers: &[IoSlice<'_>]) -> io::Result<usize> {
+        let buffers = &buffers[..io::usable(buffers.len())];
+        if io::first_filled(buffers).is_empty() {
+            return Ok(0);
+        }
+        io::described(io::send_message(self.0.descriptor, buffers, &[], MSG_NOSIGNAL))
+    }
+
+    // ---- Datagrams
+
+    /// What it peeks at stays to be received.
+    #[partial]
+    #[never_panics]
+    #[unconfined]
+    pub(crate) fn receive_data(&self, buffer: &mut [u8], peeks: bool) -> io::Result<usize> {
+        Ok(self.receive(buffer, peeks)?.0)
+    }
+
+    /// It also gives the sender. An empty buffer takes a whole datagram too: macOS may leave one that it has no
+    /// room for, so then this asks for one byte, and gives none.
+    #[partial]
+    #[never_panics]
+    #[unconfined]
+    pub(crate) fn receive(&self, buffer: &mut [u8], peeks: bool) -> io::Result<(usize, RawAddress)> {
+        let mut sender = [0; 128];
+        let mut size = [128, 0, 0, 0];
+        let mut spare = [0; 1];
+        let is_empty = buffer.is_empty();
+        let into: &mut [u8] = if is_empty { &mut spare } else { buffer };
+        let answer = if peeks {
+            macos::recvfrom(self.0.descriptor, into, MSG_PEEK, &mut sender, &mut size)
+        } else {
+            macos::recvfrom(self.0.descriptor, into, 0, &mut sender, &mut size)
+        };
+        let count = checked(answer)?;
+        Ok((if is_empty { 0 } else { count }, RawAddress::filled(sender, size)))
+    }
+
+    #[partial]
+    #[never_panics]
+    #[unconfined]
+    pub(crate) fn send_to(&self, bytes: &[u8], address: &[u8]) -> io::Result<usize> {
+        let size = address.len();
+        if size == 0 || size > 128 {
+            return Err(Error::from(ErrorKind::InvalidInput));
+        }
+        checked(macos::sendto(self.0.descriptor, bytes, MSG_NOSIGNAL, Some(address), size as u32))
+    }
+}
+
+fn done(answer: isize) -> io::Result<()> {
+    checked(answer)?;
+    Ok(())
+}
+
+fn zero_timeout() -> Error {
+    Error::with_message(message!(InvalidInput, "cannot set a 0 duration timeout"))
+}
+
+/// For a stream's `write_all`. A bound counts all its methods, and this one has no `sendmsg` among them.
+impl Write for &Socket {
+    ghost write_gives = { λ _ bytes result _. specs.streams.AtMost bytes result };
+
+    #[partial]
+    #[never_panics]
+    #[unconfined]
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        Socket::write(*self, bytes)
+    }
+
+    #[partial]
+    #[never_panics]
+    #[unconfined]
+    fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
+        io::write_whole(self, bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}

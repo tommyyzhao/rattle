@@ -22,8 +22,8 @@ from Rattle.object.specs.Types.Contents use Contents
 from Rattle.object.types use
     contents-Contents as Forms, symbol-Symbol as Symbol, symbol-Symbol as Symbols
 from Rattle.runtime.specs.Routines use Hole
-from Rattle.x64_linking.specs.Fills use holes_of
-from Rattle.x64_linking.specs.Objects use AreAdjacent
+from Rattle.linked.specs.Fills use holes_of
+from Rattle.linked.specs.Objects use AreAdjacent
 from RattleBehavior.Budget use RuntimeConfig
 from RattleLanguage.Limits use CompilationConfig
 from RattleLemmas.Proofs.Lists.Maps use flat_map-append

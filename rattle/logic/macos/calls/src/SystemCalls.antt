@@ -1,0 +1,101 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- macOS's functions, as MIR sees them. **This file is trusted**, as `Calls` is.
+
+from Prim.Native.Nat use bit_and, eq, ℕ, ◌+◌, ◌-◌
+from Prim.Native.String use String, compare
+from RattleDenotation.Platform use SystemCall
+from RattleLanguage.Options use any
+from RattleLinux.SystemCalls use exit_group, has_flag, report, starts_with
+from RattleLinux.Translation use call_with
+from RattleLinux.Vectored use at_cursor, at_offset, vectored
+from RattleMacos.Calls use Row, Test, rows
+from RattleLinux.Messages use message
+from native.Bool use eqb, leb
+from native.List use drop, get_or
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], map, ◌∷◌
+from std.Option use Option, none, some
+
+abbrev pub has_only_the_bits : (mask flags : ℕ) → Bool
+has_only_the_bits mask flags = eqb (bit_and flags (0xffff_ffff - bit_and mask 0xffff_ffff)) 0
+
+-- O_NOCTTY has to be there, or the process could gain a terminal and its signals. O_ASYNC asks for
+-- signals. O_SHLOCK and O_EXLOCK are for `flock`. O_EVTONLY and the like aren't needed.
+-- Only O_CREAT takes a mode.
+abbrev pub may_open : (flags mode : ℕ) → Bool
+may_open flags mode =
+    has_flag flags 0x2_0000
+    && has_only_the_bits 0x0152_0f8f flags
+    && (has_flag flags 0x200 || eqb mode 0)
+
+-- AF_UNIX, AF_INET or AF_INET6, with a stream or datagrams and that protocol. macOS has no flags in
+-- a socket's type.
+abbrev pub is_plain_socket : List ℕ → Bool
+is_plain_socket (family ∷ kind ∷ protocol ∷ _) =
+    any (eqb family) [ 1, 2, 30 ]
+    && ((eqb kind 1 && any (eqb protocol) [ 0, 6 ])
+      || (eqb kind 2 && any (eqb protocol) [ 0, 17 ]))
+is_plain_socket _ = false
+
+abbrev pub passes : Test → (arguments : List ℕ) → Bool
+passes Test.anything _ = true
+passes (Test.opens index) arguments =
+    may_open (get_or arguments index 0) (get_or arguments (index + 1) 0)
+passes Test.plain_socket arguments = is_plain_socket arguments
+passes (Test.has_command index command) arguments = starts_with command (drop index arguments)
+passes (Test.has_only_bits index mask) arguments =
+    has_only_the_bits mask (get_or arguments index 0)
+passes (Test.at_least index least) arguments = leb least (get_or arguments index 0)
+passes (Test.at_most index most) arguments = leb (get_or arguments index 0) most
+passes (Test.both one other) arguments = passes one arguments && passes other arguments
+
+-- A row's test sees the first six arguments, and 0 for any that the call doesn't take, as Linux's rows' tests do. No
+-- function here takes more than six.
+abbrev pub test_for : Row → (argument : ℕ → ℕ) → Bool
+test_for row argument = passes row.test (map argument [ 0, 1, 2, 3, 4, 5 ])
+
+abbrev pub meaning : Row → SystemCall
+meaning row = call_with (λ arguments. test_for row λ index. get_or arguments index 0) row.result row.kinds
+
+abbrev pub same_name : String → String → Bool
+same_name a b = elim (compare a b) [ eq ↦ true | _ ↦ false ]
+
+abbrev pub find_row : (name : String) → List Row → Option SystemCall
+find_row _ [] = none
+find_row name (row ∷ rest) = cond (same_name row.name name) (some (meaning row)) (find_row name rest)
+
+abbrev pub sending_flags : (flags : ℕ) → Bool
+sending_flags = has_only_the_bits 0x8_0080
+
+abbrev pub receiving_flags : (flags : ℕ) → Bool
+receiving_flags = has_only_the_bits 0xc2
+
+-- A panic's message, which goes to the standard error as `write` would send it; those whose buffers are in a list;
+-- the one that never returns; and messages on a socket. Sending takes `MSG_DONTWAIT` and `MSG_NOSIGNAL`, and
+-- receiving `MSG_PEEK`, `MSG_WAITALL` and `MSG_DONTWAIT`.
+--
+-- A message's header is Linux's, which macOS's 48-byte `struct msghdr` lies in: the same fields at the same offsets.
+-- macOS's list's length and control data's size are 32 bits, with 4 bytes after each, where its flags are after
+-- the second. Linux's reads each of those as 64 bits, so it is only ever stricter: the control data's word has to
+-- be 0, and a length that doesn't fit in 32 bits is more than 1024, which it refuses. It loads 56 bytes, and lets
+-- `recvmsg` write the 4 after macOS's 48, which macOS reads none of and doesn't write.
+abbrev pub macos_calls : (name : String) → Option SystemCall
+macos_calls name =
+    cond (same_name name "report") (some report) (
+    cond (same_name name "readv") (some (vectored true at_cursor))
+      (cond (same_name name "writev") (some (vectored false at_cursor))
+        (cond (same_name name "preadv") (some (vectored true at_offset))
+          (cond (same_name name "pwritev") (some (vectored false at_offset))
+            (cond (same_name name "exit") (some exit_group) (
+              cond (same_name name "sendmsg") (some (message false sending_flags)) (
+                cond (same_name name "recvmsg") (some (message true receiving_flags))
+                  (find_row name rows))))))))
+
+-- The test of the row that has this name, for `RattleMacosSignatures`.
+abbrev pub row_test : (name : String) → (argument : ℕ → ℕ) → Bool
+row_test name = row_test_in name rows
+  where
+    row_test_in : String → List Row → (argument : ℕ → ℕ) → Bool
+    row_test_in _ [] = λ _. false
+    row_test_in name (row ∷ rest) = cond (same_name row.name name) (test_for row) (row_test_in name rest)

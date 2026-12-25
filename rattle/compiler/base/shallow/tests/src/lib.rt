@@ -3,7 +3,7 @@
 
 //! A small nested computation: it counts the leaves of a full binary tree.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 #![total]
 #![dialect(Rust)]
 

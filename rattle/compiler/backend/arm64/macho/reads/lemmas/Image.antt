@@ -1,0 +1,222 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The linker's image in a process that dyld starts of what `mac.rt` makes of it: each of its addresses 16 KiB past
+-- the header, which is at 2^32 and the slide, holds the linker's byte there, and zero past the variables' bytes.
+
+from Arm64Process.Loading use Launch, Starts
+from Arm64Process.Process use Process, Rights
+from Prim.Native.Nat use max, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_macho.specs use Writes, between, loads_of, pages, read_le
+from Rattle.arm64_macho.types use Placed
+from Rattle.arm64_macho_reads.specs.Lemmas.Elf use laid-loads
+from Rattle.arm64_macho_reads.specs.Lemmas.Lies use cond-split
+from Rattle.arm64_macho_reads.specs.Lemmas.Memory use image-memory, image-pages
+from Rattle.link.specs.Internal.Elf use bounds_of
+from Rattle.link.specs.Lemmas.Program use can_write
+from Rattle.link.specs.Lemmas.Sections use size_is_small
+from Rattle.link.specs.Internal.Layout use address_in
+from Rattle.link.types use Bss, Data, Pointers, Rodata, Tables, Text, ThreadLocals
+from Rattle.object.types use Runtime, Start
+from Rattle.arm64_macho_reads.specs.Lemmas.Loads use writes-loads
+from Rattle.link.specs.Shape use LaidOut
+from Rattle.object.specs.Object use Object
+from native.Bool use ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from native.List use drop, get_or, get_or-drop, get_or-take, length, length-drop, length-take_of_le, take
+from std.Bool use cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Option use none, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The bytes between two places.
+pub between-get : (bytes : List ℕ) (start end i : ℕ) → start + i < end → get_or (between bytes start end) i 0 ≡ get_or bytes (start + i) 0
+between-get bytes start end i early = get_or-drop start (take end bytes) i 0 ∙ get_or-take end bytes (start + i) 0 early
+
+pub between-length : (bytes : List ℕ) (start end : ℕ) → start ≤ end → end ≤ length bytes → length (between bytes start end) ≡ end - start
+between-length bytes start end ordered fits =
+    length-drop start (take end bytes) ∙ ap (λ n. n - start) (length-take_of_le end bytes fits)
+
+-- What `made_of` promises, with `link`'s three segments for its three.
+pub as-laid : (objects : List Object) (elf : List ℕ) (laid : LaidOut objects elf) (c k v : Placed)
+    → loads_of elf (read_le elf 32 8) 0 (read_le elf 56 4 % 65536) ≡ c ∷ k ∷ v ∷ []
+    → (imports : List (List ℕ)) (name : ℕ) (file : List ℕ)
+    → Writes (between elf c.offset (c.offset + c.stored)) c.size (between elf k.offset (k.offset + k.stored)) k.size
+        (between elf v.offset (v.offset + v.stored)) v.size (read_le elf 24 8 - c.address) imports [] none name file
+    → let b = bounds_of laid.layout.sizes in
+      Writes (between elf 0 (0 + b.text)) b.text (between elf b.text (b.text + (b.variables - b.text))) (b.variables - b.text)
+        (between elf b.variables (b.variables + (b.zeros - b.variables))) (b.end - b.variables) (read_le elf 24 8 - 0)
+        imports [] none name file
+as-laid objects elf laid c k v listed imports name file w =
+    let b = bounds_of laid.layout.sizes in
+    let T = b.text in let D = b.variables in let Z = b.zeros in let E = b.end in
+    let ro : Placed = record { address = 0; size = T; offset = 0; stored = T } in
+    let tx : Placed = record { address = T; size = D - T; offset = T; stored = D - T } in
+    let wr : Placed = record { address = D; size = E - D; offset = D; stored = Z - D } in
+    let three : c ∷ k ∷ v ∷ [] ≡ ro ∷ tx ∷ wr ∷ [] = sym listed ∙ (laid-loads objects elf laid).1 in
+    let cq : c ≡ ro = ap (λ l. get_or l 0 c) three in
+    let kq : k ≡ tx = ap (λ l. get_or l 1 c) three in
+    let vq : v ≡ wr = ap (λ l. get_or l 2 c) three in
+    let W : Placed → Placed → Placed → Type 0 = λ x y z.
+        Writes (between elf x.offset (x.offset + x.stored)) x.size (between elf y.offset (y.offset + y.stored)) y.size
+          (between elf z.offset (z.offset + z.stored)) z.size (read_le elf 24 8 - x.address) imports [] none name file in
+    subst (λ z. W ro tx z) vq (subst (λ y. W ro y v) kq (subst (λ x. W x k v) cq w))
+
+-- The rights of the image's three segments.
+abbrev pub read_only : Rights
+read_only = record { read = true; write = false; execute = false }
+
+abbrev pub code_only : Rights
+code_only = record { read = true; write = false; execute = true }
+
+abbrev pub data_only : Rights
+data_only = record { read = true; write = true; execute = false }
+
+pub elf-memory : (objects : List Object) (elf : List ℕ) (laid : LaidOut objects elf) (c k v : Placed)
+    → loads_of elf (read_le elf 32 8) 0 (read_le elf 56 4 % 65536) ≡ c ∷ k ∷ v ∷ []
+    → (imports : List (List ℕ)) (name : ℕ) (file : List ℕ) (launch : Launch) (frame_room : ℕ) (p : Process)
+    → Writes (between elf c.offset (c.offset + c.stored)) c.size (between elf k.offset (k.offset + k.stored)) k.size
+        (between elf v.offset (v.offset + v.stored)) v.size (read_le elf 24 8 - c.address) imports [] none name file
+    → (st : Starts file launch frame_room p)
+    → let b = bounds_of laid.layout.sizes in
+      (a : ℕ) → a < b.end → p.bytes (2 ^ 32 + 16384 + st.slide + a) % 256 ≡ cond (ltb a b.zeros) (get_or elf a 0 % 256) 0
+elf-memory objects elf laid c k v listed imports name file launch frame_room p w st =
+    let b = bounds_of laid.layout.sizes in
+    let T = b.text in let D = b.variables in let Z = b.zeros in let E = b.end in
+    let ro : Placed = record { address = 0; size = T; offset = 0; stored = T } in
+    let tx : Placed = record { address = T; size = D - T; offset = T; stored = D - T } in
+    let wr : Placed = record { address = D; size = E - D; offset = D; stored = Z - D } in
+    let three : c ∷ k ∷ v ∷ [] ≡ ro ∷ tx ∷ wr ∷ [] = sym listed ∙ (laid-loads objects elf laid).1 in
+    let cq : c ≡ ro = ap (λ l. get_or l 0 c) three in
+    let kq : k ≡ tx = ap (λ l. get_or l 1 c) three in
+    let vq : v ≡ wr = ap (λ l. get_or l 2 c) three in
+    let W : Placed → Placed → Placed → Type 0 = λ x y z.
+        Writes (between elf x.offset (x.offset + x.stored)) x.size (between elf y.offset (y.offset + y.stored)) y.size
+          (between elf z.offset (z.offset + z.stored)) z.size (read_le elf 24 8 - x.address) imports [] none name file in
+    let w3 : W ro tx wr = subst (λ z. W ro tx z) vq (subst (λ y. W ro y v) kq (subst (λ x. W x k v) cq w)) in
+    let writes = can_write objects laid.is_layout laid.is_pointers laid.is_rodata laid.is_text laid.is_variables in
+    let long : Z ≤ length elf = omega (laid.has_body.fits, writes.size) in
+    let l0 : length (between elf 0 (0 + T)) ≡ T = between-length elf 0 (0 + T) omega (omega long) ∙ omega in
+    let l1 : length (between elf T (T + (D - T))) ≡ D - T = between-length elf T (T + (D - T)) omega (omega long) ∙ omega in
+    let l2 : length (between elf D (D + (Z - D))) ≡ Z - D = between-length elf D (D + (Z - D)) omega (omega long) ∙ omega in
+    let mem = image-memory (between elf 0 (0 + T)) (between elf T (T + (D - T))) (between elf D (D + (Z - D))) T (D - T) (E - D)
+        (read_le elf 24 8 - 0) name imports file launch frame_room p w3 st in
+    let m0 = rw l0 at mem.0 in
+    let m1 = rw (l0, l1) at mem.1 in
+    let m2 = rw (l0, l1, l2) at mem.2 in
+    λ a early.
+      cond-split (ltb a T)
+        (λ in_c.
+          let below : a < T = (ltb-eq-true_iff _ _).0 in_c in
+          let got = m0 a (omega below) in
+          let place : 2 ^ 32 + 16384 + st.slide + a ≡ 2 ^ 32 + 16384 + st.slide + a = refl in
+          let stored : ltb a (pages T) ≡ true = (ltb-eq-true_iff _ _).1 (omega below) in
+          let zeros : ltb a Z ≡ true = (ltb-eq-true_iff _ _).1 (omega below) in
+          let byte : get_or (between elf 0 (0 + T)) a 0 ≡ get_or elf a 0 = between-get elf 0 (0 + T) a (omega below) ∙ ap (λ i. get_or elf i 0) omega in
+          rw (zeros) (rw (stored, byte) at got))
+        (λ past_c.
+          let after_c : T ≤ a = (ltb-eq-false_iff _ _).0 past_c in
+          cond-split (ltb a D)
+            (λ in_k.
+              let below : a < D = (ltb-eq-true_iff _ _).0 in_k in
+              let got = m1 (a - T) (omega (after_c, below)) in
+              let place : 2 ^ 32 + 16384 + st.slide + a ≡ 2 ^ 32 + (16384 + pages (max T 1)) + st.slide + (a - T) = omega after_c in
+              let stored : ltb (a - T) (pages (D - T)) ≡ true = (ltb-eq-true_iff _ _).1 (omega (after_c, below)) in
+              let zeros : ltb a Z ≡ true = (ltb-eq-true_iff _ _).1 (omega below) in
+              let byte : get_or (between elf T (T + (D - T))) (a - T) 0 ≡ get_or elf a 0 =
+                  between-get elf T (T + (D - T)) (a - T) (omega (after_c, below)) ∙ ap (λ i. get_or elf i 0) (omega after_c) in
+              rw (zeros) (ap (λ x. p.bytes x % 256) place ∙ rw (stored, byte) at got))
+            (λ past_k.
+              let after_k : D ≤ a = (ltb-eq-false_iff _ _).0 past_k in
+              let got = m2 (a - D) (omega (after_k, early)) in
+              let place : 2 ^ 32 + 16384 + st.slide + a ≡ 2 ^ 32 + (16384 + pages (max T 1) + pages (max (D - T) 1)) + st.slide + (a - D) = omega after_k in
+              cond-split (ltb a Z)
+                (λ in_z.
+                  let below : a < Z = (ltb-eq-true_iff _ _).0 in_z in
+                  let stored : ltb (a - D) (pages (Z - D)) ≡ true = (ltb-eq-true_iff _ _).1 (omega (after_k, below)) in
+                  let byte : get_or (between elf D (D + (Z - D))) (a - D) 0 ≡ get_or elf a 0 =
+                      between-get elf D (D + (Z - D)) (a - D) (omega (after_k, below)) ∙ ap (λ i. get_or elf i 0) (omega after_k) in
+                  rw (in_z) (ap (λ x. p.bytes x % 256) place ∙ rw (stored, byte) at got))
+                (λ past_z.
+                  let above : Z ≤ a = (ltb-eq-false_iff _ _).0 past_z in
+                  let stored : ltb (a - D) (pages (Z - D)) ≡ false = (ltb-eq-false_iff _ _).1 (omega (after_k, above)) in
+                  rw (past_z) (ap (λ x. p.bytes x % 256) place ∙ rw stored at got))))
+
+-- The image's pages there: read-only below the text, then read and run, then read and write.
+pub elf-pages : (objects : List Object) (elf : List ℕ) (laid : LaidOut objects elf) (c k v : Placed)
+    → loads_of elf (read_le elf 32 8) 0 (read_le elf 56 4 % 65536) ≡ c ∷ k ∷ v ∷ []
+    → (imports : List (List ℕ)) (name : ℕ) (file : List ℕ) (launch : Launch) (frame_room : ℕ) (p : Process)
+    → Writes (between elf c.offset (c.offset + c.stored)) c.size (between elf k.offset (k.offset + k.stored)) k.size
+        (between elf v.offset (v.offset + v.stored)) v.size (read_le elf 24 8 - c.address) imports [] none name file
+    → (st : Starts file launch frame_room p)
+    → let b = bounds_of laid.layout.sizes in
+      (a : ℕ) → a < b.end
+      → p.pages ((2 ^ 32 + 16384 + st.slide + a) / 16384)
+        ≡ some (cond (ltb a b.text) read_only (cond (ltb a b.variables) code_only data_only))
+elf-pages objects elf laid c k v listed imports name file launch frame_room p w st =
+    let b = bounds_of laid.layout.sizes in
+    let T = b.text in let D = b.variables in let Z = b.zeros in let E = b.end in
+    let ro : Placed = record { address = 0; size = T; offset = 0; stored = T } in
+    let tx : Placed = record { address = T; size = D - T; offset = T; stored = D - T } in
+    let wr : Placed = record { address = D; size = E - D; offset = D; stored = Z - D } in
+    let three : c ∷ k ∷ v ∷ [] ≡ ro ∷ tx ∷ wr ∷ [] = sym listed ∙ (laid-loads objects elf laid).1 in
+    let cq : c ≡ ro = ap (λ l. get_or l 0 c) three in
+    let kq : k ≡ tx = ap (λ l. get_or l 1 c) three in
+    let vq : v ≡ wr = ap (λ l. get_or l 2 c) three in
+    let W : Placed → Placed → Placed → Type 0 = λ x y z.
+        Writes (between elf x.offset (x.offset + x.stored)) x.size (between elf y.offset (y.offset + y.stored)) y.size
+          (between elf z.offset (z.offset + z.stored)) z.size (read_le elf 24 8 - x.address) imports [] none name file in
+    let w3 : W ro tx wr = subst (λ z. W ro tx z) vq (subst (λ y. W ro y v) kq (subst (λ x. W x k v) cq w)) in
+    let writes = can_write objects laid.is_layout laid.is_pointers laid.is_rodata laid.is_text laid.is_variables in
+    let long : Z ≤ length elf = omega (laid.has_body.fits, writes.size) in
+    let l0 : length (between elf 0 (0 + T)) ≡ T = between-length elf 0 (0 + T) omega (omega long) ∙ omega in
+    let l1 : length (between elf T (T + (D - T))) ≡ D - T = between-length elf T (T + (D - T)) omega (omega long) ∙ omega in
+    let l2 : length (between elf D (D + (Z - D))) ≡ Z - D = between-length elf D (D + (Z - D)) omega (omega long) ∙ omega in
+    let mem = image-pages (between elf 0 (0 + T)) (between elf T (T + (D - T))) (between elf D (D + (Z - D))) T (D - T) (E - D)
+        (read_le elf 24 8 - 0) name imports file launch frame_room p w3 st in
+    let m0 = mem.0 in
+    let m1 = mem.1 in
+    let m2 = mem.2 in
+    λ a early.
+      cond-split (ltb a T)
+        (λ in_c. rw in_c (m0 a (omega ((ltb-eq-true_iff _ _).0 in_c))))
+        (λ past_c.
+          let after_c : T ≤ a = (ltb-eq-false_iff _ _).0 past_c in
+          cond-split (ltb a D)
+            (λ in_k.
+              let below : a < D = (ltb-eq-true_iff _ _).0 in_k in
+              let place : 2 ^ 32 + 16384 + st.slide + a ≡ 2 ^ 32 + (16384 + pages (max T 1)) + st.slide + (a - T) = omega after_c in
+              rw (past_c, in_k) (ap (λ x. p.pages (x / 16384)) place ∙ m1 (a - T) (omega (after_c, below))))
+            (λ past_k.
+              let after_k : D ≤ a = (ltb-eq-false_iff _ _).0 past_k in
+              let place : 2 ^ 32 + 16384 + st.slide + a ≡ 2 ^ 32 + (16384 + pages (max T 1) + pages (max (D - T) 1)) + st.slide + (a - D) = omega after_k in
+              rw (past_c, past_k) (ap (λ x. p.pages (x / 16384)) place ∙ m2 (a - D) (omega (after_k, early)))))
+
+-- The process starts at the runtime's start, at its link address in the same place.
+pub elf-entry : (objects : List Object) (elf : List ℕ) (laid : LaidOut objects elf) (c k v : Placed)
+    → loads_of elf (read_le elf 32 8) 0 (read_le elf 56 4 % 65536) ≡ c ∷ k ∷ v ∷ []
+    → (imports : List (List ℕ)) (name : ℕ) (file : List ℕ) (launch : Launch) (frame_room : ℕ) (p : Process)
+    → Writes (between elf c.offset (c.offset + c.stored)) c.size (between elf k.offset (k.offset + k.stored)) k.size
+        (between elf v.offset (v.offset + v.stored)) v.size (read_le elf 24 8 - c.address) imports [] none name file
+    → (st : Starts file launch frame_room p)
+    → p.registers.pc ≡ 2 ^ 32 + 16384 + st.slide + address_in laid.layout (Runtime Start)
+elf-entry objects elf laid c k v listed imports name file launch frame_room p w st =
+    let b = bounds_of laid.layout.sizes in
+    let T = b.text in let D = b.variables in let Z = b.zeros in let E = b.end in
+    let ro : Placed = record { address = 0; size = T; offset = 0; stored = T } in
+    let tx : Placed = record { address = T; size = D - T; offset = T; stored = D - T } in
+    let wr : Placed = record { address = D; size = E - D; offset = D; stored = Z - D } in
+    let read = laid-loads objects elf laid in
+    let three : c ∷ k ∷ v ∷ [] ≡ ro ∷ tx ∷ wr ∷ [] = sym listed ∙ read.1 in
+    let cq : c ≡ ro = ap (λ l. get_or l 0 c) three in
+    let loaded = writes-loads (between elf c.offset (c.offset + c.stored)) (between elf k.offset (k.offset + k.stored))
+        (between elf v.offset (v.offset + v.stored)) c.size k.size v.size (read_le elf 24 8 - c.address) name imports file w in
+    let same = some-injective _ _ (sym st.parses ∙ loaded) in
+    let start = address_in laid.layout (Runtime Start) in
+    let writes = can_write objects laid.is_layout laid.is_pointers laid.is_rodata laid.is_text laid.is_variables in
+    let sizes = laid.layout.sizes in
+    let s0 = size_is_small sizes Pointers in let s1 = size_is_small sizes Rodata in let s2 = size_is_small sizes Text in
+    let s3 = size_is_small sizes Data in let s4 = size_is_small sizes Bss in let s5 = size_is_small sizes Tables in
+    let s6 = size_is_small sizes ThreadLocals in
+    let entry_is : (16384 + (read_le elf 24 8 - c.address)) % 2 ^ 64 ≡ 16384 + start =
+        rw (read.0, ap (λ q. q.address) cq) (omega (s0, s1, s2, s3, s4, s5, s6, writes.has_entry)) in
+    st.entry ∙ ap (λ e. e.base + st.slide + e.entry) same ∙ rw entry_is omega

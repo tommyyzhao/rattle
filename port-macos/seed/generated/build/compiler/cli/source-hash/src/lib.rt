@@ -1,0 +1,2 @@
+#![dialect(Rust)]
+pub const HASH: &[u8] = b"178810e5606b0129";

@@ -488,7 +488,8 @@ fn fits(
         Item::Inst { inst } => match inst {
             Inst::Op { op, .. } => may_operate(red_zone, items, index, op, here, next, size, named),
             Inst::Ret | Inst::JmpTo { .. } | Inst::Ud2 => true,
-            Inst::Push { .. } | Inst::Pop { .. } => false,
+            // Only arm64's encoder makes these, after planning.
+            Inst::Push { .. } | Inst::Pop { .. } | Inst::A64 { .. } => false,
             _ => follows(here, next),
         },
     }

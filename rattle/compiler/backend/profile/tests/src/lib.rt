@@ -3,7 +3,7 @@
 
 //! Checks how a profile's lines are read.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 
 #[cfg(test)]
 mod tests;

@@ -1,0 +1,419 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The arm64 processor follows the assembler's instructions.
+
+from Arm64.State use Registers
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_theory.specs.Chip use arm64_chip
+from Rattle.arm64_theory.specs.Lemmas.Arithmetic use
+    does_add, does_add_carry, does_subtract_borrow, does_and, does_cmp, does_constant, does_immediate, does_imul, does_lea, does_or, does_sub,
+    does_xor
+from Rattle.arm64_theory.specs.Lemmas.Control use
+    does_call, does_call_to, does_jump, does_jump_if, does_jump_to, does_load_address, does_return
+from Rattle.arm64_theory.specs.Lemmas.Decoding use float_word, number-lt, one_float_word
+from Rattle.arm64_theory.specs.Lemmas.Division use does_divide_long
+from Rattle.arm64_theory.specs.Lemmas.Popcount use does_count_ones
+from Rattle.arm64_theory.specs.Lemmas.Floats use
+    does_compare, does_float, does_float_to_float, does_float_to_int, does_int_to_float, does_mul_add
+from Rattle.arm64_theory.specs.Lemmas.Memory use by_load, by_move, by_store, does_access
+from Rattle.arm64_theory.specs.Lemmas.Atomic use makes_access
+from Rattle.arm64_theory.specs.Lemmas.More use
+    does_count_leading, does_count_trailing, does_divide, does_lea_wide, does_multiply, does_rotate, does_set,
+    does_shift_by, does_spread_sign
+from Rattle.arm64_theory.specs.Lemmas.Vectors use
+    does_clear, does_equal_wide, does_from_xmm, does_load_wide, does_pause, does_signs, does_spread,
+    does_store_wide, does_to_xmm
+from Rattle.arm64_theory.specs.Lemmas.Registers use
+    DoesIn, Site, does_choose, does_move, does_shift, does_sign_extend, does_zero_extend
+from Rattle.arm64_theory.specs.Lemmas.Steps use
+    AreWords, Stands, no_hole, HasWords, and_word, has_words, no_words, stands
+from Rattle.assembler.specs.Assembler use Is, Placement
+from Rattle.assembler.specs.Encoding use
+    FitsTypes, InRange, access_words, address_words, is_near_base, is_near_wide, place_word, wide_access, wide_place, wide_word, alu_words, atomic_word, last_bit, code_bytes, condition_code, double_bit, limit_word, constant_words, encode, extension_word, inverted_code,
+    memory_word, number, relative_words, sign_extended, source_words, supports, three_registers, words_of, xmm_number
+from Rattle.assembler.specs.Follows use
+    Allows, Follows, HasCode, HasExecuted, HasImage, ReadsImage, Runs, Shows, Suits
+from Rattle.assembler.specs.Instructions use
+    Adc, Add, Address, Alu, AluOp, And, Bits16, Bits32, Bits64, Bits8, Call, CallIndirect, Cmov, Cmp,
+    Condition, Equal, Imm, Imul, Instruction, Jump, JumpIf, JumpIndirect, Lea, Load, LoadAddress, Mem,
+    Mov, MovAbs, Or, Reg, Register, Relative, Ret, Sar, Sbb, Shift, Shl, Shr, SignExtend, Source, Store,
+    Div, Popcnt, Float, FloatOp, FloatToFloat, FloatToInt, IntToFloat, MulAdd, Precision, TiesEven, TowardNegative, TowardPositive,
+    TowardZero, Ucomis,
+    ClearHighHalves, Locked, LockedOp, Pause, Sub, Syscall, Ud2, Width, Xor, ZeroExtend, Bits, Cqo, Double, EqualWide, FromXmm, Idiv, LeaWide, LoadWide,
+    Lzcnt, Mul, Rorx, Set, ShiftImm, SignsWide, Single, SpreadWide, StoreWide, ToXmm, Tzcnt, Xmm, Xmm0
+from Rattle.assembler.specs.Lemmas.Running use end_is_low
+from Rattle.assembler.specs.Lemmas.Words use length-words
+from Rattle.assembler.specs.Loaded use HasText
+from Rattle.assembler.specs.Machine use CanExecute, Core, access_of
+from RattleFunction.Processor use Access, Cpu, Image, Rights, atomic, plain
+from native.Bool use ltb
+from native.List use length
+from RattleLemmas.Tests use if◌then◌else◌
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, subst, subst⁻¹, ◌∙◌, ◌≡◌
+
+-- ## Every word fits in 32 bits
+
+append_words : {first rest : List ℕ} → AreWords first → AreWords rest → AreWords (first ++ rest)
+append_words no_words rest = rest
+append_words (and_word is_word more) rest = and_word is_word (append_words more rest)
+
+constants : (d n : ℕ) → d < 32 → AreWords (constant_words d n)
+constants d n is_number =
+    and_word (omega only is_number)
+      (and_word (omega only is_number) (and_word (omega only is_number) (and_word (omega only is_number) no_words)))
+
+memories : (opcode : ℕ) (w : Width) (t : ℕ) (a : Address)
+    → (opcode ≤ 0x38400000) × (t < 32)
+    → memory_word opcode w t a < 2 ^ 32
+memories opcode Bits8 t a fits = omega only (fits, number-lt a.base)
+memories opcode Bits16 t a fits = omega only (fits, number-lt a.base)
+memories opcode Bits32 t a fits = omega only (fits, number-lt a.base)
+memories opcode Bits64 t a fits = omega only (fits, number-lt a.base)
+
+extensions : (opcode : ℕ) (w : Width) (r : Register)
+    → opcode ≤ 0xD3400000
+    → extension_word opcode w (number r) < 2 ^ 32
+extensions opcode Bits8 r fits = omega only (fits, number-lt r)
+extensions opcode Bits16 r fits = omega only (fits, number-lt r)
+extensions opcode Bits32 r fits = omega only (fits, number-lt r)
+extensions opcode Bits64 r fits = omega only (fits, number-lt r)
+
+operators : (op : AluOp) (r : Register) → AreWords (alu_words op (number r))
+operators Add r = and_word (omega only (number-lt r)) (and_word (omega only) no_words)
+operators Sub r = and_word (omega only (number-lt r)) no_words
+operators Cmp r = and_word (omega only (number-lt r)) no_words
+operators And r = and_word (omega only (number-lt r)) no_words
+operators Or r =
+    and_word (omega only (number-lt r))
+      (and_word (omega only (number-lt r)) no_words)
+operators Xor r = and_word (omega only (number-lt r)) no_words
+operators Adc r = and_word (omega only) (and_word (omega only (number-lt r)) (and_word (omega only) no_words))
+operators Sbb r = and_word (omega only (number-lt r)) no_words
+
+inverted-lt : (c : Condition) → inverted_code c < 14
+inverted-lt Equal = omega
+inverted-lt _ = omega
+
+condition-lt : (c : Condition) → condition_code c < 14
+condition-lt Equal = omega
+condition-lt _ = omega
+
+tail_words : {distance : ℕ} → distance < 2 ^ 32 → AreWords (relative_words Jump ++ [ distance ])
+tail_words is_word =
+    and_word (omega only) (and_word (omega only) (and_word (omega only) (
+      and_word (omega only) (and_word is_word no_words))))
+
+xmm-lt : (x : Xmm) → xmm_number x < 8
+xmm-lt Xmm0 = omega
+xmm-lt _ = omega
+
+addresses : (a : Address) → AreWords (address_words a)
+addresses a =
+    append_words (constants 16 (sign_extended a.offset) (omega only))
+      (and_word (omega only (number-lt a.base)) no_words)
+
+places : (opcode : ℕ) (w : Width) (t : ℕ)
+    → (opcode ≤ 0x38400000) × (t < 32)
+    → place_word opcode w t < 2 ^ 32
+places opcode Bits8 t fits = omega only fits
+places opcode Bits16 t fits = omega only fits
+places opcode Bits32 t fits = omega only fits
+places opcode Bits64 t fits = omega only fits
+
+accesses : (opcode : ℕ) (w : Width) (t : ℕ) (a : Address)
+    → (opcode ≤ 0x38400000) × (t < 32)
+    → AreWords (access_words opcode w t a)
+accesses opcode w t a fits = by_near (is_near_base a)
+  where
+    by_near : (b : Bool)
+        → AreWords (cond b [ memory_word opcode w t a ] (address_words a ++ [ place_word opcode w t ]))
+    by_near true = and_word (memories opcode w t a fits) no_words
+    by_near false = append_words (addresses a) (and_word (places opcode w t fits) no_words)
+
+wide_accesses : (opcode first second : ℕ) (a : Address)
+    → (opcode ≤ 0x3CC00000) × (first < 32) × (second < 32)
+    → AreWords (wide_access opcode first second a)
+wide_accesses opcode first second a fits = by_near (is_near_wide a)
+  where
+    by_near : (b : Bool)
+        → AreWords (
+          cond b [ wide_word opcode first 0 a, wide_word opcode second 16 a ]
+            (address_words a ++ [ wide_place opcode first 0, wide_place opcode second 16 ]))
+    by_near true =
+        and_word (omega only (fits, number-lt a.base)) (and_word (omega only (fits, number-lt a.base)) no_words)
+    by_near false =
+        append_words (addresses a) (and_word (omega only fits) (and_word (omega only fits) no_words))
+
+sources : (from : Source) → AreWords (source_words from)
+sources (Reg r) = and_word (omega only (number-lt r)) no_words
+sources (Mem a) = accesses 0x38400000 Bits64 17 a (omega only)
+sources (Imm n) = constants 17 (sign_extended n) (omega only)
+
+updates : (opcode : ℕ) (w : Width) (own t : ℕ)
+    → (opcode ≤ 0x38E08000) × (own < 32) × (t < 32)
+    → atomic_word opcode w own t < 2 ^ 32
+updates opcode Bits8 own t fits = omega only fits
+updates opcode Bits16 own t fits = omega only fits
+updates opcode Bits32 own t fits = omega only fits
+updates opcode Bits64 own t fits = omega only fits
+
+expected : (w : Width) → 0xD3400011 + last_bit w * 2 ^ 10 < 2 ^ 32
+expected Bits8 = omega only
+expected Bits16 = omega only
+expected Bits32 = omega only
+expected Bits64 = omega only
+
+double-lt : (p : Precision) → double_bit p ≤ 2 ^ 22
+double-lt Single = omega
+double-lt Double = omega
+
+limit-lt : (p : Precision) → limit_word p < 2 ^ 32
+limit-lt Single = omega
+limit-lt Double = omega
+
+operations : (op : FloatOp) (p : Precision) (d m : ℕ)
+    → (d < 32) × (m < 32)
+    → float_word op (double_bit p) d m < 2 ^ 32
+operations FloatOp.Add p d m fits = omega only (double-lt p, fits)
+operations FloatOp.Sub p d m fits = omega only (double-lt p, fits)
+operations FloatOp.Mul p d m fits = omega only (double-lt p, fits)
+operations FloatOp.Div p d m fits = omega only (double-lt p, fits)
+operations FloatOp.Sqrt p d m fits = omega only (double-lt p, fits)
+operations (FloatOp.Round TiesEven) p d m fits = omega only (double-lt p, fits)
+operations (FloatOp.Round TowardNegative) p d m fits = omega only (double-lt p, fits)
+operations (FloatOp.Round TowardPositive) p d m fits = omega only (double-lt p, fits)
+operations (FloatOp.Round TowardZero) p d m fits = omega only (double-lt p, fits)
+
+are_words : (i : Instruction) → InRange i → AreWords (words_of i)
+are_words (Mov r (Reg from)) _ =
+    and_word (omega only (number-lt r, number-lt from)) no_words
+are_words (Mov r (Mem a)) _ = accesses 0x38400000 Bits64 (number r) a (omega only (number-lt r))
+are_words (Mov r (Imm n)) _ = constants (number r) (sign_extended n) (omega only (number-lt r))
+are_words (MovAbs r n) _ = constants (number r) n (omega only (number-lt r))
+are_words (Lea r a) _ =
+    append_words (constants 16 (sign_extended a.offset) (omega only))
+      (and_word (omega only (number-lt r, number-lt a.base)) no_words)
+are_words (Load r w a) _ = accesses 0x38400000 w (number r) a (omega only (number-lt r))
+are_words (Store w a r) _ = accesses 0x38000000 w (number r) a (omega only (number-lt r))
+are_words (ZeroExtend r w) _ = and_word (extensions 0xD3400000 w r (omega only)) no_words
+are_words (SignExtend r w) _ = and_word (extensions 0x93400000 w r (omega only)) no_words
+are_words (Alu op r from) _ = append_words (sources from) (operators op r)
+are_words (Imul r from) _ =
+    append_words (sources from) (and_word (omega only (number-lt r)) no_words)
+are_words (Shift Shl r) _ = and_word (omega only (number-lt r)) no_words
+are_words (Shift Shr r) _ = and_word (omega only (number-lt r)) no_words
+are_words (Shift Sar r) _ = and_word (omega only (number-lt r)) no_words
+are_words (Cmov c r from) _ =
+    and_word (omega only (number-lt r, number-lt from, condition-lt c)) no_words
+are_words (Relative Jump distance) fits = tail_words fits.0
+are_words (Relative (JumpIf c) distance) fits = and_word (omega only (inverted-lt c)) (tail_words fits.0)
+are_words (Relative Call distance) fits =
+    and_word (omega only) (and_word (omega only) (and_word (omega only) (and_word (omega only) (
+      and_word (omega only) (and_word fits.0 no_words)))))
+are_words (Relative (LoadAddress r) distance) fits =
+    and_word (omega only) (and_word (omega only) (
+      and_word (omega only (number-lt r))
+        (and_word (omega only) (and_word fits.0 no_words))))
+are_words (CallIndirect r) _ =
+    and_word (omega only (number-lt r))
+      (and_word (omega only) (and_word (omega only) (and_word (omega only) no_words)))
+are_words (JumpIndirect r) _ = and_word (omega only (number-lt r)) no_words
+are_words Ret _ = and_word (omega only) (and_word (omega only) no_words)
+are_words (LeaWide r n) _ =
+    append_words (constants 16 (if ltb n (2 ^ 31) then n else n + (2 ^ 64 - 2 ^ 32)) (omega only))
+      (and_word (omega only (number-lt r)) no_words)
+are_words (ShiftImm Shl r _) _ = and_word (omega only) (and_word (omega only (number-lt r)) no_words)
+are_words (ShiftImm Shr r _) _ = and_word (omega only) (and_word (omega only (number-lt r)) no_words)
+are_words (ShiftImm Sar r _) _ = and_word (omega only) (and_word (omega only (number-lt r)) no_words)
+are_words (Rorx r _) _ = and_word (omega only) (and_word (omega only (number-lt r)) no_words)
+are_words (Set c r) _ =
+    and_word (omega only (inverted-lt c)) (and_word (omega only (number-lt r)) no_words)
+are_words Cqo _ = and_word (omega only) (and_word (omega only) no_words)
+are_words (Mul r) _ =
+    and_word (omega only (number-lt r)) (and_word (omega only (number-lt r)) (and_word (omega only) no_words))
+are_words (Idiv r) _ =
+    and_word (omega only (number-lt r)) (and_word (omega only (number-lt r)) (and_word (omega only) no_words))
+are_words (Bits Lzcnt r from) _ = and_word (omega only (number-lt r, number-lt from)) no_words
+are_words (Bits Tzcnt r from) _ =
+    and_word (omega only (number-lt from)) (and_word (omega only (number-lt r)) no_words)
+are_words (ToXmm x r) _ = and_word (omega only (number-lt r, xmm-lt x)) no_words
+are_words (FromXmm Single r x) _ = and_word (omega only (number-lt r, xmm-lt x)) no_words
+are_words (FromXmm Double r x) _ = and_word (omega only (number-lt r, xmm-lt x)) no_words
+are_words (LoadWide a) _ = wide_accesses 0x3CC00000 16 17 a (omega only)
+are_words (StoreWide a) _ = wide_accesses 0x3C800000 16 17 a (omega only)
+are_words (EqualWide a) _ =
+    append_words (wide_accesses 0x3CC00000 18 19 a (omega only)) (and_word (omega only) (and_word (omega only) no_words))
+are_words (SignsWide r) _ =
+    let n = number-lt r in
+    and_word (omega only n) (and_word (omega only) (and_word (omega only n) (and_word (omega only) (
+      and_word (omega only n) (and_word (omega only) (and_word (omega only n) (and_word (omega only) (
+        and_word (omega only n) no_words))))))))
+are_words (Locked LockedOp.Swap w a r) _ =
+    append_words (addresses a) (and_word (updates 0x38E08000 w (number r) (number r) (omega only (number-lt r))) no_words)
+are_words (Locked LockedOp.Add w a r) _ =
+    append_words (addresses a) (and_word (updates 0x38E00000 w (number r) (number r) (omega only (number-lt r))) no_words)
+are_words (Locked LockedOp.CompareSwap w a r) _ =
+    append_words (addresses a) (and_word (expected w) (
+      and_word (updates 0x08E0FC00 w 0 (number r) (omega only (number-lt r))) (and_word (omega only) no_words)))
+are_words (SpreadWide x) _ = and_word (omega only (xmm-lt x)) (and_word (omega only (xmm-lt x)) no_words)
+are_words (Div r) _ =
+    let n = number-lt r in
+    and_word (omega only) (and_word (omega only n) (and_word (omega only n) (and_word (omega only) (
+      and_word (omega only) (and_word (omega only n) (and_word (omega only) (and_word (omega only) (
+        and_word (omega only) (and_word (omega only) (and_word (omega only) (and_word (omega only) (
+          and_word (omega only) (and_word (omega only) (and_word (omega only) no_words))))))))))))))
+are_words (Bits Popcnt r from) _ =
+    and_word (omega only (number-lt from)) (and_word (omega only) (and_word (omega only) (
+      and_word (omega only (number-lt r)) no_words)))
+are_words (Float op p x y) _ =
+    subst⁻¹ AreWords (one_float_word op (double_bit p) (xmm_number x) (xmm_number y))
+      (and_word (operations op p (xmm_number x) (xmm_number y) (omega only (xmm-lt x, xmm-lt y))) no_words)
+are_words (MulAdd p sum x y) _ =
+    and_word (omega only (double-lt p, xmm-lt sum, xmm-lt x, xmm-lt y)) no_words
+are_words (Ucomis p x y) _ =
+    and_word (omega only (double-lt p, xmm-lt x, xmm-lt y)) (and_word (omega only) (and_word (omega only) (
+      and_word (omega only) (and_word (omega only) (and_word (omega only) no_words)))))
+are_words (IntToFloat p x r) _ = and_word (omega only (double-lt p, xmm-lt x, number-lt r)) no_words
+are_words (FloatToInt p r x) _ =
+    and_word (omega only) (and_word (omega only (double-lt p, xmm-lt x, number-lt r)) (and_word (limit-lt p) (
+      and_word (omega only) (and_word (omega only (double-lt p, xmm-lt x)) (and_word (omega only) (
+        and_word (omega only (number-lt r)) (and_word (omega only) no_words)))))))
+are_words (FloatToFloat Single x y) _ = and_word (omega only (xmm-lt x, xmm-lt y)) no_words
+are_words (FloatToFloat Double x y) _ = and_word (omega only (xmm-lt x, xmm-lt y)) no_words
+are_words _ _ = and_word (omega only) no_words
+
+-- ## One instruction
+
+abbrev pub DoesIt : Image → (readable writable : (address : ℕ) → Bool) → (i : Instruction) (to : ℕ) (s : Core)
+    → Cpu Registers
+    → Type 0
+DoesIt = DoesIn
+
+mod _ {image : Image} {readable writable : (address : ℕ) → Bool} where
+  pub few_steps : (i : Instruction) (to : ℕ) (s : Core) {now : Cpu Registers}
+      → DoesIn image readable writable i to s now
+      → DoesIt image readable writable i to s now
+  few_steps _ _ _ does = does
+
+  does : (i : Instruction) (pc to : ℕ) (s : Core) (now : Cpu Registers)
+      → InRange i
+      → HasImage image s.bytes × ReadsImage image (plain readable writable)
+      → Site image readable writable i pc to s now
+      → DoesIt image readable writable i to s now
+  does (Mov r (Reg from)) pc to s now _ _ site = few_steps (Mov r (Reg from)) to s (does_move r from pc to s now site)
+  does (Mov r (Mem a)) pc to s now fits _ site = does_access (Mov r (Mem a)) a pc to s now (by_move r a) fits.0 site
+  does (Mov r (Imm n)) pc to s now fits _ site = few_steps (Mov r (Imm n)) to s (does_immediate r n pc to s now fits.0 site)
+  does (MovAbs r n) pc to s now fits _ site = few_steps (MovAbs r n) to s (does_constant r n pc to s now fits.0 site)
+  does (Lea r a) pc to s now fits _ site = few_steps (Lea r a) to s (does_lea r a pc to s now fits.0 site)
+  does (Load r w a) pc to s now fits _ site = does_access (Load r w a) a pc to s now (by_load r w a) fits.0 site
+  does (Store w a r) pc to s now fits _ site = does_access (Store w a r) a pc to s now (by_store w a r) fits.0 site
+  does (ZeroExtend r w) pc to s now _ _ site = few_steps (ZeroExtend r w) to s (does_zero_extend r w pc to s now site)
+  does (SignExtend r w) pc to s now _ _ site = few_steps (SignExtend r w) to s (does_sign_extend r w pc to s now site)
+  does (Alu Add r from) pc to s now fits _ site = few_steps (Alu Add r from) to s (does_add r from pc to s now fits.0 site)
+  does (Alu Sub r from) pc to s now fits _ site = few_steps (Alu Sub r from) to s (does_sub r from pc to s now fits.0 site)
+  does (Alu Cmp r from) pc to s now fits _ site = few_steps (Alu Cmp r from) to s (does_cmp r from pc to s now fits.0 site)
+  does (Alu And r from) pc to s now fits _ site = few_steps (Alu And r from) to s (does_and r from pc to s now fits.0 site)
+  does (Alu Or r from) pc to s now fits _ site = few_steps (Alu Or r from) to s (does_or r from pc to s now fits.0 site)
+  does (Alu Xor r from) pc to s now fits _ site = few_steps (Alu Xor r from) to s (does_xor r from pc to s now fits.0 site)
+  does (Imul r from) pc to s now fits _ site = few_steps (Imul r from) to s (does_imul r from pc to s now fits.0 site)
+  does (Shift op r) pc to s now _ _ site = few_steps (Shift op r) to s (does_shift op r pc to s now site)
+  does (Cmov c r from) pc to s now _ _ site = few_steps (Cmov c r from) to s (does_choose c r from pc to s now site)
+  does (Relative Jump distance) pc to s now _ images site =
+      few_steps (Relative Jump distance) to s (does_jump distance pc to s now images site)
+  does (Relative (JumpIf c) distance) pc to s now _ images site =
+      few_steps (Relative (JumpIf c) distance) to s (does_jump_if c distance pc to s now images site)
+  does (Relative Call distance) pc to s now _ images site =
+      few_steps (Relative Call distance) to s (does_call distance pc to s now images site)
+  does (Relative (LoadAddress r) distance) pc to s now _ images site =
+      few_steps (Relative (LoadAddress r) distance) to s (does_load_address r distance pc to s now images site)
+  does (CallIndirect r) pc to s now _ _ site = few_steps (CallIndirect r) to s (does_call_to r pc to s now site)
+  does (JumpIndirect r) pc to s now _ _ site = few_steps (JumpIndirect r) to s (does_jump_to r pc to s now site)
+  does Ret pc to s now _ _ site = few_steps Ret to s (does_return pc to s now site)
+  does Ud2 pc to s now _ _ site = absurd site.can_execute
+  does (Alu Adc r from) pc to s now fits _ site =
+      few_steps (Alu Adc r from) to s (does_add_carry r from pc to s now fits.0 site)
+  does (Alu Sbb r from) pc to s now fits _ site =
+      few_steps (Alu Sbb r from) to s (does_subtract_borrow r from pc to s now fits.0 site)
+  does (ShiftImm op r n) pc to s now fits _ site =
+      few_steps (ShiftImm op r n) to s (does_shift_by op r n pc to s now fits.0 site)
+  does (Rorx r n) pc to s now fits _ site =
+      few_steps (Rorx r n) to s (does_rotate r n pc to s now fits.0 site)
+  does (LeaWide r n) pc to s now fits _ site =
+      few_steps (LeaWide r n) to s (does_lea_wide r n pc to s now fits.0 site)
+  does (Set c r) pc to s now _ _ site =
+      few_steps (Set c r) to s (does_set c r pc to s now site)
+  does Cqo pc to s now _ _ site =
+      few_steps Cqo to s (does_spread_sign pc to s now site)
+  does (Mul r) pc to s now _ _ site =
+      few_steps (Mul r) to s (does_multiply r pc to s now site)
+  does (Idiv r) pc to s now _ _ site =
+      few_steps (Idiv r) to s (does_divide r pc to s now site)
+  does (Bits Lzcnt r from) pc to s now _ _ site =
+      few_steps (Bits Lzcnt r from) to s (does_count_leading r from pc to s now site)
+  does (Bits Tzcnt r from) pc to s now _ _ site =
+      few_steps (Bits Tzcnt r from) to s (does_count_trailing r from pc to s now site)
+  does (ToXmm x r) pc to s now _ _ site =
+      few_steps (ToXmm x r) to s (does_to_xmm x r pc to s now site)
+  does (FromXmm p r x) pc to s now _ _ site =
+      few_steps (FromXmm p r x) to s (does_from_xmm p r x pc to s now site)
+  does (LoadWide a) pc to s now fits _ site =
+      few_steps (LoadWide a) to s (does_load_wide a pc to s now fits.0 site)
+  does (StoreWide a) pc to s now fits _ site =
+      few_steps (StoreWide a) to s (does_store_wide a pc to s now fits.0 site)
+  does (EqualWide a) pc to s now fits _ site =
+      few_steps (EqualWide a) to s (does_equal_wide a pc to s now fits.0 site)
+  does (SignsWide r) pc to s now _ _ site =
+      few_steps (SignsWide r) to s (does_signs r pc to s now site)
+  does (SpreadWide x) pc to s now _ _ site =
+      few_steps (SpreadWide x) to s (does_spread x pc to s now site)
+  does ClearHighHalves pc to s now _ _ site =
+      few_steps ClearHighHalves to s (does_clear pc to s now site)
+  does Pause pc to s now _ _ site =
+      few_steps Pause to s (does_pause pc to s now site)
+  does (Div r) pc to s now _ _ site = few_steps (Div r) to s (does_divide_long r pc to s now site)
+  does (Bits Popcnt r from) pc to s now _ _ site =
+      few_steps (Bits Popcnt r from) to s (does_count_ones r from pc to s now site)
+  does (Float op p x y) pc to s now _ _ site = few_steps (Float op p x y) to s (does_float op p x y pc to s now site)
+  does (MulAdd p sum x y) pc to s now _ _ site =
+      few_steps (MulAdd p sum x y) to s (does_mul_add p sum x y pc to s now site)
+  does (Ucomis p x y) pc to s now _ _ site = few_steps (Ucomis p x y) to s (does_compare p x y pc to s now site)
+  does (IntToFloat p x r) pc to s now _ _ site =
+      few_steps (IntToFloat p x r) to s (does_int_to_float p x r pc to s now site)
+  does (FloatToInt p r x) pc to s now _ _ site =
+      few_steps (FloatToInt p r x) to s (does_float_to_int p r x pc to s now site)
+  does (FloatToFloat p x y) pc to s now _ _ site =
+      few_steps (FloatToFloat p x y) to s (does_float_to_float p x y pc to s now site)
+  does (Locked _ _ _ _) pc to s now _ _ site = absurd site.allowed
+  does Syscall pc to s now _ _ site = absurd site.can_execute
+
+text_of : {i : Instruction} {at : Placement} {from to : ℕ}
+    → Is i at from to
+    → HasText at.image.text from (code_bytes (words_of i)) × (to ≡ from + 4 * length (words_of i))
+unfolding encode
+text_of {i} is = (is.has_text, omega only (is.ends, length-words (words_of i)))
+
+-- ## The theorem
+
+pub arm64_follows : Follows arm64_chip
+arm64_follows = record {
+  are_words = λ registers r. omega only;
+  are_halves = λ registers x. omega only;
+  has_unknown_flags = λ registers c never. absurd (cc only never);
+  executes = λ image at readable writable i from to registers s code is shows _ has_image reads_image
+      can_execute allowed.
+      does i from to s (record { registers = registers; bytes = s.bytes }) is.in_range (has_image, reads_image)
+        (record {
+          words = has_words image at.image (words_of i) from code (text_of is).0 (are_words i is.in_range);
+          ends = (text_of is).1;
+          sizes = (is.is_aligned, end_is_low is);
+          can_execute = can_execute;
+          allowed = allowed;
+          stands = stands shows;
+        });
+  executes_atomic = λ image at access i from to registers s code is shows suits.
+      makes_access image access i from to s registers is.in_range
+        (has_words image at.image (words_of i) from code (text_of is).0 (are_words i is.in_range)) (text_of is).1
+        (is.is_aligned, end_is_low is) shows suits;
+}

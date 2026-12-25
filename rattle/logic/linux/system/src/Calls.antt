@@ -1,0 +1,17 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Linux's calls, as the prelude asks of a system: each one's signature, and whether a command picks its row. `calls`
+-- is the table that a program on this system calls through.
+
+from Prim.Native.Nat use zero
+from Prim.Native.String use String
+from RattleLinuxSignatures.Commands use commands
+from RattleLinuxSignatures.Signatures use look_up
+pub from RattleLinux.SystemCalls use linux_calls as calls
+pub from RattleLinuxSignatures.Signatures use signature_of
+from std.Bool use Bool, false, true
+from std.Option use some
+
+-- The command that picks a row is always the same number.
+abbrev pub starts_with_command : String → Bool
+starts_with_command name = elim (look_up commands name) [ some (zero, _) ↦ true | _ ↦ false ]

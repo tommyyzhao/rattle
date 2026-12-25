@@ -1,0 +1,248 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- macOS's loader reads the file that `write` writes, and finds in it what `write` put there.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_macho.specs use
+    Sizes, binds_of, chain_words, code_place, constants_place, file_end, file_fixups, file_headers, file_of, fixups_body,
+    fixups_of, headers_of, rounded, link_after, link_start, signature_bytes, signature_start, sizes_of, table_place, variables_place,
+    wides, zeros
+from Rattle.arm64_macho_reads.specs.Lemmas.Lies use Lies, lies-end, lies-left, lies-more, lies-start, part-bytes
+from Rattle.arm64_macho_reads.specs.Lemmas.Layout use segments-laid, segments_read, table-found
+from Rattle.arm64_macho_reads.specs.Lemmas.Binds use binds-read
+from Rattle.arm64_macho_reads.specs.Lemmas.Chain use binds_from
+from Arm64Process.Loading use entries_in, executable_of, fixups_in, libraries_in, segments_in
+from std.Option use some
+from std.Bool use true
+from native.Bool use leb, leb-eq-true_iff
+from Rattle.arm64_macho.specs use Writes, commands_of, names_fit
+from Rattle.arm64_macho_reads.specs.Lemmas.Parse use commands-length, commands-read, commands-size, header-read, headers-length
+from native.List use get_or, length, length-append, length-replicate
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from Rattle.core.specs.Numbers.Bits use little_endian
+from std.Option use none
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- How many bytes the numbers take, and how many the chain has.
+pub length-wides : (numbers : List ℕ) → length (wides numbers) ≡ 8 * length numbers
+length-wides [] = refl
+length-wides (x ∷ rest) =
+    let eight : length (little_endian 8 x) ≡ 8 = refl in
+    rw (length-append (little_endian 8 x) (wides rest), eight, length-wides rest) omega
+
+pub length-chain_words : (count first left : ℕ) → length (chain_words count first left) ≡ left
+length-chain_words count first zero = refl
+length-chain_words count first (suc left) = ap suc (length-chain_words count (suc first) left)
+
+-- A list of no bytes.
+pub no-front : (front : List ℕ) → length front ≡ 0 → front ≡ []
+no-front [] _ = refl
+no-front (x ∷ rest) none_there = absurd (omega none_there)
+
+mod _ (constants code variables : List ℕ) (constants_size code_size variables_size entry name : ℕ) (imports : List (List ℕ))
+    (id tail : List ℕ) where
+
+  -- Where each of the file's parts lies.
+  pub regions : length id ≡ 16 → length imports ≤ 2048
+      → let s = sizes_of (length constants) constants_size (length code) code_size (length variables) variables_size in
+        let T = table_place s in
+        let F = length (file_fixups s imports []) in
+        let file = file_of s constants code variables entry imports [] none name id tail in
+        (Lies file T.offset (binds_of (length imports + length {A = List ℕ} [])))
+        × (Lies file (link_start T) (fixups_body imports [] T.address))
+        × (length file ≡ link_start T + F + (signature_start T F - (link_start T + F)) + length tail)
+  regions id_size few =
+      let s = sizes_of (length constants) constants_size (length code) code_size (length variables) variables_size in
+      let T = table_place s in
+      let Fx = file_fixups s imports [] in
+      let F = length Fx in
+      let H = file_headers s entry imports [] none name id in
+      let C = constants_place s in let K = code_place s in let V = variables_place s in
+      let n = length imports in
+      let B = binds_of (n + length {A = List ℕ} []) in
+      let Zs = zeros (signature_start T F - (link_start T + F)) in
+      let P = H ++ (zeros (16384 - length H) ++ (constants ++ (zeros (C.stored - length constants) ++ (code
+          ++ (zeros (K.stored - length code) ++ (variables ++ zeros (V.stored - length variables))))))) in
+      let P = H ++ zeros (16384 - length H) ++ constants ++ zeros (C.stored - length constants) ++ code
+          ++ zeros (K.stored - length code) ++ variables ++ zeros (V.stored - length variables) in
+      let Zb = zeros (16384 - length B) in
+      let Q = P ++ B ++ Zb in
+      let L = link_after T F name in
+      let headers_size : length H ≡ 832 =
+          headers-length C K V T L F (signature_start T F) (signature_bytes (signature_start T F) name) entry id id_size in
+      let P_size : length P ≡ T.offset =
+          rw (length-append (H ++ zeros (16384 - length H) ++ constants ++ zeros (C.stored - length constants) ++ code
+                ++ zeros (K.stored - length code) ++ variables) (zeros (V.stored - length variables)),
+              length-append (H ++ zeros (16384 - length H) ++ constants ++ zeros (C.stored - length constants) ++ code
+                ++ zeros (K.stored - length code)) variables,
+              length-append (H ++ zeros (16384 - length H) ++ constants ++ zeros (C.stored - length constants) ++ code)
+                (zeros (K.stored - length code)),
+              length-append (H ++ zeros (16384 - length H) ++ constants ++ zeros (C.stored - length constants)) code,
+              length-append (H ++ zeros (16384 - length H) ++ constants) (zeros (C.stored - length constants)),
+              length-append (H ++ zeros (16384 - length H)) constants,
+              length-append H (zeros (16384 - length H)),
+              length-replicate {A = ℕ} (V.stored - length variables) 0, length-replicate {A = ℕ} (K.stored - length code) 0,
+              length-replicate {A = ℕ} (C.stored - length constants) 0, length-replicate {A = ℕ} (16384 - length H) 0, headers_size)
+            omega in
+      let B_size : length B ≡ 8 * n =
+          length-wides (chain_words (n + length {A = List ℕ} []) 0 (n + length {A = List ℕ} [])) ∙ rw (length-chain_words (n + length {A = List ℕ} []) 0 (n + length {A = List ℕ} [])) omega in
+      let Q_size : length Q ≡ link_start T =
+          rw (length-append (P ++ B) Zb, length-append P B, length-replicate {A = ℕ} (16384 - length B) 0, P_size, B_size) (omega few) in
+      let pointers : Lies (file_of s constants code variables entry imports [] none name id tail) T.offset B =
+          subst (λ k. Lies (file_of s constants code variables entry imports [] none name id tail) k B) P_size
+            (lies-more _ _ B tail (lies-more _ _ B Zs (lies-more _ _ B Fx (lies-more _ _ B Zb (lies-end P B))))) in
+      let fixups : Lies (file_of s constants code variables entry imports [] none name id tail) (link_start T) (fixups_body imports [] T.address) =
+          let FB = fixups_body imports [] T.address in
+          let Zf = zeros (rounded (length FB) 8 - length FB) in
+          subst (λ k. Lies (file_of s constants code variables entry imports [] none name id tail) k FB) Q_size
+            (lies-more (Q ++ Fx ++ Zs) (length Q) FB tail (lies-more (Q ++ Fx) (length Q) FB Zs
+              (lies-left (Q ++ Fx) (length Q) FB Zf (lies-end Q Fx)))) in
+      let whole : length (file_of s constants code variables entry imports [] none name id tail) ≡ link_start T + F + (signature_start T F - (link_start T + F)) + length tail =
+          rw (length-append (Q ++ Fx ++ Zs) tail, length-append (Q ++ Fx) Zs, length-append Q Fx,
+              length-replicate {A = ℕ} (signature_start T F - (link_start T + F)) 0, Q_size) refl in
+      (pointers, fixups, whole)
+
+  -- The file's bytes where each of the image's segments is: its own bytes, then zeros.
+  pub image-bytes : length id ≡ 16
+      → let s = sizes_of (length constants) constants_size (length code) code_size (length variables) variables_size in
+        let C = constants_place s in let K = code_place s in let V = variables_place s in
+        let file = file_of s constants code variables entry imports [] none name id tail in
+        ((i : ℕ) → i < C.stored → get_or file (C.offset + i) 0 ≡ get_or constants i 0)
+        × ((i : ℕ) → i < K.stored → get_or file (K.offset + i) 0 ≡ get_or code i 0)
+        × ((i : ℕ) → i < V.stored → get_or file (V.offset + i) 0 ≡ get_or variables i 0)
+  image-bytes id_size =
+      let s = sizes_of (length constants) constants_size (length code) code_size (length variables) variables_size in
+      let C = constants_place s in let K = code_place s in let V = variables_place s in let T = table_place s in
+      let Fx = file_fixups s imports [] in
+      let F = length Fx in
+      let L = link_after T F name in
+      let H = file_headers s entry imports [] none name id in
+      let n = length imports in
+      let B = binds_of (n + length {A = List ℕ} []) in
+      let Zb = zeros (16384 - length B) in
+      let Zs = zeros (signature_start T F - (link_start T + F)) in
+      let headers_size : length H ≡ 832 =
+          headers-length C K V T L F (signature_start T F) (signature_bytes (signature_start T F) name) entry id id_size in
+      let C_here = lies-more (((((((((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ++ zeros (K.stored - length code)) ++ variables) ++ zeros (V.stored - length variables)) ++ B) ++ Zb) ++ Fx) ++ Zs) (length (H ++ zeros (16384 - length H))) (constants) (tail) (lies-more ((((((((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ++ zeros (K.stored - length code)) ++ variables) ++ zeros (V.stored - length variables)) ++ B) ++ Zb) ++ Fx) (length (H ++ zeros (16384 - length H))) (constants) (Zs) (lies-more (((((((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ++ zeros (K.stored - length code)) ++ variables) ++ zeros (V.stored - length variables)) ++ B) ++ Zb) (length (H ++ zeros (16384 - length H))) (constants) (Fx) (lies-more ((((((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ++ zeros (K.stored - length code)) ++ variables) ++ zeros (V.stored - length variables)) ++ B) (length (H ++ zeros (16384 - length H))) (constants) (Zb) (lies-more (((((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ++ zeros (K.stored - length code)) ++ variables) ++ zeros (V.stored - length variables)) (length (H ++ zeros (16384 - length H))) (constants) (B) (lies-more ((((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ++ zeros (K.stored - length code)) ++ variables) (length (H ++ zeros (16384 - length H))) (constants) (zeros (V.stored - length variables)) (lies-more (((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ++ zeros (K.stored - length code)) (length (H ++ zeros (16384 - length H))) (constants) (variables) (lies-more ((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) (length (H ++ zeros (16384 - length H))) (constants) (zeros (K.stored - length code)) (lies-more (((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) (length (H ++ zeros (16384 - length H))) (constants) (code) (lies-more ((H ++ zeros (16384 - length H)) ++ constants) (length (H ++ zeros (16384 - length H))) (constants) (zeros (C.stored - length constants)) (lies-end (H ++ zeros (16384 - length H)) (constants))))))))))) in
+      let C_zeros = lies-more (((((((((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ++ zeros (K.stored - length code)) ++ variables) ++ zeros (V.stored - length variables)) ++ B) ++ Zb) ++ Fx) ++ Zs) (length ((H ++ zeros (16384 - length H)) ++ constants)) (zeros (C.stored - length constants)) (tail) (lies-more ((((((((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ++ zeros (K.stored - length code)) ++ variables) ++ zeros (V.stored - length variables)) ++ B) ++ Zb) ++ Fx) (length ((H ++ zeros (16384 - length H)) ++ constants)) (zeros (C.stored - length constants)) (Zs) (lies-more (((((((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ++ zeros (K.stored - length code)) ++ variables) ++ zeros (V.stored - length variables)) ++ B) ++ Zb) (length ((H ++ zeros (16384 - length H)) ++ constants)) (zeros (C.stored - length constants)) (Fx) (lies-more ((((((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ++ zeros (K.stored - length code)) ++ variables) ++ zeros (V.stored - length variables)) ++ B) (length ((H ++ zeros (16384 - length H)) ++ constants)) (zeros (C.stored - length constants)) (Zb) (lies-more (((((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ++ zeros (K.stored - length code)) ++ variables) ++ zeros (V.stored - length variables)) (length ((H ++ zeros (16384 - length H)) ++ constants)) (zeros (C.stored - length constants)) (B) (lies-more ((((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ++ zeros (K.stored - length code)) ++ variables) (length ((H ++ zeros (16384 - length H)) ++ constants)) (zeros (C.stored - length constants)) (zeros (V.stored - length variables)) (lies-more (((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ++ zeros (K.stored - length code)) (length ((H ++ zeros (16384 - length H)) ++ constants)) (zeros (C.stored - length constants)) (variables) (lies-more ((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) (length ((H ++ zeros (16384 - length H)) ++ constants)) (zeros (C.stored - length constants)) (zeros (K.stored - length code)) (lies-more (((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) (length ((H ++ zeros (16384 - length H)) ++ constants)) (zeros (C.stored - length constants)) (code) (lies-end ((H ++ zeros (16384 - length H)) ++ constants) (zeros (C.stored - length constants))))))))))) in
+      let C_at : length (H ++ zeros (16384 - length H)) ≡ C.offset =
+          simp (length-append, length-replicate, headers_size) omega in
+      let C_next : length ((H ++ zeros (16384 - length H)) ++ constants) ≡ length (H ++ zeros (16384 - length H)) + length constants = length-append (H ++ zeros (16384 - length H)) constants in
+      let C_bytes : (i : ℕ) → i < C.stored → get_or (file_of s constants code variables entry imports [] none name id tail) (C.offset + i) 0 ≡ get_or constants i 0 =
+          λ i early. ap (λ k. get_or (file_of s constants code variables entry imports [] none name id tail) (k + i) 0) (sym C_at)
+            ∙ part-bytes (file_of s constants code variables entry imports [] none name id tail) (length (H ++ zeros (16384 - length H))) constants C.stored C_here
+                (subst (λ k. Lies (file_of s constants code variables entry imports [] none name id tail) k (zeros (C.stored - length constants))) C_next C_zeros)
+                omega i early in
+      let K_here = lies-more (((((((((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ++ zeros (K.stored - length code)) ++ variables) ++ zeros (V.stored - length variables)) ++ B) ++ Zb) ++ Fx) ++ Zs) (length (((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants))) (code) (tail) (lies-more ((((((((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ++ zeros (K.stored - length code)) ++ variables) ++ zeros (V.stored - length variables)) ++ B) ++ Zb) ++ Fx) (length (((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants))) (code) (Zs) (lies-more (((((((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ++ zeros (K.stored - length code)) ++ variables) ++ zeros (V.stored - length variables)) ++ B) ++ Zb) (length (((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants))) (code) (Fx) (lies-more ((((((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ++ zeros (K.stored - length code)) ++ variables) ++ zeros (V.stored - length variables)) ++ B) (length (((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants))) (code) (Zb) (lies-more (((((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ++ zeros (K.stored - length code)) ++ variables) ++ zeros (V.stored - length variables)) (length (((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants))) (code) (B) (lies-more ((((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ++ zeros (K.stored - length code)) ++ variables) (length (((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants))) (code) (zeros (V.stored - length variables)) (lies-more (((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ++ zeros (K.stored - length code)) (length (((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants))) (code) (variables) (lies-more ((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) (length (((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants))) (code) (zeros (K.stored - length code)) (lies-end (((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) (code))))))))) in
+      let K_zeros = lies-more (((((((((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ++ zeros (K.stored - length code)) ++ variables) ++ zeros (V.stored - length variables)) ++ B) ++ Zb) ++ Fx) ++ Zs) (length ((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code)) (zeros (K.stored - length code)) (tail) (lies-more ((((((((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ++ zeros (K.stored - length code)) ++ variables) ++ zeros (V.stored - length variables)) ++ B) ++ Zb) ++ Fx) (length ((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code)) (zeros (K.stored - length code)) (Zs) (lies-more (((((((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ++ zeros (K.stored - length code)) ++ variables) ++ zeros (V.stored - length variables)) ++ B) ++ Zb) (length ((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code)) (zeros (K.stored - length code)) (Fx) (lies-more ((((((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ++ zeros (K.stored - length code)) ++ variables) ++ zeros (V.stored - length variables)) ++ B) (length ((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code)) (zeros (K.stored - length code)) (Zb) (lies-more (((((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ++ zeros (K.stored - length code)) ++ variables) ++ zeros (V.stored - length variables)) (length ((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code)) (zeros (K.stored - length code)) (B) (lies-more ((((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ++ zeros (K.stored - length code)) ++ variables) (length ((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code)) (zeros (K.stored - length code)) (zeros (V.stored - length variables)) (lies-more (((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ++ zeros (K.stored - length code)) (length ((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code)) (zeros (K.stored - length code)) (variables) (lies-end ((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) (zeros (K.stored - length code))))))))) in
+      let K_at : length (((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ≡ K.offset =
+          simp (length-append, length-replicate, headers_size) omega in
+      let K_next : length ((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ≡ length (((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) + length code = length-append (((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) code in
+      let K_bytes : (i : ℕ) → i < K.stored → get_or (file_of s constants code variables entry imports [] none name id tail) (K.offset + i) 0 ≡ get_or code i 0 =
+          λ i early. ap (λ k. get_or (file_of s constants code variables entry imports [] none name id tail) (k + i) 0) (sym K_at)
+            ∙ part-bytes (file_of s constants code variables entry imports [] none name id tail) (length (((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants))) code K.stored K_here
+                (subst (λ k. Lies (file_of s constants code variables entry imports [] none name id tail) k (zeros (K.stored - length code))) K_next K_zeros)
+                omega i early in
+      let V_here = lies-more (((((((((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ++ zeros (K.stored - length code)) ++ variables) ++ zeros (V.stored - length variables)) ++ B) ++ Zb) ++ Fx) ++ Zs) (length (((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ++ zeros (K.stored - length code))) (variables) (tail) (lies-more ((((((((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ++ zeros (K.stored - length code)) ++ variables) ++ zeros (V.stored - length variables)) ++ B) ++ Zb) ++ Fx) (length (((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ++ zeros (K.stored - length code))) (variables) (Zs) (lies-more (((((((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ++ zeros (K.stored - length code)) ++ variables) ++ zeros (V.stored - length variables)) ++ B) ++ Zb) (length (((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ++ zeros (K.stored - length code))) (variables) (Fx) (lies-more ((((((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ++ zeros (K.stored - length code)) ++ variables) ++ zeros (V.stored - length variables)) ++ B) (length (((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ++ zeros (K.stored - length code))) (variables) (Zb) (lies-more (((((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ++ zeros (K.stored - length code)) ++ variables) ++ zeros (V.stored - length variables)) (length (((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ++ zeros (K.stored - length code))) (variables) (B) (lies-more ((((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ++ zeros (K.stored - length code)) ++ variables) (length (((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ++ zeros (K.stored - length code))) (variables) (zeros (V.stored - length variables)) (lies-end (((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ++ zeros (K.stored - length code)) (variables))))))) in
+      let V_zeros = lies-more (((((((((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ++ zeros (K.stored - length code)) ++ variables) ++ zeros (V.stored - length variables)) ++ B) ++ Zb) ++ Fx) ++ Zs) (length ((((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ++ zeros (K.stored - length code)) ++ variables)) (zeros (V.stored - length variables)) (tail) (lies-more ((((((((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ++ zeros (K.stored - length code)) ++ variables) ++ zeros (V.stored - length variables)) ++ B) ++ Zb) ++ Fx) (length ((((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ++ zeros (K.stored - length code)) ++ variables)) (zeros (V.stored - length variables)) (Zs) (lies-more (((((((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ++ zeros (K.stored - length code)) ++ variables) ++ zeros (V.stored - length variables)) ++ B) ++ Zb) (length ((((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ++ zeros (K.stored - length code)) ++ variables)) (zeros (V.stored - length variables)) (Fx) (lies-more ((((((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ++ zeros (K.stored - length code)) ++ variables) ++ zeros (V.stored - length variables)) ++ B) (length ((((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ++ zeros (K.stored - length code)) ++ variables)) (zeros (V.stored - length variables)) (Zb) (lies-more (((((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ++ zeros (K.stored - length code)) ++ variables) ++ zeros (V.stored - length variables)) (length ((((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ++ zeros (K.stored - length code)) ++ variables)) (zeros (V.stored - length variables)) (B) (lies-end ((((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ++ zeros (K.stored - length code)) ++ variables) (zeros (V.stored - length variables))))))) in
+      let V_at : length (((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ++ zeros (K.stored - length code)) ≡ V.offset =
+          simp (length-append, length-replicate, headers_size) omega in
+      let V_next : length ((((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ++ zeros (K.stored - length code)) ++ variables) ≡ length (((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ++ zeros (K.stored - length code)) + length variables = length-append (((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ++ zeros (K.stored - length code)) variables in
+      let V_bytes : (i : ℕ) → i < V.stored → get_or (file_of s constants code variables entry imports [] none name id tail) (V.offset + i) 0 ≡ get_or variables i 0 =
+          λ i early. ap (λ k. get_or (file_of s constants code variables entry imports [] none name id tail) (k + i) 0) (sym V_at)
+            ∙ part-bytes (file_of s constants code variables entry imports [] none name id tail) (length (((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ++ zeros (K.stored - length code))) variables V.stored V_here
+                (subst (λ k. Lies (file_of s constants code variables entry imports [] none name id tail) k (zeros (V.stored - length variables))) V_next V_zeros)
+                omega i early in
+      (C_bytes, K_bytes, V_bytes)
+
+  -- The loader reads the file: its segments, from the header at 2^32, its entry, and each import's bind.
+  pub loads : length id ≡ 16 → length imports ≤ 2048 → 0 < length imports
+      → let s = sizes_of (length constants) constants_size (length code) code_size (length variables) variables_size in
+        let C = constants_place s in let K = code_place s in let V = variables_place s in let T = table_place s in
+        let F = length (file_fixups s imports []) in
+        let L = link_after T F name in
+        length tail ≡ file_end T F name - signature_start T F
+      → C.stored ≤ C.size → K.stored ≤ K.size → V.stored ≤ V.size → file_end T F name < 2 ^ 64
+      → 2 ^ 32 + L.address + L.size < 2 ^ 64 → L.offset < 2 ^ 32 → F < 2 ^ 32 → names_fit 1 imports ≡ true
+      → executable_of (file_of s constants code variables entry imports [] none name id tail)
+        ≡ some (record {
+            segments = segments_read C K V T L; base = 2 ^ 32; entry = (16384 + entry) % 2 ^ 64;
+            binds = binds_from T.address 0 imports;
+          })
+  unfolding segments_in entries_in fixups_in libraries_in Arm64Process.Loading.same_bytes
+  loads id_size few some_imports tail_size c_fits k_fits v_fits end memory link_small fixups_small fits =
+      let s = sizes_of (length constants) constants_size (length code) code_size (length variables) variables_size in
+      let C = constants_place s in let K = code_place s in let V = variables_place s in let T = table_place s in
+      let Fx = file_fixups s imports [] in
+      let F = length Fx in
+      let L = link_after T F name in
+      let H = file_headers s entry imports [] none name id in
+      let n = length imports in
+      let B = binds_of (n + length {A = List ℕ} []) in
+      let Zb = zeros (16384 - length B) in
+      let Zs = zeros (signature_start T F - (link_start T + F)) in
+      let file = file_of s constants code variables entry imports [] none name id tail in
+      let first : Lies file 0 H = lies-more (((((((((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ++ zeros (K.stored - length code)) ++ variables) ++ zeros (V.stored - length variables)) ++ B) ++ Zb) ++ Fx) ++ Zs) 0 H (tail) (lies-more ((((((((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ++ zeros (K.stored - length code)) ++ variables) ++ zeros (V.stored - length variables)) ++ B) ++ Zb) ++ Fx) 0 H (Zs) (lies-more (((((((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ++ zeros (K.stored - length code)) ++ variables) ++ zeros (V.stored - length variables)) ++ B) ++ Zb) 0 H (Fx) (lies-more ((((((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ++ zeros (K.stored - length code)) ++ variables) ++ zeros (V.stored - length variables)) ++ B) 0 H (Zb) (lies-more (((((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ++ zeros (K.stored - length code)) ++ variables) ++ zeros (V.stored - length variables)) 0 H (B) (lies-more ((((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ++ zeros (K.stored - length code)) ++ variables) 0 H (zeros (V.stored - length variables)) (lies-more (((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) ++ zeros (K.stored - length code)) 0 H (variables) (lies-more ((((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) ++ code) 0 H (zeros (K.stored - length code)) (lies-more (((H ++ zeros (16384 - length H)) ++ constants) ++ zeros (C.stored - length constants)) 0 H (code) (lies-more ((H ++ zeros (16384 - length H)) ++ constants) 0 H (zeros (C.stored - length constants)) (lies-more (H ++ zeros (16384 - length H)) 0 H (constants) (lies-start H (zeros (16384 - length H))))))))))))) in
+      let rest = first.1 in
+      let e : file ≡ H ++ rest = first.3 ∙ ap (λ l. l ++ (H ++ rest)) (no-front first.0 first.2) in
+      let f = H ++ rest in
+      let r = regions id_size few in
+      let pointers : Lies f T.offset (wides (chain_words n 0 n)) =
+          let same : n + length {A = List ℕ} [] ≡ n = omega in
+          subst (λ m. Lies f T.offset (wides (chain_words m 0 m))) same (subst (λ x. Lies x T.offset B) e r.0) in
+      let body : Lies f (L.offset % 2 ^ 32) (fixups_body imports [] T.address) =
+          let same : link_start T ≡ L.offset % 2 ^ 32 = omega link_small in
+          subst (λ k. Lies f k (fixups_body imports [] T.address)) same (subst (λ x. Lies x (link_start T) (fixups_body imports [] T.address)) e r.1) in
+      let f_size : file_end T F name ≤ length f = subst (λ x. file_end T F name ≤ length x) e (rw r.2 (omega tail_size)) in
+      let sig = signature_start T F in
+      let header = header-read C K V T L F sig (signature_bytes sig name) entry id rest id_size in
+      let commands = commands_of C K V T L F sig (signature_bytes sig name) entry none id in
+      let read = commands-read C K V T L F sig (signature_bytes sig name) entry id rest id_size in
+      let sized = commands-size C K V T L F sig (signature_bytes sig name) entry id rest id_size
+          ∙ commands-length C K V T L F sig (signature_bytes sig name) entry id id_size in
+      let laid = segments-laid s F name f c_fits k_fits v_fits end memory f_size in
+      let found = table-found s F name n c_fits k_fits v_fits end memory few in
+      let FB = fixups_body imports [] T.address in
+      let n_body = length FB in
+      let grows : F ≡ n_body + (rounded n_body 8 - n_body) =
+          length-append FB (zeros (rounded n_body 8 - n_body)) ∙ ap (λ m. n_body + m) (length-replicate {A = ℕ} (rounded n_body 8 - n_body) 0) in
+      let fixups_whole : n_body ≤ F % 2 ^ 32 = omega only (grows, fixups_small) in
+      let fixups_in : L.offset % 2 ^ 32 + F % 2 ^ 32 ≤ length f = omega (link_small, fixups_small, f_size) in
+      let binds = binds-read f (2 ^ 32) (L.offset % 2 ^ 32) T.address T.offset (segments_read C K V T L) imports found few body pointers refl
+          fits some_imports (omega memory) (F % 2 ^ 32) fixups_in fixups_whole in
+      let commands_in : leb (32 + 800) (length f) ≡ true = (leb-eq-true_iff _ _).1 (omega f_size) in
+      let main : executable_of f ≡ some (record {
+            segments = segments_read C K V T L; base = 2 ^ 32; entry = (16384 + entry) % 2 ^ 64;
+            binds = binds_from T.address 0 imports;
+          }) =
+          rw (header.0, header.1, header.3, read, sized, header.2, laid, commands_in, binds) refl in
+      subst (λ x. executable_of x ≡ some (record {
+            segments = segments_read C K V T L; base = 2 ^ 32; entry = (16384 + entry) % 2 ^ 64;
+            binds = binds_from T.address 0 imports;
+          })) (sym e) main
+
+-- The same, of what `write` promises of a file that it gives, with no other library.
+pub writes-loads : (constants code variables : List ℕ) (constants_size code_size variables_size entry name : ℕ)
+    (imports : List (List ℕ)) (file : List ℕ)
+    → Writes constants constants_size code code_size variables variables_size entry imports [] none name file
+    → let s = sizes_of (length constants) constants_size (length code) code_size (length variables) variables_size in
+      let C = constants_place s in let K = code_place s in let V = variables_place s in let T = table_place s in
+      let L = link_after T (length (file_fixups s imports [])) name in
+      executable_of file
+      ≡ some (record {
+          segments = segments_read C K V T L; base = 2 ^ 32; entry = (16384 + entry) % 2 ^ 64;
+          binds = binds_from T.address 0 imports;
+        })
+writes-loads constants code variables constants_size code_size variables_size entry name imports file
+    (id, tail, id_size, tail_size, is_file, c_fits, k_fits, v_fits, end, memory, link_small, fixups_small, some_imports,
+     few, _, fits) =
+    let s = sizes_of (length constants) constants_size (length code) code_size (length variables) variables_size in
+    let C = constants_place s in let K = code_place s in let V = variables_place s in let T = table_place s in
+    let L = link_after T (length (file_fixups s imports [])) name in
+    subst (λ f. executable_of f ≡ some (record {
+          segments = segments_read C K V T L; base = 2 ^ 32; entry = (16384 + entry) % 2 ^ 64;
+          binds = binds_from T.address 0 imports;
+        })) (sym is_file)
+      (loads constants code variables constants_size code_size variables_size entry name imports id tail id_size (omega few)
+        some_imports tail_size c_fits k_fits v_fits end memory link_small fixups_small fits)

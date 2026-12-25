@@ -2,7 +2,8 @@
 # compile.sh [--proved] FILE.rt [OUTPUT]: compiles a program to a macOS executable with Rattle's own generator and linker.
 # With --proved it takes the generator whose code is proved, which is slower. FILE may start with `#![dialect(Rust)]`.
 # It needs build/rattle-a64, which build-arm64.sh or from-seed.sh makes. The standard library is compiled once, into
-# build/std, and again when the compiler or the library's sources change.
+# build/std, and again when the compiler or the library's sources change. THREADS is how many threads the compiler may
+# use, by default one for each processor. With IS_FRESH=1, build/std is taken as it is, without that look at the sources.
 set -euo pipefail
 level=-O3; [ "${1:-}" != --proved ] || { level=--baseline; shift; }
 [ $# -ge 1 ] || { sed -n 2,3p "$0"; exit 2; }
@@ -25,7 +26,7 @@ precompile() {
 }
 
 cd build/arm64/rattle
-is_stale() { [ ! -e "$std/stamp" ] || [ "$std/stamp" -ot "$rattle" ] || [ -n "$(find -L library -name '*.rt' -newer "$std/stamp" -print -quit)" ]; }
+is_stale() { [ -z "${IS_FRESH:-}" ] || return 1; [ ! -e "$std/stamp" ] || [ "$std/stamp" -ot "$rattle" ] || [ -n "$(find -L library -name '*.rt' -newer "$std/stamp" -print -quit)" ]; }
 if is_stale; then
   # One at a time: the lock lasts as long as this shell's descriptor 9.
   exec 9> "$std.lock"; perl -e 'open(F, ">&=9"); flock(F, 2)'
@@ -33,5 +34,5 @@ if is_stale; then
   exec 9>&-
 fi
 library=(); for crate in core os access global alloc heap std; do library+=("$crate=$std/$crate.rti"); done
-exec "$rattle" build --unproved "${common[@]}" $level --crate-name "$name" --output "$out" \
+exec "$rattle" build --unproved "${common[@]}" $level ${THREADS:+--threads "$THREADS"} --crate-name "$name" --output "$out" \
   "${library[@]}" "$name=$file,core,std,alloc,os,access,heap,global"

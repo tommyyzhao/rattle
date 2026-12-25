@@ -304,6 +304,14 @@ pub fn plain() -> u32 { 2 }
         self.assertEqual((cause["key"], cause["places"]), ("union", 1))
         self.assertEqual(data["functions"]["built"], 1)
 
+    def test_a_macro_that_ends_the_file_is_read_to_its_end(self):
+        lib = ("pub union Strange { a: u32 }\npub fn plain() -> u32 { 2 }\n"
+               "macro_rules! sizes { ($t:ident) => { fn made(x: Strange) {} } }")
+        code, data, err = self.try_(self.project({"src/lib.rs": lib}), json_out=True)
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("Traceback", err)
+        self.assertEqual(data["functions"]["built"], 1)
+
     def test_a_member_that_the_library_lacks_stays_a_cause_even_if_one_of_that_name_was_set_aside(self):
         lib = """\
 pub union Strange { a: u32 }
@@ -618,7 +626,7 @@ class Layout(Base):
         self.assertEqual(data["functions"]["built"], 2)
 
     def test_a_workspace_may_name_its_own_folder_as_a_member(self):
-        for members in ('"."', '"./"', '".", "util"', '"", "util", "a**"'):
+        for members in ('"."', '"./"', '".", "util"', '"", "util"'):
             with self.subTest(members):
                 write(self.tmp / "ws" / "Cargo.toml", CARGO + "[workspace]\nmembers = [%s]\n" % members)
                 write(self.tmp / "ws" / "src" / "lib.rs", "pub fn go() -> u32 { 1 }\n")
@@ -627,6 +635,30 @@ class Layout(Base):
                 code, data, err = self.try_(self.tmp / "ws", json_out=True)
                 self.assertEqual(code, 0, err)
                 self.assertEqual([p["name"] for p in data["packages"]], ["demo"] + (["util"] if "util" in members else []))
+
+    def test_the_folder_itself_is_not_searched_for(self):
+        """Python 3.11 and 3.12 end a search for `.` with an error of their own, and each later one with another."""
+        asked = []
+        glob = Path.glob
+
+        def noted(self, pattern, *more, **options):
+            asked.append(str(pattern))
+            return glob(self, pattern, *more, **options)
+
+        folder = self.tmp / "ws"
+        write(folder / "util" / "Cargo.toml", '[package]\nname = "util"\nversion = "0.1.0"\n')
+        table = {"package": {"name": "demo"}, "workspace": {"members": [".", "./", "", "./.", "util"]}}
+        with mock.patch.object(Path, "glob", noted):
+            self.assertEqual(cargo_rattle._try_members(folder, table), [folder, folder / "util"])
+        self.assertEqual(asked, ["util"])
+
+    def test_a_pattern_that_python_refuses_is_passed_over(self):
+        """Which patterns those are depends on the version: `a**` until Python 3.12, and none on Linux since 3.13."""
+        folder = self.tmp / "ws"
+        table = {"package": {"name": "demo"}, "workspace": {"members": ["a**"]}}
+        for refusal in (ValueError("Invalid pattern"), NotImplementedError("Non-relative patterns are unsupported")):
+            with self.subTest(type(refusal).__name__), mock.patch.object(Path, "glob", side_effect=refusal):
+                self.assertEqual(cargo_rattle._try_members(folder, table), [folder])
 
     def test_a_file_of_a_dependency_beside_the_folder_is_named_from_the_folder(self):
         write(self.tmp / "ws" / "Cargo.toml", '[workspace]\nmembers = ["demo"]\n')  # a dependency outside the workspace is not read

@@ -39,6 +39,7 @@ def fake_root(folder):
         "rattle/bootstrap/release/examples-windows/files.rt": b"fn main() {}\n",
         "stack/cargo-rattle/cargo-rattle": b'#!/usr/bin/env python3\nVERSION = "0.1.0"\n',
         "stack/cargo-rattle/cargo-rattle.cmd": b"@echo off\n",
+        "stack/cargo-rattle/starter.py": b"#!/usr/bin/env python3\nstarts it\n",
         "LICENSE": b"license\n",
         "NOTICE": b"notice\n",
     }
@@ -131,9 +132,11 @@ class Package(unittest.TestCase):
     def test_version_and_cargo_rattle_carry_the_commit(self):
         with zipfile.ZipFile(self.zip) as z:
             version = z.read(f"{wp.NAME}/VERSION").decode().splitlines()
-            script = z.read(f"{wp.NAME}/cargo-rattle").decode()
+            script = z.read(f"{wp.NAME}/cargo_rattle.py").decode()
+            starter = z.read(f"{wp.NAME}/cargo-rattle").decode()
         self.assertEqual(version[:2], ["version 0.1.0-ci", f"commit {COMMIT}"])
         self.assertIn('VERSION = "0.1.0-ci+0123456789ab"\n', script)
+        self.assertEqual(starter, "#!/usr/bin/env python3\nstarts it\n")
 
     def test_build_cmd_has_windows_line_ends(self):
         with zipfile.ZipFile(self.zip) as z:

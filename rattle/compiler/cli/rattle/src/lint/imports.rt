@@ -31,7 +31,7 @@ pub fn add_unused_imports(
         {
             continue;
         }
-        for (path, name, span) in names_in(import) {
+        for (path, name, span, _) in names_in(import) {
             if name != "_" && has_no_hidden_use(&path, items) && !is_named(entry, name, page, pages, items) {
                 findings.push(Finding {
                     lint: Lint::UnusedImports,
@@ -43,9 +43,9 @@ pub fn add_unused_imports(
     }
 }
 
-/// The path of each, the name that it gets, and where that is. A glob gives none.
+/// The path of each, the name that it gets, where that is, and where the path ends. A glob gives none.
 #[never_panics]
-pub fn names_in(import: Import<'_>) -> Vec<(Vec<&str>, &str, Span)> {
+pub fn names_in(import: Import<'_>) -> Vec<(Vec<&str>, &str, Span, Span)> {
     let (mut found, mut pending) = (Vec::new(), vec![(Vec::new(), import)]);
     while let Some((mut path, import)) = pending.pop() {
         match import.kind() {
@@ -56,8 +56,8 @@ pub fn names_in(import: Import<'_>) -> Vec<(Vec<&str>, &str, Span)> {
                 }
                 let last = path.last().copied().unwrap_or("_");
                 match alias {
-                    Some(alias) => found.push((path, alias.bare(), alias.span())),
-                    None => found.push((path, last, name.span())),
+                    Some(alias) => found.push((path, alias.bare(), alias.span(), name.span())),
+                    None => found.push((path, last, name.span(), name.span())),
                 }
             }
             ImportKind::Within { name, rest } => {
@@ -72,6 +72,30 @@ pub fn names_in(import: Import<'_>) -> Vec<(Vec<&str>, &str, Span)> {
                 }
             }
             ImportKind::Glob => {}
+        }
+    }
+    found
+}
+
+/// The path before the `*` of each glob.
+#[never_panics]
+pub fn globs_in(import: Import<'_>) -> Vec<Vec<&str>> {
+    let (mut found, mut pending) = (Vec::new(), vec![(Vec::new(), import)]);
+    while let Some((mut path, import)) = pending.pop() {
+        match import.kind() {
+            ImportKind::Name { .. } => {}
+            ImportKind::Within { name, rest } => {
+                path.push(name.bare());
+                pending.push((path, rest));
+            }
+            ImportKind::Group(all) => {
+                for index in 0..all.len() {
+                    if let Some(it) = all.get(index) {
+                        pending.push((path.clone(), it));
+                    }
+                }
+            }
+            ImportKind::Glob => found.push(path),
         }
     }
     found

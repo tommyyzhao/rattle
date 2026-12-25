@@ -48,6 +48,13 @@ The name follows Cargo's rule for extra commands: any program named
 on `PATH` (or link it into `~/.cargo/bin`), then run `cargo rattle add URL`.
 Without Cargo, run `cargo-rattle add URL` directly; both forms do the same.
 
+A package of the compiler has two files in its place: `cargo-rattle` is [`starter.py`](starter.py), and the
+program is `cargo_rattle.py` beside it. Python compiles the file that it is given anew at each start, which is half
+the time of a short command, so the starter keeps the bytecode in `__pycache__` in that folder, and uses it only
+if it was made from these very bytes of the program. Nothing is kept in any other folder. If you can't write there
+(a package that root installed), each start compiles as before; whoever installs it can run
+`cargo-rattle --version` there once, with the Python that will be used.
+
 **On Windows**, `cargo rattle` does not find the script. On Windows, Cargo looks
 on `PATH` (and in `~/.cargo/bin`) for a file named `cargo-rattle.exe`, and only
 for that: a `cargo-rattle.cmd`, `.bat` or `.py`, or the bare script, is not
@@ -74,6 +81,9 @@ one-file program of about 250 KB that starts the script:
 same folder, on `PATH`. A Windows without Python needs one: either install it
 (<https://www.python.org/downloads/>), or unpack the embeddable package of Python 3.11 or later
 into a folder `python` beside `cargo-rattle.exe`, which both files look for first (10 MB).
+To look for a Python takes up to a second, so `cargo-rattle.exe` keeps the one that it found in
+`__pycache__\cargo-rattle.python` beside it, and looks again if `PATH`, the `py.exe` or `python.exe` there, or that
+Python changes. If you want it to look again for another reason, such as a newer Python, delete that file.
 Cargo itself is not needed for `cargo-rattle new hello`, only for `cargo rattle new hello`.
 
 ## Start a program
@@ -171,7 +181,7 @@ stopped leaves no half of a program, and a build that fails leaves the old one. 
 build is not run again: the second `cargo rattle run` prints no `Compiling`. The compiler's own
 `--incremental` is a process that keeps running and builds again for each line it reads, and a build
 that ends has no use for it. A library is built by the compiler's steps (`interface`, `bodies`,
-`object`) into `target/debug/NAME.rti` and its companions. `check` runs `interface` and `bodies` only,
+`object`) into `target/debug/NAME.rti` and its companions. `check` runs `interface`, `bodies` and `lint` only,
 into `target/check`: it reads the code and checks its types, which is what a type error needs, and
 makes no program. `clean` removes `target` (`--release`: only `target/release`) and says how much; a
 `target` that is a link is unlinked and what it points to is left alone. `clean --release` with a link
@@ -317,6 +327,13 @@ and names the command that proves (`note: nothing was proved: ... `cargo rattle 
 The exit status is 0 when the code checks, 101 when the compiler found errors, and 1 when it could not
 run (no compiler, a broken `Rattle.json`).
 
+When the code checks, it also shows the warnings of `rattle lint` for the crates of the package and of each
+package that it takes from a folder of yours: an unused variable, import, `mut`, item or result
+([the list](../../rattle/docs/REFERENCE.md#warnings)). A downloaded package gets none. A crate that did not
+change shows its warnings again, and `-q` hides them. They do not change the exit status, unless a
+`#[deny(..)]` makes one an error. `--warnings allow` does not look for them at all, so such an attribute then says
+nothing, and `--warnings deny` fails with status 101 if there is one, for a CI job. `watch` takes the same option.
+
 `cargo rattle watch` keeps running and checks again each time that you save a file of the package, of a
 package that it takes from a folder of yours, or `Rattle.json`. It looks at the files ten times a second
 (a few `stat` calls, nothing to install; about 0.3 % of one processor while idle), waits until a save is
@@ -362,7 +379,8 @@ nothing is cleared: each answer is printed below the last. `--color always|never
 
 `--message-format json` (on `check` and on `watch`) prints one JSON object per line on standard output,
 as `prove` does, with `version` 1 and `reason`: `error` (an error or warning, as in
-[PROVE-JSON.md](PROVE-JSON.md): `file`, `line`, `column`, `message`, `code`, `rendered`),
+[PROVE-JSON.md](PROVE-JSON.md): `file`, `line`, `column`, `message`, `code`, `rendered`; a warning's `code` is the
+name of its lint, such as `unused_variables`),
 `check-finished` (`verdict`: `checks`, `refused` or `failed`; `"proved": false` always; `errors`,
 `warnings`, `seconds`, `exit_status`), and for `watch` also `proof-state` (`state`: `looking`, `never`,
 `stale`, `proving`, `proved`, `refused`, with `changed`), `run-finished` and `test-finished`

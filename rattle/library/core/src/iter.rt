@@ -26,6 +26,7 @@ mod joining;
 mod mapping;
 mod order;
 pub(crate) mod parts;
+mod passing;
 mod sources;
 mod step;
 mod tally;

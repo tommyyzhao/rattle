@@ -121,33 +121,48 @@ pub mod wasm_memory {
         std::process::abort()
     }
 
-    // SAFETY: every call goes to the system allocator with the arguments it was given, after a look at a number.
+    /// The system allocator asked first, and the module's memory looked at after: a request that a block that was given back can hold is answered, and the run ends only when the
+    /// allocator has nothing (it returns null) or the memory had to grow past [`MOST`]. (Looking before, at what the memory would come to, refused such a request though the
+    /// allocator could have served it from a free block.) What is free inside the memory is not known to this code, which is why the allocator is asked and not computed.
+    // SAFETY: every call goes to the system allocator with the arguments it was given; the module's memory size is read before and after.
     unsafe impl GlobalAlloc for Watch {
         unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-            if held() + layout.size() > MOST {
+            let before = held();
+            // SAFETY: the caller's.
+            let p = unsafe { System.alloc(layout) };
+            if p.is_null() || grew_past(before) {
                 over(layout.size());
             }
-            // SAFETY: the caller's.
-            unsafe { System.alloc(layout) }
+            p
         }
         unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-            if held() + layout.size() > MOST {
+            let before = held();
+            // SAFETY: the caller's.
+            let p = unsafe { System.alloc_zeroed(layout) };
+            if p.is_null() || grew_past(before) {
                 over(layout.size());
             }
-            // SAFETY: the caller's.
-            unsafe { System.alloc_zeroed(layout) }
+            p
         }
         unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
             // SAFETY: the caller's.
             unsafe { System.dealloc(ptr, layout) }
         }
         unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-            if new_size > layout.size() && held() + (new_size - layout.size()) > MOST {
+            let before = held();
+            // SAFETY: the caller's.
+            let p = unsafe { System.realloc(ptr, layout, new_size) };
+            if p.is_null() || grew_past(before) {
                 over(new_size);
             }
-            // SAFETY: the caller's.
-            unsafe { System.realloc(ptr, layout, new_size) }
+            p
         }
+    }
+
+    /// Whether the memory has grown, since `before`, to more than [`MOST`].
+    fn grew_past(before: usize) -> bool {
+        let now = held();
+        now > before && now > MOST
     }
 }
 

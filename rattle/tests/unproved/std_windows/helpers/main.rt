@@ -64,11 +64,14 @@ fn main() -> u8 {
         return 9;
     }
     // What has a kind in Rust, and no row until it was missed: `ERROR_DISK_QUOTA_EXCEEDED`, `WSAEDQUOT`,
-    // `ERROR_TOO_MANY_LINKS`, `ERROR_POSSIBLE_DEADLOCK`, `WAIT_TIMEOUT`, `ERROR_DRIVER_CANCEL_TIMEOUT` and
-    // `ERROR_COUNTER_TIMEOUT`.
+    // `ERROR_TOO_MANY_LINKS`, `ERROR_POSSIBLE_DEADLOCK`, and the codes of Windows' own parts that ran out of time (the
+    // names are above the rows of the table).
     let missed = [
         (1295, error::EDQUOT), (10069, error::EDQUOT), (1142, error::EMLINK), (1131, error::EDEADLK),
-        (258, error::ETIMEDOUT), (594, error::ETIMEDOUT), (1121, error::ETIMEDOUT),
+        (258, error::ETIMEDOUT), (594, error::ETIMEDOUT), (1053, error::ETIMEDOUT), (1121, error::ETIMEDOUT),
+        (5910, error::ETIMEDOUT), (7012, error::ETIMEDOUT), (7040, error::ETIMEDOUT), (8014, error::ETIMEDOUT),
+        (8226, error::ETIMEDOUT), (9705, error::ETIMEDOUT), (13805, error::ETIMEDOUT), (15402, error::ETIMEDOUT),
+        (15403, error::ETIMEDOUT),
     ];
     for (code, errno) in missed {
         if error::errno_of(code) != errno {
@@ -276,8 +279,20 @@ fn files_checks() -> u8 {
     }
     let verbatim: [u16; 8] = [0x5C, 0x5C, 0x3F, 0x5C, 0x43, 0x3A, 0x5C, 0];
     let device: [u16; 6] = [0x2F, 0x2F, 0x2E, 0x2F, 0x61, 0];
-    if !paths::pure::is_prefixed(&verbatim) || paths::pure::is_prefixed(&drive) || !paths::pure::is_prefixed(&device) {
+    if !paths::pure::is_verbatim(&verbatim) || paths::pure::is_verbatim(&drive) || paths::pure::is_verbatim(&device) {
         return 47;
+    }
+    // Windows cleans these two, and refuses them if they are too long. Only `\\?\` in backslashes switches that off.
+    if paths::pure::is_verbatim(&units(b"//?/C:/x")) || paths::pure::is_verbatim(&units(b"\\\\.\\C:\\x")) {
+        return 47;
+    }
+    // The current folder of a drive comes in front of `C:x`, and a drive or a share in front of `\x`.
+    let names = [("C:\\", true), ("c:/x", true), ("//s/h", true), ("\\\\.\\C:\\x", true), ("C:", false), ("C:x", false),
+        ("\\x", false), ("/", false), ("\\:\\x", false), ("x\\y", false), ("x", false), ("", false)];
+    for (name, absolute) in names {
+        if paths::pure::is_absolute(&units(name.as_bytes())) != absolute {
+            return 47;
+        }
     }
     // `\\?\C:\x` is `C:\x`, `\\?\UNC\s\h` is `\\s\h`, and back.
     let local: [u16; 8] = [0x5C, 0x5C, 0x3F, 0x5C, 0x43, 0x3A, 0x5C, 0x78];
@@ -298,9 +313,9 @@ fn files_checks() -> u8 {
     if paths::pure::verbatim_of(&c_path).as_slice() != verbatim_c.as_slice() {
         return 50;
     }
-    // A name that has a prefix already keeps it, and gets no second one.
+    // A name that has the prefix already gets no second one. `\\.\` says the same, but does not lift the limit.
     if paths::pure::verbatim_of(&bare(b"\\\\?\\C:\\x")).as_slice() != verbatim_c.as_slice()
-        || paths::pure::verbatim_of(&bare(b"\\\\.\\COM1")) != units(b"\\\\.\\COM1")
+        || paths::pure::verbatim_of(&bare(b"\\\\.\\COM1")) != units(b"\\\\?\\COM1")
     {
         return 50;
     }

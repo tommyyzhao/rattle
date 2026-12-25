@@ -24,6 +24,7 @@ use crate::os::windows::consts::INVALID_FILE_ATTRIBUTES;
 use crate::os::windows::env::buffers::next_size;
 use crate::os::windows::env::command_line::program_path;
 use crate::os::windows::kernel32::{GetFileAttributesW, GetFullPathNameW, GetSystemDirectoryW, GetWindowsDirectoryW};
+use crate::os::windows::paths;
 use crate::vec::Vec;
 
 /// The name is empty or ends in a separator.
@@ -355,10 +356,7 @@ pub fn without_prefix(path: &[u16]) -> Vec<u16> {
         return copy_of(path);
     }
     // A name such as `x.` or `NUL` means another file without the prefix, and then the full form differs.
-    match full_path(plain.as_slice()) {
-        Some(full) => if is_same(full.as_slice(), plain.as_slice()) { plain } else { copy_of(path) },
-        None => copy_of(path),
-    }
+    if is_full(plain.as_slice()) { plain } else { copy_of(path) }
 }
 
 #[partial]
@@ -374,6 +372,37 @@ fn is_same(a: &[u16], b: &[u16]) -> bool {
         at += 1;
     }
     true
+}
+
+/// The folder `path` (UTF-16, without a zero) for `CreateProcessW`, with a zero. Many programs don't expect `\\?\` in
+/// their current directory, so it goes if the path means the same folder without it, and else it stays, as in Rust's
+/// `std`: without it, `C:\work\x ` is `C:\work\x` for Windows.
+///
+/// `CreateProcessW` may still pass the path to `GetFullPathNameW` (its page doesn't say), and that takes the dots and
+/// spaces from the end of a path with `\\?\` too. A `\` after them keeps the spaces, and Windows ends every current
+/// directory with one. A path that would change all the same (`x.`) gives `None`, since the child could start in
+/// another folder.
+#[partial]
+#[unconfined]
+pub fn directory_for(path: Vec<u16>) -> Option<Vec<u16>> {
+    let mut path = paths::without_prefix(path);
+    if is_verbatim(path.as_slice()) && !is_full(path.as_slice()) {
+        path.push(BACKSLASH);
+        if !is_full(path.as_slice()) {
+            return None;
+        }
+    }
+    Some(terminated(path))
+}
+
+/// Whether `path` (UTF-16, without a zero) is its own absolute form.
+#[partial]
+#[unconfined]
+fn is_full(path: &[u16]) -> bool {
+    match full_path(path) {
+        Some(full) => is_same(full.as_slice(), path),
+        None => false,
+    }
 }
 
 /// The path of `cmd.exe`, with a zero: the system folder and `\cmd.exe`. It runs the batch files.

@@ -83,10 +83,12 @@ Some("worker")
 Some("main")
 exit=0
 == locked
-mine.
+own Err(WouldBlock) Err(WouldBlock)
+position 8
+seek_write Ok(4) position 4
 other Err(WouldBlock) Err(WouldBlock)
-wrong 0 position 777
-unlocked Ok(5)
+lost 0 of 5000
+unlocked Ok(4) Ok(4)
 exit=0
 == socket_file
 before false true
@@ -103,6 +105,15 @@ exit=0
 == deep_name
 deep 4
 0
+Ok("again")
+Ok("again")
+Ok("again")
+true
+exit=0
+== child_folder
+"dot.": InvalidFilename
+"space ": "space "
+"deeper": "deeper"
 exit=0
 == console
 true true

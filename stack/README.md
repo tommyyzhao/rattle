@@ -135,6 +135,7 @@ A change to the crates' sources is a new `version`. Their tests are `test.sh`'s:
 stack/test.sh              # build the stack and run every crate's tests
 stack/test.sh ui-state     # build the stack and run only ui-state tests
 stack/controls.py          # negative controls: each planted bug must fail its named test
+stack/proof_controls.py --package DIR stack/crypto/aead  # plants bugs in proved code and proves it again (see below)
 stack/rattle.sh /absolute/path/to/package  # build and test with the Rattle compiler
 stack\test.ps1 [CRATE...]  # test.sh on Windows, in PowerShell (see below)
 python3 -B stack/app/test.py  # a browser test; stack/chrome.py drives headless Chrome for each
@@ -154,5 +155,7 @@ On Windows, `stack\test.ps1` does what `test.sh` does with rustc (MSVC target): 
 What does not pass yet is listed at the top of the script, each entry with its reason, and the list has to stay true both ways: a failure that is not listed fails the script, and so does a listed crate or test that now passes. Whoever fixes one deletes its line.
 
 When you add a guard, add a control for it in `stack/controls.py`. Plant the bug a real change could make, such as an off-by-one, a dropped check or a swapped order, and name the one test that must catch it. Where the tests of two modules watch the same behavior, name both: then each of them has to fail.
+
+A crate with contracts has a second question: does its *proof* notice a bug? `stack/proof_controls.py` turns a comparison round, moves an index by one, drops a branch, swaps two operands or leaves a write out, one at a time and in the bodies of functions only, and proves the crate again. It also puts `panic!()` in place of every body at once: a function that this doesn't trouble promises only what holds if it returns. `DIR` is an unpacked Linux package of a release, which has the prover and the proved library. A change that survives isn't a failure of the script: look whether it makes no difference, whether the function promises nothing about it, or whether its contract is too weak. No CI job runs it, since a crate takes minutes.
 
 CI runs `stack/test.sh` and `stack/controls.py` whenever `stack/` changes (the `stack library tests` job). The controls are split over the job's runners: `stack/controls.py --shard 2/3` runs the second of three parts, and the parts together are every control. A control builds again only the crate it changes and the crates that use it, and takes the others from one clean build (see `test.sh`), so its changed file must be in the crate it names or in one that crate uses. No CI job builds the proofs of `crypto` yet: the `bazel build` commands of its "… is proved" sections are run by hand.

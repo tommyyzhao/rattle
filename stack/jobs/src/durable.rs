@@ -336,8 +336,8 @@ impl Durable {
     /// old one, so done jobs stop taking space. If it is interrupted, the
     /// old file is still there and the leftover new file is ignored on the
     /// next open. After a successful compaction the done jobs are
-    /// forgotten. After a flush that failed the queue is broken: drop it and
-    /// reopen the path.
+    /// forgotten. After a flush or a rename that failed the queue is broken:
+    /// drop it and reopen the path.
     pub fn compact(&mut self) -> Result<(), Error> {
         if self.broken {
             return Err(broken_error());
@@ -360,8 +360,9 @@ impl Durable {
                 return Err(Error::Io(e));
             }
         }
-        std::fs::rename(&tmp, &self.path)?;
-        if let Err(e) = sync_directory(&self.path) {
+        // POSIX lets a rename that ends in EIO have changed the name all the
+        // same. Records added to `self.file` would then be in no file.
+        if let Err(e) = std::fs::rename(&tmp, &self.path).and_then(|()| sync_directory(&self.path)) {
             self.broken = true;
             return Err(Error::Io(e));
         }

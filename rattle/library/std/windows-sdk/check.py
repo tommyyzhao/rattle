@@ -180,7 +180,7 @@ def parse_rows():
     for m in re.finditer(r"((?:^ +// [^\n]*\n)+) +([0-9 |]+) => E[A-Z]+,", text, re.M):
         comment = re.sub(r"^ +// ", "", m.group(1), flags=re.M).replace("\n", " ").split(":")[0]
         names = [n.strip() for n in comment.split(",") if n.strip()]
-        if not all(re.fullmatch(r"(ERROR_|WSAE|WAIT_)\w+", n) for n in names):
+        if not all(re.fullmatch(r"(ERROR_|WSAE|WAIT_|FRS_ERR_|DNS_ERROR_)\w+", n) for n in names):
             raise SystemExit(f"check.py: error.rt has no names above the arm {m.group(2).strip()}")
         numbers = [int(n) for n in m.group(2).split("|")]
         if len(names) != len(numbers):

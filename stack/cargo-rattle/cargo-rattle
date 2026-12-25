@@ -76,42 +76,68 @@ if sys.version_info < (3, 11):
 
 import argparse
 import base64
-import bisect
 import copy as copy_module
-import difflib
 import errno
-import fnmatch
 import hashlib
-import http.client
 import io
 import json
-import lzma
 import math
 import os
-import platform as _platform
 import posixpath
-import random
 import re
 import shutil
 import stat
 import struct
 import subprocess
 import sys
-import tarfile
-import tempfile
 import textwrap
 import time
 import types
-import tomllib
 import unicodedata
-import urllib.error
-import urllib.parse
-import urllib.request
-import zipfile
 import zlib
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from urllib.parse import urlsplit
+
+
+class _Later:
+    """A module that most commands do without: it is imported when something of it is first asked for. Together these
+    took half of the time in which a command starts. What is set on this is set on the module, for the tests."""
+
+    def __init__(self, name):
+        object.__setattr__(self, "_name", name)
+
+    def _module(self):
+        return __import__(object.__getattribute__(self, "_name"), fromlist=["_"])
+
+    def __getattr__(self, name):
+        module = self._module()
+        try:
+            return getattr(module, name)
+        except AttributeError:  # `urllib.request`: a module of a package, which nobody has imported yet
+            try:
+                return __import__("%s.%s" % (module.__name__, name), fromlist=["_"])
+            except ModuleNotFoundError:
+                pass
+            raise
+
+    def __setattr__(self, name, value):
+        setattr(self._module(), name, value)
+
+    def __delattr__(self, name):
+        delattr(self._module(), name)
+
+
+bisect, difflib, fnmatch, lzma, random = (_Later(name) for name in ("bisect", "difflib", "fnmatch", "lzma", "random"))
+tarfile, tempfile, tomllib, zipfile = (_Later(name) for name in ("tarfile", "tempfile", "tomllib", "zipfile"))
+_platform, http, urllib = _Later("platform"), _Later("http"), _Later("urllib")
+
+
+def ThreadPoolExecutor(*args, **kwargs):
+    from concurrent.futures import ThreadPoolExecutor as pool
+    return pool(*args, **kwargs)
+
+
+def urlsplit(url):
+    return urllib.parse.urlsplit(url)
 
 VERSION = "0.1.0"
 MANIFEST = "Rattle.json"
@@ -398,6 +424,9 @@ def _ignored_by_git(folder):
                               env={**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_ALLOW_PROTOCOL": "none"})
     except (OSError, subprocess.TimeoutExpired):
         return set()
+    if done.returncode != 0 and b"dubious ownership" in done.stderr:  # not the same as no repository: say it
+        print("cargo rattle: note: Git does not trust the owner of this folder, so it cannot say which files of this "
+              "archive it ignores: look for a file that does not belong in the package before you share it", file=sys.stderr)
     return set(os.fsdecode(done.stdout).split("\0")) - {""} if done.returncode == 0 else set()
 
 
@@ -2659,13 +2688,25 @@ def read_archive(data):
 
 # --- Reading the index, and the network.
 
-class _Redirects(urllib.request.HTTPRedirectHandler):
-    max_redirections = 3
+def _redirects():
+    """The class `_Redirects`. It is made when it is first wanted, since it needs all of `urllib.request`."""
+    if "_Redirects" not in globals():
+        class _Redirects(urllib.request.HTTPRedirectHandler):
+            max_redirections = 3
 
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if not newurl.startswith("https://"):
-            raise Refusal("dl-scheme", "a redirect leaves https")
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+            def redirect_request(self, req, fp, code, msg, headers, newurl):
+                if not newurl.startswith("https://"):
+                    raise Refusal("dl-scheme", "a redirect leaves https")
+                return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+        globals()["_Redirects"] = _Redirects
+    return globals()["_Redirects"]
+
+
+def __getattr__(name):  # for who loads this file as a module
+    if name == "_Redirects":
+        return _redirects()
+    raise AttributeError("module %r has no attribute %r" % (__name__, name))
 
 
 _offline = False
@@ -2681,7 +2722,7 @@ def _ask(request, url):
 
     def ask():
         try:
-            got.append((urllib.request.build_opener(_Redirects).open(request, timeout=60), None))
+            got.append((urllib.request.build_opener(_redirects()).open(request, timeout=60), None))
         except BaseException as error:  # raised again below, in the thread that asked
             got.append((None, error))
     asking = threading.Thread(target=ask, daemon=True)
@@ -5709,7 +5750,7 @@ INSTALL_PAGE = "https://rattle-foundation.github.io/install/"
 LINUX_PACKAGE = "rattle-x86_64-linux.tar.xz"
 WINDOWS_PACKAGE = "rattle-x86_64-windows.zip"
 NOT_PROVED = "note: nothing was proved, so the program comes with no guarantee."
-NOT_CHECKED = "note: nothing was proved: this read the code and checked its types, not its contracts."
+NOT_CHECKED = "note: nothing was proved: this read the code and checked its types, not its contracts"
 # A package from `new` is plain Rattle. A build with no proof checks each index, sum, division and shift as the
 # program runs, as Rust's debug build does, and a proved build has none of those checks. A newcomer is told once
 # per build, in the one place they read.
@@ -5726,6 +5767,9 @@ _MOST_DIALECT_FILES = 400
 _MOST_DIALECT_BYTES = 1 << 20
 # The compiler prints its own note about this on every build; ours says it once, so that one goes.
 _COMPILER_NOTE = re.compile(r"^note: this build checks no proof\b")
+# What `rattle lint` says of a warning, and of one that a `#[deny(..)]` makes an error: its name is at the end.
+_LINT = re.compile(r"^(warning|error): .* \[([a-z_]+)\]$", re.M)
+_LINTS_MOST = 8 << 20  # the most bytes of one crate's warnings that are read back
 _STD_NEEDED = ("core", "alloc", "std")  # the standard library crates that a library crate sees
 _STD_PROGRAM = ("core", "std")  # and a program
 _PROGRAM_SUFFIX = "_main"  # the program of a package that has src/main and src/lib
@@ -7256,6 +7300,48 @@ class Build:
             self.remember(name, key, wanted)
         return True
 
+    def lint(self, order):
+        """Show the warnings of `rattle lint` for each crate of `order` that is in a folder of yours, and not for a
+        package that was downloaded. The step reads only the crate's text, so it comes after the steps that find
+        errors. What it said is kept: a crate that did not change shows its warnings again, as in Cargo.
+        False when a `#[deny(..)]` or `--warnings deny` makes a warning an error."""
+        wanted = getattr(self.args, "warnings", "warn")
+        if wanted == "allow":
+            return True
+        ok, found = True, 0
+        for name in order:
+            crate = self.project.crates[name]
+            if crate.package.source != "path":
+                continue
+            file = self.out / (name + ".lints")
+            key = self.key([name], ["lint"])
+            kept = read_regular(file, _LINTS_MOST) if self.is_fresh(file.name, key, [file]) else None
+            denied = False
+            if kept is not None:
+                said = kept.decode("utf-8", "replace")
+            else:
+                status, _, said = self.run(
+                    [str(self.compiler.exe), "lint", "--crate-name", name] + self.target_flags()
+                    + self.project.feature_flags([name]) + ["--output", self.path(file), self.path(crate.root)])
+                denied = any(m.group(1) == "error" for m in _LINT.finditer(said))
+                if status == 0:
+                    self.remember(file.name, key, [file])
+                elif not denied:  # an older compiler, or a file that it cannot read: the crate itself checks
+                    print("note: `rattle lint` could not run on `%s`, so none of its warnings are shown: %s"
+                          % (name, (said.strip().splitlines() or ["it said nothing"])[0]), file=sys.stderr)
+                    continue
+            found += sum(m.group(1) == "warning" for m in _LINT.finditer(said))
+            if denied or wanted == "deny" or not self.quiet:
+                self.show_output("", said)
+            if denied:
+                self.fail(crate)
+                ok = False
+        if wanted == "deny" and found:
+            print("error: %s, and `--warnings deny` makes a warning an error"
+                  % ("there is a warning" if found == 1 else "there are %d warnings" % found), file=sys.stderr)
+            ok = False
+        return ok
+
     def announce(self, names):
         """`Compiling` for each package that has a crate in `names`, once."""
         for package in self.project.packages:
@@ -8291,7 +8377,7 @@ def run_build(args, mode):
     try:
         if mode == "check":
             order = crate_order(job.project, wanted)
-            ok = job.steps(order, "bodies")
+            ok = job.steps(order, "bodies") and job.lint(order)
             programs = []
         else:
             ok, programs = True, []
@@ -10103,6 +10189,9 @@ def _parse_block(lines):
     """One block as a dict: its heading, its place (or None), and the lines below the excerpt, each with
     the four spaces that `diagnostic` puts before a message's later lines taken off."""
     severity, code, message = _BLOCK_HEAD.match(lines[0]).groups()
+    lint = _LINT.match(lines[0])
+    if code is None and lint:
+        code = lint.group(2)
     place, at = None, 1
     found = _BLOCK_PLACE.match(lines[1]) if len(lines) > 1 else None
     if found:
@@ -11471,7 +11560,7 @@ def check_once(args, out_name="check"):
                 guard(job.project, job.out / ".fingerprint")
                 job.drop_links()
             order = crate_order(job.project, pick_targets(job.project, args, "check"))
-            res.ok = job.steps(order, "bodies")
+            res.ok = job.steps(order, "bodies") and job.lint(order)
     except SystemExit as stop:
         res.problem = _problem_text(stop.code)
     except KeyboardInterrupt:
@@ -11939,8 +12028,10 @@ class Watch:
         if res.problem:
             head += _wrap("check  could not run: " + _plain(res.problem), w, p, "bad", 20)
         elif res.ok:
-            head.append(p("good", "check  ok") + _fit("  %.2f s  not a proof%s" % (
-                res.seconds, "  (names, types and borrows are fine)" if w >= 80 else ""), w - 9))
+            count = len(res.warnings)
+            more = "  %d warning%s" % (count, "" if count == 1 else "s") if count else (
+                "  (names, types and borrows are fine)" if w >= 80 else "")
+            head.append(p("good", "check  ok") + _fit("  %.2f s  not a proof%s" % (res.seconds, more), w - 9))
         else:
             errs, warns = res.errors, res.warnings
             head.append(p("bad", "check  %d error%s" % (len(errs), "" if len(errs) == 1 else "s"))
@@ -12132,6 +12223,9 @@ def cmd_watch(args):
 
 
 def check_flags(p):
+    p.add_argument("--warnings", choices=("allow", "warn", "deny"), default="warn",
+                   help="allow: leave out the warnings of `rattle lint` (an unused variable, import or item); "
+                   "deny: fail if there is one (default: %(default)s, show them)")
     p.add_argument("--message-format", choices=("human", "json"), default="human",
                    help="json: one JSON object per line on standard output, a line for each error or warning "
                    "and a last `check-finished` (see the README of cargo-rattle); the status lines stay on stderr")
@@ -13737,7 +13831,6 @@ class _TryEnv:
     def run(self, command, cwd):
         """(status, text) of one compiler step. A step that dies or takes too long is a failure that says so."""
         self.compiles += 1
-        limit = max(60, int(self.deadline - time.monotonic()) + 60)
         if self.verbose:
             print("     Running `%s`" % " ".join(command), file=sys.stderr)
         try:
@@ -14403,7 +14496,7 @@ def _try_register(tgt, file, item, what, cause, k, chain):
         """What a macro, or the text that a macro call is given, would have defined. It isn't parsed: a word after
         `fn` or `struct` is a name, unless the macro makes it (`$name`). A `fn` can be a method or stand alone."""
         for j in range(it.kw + 1, it.last):
-            word, name = toks[j][0], toks[j + 1][0]
+            word, name = toks[j][0], (toks[j + 1][0] if j + 1 < len(toks) else "")
             if word == "impl":
                 t, of = _try_impl_trait(toks, j, it.last)
                 if t in tgt.crate.defined:
@@ -14973,9 +15066,11 @@ def _try_members(folder, table):
         for pattern in ws.get("members", []):
             if not isinstance(pattern, str) or pattern.startswith("/") or ".." in Path(pattern).parts:
                 continue
+            if not Path(pattern).parts:  # `.`: the folder itself, in the list above (Python 3.11 and 3.12 can't glob it)
+                continue
             try:
                 hits = sorted(folder.glob(pattern))
-            except (ValueError, NotImplementedError):  # `.` (the folder itself, in the list above), `a**`, `C:/x`
+            except (ValueError, NotImplementedError):  # `a**`, `C:/x`
                 continue
             for hit in hits:
                 # a link in the middle of the way (`link/*`) leads out of the project, and a member is inside it
@@ -15650,25 +15745,27 @@ def _link_source(name, link):
     return resolved
 
 
-_TAR_EXTRAS = (tarfile.GNUTYPE_LONGNAME, tarfile.GNUTYPE_LONGLINK, tarfile.XHDTYPE, tarfile.XGLTYPE,
-               tarfile.SOLARIS_XHDTYPE)
+def _tar_entry():
+    """The class of an entry of a tar. A long name and a list of attributes are entries too, and tarfile reads each of
+    them whole: one that says it is over MOST_FILE bytes is refused before that."""
+    extras = (tarfile.GNUTYPE_LONGNAME, tarfile.GNUTYPE_LONGLINK, tarfile.XHDTYPE, tarfile.XGLTYPE,
+              tarfile.SOLARIS_XHDTYPE)
 
+    class _TarEntry(tarfile.TarInfo):
+        def _proc_member(self, tar):
+            if self.type in extras and not 0 <= self.size <= MOST_FILE:
+                raise ValueError("a header in it says that it has %d bytes, and the most is %d"
+                                 % (self.size, MOST_FILE))
+            return super()._proc_member(tar)
 
-class _TarEntry(tarfile.TarInfo):
-    """An entry of a tar. A long name and a list of attributes are entries too, and tarfile reads each of them whole:
-    one that says it is over MOST_FILE bytes is refused before that."""
-
-    def _proc_member(self, tar):
-        if self.type in _TAR_EXTRAS and not 0 <= self.size <= MOST_FILE:
-            raise ValueError("a header in it says that it has %d bytes, and the most is %d" % (self.size, MOST_FILE))
-        return super()._proc_member(tar)
+    return _TarEntry
 
 
 def _unpack_tar(archive, stage):
     """Files and folders are written as they come. A symbolic link to a file of the archive is
     written as a copy of that file, after the others: nothing that is a link is on the disk."""
     state, links, files = _Stage(stage), [], {}
-    with tarfile.open(archive, "r:*", tarinfo=_TarEntry) as tar:
+    with tarfile.open(archive, "r:*", tarinfo=_tar_entry()) as tar:
         for member in tar:
             name = member.name.removeprefix("./")
             if member.isdir() and name in ("", "."):

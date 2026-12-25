@@ -27,6 +27,7 @@ PAIRS = {
     "signal": ("signal.rt", "signal.windows.rt"),
     "control": ("fs/control.rt", "fs/control.windows.rt"),
     "process": ("process.rt", "process.windows.rt"),
+    "status": ("process/status.rt", "process/status.windows.rt"),
 }
 
 # What the interfaces of a pair may differ in: (pair, a line of the original, its line in the twin, the reason).
@@ -34,6 +35,19 @@ PAIRS = {
 INTERFACE_DIFFERENCES = {
     "process": [
         ("", "use crate::os::windows::streams;", "`exit` keeps all 32 bits of the code"),
+    ],
+    # This twin is no copy: a status is an exit code there and the word of `wait4` here. What a program can call is equal.
+    "status": [
+        ("pub struct ExitStatus(i32);", "pub struct ExitStatus(u32);", "an exit code has 32 bits and no sign"),
+        ("use core::marker::Model;\nimpl Model for ExitStatus {\n    ghost Value = { ℤ };\n    ghost ExitStatus = { λ word. word };\n}", "", "the model is the word of `wait4`, and an exit code isn't one"),
+        ("        ensures { result ≡ specs.exit_status.is_success self.now }\n    {\n        ensures { result ≡ specs.exit_status.code self.now }\n    {", "", "`specs.exit_status` reads the bits of that word: `code` is the byte in bits 8 to 15 there, and all 32 bits on Windows"),
+        ("    pub(crate) fn from_wait(raw: i32) -> ExitStatus\n        ensures { result ≡ raw }\n    {\n        ExitStatus(raw)", "    pub(crate) fn from_wait(raw: i32) -> ExitStatus {\n        ExitStatus(raw.cast_unsigned())", "takes the code; no contract without the model"),
+        ("    pub(crate) fn wait_word(self) -> i32\n        ensures { result ≡ self }\n    {\n        self.0", "    pub(crate) fn wait_word(self) -> i32 {\n        self.0.cast_signed()\n    }", "gives the code; no contract without the model"),
+        ("", "    pub(crate) fn from_code(code: u32) -> ExitStatus {\n        ExitStatus(code)", "`child.windows.rt` makes a status from a code"),
+        ("    fn exited(self) -> bool\n        ensures { result ≡ specs.exit_status.has_exited self }\n    {\n    fn signaled(self) -> bool\nfn signal_name(signal: i32) -> &'static str", "", "private; a child on Windows always exits, and no signal ends it"),
+        ("        if self.signaled() {\n            Some(self.0 & 0x7f)\n        } else {\n            None\n        }\n        if self.0 & 0xff == 0x7f {\n            Some((self.0 >> 8) & 0xff)\n        } else {\n            None\n        }", "        None\n        None", "no signal ends or stops a child"),
+        ("        self.signaled() && self.0 & 0x80 != 0\n        self.0 == 0xffff", "        false\n        false", "no core dump, and nothing to continue"),
+        ("struct Raw(i32);\nimpl Debug for Raw {", "struct Inner(u32);\nimpl Debug for Inner {", "private; Rust prints another name around the number"),
     ],
     "control": [
         ("use crate::fs::{AsPath, File, Metadata, OpenOptions, Permissions};",
@@ -87,6 +101,9 @@ INTERFACE_DIFFERENCES = {
         ("    rest: Option<&'a [u8]>,", "    rest: &'a [u8],\n    owes: bool,", "private fields of SplitPaths: a list with an empty piece is not the same as an ended one"),
         ("    ghost SplitPaths = { λ rest. specs.env.bytes_of rest };",
          "    ghost SplitPaths = { λ rest owes. specs.env.bytes_of (Some rest) };", "the model of the private fields"),
+        ("    ghost next_gives = { specs.iter.Lifted (specs.env.SplitsPaths λ it. it.bytes) };\n"
+         "    ghost remaining = { specs.env.splitting_paths λ it. it.bytes };", "",
+         "the clauses say that a colon splits a list of paths, which is false on Windows"),
     ],
 }
 KEYWORD = re.compile(r"^\s*(pub\s+)?(const\s+)?(unsafe\s+)?(extern\s+\"[^\"]*\"\s+)?fn\b")

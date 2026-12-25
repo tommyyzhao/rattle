@@ -46,7 +46,7 @@ HOST_SOURCES = (
     "rattle/compiler/antt-facade", "rattle/bootstrap/image", "rattle/third_party",
 )
 REQUIRED = (
-    "rattle.exe", "rattle_host.dll", "cargo-rattle.exe", "cargo-rattle", "cargo-rattle.cmd", "build.cmd", "hello.rt",
+    "rattle.exe", "rattle_host.dll", "cargo-rattle.exe", "cargo-rattle", "cargo_rattle.py", "cargo-rattle.cmd", "build.cmd", "hello.rt",
     "VERSION", "README.md", "BUILD-INFO.md", "SHA256SUMS", "LICENSE", "NOTICE",
 ) + tuple(f"std/{c}.{ext}" for c in CRATES for _, ext in STD_NAMES)
 
@@ -164,7 +164,8 @@ def pack(args):
     for example in sorted((release / "examples-windows").glob("*.rt")):
         shutil.copyfile(example, package / "examples" / example.name)
     script = (root / "stack/cargo-rattle/cargo-rattle").read_bytes().decode("utf-8")  # the line ends as they are
-    (package / "cargo-rattle").write_bytes(stamp_cargo_rattle(script, f"{args.version}+{short}").encode("utf-8"))
+    (package / "cargo_rattle.py").write_bytes(stamp_cargo_rattle(script, f"{args.version}+{short}").encode("utf-8"))
+    shutil.copyfile(root / "stack/cargo-rattle/starter.py", package / "cargo-rattle")
     shutil.copyfile(root / "stack/cargo-rattle/cargo-rattle.cmd", package / "cargo-rattle.cmd")
     for text in ("LICENSE", "NOTICE"):
         shutil.copyfile(root / text, package / text)

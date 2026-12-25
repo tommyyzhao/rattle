@@ -81,7 +81,12 @@ fn closed() {
     let mut map = BTreeMap::new();
     map.extend([(1u8, 'a')]);
     map.extend([(&2, &'b')]);
-    println!("{queue:?} {list:?} {:?} {map:?}", heap.pop());
+    let mut set = BTreeSet::new();
+    set.extend([3u8]);
+    let others = BTreeSet::from([5, 4]);
+    set.extend(&others);
+    set.extend(&[1, 3]);
+    println!("{queue:?} {list:?} {:?} {map:?} {set:?}", heap.pop());
 }
 
 fn main() {

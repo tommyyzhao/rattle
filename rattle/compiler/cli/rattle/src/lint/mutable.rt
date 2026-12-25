@@ -41,7 +41,7 @@ pub fn add_unused_mut(page: &Page<'_>, tokens: &Tokens<'_>, findings: &mut Vec<F
 
 /// Whether a `mut` is there that starts a pattern. In `&pin mut it` it borrows, and in `let pin mut it` it is needed.
 #[never_panics]
-fn binds(tokens: &Tokens<'_>, index: usize) -> bool {
+pub fn binds(tokens: &Tokens<'_>, index: usize) -> bool {
     let before = tokens.before(index, 1);
     tokens.text(index) == "mut"
         && is_name(tokens.text(index.saturating_add(1)))
@@ -125,7 +125,7 @@ fn is_borrowed_mutably(tokens: &Tokens<'_>, at: usize) -> bool {
 }
 
 #[never_panics]
-fn assigns(token: &str) -> bool {
+pub fn assigns(token: &str) -> bool {
     matches!(token, "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=")
 }
 

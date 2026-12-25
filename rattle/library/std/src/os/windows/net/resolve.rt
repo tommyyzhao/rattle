@@ -30,12 +30,13 @@
 //! program's caller may set `SystemRoot` to anything. (The registry's `DataBasePath` can move the file; it is not
 //! read.)
 
-use super::names::{Found, Server, ends_in_number, read_adapters};
+use super::names::{Found, Server, ends_in_number, has_empty_part, read_adapters};
 use super::start::start;
 use crate::io::{self, Error, message};
 use crate::os::windows::consts::{
-    AF_INET, AF_INET6, AF_UNSPEC, ERROR_BUFFER_OVERFLOW, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_FRIENDLY_NAME,
-    GAA_FLAG_SKIP_MULTICAST, GAA_FLAG_SKIP_UNICAST, SOCK_STREAM, WSAHOST_NOT_FOUND, WSANO_DATA, WSATRY_AGAIN,
+    AF_INET, AF_INET6, AF_UNSPEC, AI_NUMERICHOST, ERROR_BUFFER_OVERFLOW, GAA_FLAG_SKIP_ANYCAST,
+    GAA_FLAG_SKIP_FRIENDLY_NAME, GAA_FLAG_SKIP_MULTICAST, GAA_FLAG_SKIP_UNICAST, SOCK_STREAM, WSAHOST_NOT_FOUND,
+    WSANO_DATA, WSATRY_AGAIN,
 };
 use crate::os::windows::error::errno_of;
 use crate::os::windows::iphlpapi::GetAdaptersAddresses;
@@ -49,12 +50,14 @@ use crate::vec::Vec;
 
 /// The addresses that Windows finds for `host`, in the order in which it says to try them, with `port`.
 ///
-/// Two texts are not sent to it, since it would take them for something other than a name: an empty one (every address
-/// of this machine) and one that ends in a number (`names::ends_in_number`). They are unknown names, as on Linux.
+/// Some texts mean something other than a name to it. They are unknown names here, as on Linux: those that mean this
+/// machine (`names::has_empty_part`), and those that it reads as an address, though `IpAddr` did not.
+/// `names::ends_in_number` knows the old ways to write an IPv4 address. Whether there is another way (`fe80::1%5`, say)
+/// Windows says itself: with `AI_NUMERICHOST` it takes addresses only, and asks nobody.
 #[partial]
 #[unconfined]
 pub fn addresses_of(host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
-    if host.is_empty() || ends_in_number(host.as_bytes()) {
+    if has_empty_part(host.as_bytes()) || ends_in_number(host.as_bytes()) {
         return Err(unknown());
     }
     if let Err(errno) = start() {
@@ -64,31 +67,21 @@ pub fn addresses_of(host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
         Ok(name) => name,
         Err(errno) => return Err(Error::from_raw_os_error(errno as i32)),
     };
-    // One entry for each address, not one for each kind of socket.
-    let hints = AddrInfo {
-        flags: 0,
-        family: AF_UNSPEC,
-        kind: SOCK_STREAM,
-        protocol: 0,
-        address_length: 0,
-        canonical_name: core::ptr::null_mut(),
-        address: core::ptr::null_mut(),
-        next: core::ptr::null_mut(),
-    };
-    let mut list: *mut AddrInfo = core::ptr::null_mut();
-    let code = unsafe {
-        GetAddrInfoW(name.as_ptr(), core::ptr::null(), &hints as *const AddrInfo, &mut list as *mut *mut AddrInfo)
-    };
-    if code != 0 {
-        return Err(match code {
+    if let Ok(list) = unsafe { ask(name.as_slice(), AI_NUMERICHOST) } {
+        unsafe { FreeAddrInfoW(list) };
+        return Err(unknown());
+    }
+    let list = match unsafe { ask(name.as_slice(), 0) } {
+        Ok(list) => list,
+        Err(code) => return Err(match code {
             WSAHOST_NOT_FOUND | WSANO_DATA => unknown(),
             WSATRY_AGAIN => Error::with_message(message!(
                 Uncategorized,
                 "failed to lookup address information: no name server answered"
             )),
             other => Error::from_raw_os_error(errno_of(other as u32) as i32),
-        });
-    }
+        }),
+    };
     let mut found = Vec::new();
     let mut node = list;
     while !node.is_null() {
@@ -103,6 +96,28 @@ pub fn addresses_of(host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
         return Err(unknown());
     }
     Ok(found)
+}
+
+/// `GetAddrInfoW` for `name`, which ends with a zero: the list, which the caller frees, or the error's code.
+#[partial]
+#[unconfined]
+unsafe fn ask(name: &[u16], flags: i32) -> Result<*mut AddrInfo, i32> {
+    // One entry for each address, not one for each kind of socket.
+    let hints = AddrInfo {
+        flags,
+        family: AF_UNSPEC,
+        kind: SOCK_STREAM,
+        protocol: 0,
+        address_length: 0,
+        canonical_name: core::ptr::null_mut(),
+        address: core::ptr::null_mut(),
+        next: core::ptr::null_mut(),
+    };
+    let mut list: *mut AddrInfo = core::ptr::null_mut();
+    let code = unsafe {
+        GetAddrInfoW(name.as_ptr(), core::ptr::null(), &hints as *const AddrInfo, &mut list as *mut *mut AddrInfo)
+    };
+    if code == 0 { Ok(list) } else { Err(code) }
 }
 
 fn unknown() -> Error {

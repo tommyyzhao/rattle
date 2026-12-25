@@ -295,6 +295,22 @@ fn a_rollback_after_a_commit_that_may_not_be_durable_undoes_the_file() {
     assert_eq!(in_the_file(&folder), Vec::<i64>::new());
 }
 
+/// A rename that fails may have changed the name all the same, so ROLLBACK writes
+/// the file then too. This one fails for there is a folder of that name.
+#[cfg(unix)]
+#[test]
+fn a_rollback_after_a_rename_that_failed_writes_the_file() {
+    let (folder, mut db) = with_table("rename");
+    db.execute("BEGIN", &[]).unwrap();
+    db.execute("INSERT INTO a VALUES (1)", &[]).unwrap();
+    std::fs::remove_file(folder.file()).unwrap();
+    std::fs::create_dir(folder.file()).unwrap();
+    db.execute("COMMIT", &[]).unwrap_err();
+    std::fs::remove_dir(folder.file()).unwrap();
+    db.execute("ROLLBACK", &[]).unwrap();
+    assert_eq!(in_the_file(&folder), Vec::<i64>::new());
+}
+
 /// If the file can't be written back, ROLLBACK says so, and still ends the
 /// transaction, so that a caller who ignores the error isn't left in it. The
 /// next write puts the file right.

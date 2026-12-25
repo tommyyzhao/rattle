@@ -5,6 +5,7 @@
 
 pub mod Counted
 pub mod Ending
+pub mod Hints
 pub mod Remaining
 pub mod Results
 pub mod Accumulate

@@ -21,7 +21,8 @@
 //!
 //! Not done, and different from Rust: environment names that differ only in case, set twice in one command, are
 //! applied in the order of their bytes, not of the calls; a program path longer than 259 units is not given the `\\?\`
-//! form; and `env_clear` passes nothing at all (as Rust does: a child may then lack `SystemRoot`).
+//! form; a current directory with a name that ends in a dot is refused, since the child might start in another one; and
+//! `env_clear` passes nothing at all (as Rust does: a child may then lack `SystemRoot`).
 
 use crate::env;
 use crate::ffi::AsOsStr;
@@ -152,46 +153,11 @@ fn child_variables(command: &Command) -> io::Result<Option<Vec<Variable>>> {
     Ok(Some(variables))
 }
 
-/// The directory for `CreateProcessW`, with a zero. It does not take the `\\?\` form for a current directory, so
-/// the prefix goes if what follows is a path that Windows reads the same without it (`C:\...`, or `UNC\` for
-/// `\\server\...`).
+/// Windows can't take the name of the program or of the directory.
 #[partial]
 #[unconfined]
-fn directory_for(bytes: &[u8]) -> io::Result<Vec<u16>> {
-    let mut units = wide(bytes)?;
-    let verbatim = units.len() >= 4
-        && units[0] == 0x5C
-        && units[1] == 0x5C
-        && units[2] == 0x3F
-        && units[3] == 0x5C;
-    if verbatim {
-        let rest = units.split_at(4).1;
-        let drive = rest.len() >= 3
-            && ((rest[0] >= 0x41 && rest[0] <= 0x5A) || (rest[0] >= 0x61 && rest[0] <= 0x7A))
-            && rest[1] == 0x3A
-            && rest[2] == 0x5C;
-        let unc = rest.len() >= 4 && rest[0] == 0x55 && rest[1] == 0x4E && rest[2] == 0x43 && rest[3] == 0x5C;
-        if drive {
-            let mut plain: Vec<u16> = Vec::new();
-            let mut at = 4;
-            while at < units.len() {
-                plain.push(units[at]);
-                at += 1;
-            }
-            units = plain;
-        } else if unc {
-            let mut plain: Vec<u16> = Vec::new();
-            plain.push(0x5C);
-            let mut at = 7;
-            while at < units.len() {
-                plain.push(units[at]);
-                at += 1;
-            }
-            units = plain;
-        }
-    }
-    units.push(0);
-    Ok(units)
+fn invalid_name() -> Error {
+    Error::with_message(message!(InvalidFilename, "program path or current directory is not a valid name"))
 }
 
 /// Starts `command`. A stream that the command doesn't set is the parent's, or, with `capture`, as `Command::output`
@@ -299,7 +265,10 @@ pub(crate) fn start(command: &Command, capture: bool) -> io::Result<Child> {
         None => None,
     };
     let directory: Option<Vec<u16>> = match &command.directory {
-        Some(bytes) => Some(directory_for(bytes.as_slice())?),
+        Some(bytes) => match search::directory_for(wide(bytes.as_slice())?) {
+            Some(units) => Some(units),
+            None => return Err(invalid_name()),
+        },
         None => None,
     };
 
@@ -353,7 +322,7 @@ pub(crate) fn start(command: &Command, capture: bool) -> io::Result<Child> {
             take_errors(parent_err),
         )),
         Err(errno) => if errno == BAD_NAME {
-            Err(Error::with_message(message!(InvalidFilename, "program path or current directory is not a valid name")))
+            Err(invalid_name())
         } else {
             Err(error_of(errno))
         },

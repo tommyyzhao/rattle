@@ -115,7 +115,7 @@ Without a `Rattle.json`, `pack` makes one from a `rattle.toml` and a `BUILD.baze
 ## Check as you type
 
 ```console
-$ cargo rattle check        # once: names, types and borrows; exit 0, 101 or 1
+$ cargo rattle check        # once: names, types and borrows, and what is unused; exit 0, 101 or 1
 $ cargo rattle watch        # again at every save, on one screen
 $ cargo rattle watch --run --prove
 ```

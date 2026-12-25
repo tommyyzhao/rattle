@@ -20,6 +20,7 @@ impl Model for Aes128Gcm {
 }
 
 impl Clone for Aes128Gcm {
+    #[total]
     fn clone(&self) -> Aes128Gcm {
         Aes128Gcm { gcm: self.gcm.duplicate() }
     }
@@ -30,6 +31,7 @@ impl Aes128Gcm {
     pub const KEY_LEN: usize = 16;
 
     /// Expands the key and derives the hash key.
+    #[total]
     pub fn new(key: &[u8; 16]) -> Aes128Gcm
         ensures { result ≡ key.now }
     {
@@ -37,6 +39,7 @@ impl Aes128Gcm {
     }
     /// Encrypts the message in `buf` and appends the tag: `buf` becomes `ciphertext || tag`,
     /// 16 bytes longer. On an error `buf` is not changed.
+    #[total]
     pub fn seal_in_place(&self, nonce: &[u8; NONCE_LEN], aad: &[u8], buf: &mut Vec<u8>) -> Result<(), Error>
         ensures refused_text {
             specs.max_plaintext < length buf.old → (specs.is_ok result ≡ false) × (buf.new ≡ buf.old)
@@ -50,6 +53,7 @@ impl Aes128Gcm {
         self.gcm.seal_in_place(nonce, aad, buf)
     }
     /// Encrypts `plaintext` and returns `ciphertext || tag`.
+    #[total]
     pub fn seal(&self, nonce: &[u8; NONCE_LEN], aad: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, Error>
         ensures refused_text { specs.max_plaintext < length plaintext.now → specs.is_ok result ≡ false }
         ensures refused_aad { specs.max_aad < length aad.now → specs.is_ok result ≡ false }
@@ -69,6 +73,7 @@ impl Aes128Gcm {
     /// Checks the tag of the `ciphertext || tag` in `buf`; only if it is right, decrypts,
     /// removes the tag and leaves the plaintext in `buf`. On any error `buf` is exactly as it
     /// was: the ciphertext is never decrypted.
+    #[total]
     pub fn open_in_place(&self, nonce: &[u8; NONCE_LEN], aad: &[u8], buf: &mut Vec<u8>) -> Result<(), Error>
         ensures short { length buf.old < 16 → (specs.is_ok result ≡ false) × (buf.new ≡ buf.old) }
         ensures failed {
@@ -86,6 +91,7 @@ impl Aes128Gcm {
         self.gcm.open_in_place(nonce, aad, buf)
     }
     /// Checks the tag of `sealed` (`ciphertext || tag`) and returns the plaintext.
+    #[total]
     pub fn open(&self, nonce: &[u8; NONCE_LEN], aad: &[u8], sealed: &[u8]) -> Result<Vec<u8>, Error>
         ensures short { length sealed.now < 16 → specs.is_ok result ≡ false }
         ensures failed { specs.gcm_open self.now nonce.now aad.now sealed.now ≡ None → specs.is_ok result ≡ false }
@@ -119,6 +125,7 @@ impl Model for Aes256Gcm {
 }
 
 impl Clone for Aes256Gcm {
+    #[total]
     fn clone(&self) -> Aes256Gcm {
         Aes256Gcm { gcm: self.gcm.duplicate() }
     }
@@ -129,6 +136,7 @@ impl Aes256Gcm {
     pub const KEY_LEN: usize = 32;
 
     /// Expands the key and derives the hash key.
+    #[total]
     pub fn new(key: &[u8; 32]) -> Aes256Gcm
         ensures { result ≡ key.now }
     {
@@ -136,6 +144,7 @@ impl Aes256Gcm {
     }
     /// Encrypts the message in `buf` and appends the tag: `buf` becomes `ciphertext || tag`,
     /// 16 bytes longer. On an error `buf` is not changed.
+    #[total]
     pub fn seal_in_place(&self, nonce: &[u8; NONCE_LEN], aad: &[u8], buf: &mut Vec<u8>) -> Result<(), Error>
         ensures refused_text {
             specs.max_plaintext < length buf.old → (specs.is_ok result ≡ false) × (buf.new ≡ buf.old)
@@ -149,6 +158,7 @@ impl Aes256Gcm {
         self.gcm.seal_in_place(nonce, aad, buf)
     }
     /// Encrypts `plaintext` and returns `ciphertext || tag`.
+    #[total]
     pub fn seal(&self, nonce: &[u8; NONCE_LEN], aad: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, Error>
         ensures refused_text { specs.max_plaintext < length plaintext.now → specs.is_ok result ≡ false }
         ensures refused_aad { specs.max_aad < length aad.now → specs.is_ok result ≡ false }
@@ -168,6 +178,7 @@ impl Aes256Gcm {
     /// Checks the tag of the `ciphertext || tag` in `buf`; only if it is right, decrypts,
     /// removes the tag and leaves the plaintext in `buf`. On any error `buf` is exactly as it
     /// was: the ciphertext is never decrypted.
+    #[total]
     pub fn open_in_place(&self, nonce: &[u8; NONCE_LEN], aad: &[u8], buf: &mut Vec<u8>) -> Result<(), Error>
         ensures short { length buf.old < 16 → (specs.is_ok result ≡ false) × (buf.new ≡ buf.old) }
         ensures failed {
@@ -185,6 +196,7 @@ impl Aes256Gcm {
         self.gcm.open_in_place(nonce, aad, buf)
     }
     /// Checks the tag of `sealed` (`ciphertext || tag`) and returns the plaintext.
+    #[total]
     pub fn open(&self, nonce: &[u8; NONCE_LEN], aad: &[u8], sealed: &[u8]) -> Result<Vec<u8>, Error>
         ensures short { length sealed.now < 16 → specs.is_ok result ≡ false }
         ensures failed { specs.gcm_open self.now nonce.now aad.now sealed.now ≡ None → specs.is_ok result ≡ false }

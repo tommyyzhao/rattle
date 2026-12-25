@@ -252,6 +252,10 @@ fn main() -> u8 {
         }
         Err(_) => r.check(6, "COMPUTERNAME is set", false),
     }
+    // It gives this machine's addresses for `..localmachine`. The page doesn't say whether it reads the others as addresses.
+    for text in ["..localmachine", "fe80::1%1", "[::1]", "127.0.0.1 "] {
+        r.check(6, "a text that is an address to Windows alone", (text, 81u16).to_socket_addrs().is_err());
+    }
     for text in ["", "127.1", "2130706433", "0x7f.1", "0177.0.0.1", "1.2.3.4."] {
         let started = std::time::Instant::now();
         r.check(6, "no name, and no address either", (text, 81u16).to_socket_addrs().is_err());

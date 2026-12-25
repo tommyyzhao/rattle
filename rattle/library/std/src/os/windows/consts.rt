@@ -64,6 +64,7 @@ pub const FILE_TYPE_CHAR: u32 = 2;
 pub const FILE_TYPE_PIPE: u32 = 3;
 pub const FileBasicInfo: u32 = 0;
 pub const FileStandardInfo: u32 = 1;
+pub const FileNameInfo: u32 = 2;
 pub const FileEndOfFileInfo: u32 = 6;
 pub const FileAttributeTagInfo: u32 = 9;
 pub const FileDispositionInfo: u32 = 4;
@@ -205,6 +206,8 @@ pub const WSAETIMEDOUT: i32 = 10060;
 pub const WSAECONNREFUSED: i32 = 10061;
 pub const WSAEHOSTUNREACH: i32 = 10065;
 pub const WSANOTINITIALISED: i32 = 10093;
+/// win32/api/ws2def/ns-ws2def-addrinfow: `GetAddrInfoW` takes the text of an address only, and no name.
+pub const AI_NUMERICHOST: i32 = 4;
 // What `GetAddrInfoW` answers of a name: it is not known, no server answered, and it is known and has no address.
 pub const WSAHOST_NOT_FOUND: i32 = 11001;
 pub const WSATRY_AGAIN: i32 = 11002;

@@ -208,10 +208,11 @@ A crate's `default_tactic` is `auto` or one of the sets that add to it.
 
 - An adapter's closure, its source, the items that it doesn't reach, a finished inner iterator, what `nth_back` skips and what an unfinished `collect` holds are dropped in no promised order, even after `take(0)`. Sorting, the maps, the heap, `strip_prefix` and `trim_matches` promise no number, order or sides of comparisons, and a finished range no particular ends.
 - An iterator can override only `size_hint`, `nth`, `nth_back`, `count` and `last`. An override of the last four has to prove that it agrees with `next`, and `specs/Lemmas/Traits/Skipping.antt` has the answers for an impl with no contract.
-- Ranges, `bytes` and a slice's `iter` jump, as do `iter_mut`, a `Vec`'s `into_iter` and `repeat` for `nth`, and `repeat_n`, `chars` and `char_indices` for `last`. The `nth` of `chars` and `char_indices` counts many bytes at a time. `rev`, `copied`, `peekable`, `skip`, a `&mut` and a `Box` pass `nth` on, and `fuse` passes `count` and `last` too. Windows and chunks jump from both ends. All others, such as `enumerate` and a `dyn`, take one step for each item. So a `dyn` never calls its hidden type's `nth` or `nth_back`.
+- Ranges, `bytes` and a slice's `iter` jump, as do `iter_mut`, a `Vec`'s `into_iter` and `repeat` for `nth`, and `repeat_n`, `chars` and `char_indices` for `last`. The `nth` of `chars` and `char_indices` counts many bytes at a time. `rev`, `copied`, `peekable`, `skip`, `step_by`, `fuse`, a `&mut` and a `Box` pass `nth` on, and `chain` passes on what its first iterator leaves of it. Windows and chunks jump from both ends. All others, such as `enumerate` and a `dyn`, take one step for each item. So a `dyn` never calls its hidden type's `nth` or `nth_back`.
 - A hint is `(0, None)` for splits, matches, encodings, set operations, a B-tree's `range` and a hash map's or set's `extract_if`. `flatten`'s doesn't count an array that it hasn't started.
+- A contract speaks of a hint where the iterator says how many items are left, by the trait's `has_left`: the number is within the bounds. Slices, vectors, arrays, options, ranges, `chars`, the collections' iterators and all adapters but `flatten` say it, if their source does. An impl with a `size_hint` of its own can set `has_left`, and has to prove the bounds then.
 - `zip` always advances its first iterator before it finds that the second has ended, even where both lengths are known. So `a.by_ref().zip(0..2).count()` takes three items from `a`. `fuse` and `flatten` never call a `zip` again once it has ended. A skipped item is made and dropped in turn, and a part of a chain is dropped once iteration has gone past it to the other.
-- There is no `advance_by`, and an adapter's `count` or `last` can't tell that its source may be dropped. So `Chain`, `Enumerate` and `Take` go item by item in `nth`, and these, `Copied`, `Skip` and `Peekable` in `count` and `last`. `min` and `max` always do. The `count`, `nth` and `nth_back` of `repeat_n` clone the items that they pass.
+- There is no `advance_by`, so in `nth` `Chain` goes through its first iterator item by item, and `Enumerate` and `Take` through their source. `Chain`, `Copied`, `Enumerate`, `Fuse`, `Peekable` and `Skip` ask their source for `count`, and all but `Enumerate` for `last`, in the order of rustc's calls. An impl of the trait can't tell that its source may be dropped, so but for `Fuse`'s these are methods of the type itself. In generic code, and in an adapter around another one, the trait's `count` and `last` walk instead. `min` and `max` always do. The `count`, `nth` and `nth_back` of `repeat_n` clone the items that they pass.
 - `next_if_eq` compares only with a value of the item's own type.
 - `collect` into a collection with a `start_collecting` takes one item at a time, and doesn't call `from_iter`. `partition` and `unzip` need items that can be dropped.
 - `Flatten` has a second parameter, which is the iterator that each item turns into.
@@ -274,9 +275,11 @@ The files in `specs/Lemmas/`, for other crates' proofs. A name that ends in `/` 
 | `Traits/FloatCmp` | IEEE 754's comparisons are a partial order |
 | `Traits/FoldHash` | `FoldHasher` takes a number as it would take the number's bytes |
 | `Traits/Hash` | That equal values hash alike |
+| `Traits/Hints` | For a `size_hint` made from others, and for what a range has left |
 | `Traits/Iterator` | From the steps of an iterator to the list that it yields |
 | `Traits/Listing` | What a fold, a count, a search or `collect` returns, in terms of the list of items |
 | `Traits/PartialCmp` | Which comparisons have the laws of `PartialEq` and `PartialOrd` |
+| `Traits/Passing` | For an adapter that passes `count` or `last` on to its source |
 | `Traits/Skipping` | For an impl that overrides `nth`, `nth_back`, `count` or `last` |
 | `Traits/Sortedness` | What a slice's `is_sorted_by` returns, as a function of the list |
 | `Unsafe/Allocator/` | For an allocator, and for code that is generic in one: ledgers, receipts, and what the trait rules out |

@@ -21,6 +21,7 @@ impl<T, I: Iterator<Item = T> + DoubleEndedIterator> Iterator for Rev<I> {
 
     ghost next_gives = { I-DoubleEndedIterator.next_back_gives };
     ghost remaining = { I-DoubleEndedIterator.remaining_back };
+    ghost has_left = { I-Iterator.has_left };
 
     #[inline]
     fn next(&mut self) -> Option<T> {
@@ -182,6 +183,7 @@ impl<T, I: Iterator<Item = T>> Iterator for Peeking<I, T> {
 
     ghost next_gives = { specs.iter.Peeks I-Iterator.next_gives };
     ghost remaining = { specs.remaining.peeking I-Iterator.remaining };
+    ghost has_left = { specs.hints.peeked_left I-Iterator.has_left };
 
     #[inline]
     fn next(&mut self) -> Option<T> {
@@ -203,6 +205,10 @@ impl<T, I: Iterator<Item = T>> Iterator for Peeking<I, T> {
     where
         T: Drop,
     {
+        if let None = self.peeked {
+            return self.iter.nth(index);
+        }
+
         let first = Self::next(self);
         if index == 0 {
             return first;

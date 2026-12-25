@@ -332,6 +332,7 @@ fn field_lines(text: &[u8], at: usize, most: usize, limit: usize, fields: &mut V
     ensures { (used : _) → result ≡ Some used → and_then (read_field_lines most (drop at text.now)) (prepend (fields_of fields.old (λ l. field_of text.now l.start l.name_end l.value_start l.value_end))) ≡ some (fields_of fields.new (λ l. field_of text.now l.start l.name_end l.value_start l.value_end), drop used text.now) }
     ensures { (used : _) → result ≡ Some used → all_ok fields.old (λ l. line_ok text.now l.start l.name_end l.value_start l.value_end) ≡ true → all_ok fields.new (λ l. line_ok text.now l.start l.name_end l.value_start l.value_end) ≡ true }
     ensures { (used : _) → result ≡ Some used → EndsAt text.now used }
+    ensures within { (used : _) → result ≡ Some used → length fields.old ≤ limit → length fields.new ≤ limit }
 {
     if crlf_at(text, at) {
         return Some(at + 2);
@@ -662,6 +663,9 @@ pub fn read(text: &[u8], limit: usize) -> Option<Read>
     ensures { (r : _) → result ≡ Some r → request text.now ≡ some (head_of text.now r.method_end r.target_start r.target_end r.major r.minor (fields_of r.fields (λ l. field_of text.now l.start l.name_end l.value_start l.value_end)), drop r.used text.now) }
     ensures { (r : _) → result ≡ Some r → Framed r.major r.minor (fields_of r.fields (λ l. field_of text.now l.start l.name_end l.value_start l.value_end)) r.chunked r.length }
     ensures { (r : _) → result ≡ Some r → EndsAt text.now r.used }
+    ensures within { (r : _) → result ≡ Some r → length r.fields ≤ limit }
+    ensures version { (r : _) → result ≡ Some r → r.major ≡ 1 × r.minor ≤ 1 }
+    ensures target { (r : _) → result ≡ Some r → get_elem? text.now r.target_start ≡ Some 47 }
 {
     let method_end = tchar_end(text, 0);
     if method_end == 0 || !byte_at(text, method_end, SPACE) {

@@ -66,6 +66,7 @@ def repo_steps(base, upstream):
     add("secrets", "repo", "no key or token in a commit", script("no_secrets.py", base, "HEAD"))
     add("binaries", "repo", "no build output or large binary is tracked", script("tracked_binaries.py"))
     add("layout", "repo", "root folder and stack/ stay within their lists", script("repo_layout.py"))
+    add("library-contracts", "repo", "a new library function says what it gives back", PY + ["tools/contracts/library.py", "--check"])
     return s
 
 
@@ -93,6 +94,8 @@ def script_steps():
     add("tests-release", "scripts", "unit tests of the release scoreboard", PY + ["-m", "unittest", "discover", "-s", "tools/release", "-p", "test_*.py"])
     add("tests-proofs", "scripts", "unit tests of the proof tools", PY + ["-m", "unittest", "discover", "-s", "tools/proofs", "-p", "test_*.py"])
     add("tests-fuzz", "scripts", "unit tests of the random program fuzzer", PY + ["-m", "unittest", "discover", "-s", "tools/fuzz", "-p", "test_*.py"])
+    add("tests-contracts", "scripts", "unit tests of the list of library contracts",
+        PY + ["-m", "unittest", "discover", "-s", "tools/contracts", "-p", "test_*.py"])
     add("tests-packages", "scripts", "unit tests of the package runner and the weekly summary",
         PY + ["-m", "unittest", "discover", "-s", "tools/packages", "-p", "test_*.py"])
     add("tests-library", "scripts", "unit tests of the comparison with Rust's library", PY + ["-m", "unittest", "discover", "-s", "tools/library", "-p", "test_*.py"])

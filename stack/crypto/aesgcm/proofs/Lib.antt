@@ -4,7 +4,7 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
-
+from Rattle.core.specs.Lemmas.Auto use auto
 from Prim.Native.Nat use ℕ, ◌+◌
 from Rattle.aesgcm.crate.needs use aesgcm-impl-Clone-for-Aes128Gcm-clone-invariant_of-result-goal, aesgcm-impl-Aes128Gcm-new-invariant_of-result-goal, aesgcm-impl-Aes128Gcm-new-returns-goal
 from native.List use length
@@ -322,3 +322,6 @@ aesgcm-impl-Aes256Gcm-open-returns-clause-opened known =
           let bad : false ≡ true = subst (λ x. is_ok x ≡ true) way.in-Err.is r.0 in
           absurd (cc bad)
     ]
+
+-- That nothing here panics and that all of it ends.
+pub ruleset default_tactic = (auto)

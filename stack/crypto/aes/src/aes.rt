@@ -485,14 +485,17 @@ impl Aes {
 impl BlockCipher for Aes {
     ghost key = { λ key. key };
 
+    #[total]
     fn duplicate(&self) -> Aes {
         self.clone()
     }
 
+    #[total]
     fn encrypt_block(&self, block: &[u8; 16]) -> [u8; 16] {
         Aes::encrypt_block(self, block)
     }
 
+    #[total]
     fn encrypt_blocks(&self, input: &[u8; 64]) -> [u8; 64] {
         Aes::encrypt_blocks(self, input)
     }

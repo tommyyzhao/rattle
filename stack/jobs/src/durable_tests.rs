@@ -358,6 +358,17 @@ fn a_failed_flush_ends_the_queue() {
     refuses_all(&mut q, id);
     drop(q);
     assert_eq!(open(&path).unwrap().pending(), 2);
+
+    // A rename may fail and have changed the name all the same. This one fails
+    // for there is a folder of that name.
+    let path = dir.join("rename.log");
+    let mut q = open(&path).unwrap();
+    let id = q.enqueue("a", b"1", 2).unwrap();
+    q.take().unwrap();
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    assert!(matches!(q.compact(), Err(Error::Io(_))));
+    refuses_all(&mut q, id);
 }
 
 #[test]

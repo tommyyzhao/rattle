@@ -9,7 +9,7 @@
 
 /// `rt` without what rustc can't read: its header (comments that start `//!`, and blank lines), the
 /// dialect and target lines, `ghost` imports, `#[total]` and `#[never_panics]`, loop labels, and each
-/// `requires` or `ensures` clause, to the line where its braces close. It also leaves out each
+/// `requires`, `ensures`, `total_if` or `panics_only_if` clause, to the line where its braces close. It also leaves out each
 /// `impl Model for` or `impl<C: BlockCipher> Model for` block with its doc comment, and each `ghost NAME: TYPE;`
 /// line (the `ghost key` of a trait, or a ghost field of a struct that ends in a comma). When a clause of a trait function closes with `};`, the `;` of the
 /// function is put back on the line before, since the clause was what ended it. A `{` that is alone on its
@@ -28,7 +28,7 @@ fn without_clauses(rt: &str) -> Vec<String> {
             }
             continue;
         }
-        if text.starts_with("requires ") || text.starts_with("ensures ") {
+        if ["requires ", "ensures ", "total_if ", "panics_only_if "].iter().any(|w| text.starts_with(w)) {
             depth = braces;
             if depth == 0 && text.ends_with("};") {
                 out.last_mut().unwrap().push(';');

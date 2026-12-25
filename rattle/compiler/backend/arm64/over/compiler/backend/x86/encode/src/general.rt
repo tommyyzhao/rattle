@@ -19,6 +19,8 @@ pub enum Need {
     Signs,
     /// Of a product: whether it fits.
     Fits,
+    /// Of 8 or 16 bits: whether they are equal and, after a comparison, which are less without a sign.
+    Order,
     All,
 }
 
@@ -115,6 +117,7 @@ fn need_of(keeps: Keeps) -> Need {
         Keeps::Full => Need::All,
         Keeps::Signs => Need::Signs,
         Keeps::Fits => Need::Fits,
+        Keeps::Order => Need::Order,
         Keeps::Quiet => Need::None,
     }
 }
@@ -343,6 +346,14 @@ fn alu_constant(w: &mut Words, need: Need, op: AluOp, s: Size, d: u32, a: u32, v
                 by_result(w, need, s, d);
             }
         }
+        // Each counts up by the carry, or by its opposite.
+        AluOp::Adc if signed == 0 && need == Need::None => {
+            w.three(0x1A80_0400 | sf(s) | condition(Cond::Ae) << 12, d, a, a);
+        }
+        AluOp::Sbb if signed == -1 && need == Need::None => {
+            w.three(0x1A80_0400 | sf(s) | condition(Cond::B) << 12, d, a, a);
+        }
+        _ if signed == 0 => alu(w, need, op, s, d, a, ZERO),
         _ => {
             w.constant(SPARE, value);
             alu(w, need, op, s, d, a, SPARE);
@@ -351,7 +362,7 @@ fn alu_constant(w: &mut Words, need: Need, op: AluOp, s: Size, d: u32, a: u32, v
 }
 
 /// On 8 or 16 bits: at the top of 32, where the flags come out right. The result is in `LEFT`.
-fn alu_narrow(w: &mut Words, need: Need, op: AluOp, count: u32, a: u32, b: u32) {
+fn alu_narrow(w: &mut Words, need: Need, op: AluOp, count: u32, a: u32, with: With) {
     let by = 32 - count;
     match op {
         AluOp::Adc | AluOp::Sbb => {
@@ -361,10 +372,43 @@ fn alu_narrow(w: &mut Words, need: Need, op: AluOp, count: u32, a: u32, b: u32) 
         _ => {}
     }
     w.shift_left(Size::S32, LEFT, a, by);
-    w.shift_left(Size::S32, RIGHT, b, by);
-    alu(w, need, op, Size::S32, LEFT, LEFT, RIGHT);
+    match with {
+        With::Register { n } => {
+            w.shift_left(Size::S32, RIGHT, n, by);
+            alu(w, need, op, Size::S32, LEFT, LEFT, RIGHT);
+        }
+        With::Constant { value } => {
+            let value = (value as u32) << by;
+            alu_constant(w, need, op, Size::S32, LEFT, LEFT, value as u64);
+        }
+    }
     if op != AluOp::Cmp {
         w.shift_right(Size::S32, LEFT, LEFT, by);
+    }
+}
+
+/// The low 8 or 16 bits of `a`, alone in a register. What was just loaded to `VALUE` already is.
+fn low_bits(w: &mut Words, count: u32, a: u32) -> u32 {
+    if a == VALUE {
+        return a;
+    }
+    w.put(0x1200_0000 | low_mask(count) | a << 5 | LEFT);
+    LEFT
+}
+
+fn low_mask(count: u32) -> u32 {
+    (count - 1) << 10
+}
+
+/// Compares 8 or 16 bits as numbers with no sign.
+fn compare_low(w: &mut Words, count: u32, a: u32, with: With) {
+    let a = low_bits(w, count, a);
+    match with {
+        With::Register { n } => w.put(0x6B20_0000 | n << 16 | (count / 16) << 13 | a << 5 | ZERO),
+        With::Constant { value } => {
+            let value = value % (1 << count);
+            alu_constant(w, Need::Order, AluOp::Cmp, Size::S32, ZERO, a, value);
+        }
     }
 }
 
@@ -383,14 +427,11 @@ fn alu_on(w: &mut Words, need: Need, op: AluOp, width: Width, d: u32, a: u32, wi
         return;
     }
     let count = 8 << log_of(width);
-    let b = match with {
-        With::Register { n } => n,
-        With::Constant { value } => {
-            w.constant(SPARE, value);
-            SPARE
-        }
-    };
-    alu_narrow(w, need, op, count, a, b);
+    if op == AluOp::Cmp && need == Need::Order {
+        compare_low(w, count, a, with);
+        return;
+    }
+    alu_narrow(w, need, op, count, a, with);
     if op != AluOp::Cmp {
         w.insert_low(d, LEFT, count);
     }
@@ -430,6 +471,13 @@ fn test(w: &mut Words, need: Need, width: Width, a: u32, b: u32) {
     }
     if let Some(s) = whole(width) {
         w.three(0x6A00_0000 | sf(s), ZERO, a, b);
+    } else if need == Need::Order {
+        let mut both = a;
+        if a != b {
+            w.three(0x0A00_0000, LEFT, a, b);
+            both = LEFT;
+        }
+        w.put(0x7200_0000 | low_mask(8 << log_of(width)) | both << 5 | ZERO);
     } else {
         w.three(0x0A00_0000, LEFT, a, b);
         w.shift_left(Size::S32, LEFT, LEFT, 32 - (8 << log_of(width)));
@@ -444,6 +492,13 @@ fn test_constant(w: &mut Words, need: Need, a: Rm, imm: Imm) {
     }
     let (width, value) = split(imm);
     let a = read(w, a, log_of(width));
+    if need == Need::Order {
+        let value = value as u32 % (1 << (8 << log_of(width)));
+        if let Some(fields) = bitmask::fields_32(value) {
+            w.put(0x7200_0000 | fields | a << 5 | ZERO);
+            return;
+        }
+    }
     let fields = match width {
         Width::W64 => bitmask::fields(value),
         Width::W32 => bitmask::fields_32(value as u32),
@@ -481,7 +536,7 @@ fn unary_on(w: &mut Words, need: Need, op: UnaryOp, width: Width, d: u32) {
             if size.is_some() {
                 alu(w, need, AluOp::Sub, s, d, ZERO, d);
             } else {
-                alu_narrow(w, need, AluOp::Sub, count, ZERO, d);
+                alu_narrow(w, need, AluOp::Sub, count, ZERO, With::Register { n: d });
             }
         }
         UnaryOp::Inc | UnaryOp::Dec => {
@@ -494,8 +549,7 @@ fn unary_on(w: &mut Words, need: Need, op: UnaryOp, width: Width, d: u32) {
             if size.is_some() {
                 alu_constant(w, signs, op, s, d, d, 1);
             } else {
-                w.constant(SPARE, 1);
-                alu_narrow(w, signs, op, count, d, SPARE);
+                alu_narrow(w, signs, op, count, d, With::Constant { value: 1 });
             }
             if keeps {
                 give_carry(w, ADDRESS_FLAG);

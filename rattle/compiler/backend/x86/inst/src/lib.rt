@@ -440,6 +440,8 @@ pub enum Keeps {
     Signs,
     /// Of a product: ZF says whether it fits.
     Fits,
+    /// Of a comparison of 8 or 16 bits: ZF and CF. Of a test of as many: ZF.
+    Order,
     /// All but PF, or, if it compares floats, all but SF and OF.
     Full,
 }

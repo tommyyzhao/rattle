@@ -10,24 +10,59 @@ use x64_asm::Item;
 
 /// `after` says which flags are read after each item, and `labels` which are read from each label on.
 pub fn fuse(items: &mut [Item], after: &[u8], labels: &[u8]) {
+    let named = named(items, labels.len());
+    // The last item before each that has words or that something jumps to.
+    let mut last = 0;
     for k in 1..items.len() {
-        branch_on(items, k, after, labels);
+        branch_on(items, last, k, after, labels);
+        if !is_nothing(&items[k], &named) {
+            last = k;
+        }
     }
+    last = 0;
     for k in 1..items.len() {
-        drop_copy(items, k);
+        drop_copy(items, last, k);
+        if !is_nothing(&items[k], &named) {
+            last = k;
+        }
     }
-    keep_addresses(items);
+    keep_addresses(items, &named);
+}
+
+/// The labels that some item jumps to or takes the address of.
+fn named(items: &[Item], count: usize) -> Vec<bool> {
+    let mut named = vec![false; count];
+    for item in items {
+        match item {
+            Item::AddrOf { label, .. } => named[label.id as usize] = true,
+            Item::Jmp { to } | Item::Jcc { to, .. } => named[to.id as usize] = true,
+            Item::Entry { table, to } => {
+                named[table.id as usize] = true;
+                named[to.id as usize] = true;
+            }
+            _ => {}
+        }
+    }
+    named
+}
+
+fn is_nothing(item: &Item, named: &[bool]) -> bool {
+    match item {
+        Item::Here { label } => !named[label.id as usize],
+        Item::Inst { inst: Inst::Vzeroupper } => true,
+        _ => false,
+    }
 }
 
 /// An overflow or a carry that only the branch at `k` reads needs no word of its own: `Z` says whether a product
 /// fits, and `C` is what an addition carries.
-fn branch_on(items: &mut [Item], k: usize, after: &[u8], labels: &[u8]) {
+fn branch_on(items: &mut [Item], before: usize, k: usize, after: &[u8], labels: &[u8]) {
     let Item::Jcc { cond, to } = items[k] else {
         return;
     };
     let Item::Inst {
         inst: Inst::A64 { form: A64::Coded { op, .. } },
-    } = items[k - 1]
+    } = items[before]
     else {
         return;
     };
@@ -58,7 +93,7 @@ fn branch_on(items: &mut [Item], k: usize, after: &[u8], labels: &[u8]) {
     } else {
         return;
     };
-    items[k - 1] = Item::Inst {
+    items[before] = Item::Inst {
         inst: Inst::A64 { form: A64::Coded { keeps, op } },
     };
     items[k] = Item::Jcc { cond, to };
@@ -94,7 +129,7 @@ fn on_copy(op: Op, to: Reg, from: Reg) -> Option<Op> {
             op: alu,
             dst: Rm::Reg { reg },
             imm,
-        } if reg.n == to.n && is_whole_imm(imm) && !matches!(alu, AluOp::Cmp | AluOp::Adc | AluOp::Sbb) => {
+        } if reg.n == to.n && is_whole_imm(imm) && alu != AluOp::Cmp => {
             Some(op)
         }
         Op::Imul {
@@ -122,7 +157,7 @@ fn on_copy(op: Op, to: Reg, from: Reg) -> Option<Op> {
 }
 
 /// `mov a, b` and then `op a, c` is `op a, b, c`.
-fn drop_copy(items: &mut [Item], k: usize) {
+fn drop_copy(items: &mut [Item], before: usize, k: usize) {
     let Item::Inst {
         inst: Inst::A64 { form: A64::Coded { keeps, op } },
     } = items[k]
@@ -140,14 +175,14 @@ fn drop_copy(items: &mut [Item], k: usize) {
                 ..
             },
         },
-    } = items[k - 1]
+    } = items[before]
     else {
         return;
     };
     let Some(op) = on_copy(op, dst, first) else {
         return;
     };
-    items[k - 1] = Item::Inst {
+    items[before] = Item::Inst {
         inst: Inst::Vzeroupper,
     };
     items[k] = Item::Inst {
@@ -171,13 +206,13 @@ fn may_write(word: u32, n: u32, gives_general: bool) -> bool {
 }
 
 /// Sums of a base and an index that several accesses share are computed once, until something may change them.
-fn keep_addresses(items: &mut [Item]) {
+fn keep_addresses(items: &mut [Item], named: &[bool]) {
     let mut held: [Option<u32>; 2] = [None, None];
     let mut last = 0;
     for k in 0..items.len() {
         let Item::Inst { inst } = items[k] else {
             // A branch that isn't taken changes nothing.
-            if !matches!(items[k], Item::Jcc { .. }) {
+            if !matches!(items[k], Item::Jcc { .. }) && !is_nothing(&items[k], named) {
                 held = [None, None];
             }
             continue;

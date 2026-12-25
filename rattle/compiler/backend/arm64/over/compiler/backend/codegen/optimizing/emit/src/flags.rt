@@ -3,7 +3,8 @@
 //! Which flags something may read after each line. Setting them costs arm64 more words.
 
 use crate::line::Line;
-use x64::{A64, AluOp, Coding, Cond, Inst, Keeps, Op, ShiftOp, SyncOp, ThreeOp, UnaryOp};
+use machine::Width;
+use x64::{A64, AluOp, Coding, Cond, Imm, Inst, Keeps, Op, ShiftOp, SyncOp, ThreeOp, UnaryOp};
 use x64_asm::Item;
 
 const ZERO: u8 = 1;
@@ -151,6 +152,21 @@ fn lost(op: Op) -> u8 {
     }
 }
 
+/// Whether the operation compares or tests 8 or 16 bits, and only sets flags that arm64 finds without shifting them up.
+fn is_ordered(op: Op, need: u8) -> bool {
+    let is_narrow = |w: Width| matches!(w, Width::W8 | Width::W16);
+    let is_narrow_imm = |imm: Imm| matches!(imm, Imm::I8 { .. } | Imm::I16 { .. });
+    match op {
+        Op::Alu { op: AluOp::Cmp, w, .. } | Op::AluTo { op: AluOp::Cmp, w, .. } => {
+            need & SIGNS == 0 && is_narrow(w)
+        }
+        Op::AluImm { op: AluOp::Cmp, imm, .. } => need & SIGNS == 0 && is_narrow_imm(imm),
+        Op::Test { w, .. } => need == ZERO && is_narrow(w),
+        Op::TestImm { imm, .. } => need == ZERO && is_narrow_imm(imm),
+        _ => false,
+    }
+}
+
 /// The item with a form that arm64 has. There is none where something reads a flag that arm64
 /// doesn't leave: PF, unless the operation compares floats, and SF or OF if it does.
 pub fn coded(item: Item, need: u8) -> Option<Item> {
@@ -163,7 +179,9 @@ pub fn coded(item: Item, need: u8) -> Option<Item> {
     if need & lost(op) != 0 {
         return None;
     }
-    let keeps = if need & CARRY != 0 {
+    let keeps = if need != 0 && is_ordered(op, need) {
+        Keeps::Order
+    } else if need & CARRY != 0 {
         Keeps::Full
     } else if need != 0 {
         Keeps::Signs

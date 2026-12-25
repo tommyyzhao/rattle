@@ -15,11 +15,12 @@ ghost { from RattleLemmas.Tests use IsTrue };
 ghost { from native.List use length as vec_len };
 ghost { from std.List use map };
 
-use crate::{flags, fuse};
+use crate::{flags, fold, fuse};
 use crate::line::Line;
 use crate::{Declined, is_ok};
 use ids::FnId;
 use image::Image;
+use o3_graph::Graph;
 use x64_asm::{Code, ITEMS, Item, LABELS};
 use x64_assemble::places::Places;
 
@@ -35,6 +36,7 @@ pub struct Encoded {
 
 pub fn encode(
     lines: &[Line],
+    graph: &Graph,
     laid_out: &Code,
     code: &mut Code,
     places: &mut Places,
@@ -42,7 +44,7 @@ pub fn encode(
 ) -> Result<Encoded, Declined>
     ensures { IfOk result λ it. IsEncoded lines.now it.bytes it.ends }
 {
-    if !load(code, laid_out, lines) {
+    if !load(code, laid_out, lines, graph) {
         return Err(Declined::Assemble);
     }
 
@@ -60,7 +62,7 @@ pub fn encode(
 }
 
 /// Returns whether the items fit, and name only labels that exist.
-fn load(code: &mut Code, laid_out: &Code, lines: &[Line]) -> bool
+fn load(code: &mut Code, laid_out: &Code, lines: &[Line], graph: &Graph) -> bool
     ensures {
         IsTrue result
         → Fine code.new
@@ -82,6 +84,8 @@ fn load(code: &mut Code, laid_out: &Code, lines: &[Line]) -> bool
         }
         code.items[position] = item;
     }
+    let named = fuse::named(&code.items[..lines.len()], labels.len());
+    fold::fold(&mut code.items[..lines.len()], lines, graph, &needs, &named);
     fuse::fuse(&mut code.items[..lines.len()], &needs, &labels);
     code.nitems = lines.len();
     code.nlabels = laid_out.nlabels;

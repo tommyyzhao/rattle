@@ -6,7 +6,8 @@
 
 use machine::{Reg, Size, Vreg, Width};
 use x64::{
-    A64, AluOp, Cond, FloatLaneOp, Imm, Inst, Keeps, LaneOp, Mix, Narrow, Op, PackedOp, RAX, RDX, Rm, ShiftOp, Whole, WideOp, Xm,
+    A64, AluOp, Cond, FloatLaneOp, Imm, Inst, Keeps, LaneOp, Mix, Narrow, Op, PackedOp, RAX, RDX, Rm, ShiftOp, UnaryOp,
+    Whole, WideOp, Xm,
 };
 use x64_asm::Item;
 
@@ -477,7 +478,7 @@ fn know_masks(items: &mut [Item], named: &[bool]) {
 }
 
 /// The labels that some item jumps to or takes the address of.
-fn named(items: &[Item], count: usize) -> Vec<bool> {
+pub fn named(items: &[Item], count: usize) -> Vec<bool> {
     let mut named = vec![false; count];
     for item in items {
         match item {
@@ -579,6 +580,17 @@ fn on_copy(op: Op, to: Reg, from: Reg) -> Option<Op> {
         } if reg.n == to.n && is_whole_imm(imm) && alu != AluOp::Cmp => {
             Some(op)
         }
+        Op::Shift {
+            op: shift,
+            dst: Rm::Reg { reg },
+            count,
+            ..
+        } if reg.n == to.n && shift != ShiftOp::Rol && 0 < count => Some(op),
+        Op::Unary {
+            op: UnaryOp::Not | UnaryOp::Neg | UnaryOp::Inc | UnaryOp::Dec,
+            w,
+            dst: Rm::Reg { reg },
+        } if reg.n == to.n && is_whole(w) => Some(op),
         Op::Imul {
             s,
             dst,
@@ -629,12 +641,13 @@ fn drop_copy(items: &mut [Item], before: usize, k: usize) {
     let Some(op) = on_copy(op, dst, first) else {
         return;
     };
-    items[before] = Item::Inst {
-        inst: Inst::Vzeroupper,
-    };
-    items[k] = Item::Inst {
-        inst: Inst::A64 { form: A64::From { keeps, op, first } },
-    };
+    let inst = Inst::A64 { form: A64::From { keeps, op, first } };
+    // The encoder has no such form where something reads the flags of a shift.
+    if x64_encode::words_of(&inst).is_none() {
+        return;
+    }
+    items[before] = NOTHING;
+    items[k] = Item::Inst { inst };
 }
 
 /// The registers that hold addresses from one item to a later one. Allocation never assigns them.
@@ -666,7 +679,7 @@ fn keep_addresses(items: &mut [Item], named: &[bool]) {
         };
         let (keeps, op) = match inst {
             Inst::A64 { form: A64::Coded { keeps, op } } => (keeps, op),
-            Inst::A64 { form: A64::From { .. } } | Inst::Vzeroupper => {
+            Inst::A64 { form: A64::From { .. } | A64::Joined { .. } } | Inst::Vzeroupper => {
                 forget(&mut held, &inst, false);
                 continue;
             }

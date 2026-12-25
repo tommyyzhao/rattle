@@ -7,7 +7,7 @@ use machine::Width;
 use x64::{A64, AluOp, Coding, Cond, Imm, Inst, Keeps, Op, ShiftOp, SyncOp, ThreeOp, UnaryOp};
 use x64_asm::Item;
 
-const ZERO: u8 = 1;
+pub const ZERO: u8 = 1;
 /// SF and OF.
 const SIGNS: u8 = 2;
 const PARITY: u8 = 4;

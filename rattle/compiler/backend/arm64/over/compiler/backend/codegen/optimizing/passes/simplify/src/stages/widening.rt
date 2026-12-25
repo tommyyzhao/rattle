@@ -8,6 +8,7 @@ ghost { from Rattle.simplify.specs.Bounds.Lent use Fresh, Ready as Ready_, Saved
 ghost { from Rattle.simplify.specs.View use Analyzed };
 ghost { from RattleLemmas.Results use IfOk };
 
+mod checks;
 mod searches;
 
 use crate::branches::{costly, either};
@@ -77,7 +78,11 @@ pub fn optimize_loops(
         attempt(BEFORE_HOLDING[k], f, spare, back, s, eq, effort)?;
     }
     holding::hold_loops(f, spare, back, s, eq, effort.vectorizes);
-    attempt(Optional::UnrollPartly, f, spare, back, s, eq, effort)
+    attempt(Optional::UnrollPartly, f, spare, back, s, eq, effort)?;
+    if !checks::merge(f, spare, s) {
+        return Ok(());
+    }
+    tidy_and_walk(f, spare, s, eq)
 }
 
 pub fn rotate_and_hoist(

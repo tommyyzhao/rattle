@@ -162,6 +162,39 @@ fn from(w: &mut Words, need: Need, op: Op, first: Reg) {
             let (d, b) = (w.g(dst), w.g(reg));
             multiply(w, need, s, d, a, b);
         }
+        Op::Shift {
+            op,
+            s,
+            dst: Rm::Reg { reg },
+            count,
+        } => {
+            let (d, by) = (w.g(reg), count as u32);
+            match op {
+                _ if need != Need::None || by == 0 || by >= bits(s) => w.is_bad = true,
+                ShiftOp::Shl => w.shift_left(s, d, a, by),
+                ShiftOp::Shr => w.shift_right(s, d, a, by),
+                ShiftOp::Sar => w.shift_signed(s, d, a, by),
+                ShiftOp::Rol => w.is_bad = true,
+            }
+        }
+        Op::Unary {
+            op,
+            w: width,
+            dst: Rm::Reg { reg },
+        } => {
+            let d = w.g(reg);
+            let Some(s) = whole(width) else {
+                w.is_bad = true;
+                return;
+            };
+            match op {
+                UnaryOp::Not => w.three(0x2A20_0000 | sf(s), d, ZERO, a),
+                UnaryOp::Neg => alu(w, need, AluOp::Sub, s, d, ZERO, a),
+                UnaryOp::Inc if need != Need::All => alu_constant(w, need, AluOp::Add, s, d, a, 1),
+                UnaryOp::Dec if need != Need::All => alu_constant(w, need, AluOp::Sub, s, d, a, 1),
+                _ => w.is_bad = true,
+            }
+        }
         Op::Cmov {
             cond,
             s,

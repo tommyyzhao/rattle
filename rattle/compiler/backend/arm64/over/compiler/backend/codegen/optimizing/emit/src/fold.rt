@@ -1,0 +1,433 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! What arm64 does along with an operation: it extends, shifts or multiplies an operand first, and writes a register
+//! apart from the two that it reads. A line that only readies an operand for one other goes into that one. For this the
+//! registers that something may read after each line have to be known. No proof covers this, as none covers `-O3` on
+//! arm64.
+
+use crate::flags::ZERO;
+use crate::line::{Line, Referent};
+use ids::At;
+use low_func::regs::Locs;
+use low_func::target::Machine;
+use machine::{Reg, Size, Width};
+use o3_graph::{Graph, Target};
+use object::Symbol;
+use wide_low::Loc;
+use x64::{A64, AluOp, Inst, Keeps, Mem, Op, Rm, ShiftOp};
+use x64_asm::Item;
+use x64_machine::X64;
+
+/// A bit for each register.
+type Set = u32;
+
+const ALL: Set = u32::MAX;
+
+/// The stack pointer, this thread's block and the stack's limit, which callees rely on.
+const KEPT: Set = 1 << 4 | 1 << 14 | 1 << 15;
+
+/// How far back a line is looked for.
+const REACH: usize = 24;
+
+const NOTHING: Item = Item::Inst { inst: Inst::Vzeroupper };
+
+fn bit(reg: Reg) -> Set {
+    1 << (reg.n % 32)
+}
+
+fn of_mem(mem: Mem) -> Set {
+    match mem {
+        Mem::Base { base, .. } => bit(base),
+        Mem::Indexed { base, index, .. } => bit(base) | bit(index),
+        Mem::Scaled { index, .. } => bit(index),
+    }
+}
+
+/// The registers that an operation reads and writes. One that it writes in part it also reads.
+#[derive(Clone, Copy)]
+struct Effect {
+    reads: Set,
+    writes: Set,
+}
+
+const UNKNOWN: Effect = Effect { reads: ALL, writes: ALL };
+
+const NONE: Effect = Effect { reads: 0, writes: 0 };
+
+fn set_of(locs: &Locs) -> Set {
+    let mut set = 0;
+    for k in 0..locs.len {
+        if let Loc::Gpr { reg } = locs.locs[k] {
+            set |= bit(reg);
+        }
+    }
+    set
+}
+
+fn effect(op: Op, list: &mut Locs) -> Effect {
+    list.len = 0;
+    X64::reads(op, list);
+    let reads = set_of(list);
+    list.len = 0;
+    X64::writes(op, list);
+    Effect { reads, writes: set_of(list) }
+}
+
+fn effect_of(item: &Item, list: &mut Locs) -> Effect {
+    match item {
+        Item::Inst { inst } => match *inst {
+            Inst::Op { op, .. } | Inst::A64 { form: A64::Coded { op, .. } } => effect(op, list),
+            Inst::A64 { form: A64::Far { dst } } | Inst::LeaRip { dst, .. } => Effect { reads: 0, writes: bit(dst) },
+            Inst::Vzeroupper | Inst::Pause => NONE,
+            _ => UNKNOWN,
+        },
+        Item::Here { .. } | Item::Jcc { .. } => NONE,
+        _ => UNKNOWN,
+    }
+}
+
+/// The registers that the function's callee takes its arguments in, or all that something may.
+fn arguments(graph: &Graph, symbol: Symbol) -> Set {
+    let mut set = 0;
+    let mut is_known = false;
+    for callee in &graph.callees {
+        if matches!(callee.target, Target::Symbol(own) if own == symbol) {
+            is_known = true;
+            for k in 0..callee.parameters.len {
+                if let At::Gpr { n } = graph.locations[(callee.parameters.first + k) as usize] {
+                    set |= bit(Reg { n: n as u32 });
+                }
+            }
+        }
+    }
+    if is_known { set } else { ALL }
+}
+
+/// What may be read from just before the line on, given what may be from just after it.
+fn before(line: &Line, own: Effect, after: Set, labels: &mut [Set], changed: &mut bool) -> Set {
+    match *line {
+        // What a callee leaves is not counted on.
+        Line::CallTo(_) => own.reads | after,
+        Line::JumpTo(_) | Line::BranchTo(_, _) => ALL,
+        Line::AddressOf(_, _) => after & !own.writes,
+        Line::Item(item) => match item {
+            Item::Here { label } => {
+                let old = labels[label.id as usize];
+                if old | after != old {
+                    labels[label.id as usize] = old | after;
+                    *changed = true;
+                }
+                after
+            }
+            Item::Jmp { to } => labels[to.id as usize],
+            Item::Jcc { to, .. } => after | labels[to.id as usize],
+            Item::Inst { inst: Inst::Ud2 } => 0,
+            _ => own.reads | after & !own.writes,
+        },
+    }
+}
+
+/// The registers that may be read after each line, and from each label on.
+#[derive(Drop)]
+struct Lives {
+    after: Vec<Set>,
+    labels: Vec<Set>,
+}
+
+fn lives(lines: &[Line], effects: &[Effect], count: usize) -> Lives {
+    let mut labels: Vec<Set> = vec![0; count];
+    let mut lives: Vec<Set> = vec![0; lines.len()];
+    let mut changed = true;
+    while changed {
+        changed = false;
+        let mut after = ALL;
+        for back in 0..lines.len() {
+            let position = lines.len() - 1 - back;
+            lives[position] = after;
+            after = before(&lines[position], effects[position], after, &mut labels, &mut changed);
+        }
+    }
+    Lives { after: lives, labels }
+}
+
+/// The operation at `k`, if nothing reads the flags that it leaves.
+fn quiet_at(items: &[Item], k: usize) -> Option<Op> {
+    match items[k] {
+        Item::Inst { inst: Inst::A64 { form: A64::Coded { keeps: Keeps::Quiet, op } } } => Some(op),
+        _ => None,
+    }
+}
+
+#[derive(Drop)]
+struct Folding<'a> {
+    items: &'a mut [Item],
+    /// What each item does now.
+    effects: Vec<Effect>,
+    lives: Lives,
+    named: &'a [bool],
+}
+
+impl Folding<'_> {
+    /// The line before the kth that writes the register whole, if the way from there to the kth is straight and nothing
+    /// on it reads or changes the register.
+    fn writer(&self, k: usize, reg: Reg) -> Option<usize> {
+        let own = bit(reg);
+        for at in (k.saturating_sub(REACH)..k).rev() {
+            match self.items[at] {
+                Item::Jcc { to, .. } => {
+                    if self.lives.labels[to.id as usize] & own != 0 {
+                        return None;
+                    }
+                }
+                Item::Here { label } if !self.named[label.id as usize] => {}
+                Item::Inst { .. } => {
+                    let e = self.effects[at];
+                    if e.writes & own != 0 && e.writes != ALL {
+                        return Some(at);
+                    }
+                    if (e.reads | e.writes) & own != 0 {
+                        return None;
+                    }
+                }
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    /// Whether the registers hold at `k` what they do after the line at `from`.
+    fn holds(&self, from: usize, k: usize, regs: Set) -> bool {
+        (from + 1..k).all(|at| self.effects[at].writes & regs == 0)
+    }
+
+    /// Whether nothing between the two lines reads or changes the registers, and no way out from there does.
+    fn is_free(&self, from: usize, k: usize, regs: Set) -> bool {
+        (from + 1..k).all(|at| match self.items[at] {
+            Item::Jcc { to, .. } => self.lives.labels[to.id as usize] & regs == 0,
+            _ => (self.effects[at].reads | self.effects[at].writes) & regs == 0,
+        })
+    }
+
+    /// The last line shortly before the kth that computes what the register holds, as far as the way there is straight.
+    fn computed(&self, k: usize, reg: Reg) -> Option<usize> {
+        let mut own = reg;
+        for at in (k.saturating_sub(REACH)..k).rev() {
+            if self.effects[at].writes & bit(own) != 0 {
+                match quiet_at(self.items, at) {
+                    Some(Op::Mov { src: Rm::Reg { reg }, .. }) => own = reg,
+                    _ => return Some(at),
+                }
+            }
+            if let Item::Here { label } = self.items[at] && self.named[label.id as usize] {
+                return None;
+            }
+        }
+        None
+    }
+
+    /// An operation that shifts one operand waits a cycle longer for both. That costs nothing where the other one,
+    /// `first`, is there no later than what the line at `at` shifts.
+    fn is_early(&self, k: usize, first: Reg, at: usize, shifted: Reg) -> bool {
+        match (self.computed(k, first), self.computed(at, shifted)) {
+            (None, _) => true,
+            (Some(own), Some(last)) => own <= last,
+            _ => false,
+        }
+    }
+
+    /// The line at `from` goes. What it read is read at `k` instead.
+    fn take(&mut self, from: usize, k: usize, regs: Set) {
+        self.items[from] = NOTHING;
+        self.effects[from] = NONE;
+        for at in from..k {
+            self.lives.after[at] |= regs;
+        }
+    }
+
+    /// The register that `reg` is a copy of at `k`. The copy goes, so nothing else may read it.
+    fn copied(&mut self, k: usize, reg: Reg) -> Reg {
+        let Some(at) = self.writer(k, reg) else {
+            return reg;
+        };
+        match quiet_at(self.items, at) {
+            Some(Op::Mov { s: Size::S64, src: Rm::Reg { reg: from }, .. }) if self.holds(at, k, bit(from)) => {
+                self.take(at, k, bit(from));
+                from
+            }
+            _ => reg,
+        }
+    }
+
+    /// Whether nothing reads the register after the kth line.
+    fn is_last(&self, k: usize, reg: Reg) -> bool {
+        self.lives.after[k] & bit(reg) == 0
+    }
+
+    fn put(&mut self, k: usize, word: u32, reads: Set, writes: Set) {
+        self.effects[k] = Effect { reads, writes };
+        self.items[k] = Item::Inst { inst: Inst::A64 { form: A64::Joined { words: [word, 0] } } };
+    }
+
+    /// `op` on 32 or 64 bits of `dst` and a register that a line above only readies.
+    fn alu(&mut self, k: usize, keeps: Keeps, op: AluOp, s: Size, dst: Reg, src: Reg) -> bool {
+        let sets = match (op, keeps) {
+            (AluOp::Cmp, _) => 1 << 29,
+            (AluOp::Adc | AluOp::Sbb, _) => return false,
+            (_, Keeps::Quiet) => 0,
+            (AluOp::Sub, _) | (AluOp::Add, Keeps::Signs) => 1 << 29,
+            (AluOp::And, Keeps::Signs) => 3 << 29,
+            _ => return false,
+        };
+        if dst.n == src.n {
+            return false;
+        }
+        if self.is_last(k, src) && self.readied(k, op, s, sets, dst, src, dst) {
+            return true;
+        }
+        // The other way round, since the operation writes over its first operand.
+        let turns = matches!(op, AluOp::Add | AluOp::And | AluOp::Or | AluOp::Xor);
+        turns && self.readied(k, op, s, sets, src, dst, dst)
+    }
+
+    /// `to` takes `op` of `first` and of what readies `second`, which then goes.
+    fn readied(&mut self, k: usize, op: AluOp, s: Size, sets: u32, first: Reg, second: Reg, to: Reg) -> bool {
+        let Some(at) = self.writer(k, second) else {
+            return false;
+        };
+        let Some(line) = quiet_at(self.items, at) else {
+            return false;
+        };
+        let size = sf(s);
+        let is_sum = matches!(op, AluOp::Add | AluOp::Sub | AluOp::Cmp);
+        let (from, how) = match line {
+            Op::Movsxd { src: Rm::Reg { reg }, .. } if is_sum && matches!(s, Size::S64) => (reg, 0x0020_C000),
+            Op::Shift { op: by, s: own, dst: Rm::Reg { reg }, count } if own == s => {
+                let kind = match by {
+                    ShiftOp::Shl => 0,
+                    ShiftOp::Shr => 1 << 22,
+                    ShiftOp::Sar => 2 << 22,
+                    ShiftOp::Rol => return false,
+                };
+                let count = count as u32;
+                if count == 0 || count >= if matches!(s, Size::S64) { 64 } else { 32 } {
+                    return false;
+                }
+                (reg, kind | count << 10)
+            }
+            Op::Imul { s: own, dst, src: Rm::Reg { reg: by } } if own == s && sets == 0 && is_sum => {
+                // `madd` and `msub`.
+                if !self.holds(at, k, bit(by)) {
+                    return false;
+                }
+                self.take(at, k, bit(dst) | bit(by));
+                let (a, b) = if by.n == dst.n { (dst, by) } else { (self.copied_before(at, k, dst), by) };
+                let less = if op == AluOp::Sub { 1 << 15 } else { 0 };
+                let word = 0x1B00_0000 | size | less | b.n << 16 | first.n << 10 | a.n << 5 | to.n;
+                self.put(k, word, bit(a) | bit(b) | bit(first), bit(to));
+                return true;
+            }
+            _ => return false,
+        };
+        if from.n != second.n && !self.holds(at, k, bit(from)) || !self.is_early(k, first, at, from) {
+            return false;
+        }
+        self.take(at, k, bit(from));
+        let from = if from.n == second.n { self.copied_before(at, k, from) } else { from };
+        let is_over = first.n == to.n && first.n != from.n && (op != AluOp::Cmp || self.is_last(k, first));
+        let first = if is_over { self.copied(k, first) } else { first };
+        let opcode = match op {
+            AluOp::Add => 0x0B00_0000,
+            AluOp::Sub | AluOp::Cmp => 0x4B00_0000,
+            AluOp::And => 0x0A00_0000,
+            AluOp::Or => 0x2A00_0000,
+            _ => 0x4A00_0000,
+        };
+        let (d, writes) = if op == AluOp::Cmp { (31, 0) } else { (to.n, bit(to)) };
+        let word = opcode | sets | size | how | from.n << 16 | first.n << 5 | d;
+        self.put(k, word, bit(from) | bit(first), writes);
+        true
+    }
+
+    /// The register that `reg` is a copy of before the line at `at`, which is gone, if it still is at `k`.
+    fn copied_before(&mut self, at: usize, k: usize, reg: Reg) -> Reg {
+        let Some(from) = self.writer(at, reg) else {
+            return reg;
+        };
+        match quiet_at(self.items, from) {
+            Some(Op::Mov { s: Size::S64, src: Rm::Reg { reg: own }, .. }) if self.holds(from, k, bit(own)) => {
+                self.take(from, k, bit(own));
+                own
+            }
+            _ => reg,
+        }
+    }
+
+    /// `needs` says which flags are read after the line.
+    fn step(&mut self, k: usize, needs: u8) {
+        let Item::Inst { inst: Inst::A64 { form: A64::Coded { keeps, op } } } = self.items[k] else {
+            return;
+        };
+        match op {
+            Op::Alu { op, w: Width::W32, dst, src: Rm::Reg { reg } } => {
+                self.alu(k, keeps, op, Size::S32, dst, reg);
+            }
+            Op::Alu { op, w: Width::W64, dst, src: Rm::Reg { reg } } => {
+                self.alu(k, keeps, op, Size::S64, dst, reg);
+            }
+            // Only whether some bit is left is asked.
+            Op::Shift { op: ShiftOp::Shr, s: Size::S64, dst: Rm::Reg { reg }, count }
+                if needs == ZERO && self.is_last(k, reg) && 0 < count && count < 64 =>
+            {
+                let (count, from) = (count as u32, self.copied(k, reg));
+                let word = 0xF240_0000 | (64 - count) << 16 | (63 - count) << 10 | from.n << 5 | 31;
+                self.put(k, word, bit(from), 0);
+            }
+            // A load of 32 bits that is extended after.
+            Op::Movsxd { dst, src: Rm::Reg { reg } } if self.is_last(k, reg) || reg.n == dst.n => {
+                let Some(at) = self.writer(k, reg) else {
+                    return;
+                };
+                let Some(Op::Mov { s: Size::S32, src: Rm::Mem { mem }, .. }) = quiet_at(self.items, at) else {
+                    return;
+                };
+                if dst.n != reg.n && !self.is_free(at, k, bit(dst)) {
+                    return;
+                }
+                let op = Op::Movsxd { dst, src: Rm::Mem { mem } };
+                self.items[at] = Item::Inst { inst: Inst::A64 { form: A64::Coded { keeps, op } } };
+                self.effects[at] = Effect { reads: of_mem(mem), writes: bit(dst) };
+                self.items[k] = NOTHING;
+                self.effects[k] = NONE;
+                for j in at..k {
+                    self.lives.after[j] |= bit(dst);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn sf(s: Size) -> u32 {
+    match s {
+        Size::S32 => 0,
+        Size::S64 => 1 << 31,
+    }
+}
+
+/// Folds the items, which are those of the lines. `needs` says which flags are read after each, and `named` which
+/// labels something names.
+pub fn fold(items: &mut [Item], lines: &[Line], graph: &Graph, needs: &[u8], named: &[bool]) {
+    let mut list = Locs::new();
+    let mut effects: Vec<Effect> = Vec::with_capacity(lines.len());
+    for (line, item) in lines.iter().zip(items.iter()) {
+        effects.push(match *line {
+            Line::CallTo(Referent::Symbol(symbol)) => Effect { reads: KEPT | arguments(graph, symbol), writes: ALL },
+            _ => effect_of(item, &mut list),
+        });
+    }
+    let lives = lives(lines, &effects, named.len());
+    let mut f = Folding { items, effects, lives, named };
+    for k in 1..needs.len() {
+        f.step(k, needs[k]);
+    }
+}

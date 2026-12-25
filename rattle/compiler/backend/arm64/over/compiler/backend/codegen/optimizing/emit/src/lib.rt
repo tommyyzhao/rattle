@@ -22,6 +22,7 @@ mod convention;
 mod delay;
 mod encode;
 mod flags;
+mod fold;
 mod fuse;
 mod line;
 mod pieces;
@@ -129,6 +130,7 @@ pub fn emit(
     tables.laid_out.nlabels = labels + 1;
     let encoded = encode::encode(
         &lines,
+        graph,
         &tables.laid_out,
         &mut tables.code,
         &mut tables.places,

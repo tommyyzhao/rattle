@@ -1,0 +1,769 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Runs of overflow checks in a loop, which come to share one branch. Signed sums, differences and products of 32 bits
+//! are computed in 64, where they are exact as long as the checks before them pass. One number then has a high bit set
+//! where some check fails, and nowhere else. The function then goes through them one by one, to leave by the first.
+//!
+//! The lines between two checks have to be free of effects, since they all run before the one branch.
+
+use crate::analyses::Analyses;
+use crate::steps::keep::is_whole;
+use crate::{Scratch, edit};
+use edit::Written;
+use ids::{Class, Label, Run};
+use machine::{Size, Width};
+use mid::{BLOCKS, BinOp, Cond, Func, Inst, MAX_GROWN_INSTS, MAX_GROWN_REGS, Operand, Reg, Term, Test, UnOp};
+use mid_func::build;
+use mid_func::operand::{imm, reg, same, same_pair};
+use mid_func::regs::{Regs, reads};
+use support::word;
+
+/// The most checks of a run.
+const MAX_RUN: usize = 24;
+
+/// What a branch costs that is never taken, in lines that a processor does beside others. An M2 has two units for
+/// branches and six for sums.
+const BRANCH: i32 = 3;
+
+/// What the flags of a signed product cost beside the product.
+const PRODUCT: i32 = 2;
+
+/// What a check asks. The function goes on where it does not hold.
+#[derive(Clone, Copy)]
+enum Asks {
+    /// Whether `op` of the two signed numbers has more than 32 bits. `dst` holds the lowest.
+    Signed { op: BinOp, lhs: Operand, rhs: Operand, dst: Reg },
+    /// Whether the word has more bits than the width.
+    Over { of: Reg, w: Width },
+    /// Whether the low bits of the first number are more than those of the second.
+    Above { a: Operand, b: Operand, w: Width },
+    /// Whether the sum of the low bits of both has more.
+    Carry { a: Operand, b: Operand, w: Width },
+}
+
+#[derive(Clone, Copy)]
+struct Check {
+    asks: Asks,
+    test: Test,
+    /// Whether the test holds where the check fails.
+    holds: bool,
+    fail: Label,
+}
+
+/// How a check goes into the number that all share.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Part {
+    /// The exact result, which is not negative.
+    Raw,
+    /// What the exact result and its low half differ by.
+    Rest,
+    /// Not at all: another term has a high bit set where this check is the first to fail.
+    Told,
+}
+
+/// The row of the one line that writes each register, and the moves to those that more lines write.
+#[derive(Drop)]
+struct Rows {
+    of: Vec<u32>,
+    moves: Vec<(Reg, Operand)>,
+}
+
+const NO_ROW: u32 = u32::MAX;
+
+/// How many registers a trace goes back over.
+const MAX_TRACED: usize = 32;
+
+const MANY: u32 = u32::MAX - 1;
+
+impl Rows {
+    fn new(f: &Func) -> Rows {
+        let mut of: Vec<u32> = (0..f.nregs).map(|_| NO_ROW).collect();
+        let mut note = |r: Reg, row: u32| {
+            let was = &mut of[r.id as usize];
+            *was = if *was == NO_ROW { row } else { MANY };
+        };
+        for k in 0..f.params.len {
+            note(f.results[(f.params.first + k) as usize], MANY);
+        }
+        for b in 0..f.nblocks {
+            let insts = f.blocks[b].insts;
+            for row in insts.first..insts.first + insts.len {
+                match edit::written_by(&f.insts[row as usize]) {
+                    Written::None => {}
+                    Written::One { dst } => note(dst, row),
+                    Written::Many { results } => {
+                        for k in 0..results.len {
+                            note(f.results[(results.first + k) as usize], row);
+                        }
+                    }
+                }
+            }
+        }
+        let mut moves: Vec<(Reg, Operand)> = Vec::new();
+        for row in 0..f.ninsts {
+            if let Inst::Move { dst, src } = f.insts[row] && of[dst.id as usize] == MANY {
+                moves.push((dst, src));
+            }
+        }
+        Rows { of, moves }
+    }
+
+    fn is_single(&self, r: Reg) -> bool {
+        self.of[r.id as usize] < MANY
+    }
+
+    fn line(&self, f: &Func, of: Operand) -> Inst {
+        match of {
+            Operand::Reg { reg } if self.is_single(reg) => f.insts[self.of[reg.id as usize] as usize],
+            _ => Inst::Nop,
+        }
+    }
+
+    /// Adds the registers that the operand is computed from, back to those that more lines write.
+    fn trace(&self, f: &Func, of: Operand, list: &mut Regs, found: &mut Vec<Reg>) {
+        let from = found.len();
+        if let Operand::Reg { reg } = of {
+            found.push(reg);
+        }
+        let mut at = from;
+        while at < found.len() && found.len() < from + MAX_TRACED {
+            if let Inst::Nop = self.line(f, reg(found[at])) {
+                at += 1;
+                continue;
+            }
+            reads(f, &self.line(f, reg(found[at])), list);
+            for k in 0..list.len {
+                let r = list.regs[k];
+                if !found.iter().any(|was| was.id == r.id) {
+                    found.push(r);
+                }
+            }
+            at += 1;
+        }
+    }
+
+    /// Whether the check's result goes into its own operands on the next turn. Such a loop waits for each result, and
+    /// has time for the branches.
+    fn is_carried(&self, f: &Func, check: &Check, list: &mut Regs) -> bool {
+        let Asks::Signed { lhs, rhs, dst, .. } = check.asks else {
+            return false;
+        };
+        let mut found: Vec<Reg> = Vec::new();
+        self.trace(f, lhs, list, &mut found);
+        self.trace(f, rhs, list, &mut found);
+        for (to, src) in &self.moves {
+            if found.iter().any(|r| r.id == to.id) {
+                let mut own: Vec<Reg> = Vec::new();
+                self.trace(f, *src, list, &mut own);
+                if own.iter().any(|r| r.id == dst.id) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// The operation on 32 bits that gives the operand.
+    fn bin(&self, f: &Func, of: Operand) -> Option<(BinOp, Operand, Operand)> {
+        match self.line(f, of) {
+            Inst::Bin { op, s: Size::S32, lhs, rhs, .. } => Some((op, lhs, rhs)),
+            _ => None,
+        }
+    }
+
+    /// The two of which the first is below the second, as signed numbers of 32 bits, where the operand is 1.
+    fn less(&self, f: &Func, of: Operand) -> Option<(Operand, Operand)> {
+        match self.line(f, of) {
+            Inst::Set { test: Test::Int { cond: Cond::Slt, w: Width::W32, lhs, rhs }, .. } => Some((lhs, rhs)),
+            Inst::Set { test: Test::Int { cond: Cond::Sgt, w: Width::W32, lhs, rhs }, .. } => Some((rhs, lhs)),
+            _ => None,
+        }
+    }
+}
+
+fn signed(op: BinOp, lhs: Operand, rhs: Operand, dst: Operand) -> Option<Asks> {
+    let Operand::Reg { reg: dst } = dst else {
+        return None;
+    };
+    Some(Asks::Signed { op, lhs, rhs, dst })
+}
+
+/// The sum or difference that overflows where just one of two orders holds.
+fn of_orders(f: &Func, rows: &Rows, order: Operand, sign: Operand) -> Option<Asks> {
+    let (low, high) = rows.less(f, order)?;
+    let (term, zero) = rows.less(f, sign)?;
+    if !same(zero, imm(0)) {
+        return None;
+    }
+    if let Some((BinOp::Add, a, b)) = rows.bin(f, low) && same_pair(a, b, high, term) {
+        return signed(BinOp::Add, a, b, low);
+    }
+    if let Some((BinOp::Sub, a, b)) = rows.bin(f, high) && same(a, low) && same(b, term) {
+        return signed(BinOp::Sub, a, b, high);
+    }
+    None
+}
+
+/// The number whose low bits, extended, `of` is, their width, and whether they have a sign.
+fn extension(f: &Func, rows: &Rows, of: Operand) -> Option<(Reg, Width, bool)> {
+    match rows.line(f, of) {
+        Inst::Zext { from, src, .. } => Some((src, from, false)),
+        Inst::Sext { from, to: Size::S64, src, .. } => Some((src, from, true)),
+        _ => None,
+    }
+}
+
+/// Whether the factor of a word is the number of 32 bits, or the constant.
+fn is_factor(f: &Func, rows: &Rows, whole: Operand, low: Operand) -> bool {
+    match (whole, low) {
+        (Operand::Imm { bits }, Operand::Imm { bits: own }) => {
+            word::low(Width::W32, bits) == word::low(Width::W32, own) && bits as i64 == bits as u32 as i32 as i64
+        }
+        (_, Operand::Reg { reg: own }) => match extension(f, rows, whole) {
+            Some((src, Width::W32, true)) => src.id == own.id,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// The product that differs from what its low bits extend to.
+fn of_product(f: &Func, rows: &Rows, low: Operand, whole: Operand) -> Option<Asks> {
+    let (src, w, is_signed) = extension(f, rows, low)?;
+    let Operand::Reg { reg: whole } = whole else {
+        return None;
+    };
+    if !is_signed {
+        return if src.id == whole.id { Some(Asks::Over { of: whole, w }) } else { None };
+    }
+    let Inst::Bin { op: BinOp::Mul, s: Size::S64, lhs, rhs, .. } = rows.line(f, reg(whole)) else {
+        return None;
+    };
+    let (BinOp::Mul, a, b) = rows.bin(f, reg(src))? else {
+        return None;
+    };
+    let is_same = |x: Operand, y: Operand| is_factor(f, rows, lhs, x) && is_factor(f, rows, rhs, y);
+    if w == Width::W32 && (is_same(a, b) || is_same(b, a)) { signed(BinOp::Mul, a, b, reg(src)) } else { None }
+}
+
+/// The sum of a number and a constant, and whether it overflows where the first operand is below the second.
+fn of_step(f: &Func, rows: &Rows, low: Operand, high: Operand) -> Option<(Asks, bool)> {
+    let step = |sum: Operand, from: Operand| match rows.bin(f, sum)? {
+        (BinOp::Add, a, Operand::Imm { bits }) if same(a, from) && word::low(Width::W32, bits) != 0 => {
+            let by = word::low(Width::W32, bits);
+            Some((signed(BinOp::Add, a, imm(by), sum)?, by >> 31 == 0))
+        }
+        _ => None,
+    };
+    if let Some(found) = step(low, high) {
+        return Some(found);
+    }
+    let (found, is_up) = step(high, low)?;
+    Some((found, !is_up))
+}
+
+/// Whether `a` is above `b`, or carries with what `b` is the complement of.
+fn of_above(f: &Func, rows: &Rows, w: Width, a: Operand, b: Operand) -> Option<Asks> {
+    if w == Width::W64 {
+        return None;
+    }
+    match rows.line(f, b) {
+        Inst::Un { op: UnOp::Not, src, .. } => Some(Asks::Carry { a, b: reg(src), w }),
+        _ => Some(Asks::Above { a, b, w }),
+    }
+}
+
+/// What the test asks, and whether it holds where that does.
+fn of_test(f: &Func, rows: &Rows, test: Test) -> Option<(Asks, bool)> {
+    let Test::Int { cond, w, lhs, rhs } = test else {
+        return None;
+    };
+    match cond {
+        Cond::Eq | Cond::Ne => {
+            let product = || of_product(f, rows, lhs, rhs).or_else(|| of_product(f, rows, rhs, lhs));
+            let orders = || of_orders(f, rows, lhs, rhs).or_else(|| of_orders(f, rows, rhs, lhs));
+            Some((if w == Width::W64 { product()? } else { orders()? }, cond == Cond::Ne))
+        }
+        Cond::Ugt => Some((of_above(f, rows, w, lhs, rhs)?, true)),
+        Cond::Ule => Some((of_above(f, rows, w, lhs, rhs)?, false)),
+        Cond::Ult => Some((of_above(f, rows, w, rhs, lhs)?, true)),
+        Cond::Uge => Some((of_above(f, rows, w, rhs, lhs)?, false)),
+        _ if w != Width::W32 => None,
+        Cond::Slt | Cond::Sge => {
+            let (found, below) = of_step(f, rows, lhs, rhs)?;
+            Some((found, (cond == Cond::Slt) == below))
+        }
+        Cond::Sgt | Cond::Sle => {
+            let (found, below) = of_step(f, rows, rhs, lhs)?;
+            Some((found, (cond == Cond::Sgt) == below))
+        }
+    }
+}
+
+/// Whether the function gets no further than that block, or than one that it jumps to, as where it panics.
+fn ends_there(f: &Func, block: Label) -> bool {
+    let mut at = block;
+    for _jump in 0..4 {
+        match f.blocks[at.id as usize].term {
+            Term::Stuck => return true,
+            Term::Jump { to } => at = to,
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// The check at the end of the block, and where the function goes on.
+fn check_at(f: &Func, rows: &Rows, block: Label) -> Option<(Check, Label)> {
+    let Term::Branch { test, yes, no } = f.blocks[block.id as usize].term else {
+        return None;
+    };
+    if ends_there(f, yes) == ends_there(f, no) {
+        return None;
+    }
+    let (asks, holds) = of_test(f, rows, test)?;
+    let (fail, next) = if holds { (yes, no) } else { (no, yes) };
+    if ends_there(f, fail) { Some((Check { asks, test, holds, fail }, next)) } else { None }
+}
+
+/// Whether the line does nothing but write its own register, whatever it reads. An `AssumeFits` runs as a `Zext`.
+fn is_free(rows: &Rows, inst: &Inst) -> bool {
+    match *inst {
+        Inst::Nop => true,
+        Inst::Move { dst, .. }
+        | Inst::Bin { dst, .. }
+        | Inst::Zext { dst, .. }
+        | Inst::AssumeFits { dst, .. }
+        | Inst::Sext { dst, .. }
+        | Inst::Set { dst, .. }
+        | Inst::Select { dst, .. }
+        | Inst::Lea { dst, .. }
+        | Inst::Address { dst, .. } => rows.is_single(dst),
+        Inst::Un { op, dst, .. } => op != UnOp::Prefetch && rows.is_single(dst),
+        _ => false,
+    }
+}
+
+/// A run: its blocks, the check that each ends with, and where the function goes on.
+#[derive(Drop)]
+struct Chain {
+    blocks: Vec<Label>,
+    checks: Vec<Check>,
+    next: Label,
+}
+
+fn within(run: Run, row: u32) -> bool {
+    row >= run.first && row - run.first < run.len
+}
+
+fn chain_from(f: &Func, a: &Analyses, rows: &Rows, first: Label, list: &mut Regs) -> Option<Chain> {
+    let mut c = Chain { blocks: Vec::new(), checks: Vec::new(), next: first };
+    while c.checks.len() < MAX_RUN {
+        let at = c.next;
+        let Some((check, next)) = check_at(f, rows, at) else {
+            break;
+        };
+        if let Asks::Signed { dst, .. } = check.asks {
+            // The operation has to be one of the run's own lines.
+            let row = rows.of[dst.id as usize];
+            let mut own = within(f.blocks[at.id as usize].insts, row);
+            for b in &c.blocks {
+                own |= within(f.blocks[b.id as usize].insts, row);
+            }
+            // One that reads the result of a later check would get more bits than it had.
+            let is_own = |of: Operand| same(of, reg(dst));
+            let clashes = |k: &Check| match k.asks {
+                Asks::Signed { lhs, rhs, dst, .. } => is_own(reg(dst)) || is_own(lhs) || is_own(rhs),
+                _ => false,
+            };
+            if !own || c.checks.iter().any(clashes) || rows.is_carried(f, &check, list) {
+                break;
+            }
+        }
+        c.blocks.push(at);
+        c.checks.push(check);
+        c.next = next;
+        let insts = f.blocks[next.id as usize].insts;
+        let is_free = (insts.first..insts.first + insts.len).all(|row| is_free(rows, &f.insts[row as usize]));
+        if !is_free || a.graph.npreds(next) != 1 || a.loops.depth[next.id as usize] == 0 || next.id == first.id {
+            break;
+        }
+    }
+    if c.checks.len() < 2 { None } else { Some(c) }
+}
+
+/// What is known of the exact result of a signed operation.
+#[derive(Clone, Copy)]
+struct Exact {
+    /// It is not negative, if the checks before pass.
+    is_raw: bool,
+    /// The most that its 64 bits hold, whatever has failed. Then they hold the exact result.
+    most: Option<u128>,
+}
+
+const UNKNOWN: Exact = Exact { is_raw: false, most: None };
+
+const MOST: u128 = u64::MAX as u128;
+
+impl Chain {
+    /// The check before the nth that gives the operand.
+    fn giver(&self, of: Operand, nth: usize) -> Option<usize> {
+        self.checks[..nth].iter().position(|c| matches!(c.asks, Asks::Signed { dst, .. } if same(of, reg(dst))))
+    }
+
+    fn exact(&self) -> Vec<Exact> {
+        let mut all: Vec<Exact> = Vec::new();
+        for (k, c) in self.checks.iter().enumerate() {
+            let one = |of: Operand| match (of, self.giver(of, k)) {
+                (_, Some(g)) => all[g],
+                (Operand::Imm { bits }, _) if word::low(Width::W32, bits) >> 31 == 0 => {
+                    Exact { is_raw: true, most: Some(word::low(Width::W32, bits) as u128) }
+                }
+                _ => UNKNOWN,
+            };
+            let own = match c.asks {
+                Asks::Signed { op: BinOp::Add, lhs, rhs, .. } => {
+                    let (a, b) = (one(lhs), one(rhs));
+                    let most = match (a.most, b.most) {
+                        (Some(x), Some(y)) if x + y <= MOST => Some(x + y),
+                        _ => None,
+                    };
+                    Exact { is_raw: a.is_raw && b.is_raw, most }
+                }
+                Asks::Signed { op: BinOp::Mul, lhs, rhs, .. } if same(lhs, rhs) => {
+                    let most = match self.giver(lhs, k) {
+                        None => Some(1 << 62),
+                        Some(g) if self.is_below_word(g) => Some((u32::MAX as u128) * (u32::MAX as u128)),
+                        Some(_) => None,
+                    };
+                    Exact { is_raw: true, most }
+                }
+                Asks::Signed { op: BinOp::Mul, lhs, rhs, .. } => {
+                    Exact { is_raw: one(lhs).is_raw && one(rhs).is_raw, most: None }
+                }
+                _ => UNKNOWN,
+            };
+            all.push(own);
+        }
+        all
+    }
+
+    /// Whether the signed result lies less than 2^32 from 0 where this check is the first to fail. The sum of any two
+    /// numbers may be -2^32, whose square is 0 in 64 bits.
+    fn is_below_word(&self, k: usize) -> bool {
+        match self.checks[k].asks {
+            Asks::Signed { op: BinOp::Sub, .. } => true,
+            Asks::Signed { op: BinOp::Add, rhs: Operand::Imm { bits }, .. } => word::low(Width::W32, bits) != 1 << 31,
+            _ => false,
+        }
+    }
+
+    /// Whether the nth term has a high bit set where the kth check is the first to fail, as it multiplies its result.
+    fn multiplies(&self, nth: usize, k: usize) -> bool {
+        let Asks::Signed { op: BinOp::Mul, lhs, rhs, .. } = self.checks[nth].asks else {
+            return false;
+        };
+        let is_sum = matches!(self.checks[k].asks, Asks::Signed { op: BinOp::Add | BinOp::Sub, .. });
+        if !is_sum || self.giver(lhs, nth) != Some(k) {
+            return false;
+        }
+        match rhs {
+            Operand::Imm { bits } => (word::low(Width::W32, bits) as u32 as i32).unsigned_abs() >= 2,
+            _ => same(lhs, rhs) && self.is_below_word(k),
+        }
+    }
+
+    /// The same, since it adds a number to its result that is not negative.
+    fn adds(&self, exact: &[Exact], nth: usize, k: usize) -> bool {
+        let Asks::Signed { op: BinOp::Add, lhs, rhs, .. } = self.checks[nth].asks else {
+            return false;
+        };
+        let other = if self.giver(lhs, nth) == Some(k) {
+            rhs
+        } else if self.giver(rhs, nth) == Some(k) {
+            lhs
+        } else {
+            return false;
+        };
+        let more = match (other, self.giver(other, nth)) {
+            // It has passed its check.
+            (_, Some(g)) if g < k => Some(u32::MAX as u128),
+            (_, Some(g)) => exact[g].most,
+            (Operand::Imm { bits }, _) => Some(word::low(Width::W32, bits) as u128),
+            _ => None,
+        };
+        match (exact[k].most, more) {
+            (Some(most), Some(more)) => exact[nth].is_raw && most + more <= MOST,
+            _ => false,
+        }
+    }
+
+    /// How each check goes into the shared number.
+    fn terms(&self, exact: &[Exact]) -> Vec<Part> {
+        let count = self.checks.len();
+        let part = |c: &Check, e: &Exact| match c.asks {
+            Asks::Signed { .. } if !e.is_raw => Part::Rest,
+            _ => Part::Raw,
+        };
+        let mut terms: Vec<Part> = self.checks.iter().zip(exact).map(|(c, e)| part(c, e)).collect();
+        // A term that tells of another check stays itself.
+        let mut stays: Vec<bool> = (0..count).map(|_| false).collect();
+        for by_product in [true, false] {
+            for k in (0..count).rev() {
+                let tells = |nth: &usize| {
+                    terms[*nth] != Part::Told
+                        && if by_product { self.multiplies(*nth, k) } else { self.adds(exact, *nth, k) }
+                };
+                if terms[k] == Part::Told || stays[k] {
+                    continue;
+                }
+                if let Some(nth) = (k + 1..count).find(tells) {
+                    terms[k] = Part::Told;
+                    stays[nth] = true;
+                }
+            }
+        }
+        terms
+    }
+
+    /// Whether one branch is cheaper than those of the checks.
+    fn gains(&self, terms: &[Part]) -> bool {
+        // The last lines shift the number and test it.
+        let mut gain = -BRANCH - 1;
+        for (c, t) in self.checks.iter().zip(terms) {
+            gain += match c.asks {
+                Asks::Signed { op: BinOp::Mul, .. } => BRANCH + PRODUCT,
+                Asks::Signed { .. } => BRANCH,
+                Asks::Over { .. } | Asks::Carry { .. } => BRANCH + 1,
+                Asks::Above { .. } => BRANCH,
+            };
+            gain -= match t {
+                Part::Raw => 1,
+                Part::Rest => 2,
+                Part::Told => 0,
+            };
+        }
+        gain > 0
+    }
+
+    /// The check whose operation the line is.
+    fn asks_of(&self, inst: &Inst) -> Option<Asks> {
+        let Written::One { dst: to } = edit::written_by(inst) else {
+            return None;
+        };
+        let is_own = |c: &&Check| matches!(c.asks, Asks::Signed { dst, .. } if dst.id == to.id);
+        self.checks.iter().find(is_own).map(|c| c.asks)
+    }
+
+    fn write(&self, f: &Func, out: &mut Func, rows: &Rows, terms: &[Part]) {
+        let first = self.blocks[0];
+        build::start(out, first);
+        let mut wide: Vec<(Reg, Reg)> = Vec::new();
+        for (n, b) in self.blocks.iter().enumerate() {
+            let insts = f.blocks[b.id as usize].insts;
+            for row in insts.first..insts.first + insts.len {
+                let inst = f.insts[row as usize];
+                match (self.asks_of(&inst), inst) {
+                    (Some(Asks::Signed { op, lhs, rhs, dst }), _) => {
+                        let lhs = widened(f, out, rows, &mut wide, lhs);
+                        let rhs = widened(f, out, rows, &mut wide, rhs);
+                        let whole = bin(out, op, lhs, rhs);
+                        wide.push((dst, whole));
+                        build::push(out, Inst::Zext { from: Width::W32, dst, src: whole });
+                    }
+                    (_, Inst::AssumeFits { w: from, dst, src }) if n > 0 => {
+                        build::push(out, Inst::Zext { from, dst, src });
+                    }
+                    _ => edit::copy_row(f, out, inst),
+                }
+            }
+        }
+        // What each check looks at, and the lowest bit that says that it fails.
+        let mut made: Vec<(Reg, u64)> = Vec::new();
+        for c in &self.checks {
+            made.push(match c.asks {
+                Asks::Signed { dst, .. } => match wide.iter().find(|(r, _)| r.id == dst.id) {
+                    Some((_, whole)) => (*whole, 31),
+                    None => unreachable!(),
+                },
+                Asks::Over { of, w } => (of, word::bits(w) as u64),
+                Asks::Above { a, b, w } => {
+                    let (a, b) = (low_of(out, a, w), low_of(out, b, w));
+                    (bin(out, BinOp::Sub, b, a), word::bits(w) as u64)
+                }
+                Asks::Carry { a, b, w } => {
+                    let (a, b) = (low_of(out, a, w), low_of(out, b, w));
+                    (bin(out, BinOp::Add, a, b), word::bits(w) as u64)
+                }
+            });
+        }
+        let test = shared(out, &made, terms);
+        let slow = build::label(out);
+        build::end(out, first, Term::Branch { test, yes: self.next, no: slow });
+        self.write_slow(out, &made, slow);
+        for b in &self.blocks[1..] {
+            build::start(out, *b);
+            build::end(out, *b, Term::Stuck);
+        }
+    }
+
+    /// The checks one by one. Some check fails here, so none is left to ask at the last.
+    fn write_slow(&self, out: &mut Func, made: &[(Reg, u64)], slow: Label) {
+        let mut block = slow;
+        for (k, c) in self.checks.iter().enumerate() {
+            build::start(out, block);
+            if k + 1 == self.checks.len() {
+                build::end(out, block, Term::Jump { to: c.fail });
+                return;
+            }
+            let (test, holds) = match c.asks {
+                Asks::Signed { .. } => {
+                    let low = sign_extended(out, made[k].0);
+                    (Test::Int { cond: Cond::Ne, w: Width::W64, lhs: reg(low), rhs: reg(made[k].0) }, true)
+                }
+                _ => (c.test, c.holds),
+            };
+            let next = build::label(out);
+            let (yes, no) = if holds { (c.fail, next) } else { (next, c.fail) };
+            build::end(out, block, Term::Branch { test, yes, no });
+            block = next;
+        }
+    }
+}
+
+/// The operand of 32 bits as a signed number of 64, which is exact where the operand is the result of a check.
+fn widened(f: &Func, out: &mut Func, rows: &Rows, wide: &mut Vec<(Reg, Reg)>, of: Operand) -> Operand {
+    let src = match of {
+        Operand::Imm { bits } => return imm(bits as u32 as i32 as i64 as u64),
+        Operand::Reg { reg } => reg,
+    };
+    if let Some((_, whole)) = wide.iter().find(|(r, _)| r.id == src.id) {
+        return reg(*whole);
+    }
+    let dst = match rows.line(f, of) {
+        // The last walk would load an upper half anew.
+        Inst::Bin { op: BinOp::Shr, s: Size::S64, lhs, rhs, .. } if same(rhs, imm(32)) && is_single(rows, lhs) => {
+            bin(out, BinOp::Sar, lhs, rhs)
+        }
+        _ => sign_extended(out, src),
+    };
+    if rows.is_single(src) {
+        wide.push((src, dst));
+    }
+    reg(dst)
+}
+
+fn is_single(rows: &Rows, of: Operand) -> bool {
+    matches!(of, Operand::Reg { reg } if rows.is_single(reg))
+}
+
+/// The test that every check passes.
+fn shared(out: &mut Func, made: &[(Reg, u64)], terms: &[Part]) -> Test {
+    let mut sums: Vec<(Reg, u64)> = Vec::new();
+    for ((of, from), part) in made.iter().zip(terms) {
+        let term = match part {
+            Part::Told => continue,
+            Part::Raw => *of,
+            Part::Rest => {
+                let low = sign_extended(out, *of);
+                bin(out, BinOp::Sub, reg(*of), reg(low))
+            }
+        };
+        match sums.iter().position(|(_, by)| by == from) {
+            Some(k) => sums[k].0 = bin(out, BinOp::Or, reg(sums[k].0), reg(term)),
+            None => sums.push((term, *from)),
+        }
+    }
+    let mut lhs = bin(out, BinOp::Shr, reg(sums[0].0), imm(sums[0].1));
+    for (sum, from) in &sums[1..] {
+        let high = bin(out, BinOp::Shr, reg(*sum), imm(*from));
+        lhs = bin(out, BinOp::Or, reg(lhs), reg(high));
+    }
+    Test::Int { cond: Cond::Eq, w: Width::W64, lhs: reg(lhs), rhs: imm(0) }
+}
+
+fn bin(out: &mut Func, op: BinOp, lhs: Operand, rhs: Operand) -> Reg {
+    let dst = build::fresh(out, Class::Int);
+    build::push(out, Inst::Bin { op, s: Size::S64, dst, lhs, rhs });
+    dst
+}
+
+/// The low 32 bits as a signed number of 64.
+fn sign_extended(out: &mut Func, src: Reg) -> Reg {
+    let dst = build::fresh(out, Class::Int);
+    build::push(out, Inst::Sext { from: Width::W32, to: Size::S64, dst, src });
+    dst
+}
+
+/// The low bits with zeros above.
+fn low_of(out: &mut Func, of: Operand, w: Width) -> Operand {
+    match of {
+        Operand::Imm { bits } => imm(word::low(w, bits)),
+        Operand::Reg { reg: src } => {
+            let dst = build::fresh(out, Class::Int);
+            build::push(out, Inst::Zext { from: w, dst, src });
+            reg(dst)
+        }
+    }
+}
+
+/// Returns whether some checks share a branch now. The function is then no longer in the form that `s` knows.
+pub fn merge(f: &mut Func, spare: &mut Func, s: &mut Scratch) -> bool {
+    if s.stopped || f.ninsts > MAX_GROWN_INSTS / 2 || f.nregs > MAX_GROWN_REGS / 2 {
+        return false;
+    }
+    let a = &s.analyses;
+    let is_hot = |b: Label| a.graph.reached[b.id as usize] && a.loops.depth[b.id as usize] > 0;
+    let leaves = |b: Label| match f.blocks[b.id as usize].term {
+        Term::Branch { yes, no, .. } => ends_there(f, yes) != ends_there(f, no),
+        _ => false,
+    };
+    if !(0..f.nblocks).any(|b| is_hot(Label { id: b as u32 }) && leaves(Label { id: b as u32 })) {
+        return false;
+    }
+    let rows = Rows::new(f);
+    let mut list = Regs::new();
+    let mut chains: Vec<(Chain, Vec<Part>)> = Vec::new();
+    let mut is_taken: Vec<bool> = (0..f.nblocks).map(|_| false).collect();
+    let mut added = 0;
+    for i in 0..a.graph.norder {
+        let first = a.graph.order[i];
+        if is_taken[first.id as usize] || !is_hot(first) || !leaves(first) {
+            continue;
+        }
+        let Some(c) = chain_from(f, a, &rows, first, &mut list) else {
+            continue;
+        };
+        let terms = c.terms(&c.exact());
+        if c.gains(&terms) && f.nblocks + added + c.checks.len() < BLOCKS / 2 {
+            added += c.checks.len();
+            for b in &c.blocks {
+                is_taken[b.id as usize] = true;
+            }
+            chains.push((c, terms));
+        }
+    }
+    if chains.is_empty() {
+        return false;
+    }
+    edit::begin(f, spare);
+    edit::name_blocks(f, spare);
+    for b in 0..f.nblocks {
+        if !is_taken[b] {
+            let label = Label { id: b as u32 };
+            build::start(spare, label);
+            edit::copy_insts(f, spare, f.blocks[b].insts);
+            let term = edit::copy_term(f, spare, f.blocks[b].term);
+            build::end(spare, label, term);
+        }
+    }
+    for (c, terms) in &chains {
+        c.write(f, spare, &rows, terms);
+    }
+    if !is_whole(spare, s) {
+        return false;
+    }
+    edit::replace_with(f, spare);
+    s.analyses.update(f);
+    true
+}

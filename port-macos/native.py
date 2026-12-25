@@ -47,18 +47,24 @@ def run(name, step, *options):
 def interfaces(name):
     return [w for d in crates[name][1:] for w in ("--interface", f"{out}/{d}.interface", "--codegen-interface", f"{out}/{d}.codegen-interface")]
 
+# One `interface` step can write both interfaces. An older seed doesn't know the option, and takes a step for each.
+usage = subprocess.run([compiler, "--help"], capture_output=True, text=True)
+writes_both = "--codegen-output" in usage.stdout + usage.stderr
+
 def after(name, steps):
     for d in crates[name][1:]:
         for f in done[d]: f.result()
     if failed: return
     for step in steps:
-        run(name, step, *interfaces(name), *(["--baseline"] if step == "object" else []), crates[name][0])
+        both = f"{out}/{name}.rtc" if step == "interface" and writes_both else None  # it takes no other ending
+        run(name, step, *interfaces(name), *(["--baseline"] if step == "object" else []), *(["--codegen-output", both] if both else []), crates[name][0])
+        if both and os.path.exists(both): os.replace(both, f"{out}/{name}.codegen-interface")
 
 started = time.time()
 with ThreadPoolExecutor(os.cpu_count()) as pool:
     objects = []
     for name in order:
-        done[name] = [pool.submit(after, name, ["interface"]), pool.submit(after, name, ["codegen-interface"])]
+        done[name] = [pool.submit(after, name, [step]) for step in ("interface", *([] if writes_both else ["codegen-interface"]))]
         objects.append(pool.submit(after, name, ["bodies" if optimized else "object"]))
     for f in objects: f.result()
 if optimized and not failed:

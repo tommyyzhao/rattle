@@ -13,7 +13,7 @@ common=(--target aarch64-macos --library-crates core,os,access,global,alloc,heap
 
 precompile() {
   local new crate root needs need below
-  new=$(mktemp -d "$std.XXXXXX"); touch "$new/stamp"
+  new=$(mktemp -d "$std.XXXXXX"); trap "rm -rf '$new'" EXIT; touch "$new/stamp"
   while read -r crate root needs; do
     case " core os access global alloc heap std " in *" $crate "*) ;; *) continue;; esac
     below=(); for need in $needs; do below+=(--interface "$new/$need.rti" --codegen-interface "$new/$need.rtc"); done
@@ -25,7 +25,13 @@ precompile() {
 }
 
 cd build/arm64/rattle
-if [ ! "$std/stamp" -nt "$rattle" ] || [ -n "$(find -L library -name '*.rt' -newer "$std/stamp" -print -quit)" ]; then precompile; fi
+is_stale() { [ ! -e "$std/stamp" ] || [ "$std/stamp" -ot "$rattle" ] || [ -n "$(find -L library -name '*.rt' -newer "$std/stamp" -print -quit)" ]; }
+if is_stale; then
+  # One at a time: the lock lasts as long as this shell's descriptor 9.
+  exec 9> "$std.lock"; perl -e 'open(F, ">&=9"); flock(F, 2)'
+  if is_stale; then precompile; fi
+  exec 9>&-
+fi
 library=(); for crate in core os access global alloc heap std; do library+=("$crate=$std/$crate.rti"); done
 exec "$rattle" build --unproved "${common[@]}" $level --crate-name "$name" --output "$out" \
   "${library[@]}" "$name=$file,core,std,alloc,os,access,heap,global"

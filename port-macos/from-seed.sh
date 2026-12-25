@@ -7,7 +7,7 @@
 # builds itself twice from the sources as they are, to the same bytes.
 set -euo pipefail
 seed=$(realpath "$1"); cd "$(dirname "$0")"; here=$PWD
-library=antt-link/target/release/libantt_link.dylib
+library=antt-link/target/release/libantt_link.dylib; shims=antt-link/src/native_shims.rs
 
 # AnTT, as a library that macOS's loader finds beside the executable.
 dylib() { (cd antt-link && cargo rustc --release --lib --crate-type cdylib --quiet -- \
@@ -21,7 +21,11 @@ stage() {
     options+=(--interface "$here/$3/$crate.interface" --codegen-interface "$here/$3/$crate.codegen-interface"); done
   (cd "$2" && "$1" shims --library-crates core,os,access,heap,global,alloc,std --crate-name antt \
     --output "$here/$3/antt.shims" "${options[@]}" compiler/antt/src/lib.rt)
-  cmp -s "$3/antt.shims" antt-link/src/native_shims.rs || { cp "$3/antt.shims" antt-link/src/native_shims.rs; dylib; }
+  if ! cmp -s "$3/antt.shims" $shims; then
+    echo "The shims changed: AnTT is linked again. Commit $shims, or each new checkout does this too."
+    # If that fails, the old shims come back, so that the next run doesn't take the old library for a new one.
+    cp $shims build/old_shims.rs; cp "$3/antt.shims" $shims; dylib || { cp build/old_shims.rs $shims; exit 1; }
+  fi
   cp "$library" "$3/"
 }
 

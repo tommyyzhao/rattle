@@ -720,6 +720,14 @@ unsafe extern "C" fn rattle_shim_antt_3a_3afacade_3a_3acompute_769a763b3447069b(
 }
 
 #[unsafe(no_mangle)]
+unsafe extern "C" fn rattle_shim_antt_3a_3afacade_3a_3aset_5fstep_5flimit_0b1ddd94a231933b(a0: *mut Box<::antt_facade::Project>, a1: u64) -> () {
+    { type Declared = ::antt_facade::Project; fn check<T: Sized>() {} check::<Declared>() }
+    fn declared<'l0>(a0: &'l0 mut ::antt_facade::Project, a1: u64) -> () { ::antt_facade::Project::set_step_limit(a0, a1) }
+    let result = unsafe { declared(&mut **a0, a1) };
+    result
+}
+
+#[unsafe(no_mangle)]
 unsafe extern "C" fn rattle_shim_antt_3a_3afacade_3a_3acheck_c9ad2cd88fb8571c(a0: Box<::antt_facade::Project>, a1: *mut u8, a1_len: usize, a2: usize) -> Box<::antt_facade::Report> {
     { type Declared = ::antt_facade::Report; fn check<T: Sized>() {} check::<Declared>() }
     { type Declared = ::antt_facade::Project; fn check<T: Sized>() {} check::<Declared>() }

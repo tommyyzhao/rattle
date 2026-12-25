@@ -3,7 +3,8 @@
 # native compiler of this port. No LLVM. AnTT is built as a library beside it.
 #
 # An older seed doesn't know every target and language item that the sources name, so it compiles a copy without them.
-# The seed's `object` step also has only the proved generator. The compiler that it makes knows them, and builds itself twice from the sources as they are, to the same bytes.
+# Its `object` step may have only the proved generator, whose code is slow. The compiler that it makes knows them, and
+# builds itself twice from the sources as they are, to the same bytes.
 set -euo pipefail
 seed=$(realpath "$1"); cd "$(dirname "$0")"; here=$PWD
 library=antt-link/target/release/libantt_link.dylib
@@ -34,7 +35,9 @@ find "$old/rattle"/{build,compiler,library} -name '*.rt' -type l -exec grep -lE 
   mv -f "$file.new" "$file"
 done
 
-stage "$seed" "$here/$old/rattle" build/stage1 --proved
+# A seed that takes `object --unproved` says so in its messages.
+proved=--proved; ! grep -aq 'only `object` and a step' "$seed" || proved=
+stage "$seed" "$here/$old/rattle" build/stage1 $proved
 stage "$here/build/stage1/rattle" "$here/build/arm64/rattle" build/stage2
 stage "$here/build/stage2/rattle" "$here/build/arm64/rattle" build/native-o3
 cmp build/stage2/rattle build/native-o3/rattle; echo "The compiler reproduces itself"

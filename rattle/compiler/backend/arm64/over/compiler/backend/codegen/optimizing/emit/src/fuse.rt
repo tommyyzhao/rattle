@@ -4,8 +4,10 @@
 //! What arm64 can say in fewer words than x86's instructions one by one. Each item keeps its place, and one that isn't
 //! needed any more becomes an instruction of no words. No proof covers this, as none covers `-O3` on arm64.
 
-use machine::{Reg, Size, Width};
-use x64::{A64, AluOp, Cond, Imm, Inst, Keeps, Op, Rm, WideOp};
+use machine::{Reg, Size, Vreg, Width};
+use x64::{
+    A64, AluOp, Cond, FloatLaneOp, Imm, Inst, Keeps, LaneOp, Mix, Narrow, Op, PackedOp, RAX, RDX, Rm, ShiftOp, Whole, WideOp, Xm,
+};
 use x64_asm::Item;
 
 /// `after` says which flags are read after each item, and `labels` which are read from each label on.
@@ -26,7 +28,452 @@ pub fn fuse(items: &mut [Item], after: &[u8], labels: &[u8]) {
             last = k;
         }
     }
+    for k in 1..items.len() {
+        ask_floats(items, k, after, labels, &named);
+        use_zero(items, k, &named);
+    }
+    drop_compares(items, &named);
+    know_masks(items, &named);
     keep_addresses(items, &named);
+    join(items, &named);
+}
+
+/// The operation at `k`, if it is one that the encoder still takes from x86.
+fn coded_at(items: &[Item], k: usize) -> Option<Op> {
+    match items[k] {
+        Item::Inst {
+            inst: Inst::A64 { form: A64::Coded { op, .. } },
+        } => Some(op),
+        _ => None,
+    }
+}
+
+fn lean(op: Op) -> Item {
+    Item::Inst {
+        inst: Inst::A64 {
+            form: A64::Coded { keeps: Keeps::Lean, op },
+        },
+    }
+}
+
+const NOTHING: Item = Item::Inst {
+    inst: Inst::Vzeroupper,
+};
+
+/// The condition that arm64 asks right after `fcmp`, for the one that x86 asks after `ucomis`. x86's `E` also holds
+/// where a number is missing, and arm64 has no such condition.
+fn of_floats(cond: Cond) -> Option<Cond> {
+    match cond {
+        Cond::A => Some(Cond::G),
+        Cond::Ae => Some(Cond::Ge),
+        Cond::B => Some(Cond::L),
+        Cond::Be => Some(Cond::Le),
+        Cond::P | Cond::Np => Some(cond),
+        _ => None,
+    }
+}
+
+/// The item with arm64's condition, if it asks for one of x86's.
+fn asking(item: Item) -> Option<Item> {
+    let (form, op) = match item {
+        Item::Jcc { cond, to } => return Some(Item::Jcc { cond: of_floats(cond)?, to }),
+        Item::Inst { inst: Inst::A64 { form } } => match form {
+            A64::Coded { op, .. } | A64::From { op, .. } => (form, op),
+            _ => return Some(item),
+        },
+        _ => return Some(item),
+    };
+    let op = match op {
+        Op::Set { cond, dst } => Op::Set { cond: of_floats(cond)?, dst },
+        Op::Cmov { cond, s, dst, src } => Op::Cmov { cond: of_floats(cond)?, s, dst, src },
+        _ => return Some(item),
+    };
+    let form = match form {
+        A64::From { keeps, first, .. } => A64::From { keeps, op, first },
+        A64::Coded { keeps, .. } => A64::Coded { keeps, op },
+        _ => return None,
+    };
+    Some(Item::Inst { inst: Inst::A64 { form } })
+}
+
+/// Where all that read the flags of the comparison of floats at `k` can ask by arm64's conditions, they do, and no
+/// second comparison has to make x86's flags.
+fn ask_floats(items: &mut [Item], k: usize, after: &[u8], labels: &[u8], named: &[bool]) {
+    let Some(op) = coded_at(items, k) else {
+        return;
+    };
+    if !matches!(op, Op::Ucomis { .. }) || after[k] == 0 {
+        return;
+    }
+    let mut end = k + 1;
+    while after[end - 1] != 0 {
+        if end == items.len() || asking(items[end]).is_none() {
+            return;
+        }
+        match items[end] {
+            Item::Jcc { to, .. } => {
+                if labels[to.id as usize] != 0 {
+                    return;
+                }
+            }
+            Item::Inst { inst } => {
+                if !matches!(inst, Inst::A64 { .. } | Inst::Vzeroupper) || changes(&inst, sets_flags) {
+                    return;
+                }
+            }
+            _ => {
+                if !is_nothing(&items[end], named) {
+                    return;
+                }
+            }
+        }
+        end += 1;
+    }
+    items[k] = lean(op);
+    for j in k + 1..end {
+        if let Some(item) = asking(items[j]) {
+            items[j] = item;
+        }
+    }
+}
+
+/// Whether some word of the instruction is `such`.
+fn changes(inst: &Inst, such: fn(u32) -> bool) -> bool {
+    let Some(words) = x64_encode::words_of(inst) else {
+        return true;
+    };
+    for k in 0..words.len {
+        if such(words.words[k]) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether the word sets N, Z, C or V. Those that the encoder writes, in the order of the manual's tables.
+fn sets_flags(word: u32) -> bool {
+    word & 0x3F00_0000 == 0x3100_0000
+        || word & 0x7F80_0000 == 0x7200_0000
+        || word & 0x3F00_0000 == 0x2B00_0000
+        || word & 0x7F00_0000 == 0x6A00_0000
+        || word & 0x3FE0_0000 == 0x3A00_0000
+        || word & 0x3FE0_0000 == 0x3A40_0000
+        || word & 0xFF20_FC07 == 0x1E20_2000
+        || word & 0xFF20_0C00 == 0x1E20_0400
+        || word == 0xD500_401F
+        || word & 0xFFFF_FFE0 == 0xD51B_4200
+}
+
+/// Whether the instruction may write general register `n`.
+fn writes(inst: &Inst, n: u32) -> bool {
+    let Some(words) = x64_encode::words_of(inst) else {
+        return true;
+    };
+    for k in 0..words.len {
+        if words.words[k] & 31 == n {
+            return true;
+        }
+    }
+    false
+}
+
+/// Where a register is made 0 shortly before `k`, on every way there, and not written since.
+fn zeroed(items: &[Item], k: usize, reg: Reg, named: &[bool]) -> Option<usize> {
+    let mut at = k;
+    for _ in 0..12 {
+        if at == 0 {
+            return None;
+        }
+        at -= 1;
+        match items[at] {
+            Item::Jcc { .. } => {}
+            Item::Inst {
+                inst: Inst::A64 { form: A64::Coded { op, .. } },
+            } => {
+                let is_zero = match op {
+                    Op::Const { dst, value } => dst.n == reg.n && value == 0,
+                    Op::Alu {
+                        op: AluOp::Xor,
+                        w,
+                        dst,
+                        src: Rm::Reg { reg: other },
+                    } => is_whole(w) && dst.n == reg.n && other.n == reg.n,
+                    _ => false,
+                };
+                if is_zero {
+                    return Some(at);
+                }
+                if let Item::Inst { inst } = items[at] {
+                    if writes(&inst, reg.n) {
+                        return None;
+                    }
+                }
+            }
+            Item::Inst {
+                inst: Inst::A64 { form: A64::From { keeps, op, first } },
+            } => {
+                let form = A64::From { keeps, op, first };
+                if writes(&Inst::A64 { form }, reg.n) {
+                    return None;
+                }
+            }
+            _ => {
+                if !is_nothing(&items[at], named) {
+                    return None;
+                }
+            }
+        }
+    }
+    None
+}
+
+/// A `set` writes the whole register where the rest of it is 0 or is cleared next, and a division of rdx and rax is one
+/// of rax where rdx is 0.
+fn use_zero(items: &mut [Item], k: usize, named: &[bool]) {
+    let Some(op) = coded_at(items, k) else {
+        return;
+    };
+    match op {
+        Op::Set {
+            dst: Rm::Reg { reg },
+            ..
+        } => {
+            if k + 1 < items.len() {
+                if let Some(Op::Movzx {
+                    from: Narrow::N8,
+                    dst,
+                    src: Rm::Reg { reg: from },
+                }) = coded_at(items, k + 1)
+                {
+                    if dst.n == reg.n && from.n == reg.n {
+                        items[k] = lean(op);
+                        items[k + 1] = NOTHING;
+                        return;
+                    }
+                }
+            }
+            if zeroed(items, k, reg, named).is_some() {
+                items[k] = lean(op);
+            }
+        }
+        Op::Wide {
+            op: WideOp::Div, ..
+        } => {
+            if zeroed(items, k, RDX, named).is_some() {
+                items[k] = lean(op);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Whether the instruction only compares registers, or a register and a constant.
+fn compares(inst: &Inst) -> bool {
+    let Inst::A64 {
+        form: A64::Coded { op, .. },
+    } = inst
+    else {
+        return false;
+    };
+    match *op {
+        Op::Alu {
+            op: AluOp::Cmp,
+            src: Rm::Reg { .. },
+            ..
+        }
+        | Op::AluTo {
+            op: AluOp::Cmp,
+            dst: Rm::Reg { .. },
+            ..
+        }
+        | Op::AluImm {
+            op: AluOp::Cmp,
+            dst: Rm::Reg { .. },
+            ..
+        }
+        | Op::Test { a: Rm::Reg { .. }, .. }
+        | Op::TestImm { a: Rm::Reg { .. }, .. } => true,
+        _ => false,
+    }
+}
+
+/// How many words of a comparison are kept to find it again.
+const COMPARED: usize = 3;
+
+/// x86 compares again after an addition, which changes its flags. arm64's additions leave them, so that a comparison of
+/// what was compared last has nothing to do.
+fn drop_compares(items: &mut [Item], named: &[bool]) {
+    let mut held: [u32; COMPARED] = [0; COMPARED];
+    let mut count = 0;
+    for k in 0..items.len() {
+        let Item::Inst { inst } = items[k] else {
+            if !matches!(items[k], Item::Jcc { .. }) && !is_nothing(&items[k], named) {
+                count = 0;
+            }
+            continue;
+        };
+        if matches!(inst, Inst::Vzeroupper) {
+            continue;
+        }
+        let words = match x64_encode::words_of(&inst) {
+            Some(words) if matches!(inst, Inst::A64 { .. }) => words,
+            _ => {
+                count = 0;
+                continue;
+            }
+        };
+        let is_comparison = compares(&inst) && 0 < words.len && words.len <= COMPARED;
+        if is_comparison && words.len == count {
+            let mut is_same = true;
+            for j in 0..count {
+                is_same = is_same && held[j] == words.words[j];
+            }
+            if is_same {
+                items[k] = NOTHING;
+                continue;
+            }
+        }
+        for j in 0..words.len {
+            let word = words.words[j];
+            let mut is_stale = sets_flags(word);
+            for own in 0..count {
+                is_stale = is_stale || reads(held[own], word & 31);
+            }
+            if is_stale {
+                count = 0;
+            }
+        }
+        if is_comparison {
+            count = words.len;
+            for j in 0..count {
+                held[j] = words.words[j];
+            }
+        }
+    }
+}
+
+/// Whether a word of a comparison may read register `n`, which isn't one that it writes first itself.
+fn reads(word: u32, n: u32) -> bool {
+    !matches!(n, 16 | 17 | 19 | 20 | 21 | 22 | 31) && (word >> 5 & 31 == n || word >> 16 & 31 == n)
+}
+
+fn with(whole: u32, reg: Vreg, is_whole: bool) -> u32 {
+    let bit = 1 << (reg.n % 32);
+    if is_whole { whole | bit } else { whole & !bit }
+}
+
+/// Finds the vector registers each of whose bytes is 0 or 255, as comparisons make them. Choosing by such a register and
+/// gathering its signs take fewer words, and so does gathering signs again.
+fn know_masks(items: &mut [Item], named: &[bool]) {
+    let mut whole: u32 = 0;
+    // Whether the register that `signs` keeps a constant in has it.
+    let mut is_ready = false;
+    for k in 0..items.len() {
+        let op = match items[k] {
+            Item::Jcc { .. } => continue,
+            Item::Inst { inst } => match inst {
+                Inst::A64 { form: A64::Coded { op, .. } } => op,
+                Inst::A64 { .. } | Inst::Vzeroupper => continue,
+                _ => {
+                    whole = 0;
+                    is_ready = false;
+                    continue;
+                }
+            },
+            _ => {
+                if !is_nothing(&items[k], named) {
+                    whole = 0;
+                    is_ready = false;
+                }
+                continue;
+            }
+        };
+        let has = |reg: Vreg| whole >> (reg.n % 32) & 1 == 1;
+        match op {
+            Op::Vector {
+                by,
+                dst,
+                first,
+                src,
+            } => {
+                let both = has(first) && matches!(src, Xm::Xmm { xmm } if has(xmm));
+                let gives = match by {
+                    Whole::Lanes { op, .. } => match op {
+                        LaneOp::Eq | LaneOp::Gt => true,
+                        LaneOp::UnpackLow | LaneOp::UnpackHigh => both,
+                        _ => false,
+                    },
+                    Whole::Floats { op, .. } => {
+                        matches!(op, FloatLaneOp::Eq | FloatLaneOp::Ne | FloatLaneOp::Lt | FloatLaneOp::Le)
+                    }
+                    Whole::Packed { op } => {
+                        if op == PackedOp::Pmaddubsw {
+                            is_ready = false;
+                        }
+                        both && matches!(op, PackedOp::Andps | PackedOp::Andnps | PackedOp::Orps | PackedOp::Xorps)
+                    }
+                    _ => false,
+                };
+                whole = with(whole, dst, gives);
+            }
+            Op::Movaps { dst, src } | Op::Pshufd { dst, src, .. } => whole = with(whole, dst, has(src)),
+            Op::ShiftLanes {
+                op,
+                w,
+                dst,
+                count,
+                ..
+            } => {
+                let last = match w {
+                    Width::W8 => 7,
+                    Width::W16 => 15,
+                    Width::W32 => 31,
+                    Width::W64 => 63,
+                };
+                whole = with(whole, dst, op == ShiftOp::Sar && count >= last);
+            }
+            Op::MixLanes {
+                f,
+                dst,
+                first,
+                src,
+            } => {
+                let is_choice = matches!(f, Mix::Tops);
+                if is_choice && has(dst) {
+                    items[k] = lean(op);
+                }
+                let both = has(first) && matches!(src, Xm::Xmm { xmm } if has(xmm));
+                whole = with(whole, dst, is_choice && both);
+            }
+            Op::Signs {
+                w: Width::W8, src, ..
+            } => {
+                items[k] = Item::Inst {
+                    inst: Inst::A64 {
+                        form: A64::Via {
+                            keeps: if has(src) { Keeps::Lean } else { Keeps::Quiet },
+                            op,
+                            at: RAX,
+                            is_known: is_ready,
+                        },
+                    },
+                };
+                is_ready = true;
+            }
+            Op::FloatLoad { dst, .. }
+            | Op::VecLoad { dst, .. }
+            | Op::ToXmm { dst, .. }
+            | Op::FloatArith { dst, .. }
+            | Op::Fma { dst, .. }
+            | Op::IntToFloat { dst, .. }
+            | Op::FloatToFloat { dst, .. } => whole = with(whole, dst, false),
+            Op::Long { .. } => {
+                whole = 0;
+                is_ready = false;
+            }
+            _ => {}
+        }
+    }
 }
 
 /// The labels that some item jumps to or takes the address of.
@@ -223,6 +670,10 @@ fn keep_addresses(items: &mut [Item], named: &[bool]) {
                 forget(&mut held, &inst, false);
                 continue;
             }
+            Inst::A64 { form: A64::Via { .. } } => {
+                forget(&mut held, &inst, true);
+                continue;
+            }
             _ => {
                 held = [None, None];
                 continue;
@@ -286,4 +737,209 @@ fn forget(held: &mut [Option<u32>; 2], inst: &Inst, gives_general: bool) {
             }
         }
     }
+}
+
+/// An access of one register at a base and a distance.
+#[derive(Clone, Copy)]
+struct Access {
+    /// The word with neither registers nor distance: the size, the kind of register, and whether it loads.
+    kind: u32,
+    log: u32,
+    base: u32,
+    by: i32,
+    reg: u32,
+}
+
+/// The form of a pair of such accesses, and the size of one, where arm64 has it.
+fn paired(kind: u32) -> Option<(u32, u32)> {
+    match kind {
+        0x3D80_0000 => Some((0xAD00_0000, 4)),
+        0x3DC0_0000 => Some((0xAD40_0000, 4)),
+        0xFD00_0000 => Some((0x6D00_0000, 3)),
+        0xFD40_0000 => Some((0x6D40_0000, 3)),
+        0xBD00_0000 => Some((0x2D00_0000, 2)),
+        0xBD40_0000 => Some((0x2D40_0000, 2)),
+        0xF900_0000 => Some((0xA900_0000, 3)),
+        0xF940_0000 => Some((0xA940_0000, 3)),
+        0xB900_0000 => Some((0x2900_0000, 2)),
+        0xB940_0000 => Some((0x2940_0000, 2)),
+        _ => None,
+    }
+}
+
+const LOADS: u32 = 1 << 22;
+
+fn access_of(word: u32) -> Option<Access> {
+    let (base, reg) = (word >> 5 & 31, word & 31);
+    let far = word & 0xFFC0_0000;
+    if let Some((_, log)) = paired(far) {
+        return Some(Access {
+            kind: far,
+            log,
+            base,
+            by: ((word >> 10 & 0xFFF) << log) as i32,
+            reg,
+        });
+    }
+    // The same with a signed distance in bytes.
+    let kind = far | 1 << 24;
+    if word & 0x0120_0C00 != 0 {
+        return None;
+    }
+    let (_, log) = paired(kind)?;
+    let low = (word >> 12 & 0x1FF) as i32;
+    Some(Access {
+        kind,
+        log,
+        base,
+        by: if low < 256 { low } else { low - 512 },
+        reg,
+    })
+}
+
+/// One word for both, which may stand in either's place.
+fn pair(a: Access, b: Access) -> Option<u32> {
+    if a.kind != b.kind || a.base != b.base {
+        return None;
+    }
+    let (form, log) = paired(a.kind)?;
+    let size = 1 << log;
+    let (low, high) = if a.by < b.by { (a, b) } else { (b, a) };
+    if high.by - low.by != size || low.by % size != 0 || low.by < -64 * size || low.by >= 64 * size {
+        return None;
+    }
+    let is_load = a.kind & LOADS != 0;
+    let is_general = a.kind & 1 << 26 == 0;
+    if is_load && (a.reg == b.reg || is_general && a.reg == a.base) {
+        return None;
+    }
+    let steps = ((low.by >> log) + 128) as u32 % 128;
+    Some(form | steps << 15 | high.reg << 10 | low.base << 5 | low.reg)
+}
+
+/// The access at `base` that a word makes at a base and an index, if `sum` puts those two in `base`.
+fn at_sum(word: u32, sum: u32) -> Option<Access> {
+    if word & 0x0120_0C00 != 0x0020_0800 || word & 0xE000 != 0x6000 {
+        return None;
+    }
+    let kind = word & 0xFFC0_0000 | 1 << 24;
+    let (_, log) = paired(kind)?;
+    let by = if word & 1 << 12 != 0 { log } else { 0 };
+    let is_same = sum & 0xFFE0_0000 == 0x8B00_0000
+        && sum >> 10 & 63 == by
+        && sum >> 5 & 31 == word >> 5 & 31
+        && sum >> 16 & 31 == word >> 16 & 31;
+    if !is_same {
+        return None;
+    }
+    Some(Access {
+        kind,
+        log,
+        base: sum & 31,
+        by: 0,
+        reg: word & 31,
+    })
+}
+
+/// A field that a shift to the right brings down and a mask or an extension cuts, both in the register `d`.
+fn field(shift: u32, cut: u32) -> Option<u32> {
+    // `lsr w, w, #by` and `lsr x, x, #by`.
+    let size = if shift & 0xFFC0_FC00 == 0x5300_7C00 {
+        32
+    } else if shift & 0xFFC0_FC00 == 0xD340_FC00 {
+        64
+    } else {
+        return None;
+    };
+    let (d, n, by) = (shift & 31, shift >> 5 & 31, shift >> 16 & 63);
+    if cut & 31 != d || cut >> 5 & 31 != d {
+        return None;
+    }
+    // `and w, w, #ones` or `ubfx w, w, #0, #count`, and the same of 64 bits.
+    let is_mask = cut & 0xFFFF_0000 == 0x1200_0000 && cut >> 15 & 1 == 0 || cut & 0xFFFF_0000 == 0x9240_0000;
+    let is_low = cut & 0xFFFF_0000 == 0x5300_0000 || cut & 0xFFFF_0000 == 0xD340_0000;
+    if !is_mask && !is_low {
+        return None;
+    }
+    let count = (cut >> 10 & 63) + 1;
+    let is_word = cut >> 31 == 0;
+    if is_word && count > 32 || count == 64 {
+        return None;
+    }
+    let top = if by + count > size { size - 1 } else { by + count - 1 };
+    let form = if size == 32 { 0x5300_0000 } else { 0xD340_0000 };
+    Some(form | by << 16 | top << 10 | n << 5 | d)
+}
+
+/// The words of what may be joined: an operation on registers and memory, and nothing that a table names.
+fn plain_words(items: &[Item], k: usize) -> Option<([u32; 2], usize)> {
+    let Item::Inst { inst } = items[k] else {
+        return None;
+    };
+    match inst {
+        Inst::A64 { form } => {
+            if matches!(form, A64::Far { .. } | A64::Store { .. }) {
+                return None;
+            }
+        }
+        _ => return None,
+    }
+    let words = x64_encode::words_of(&inst)?;
+    match words.len {
+        1 => Some(([words.words[0], 0], 1)),
+        2 => Some(([words.words[0], words.words[1]], 2)),
+        _ => None,
+    }
+}
+
+/// Two neighbors that one word can stand for: accesses side by side, and a shift and a mask.
+fn join(items: &mut [Item], named: &[bool]) {
+    let mut last: Option<usize> = None;
+    for k in 0..items.len() {
+        if is_nothing(&items[k], named) {
+            continue;
+        }
+        let Some((words, count)) = plain_words(items, k) else {
+            last = None;
+            continue;
+        };
+        if let Some(before) = last {
+            if let Some((old, had)) = plain_words(items, before) {
+                if let Some(new) = joined(old, had, words, count) {
+                    items[before] = NOTHING;
+                    items[k] = Item::Inst {
+                        inst: Inst::A64 { form: A64::Joined { words: new } },
+                    };
+                }
+            }
+        }
+        last = Some(k);
+    }
+}
+
+fn joined(old: [u32; 2], had: usize, new: [u32; 2], count: usize) -> Option<[u32; 2]> {
+    if had == 1 && count == 1 {
+        if let Some(word) = field(old[0], new[0]) {
+            return Some([word, 0]);
+        }
+        return Some([pair(access_of(old[0])?, access_of(new[0])?)?, 0]);
+    }
+    if had == 2 && count == 1 {
+        // The sum is in a register that neither access writes.
+        let sum = old[0];
+        let (a, b) = (access_of(old[1])?, access_of(new[0])?);
+        if sum & 0xFFE0_0000 != 0x8B00_0000 || a.base != sum & 31 {
+            return None;
+        }
+        return Some([sum, pair(a, b)?]);
+    }
+    if had == 1 && count == 2 {
+        let a = at_sum(old[0], new[0])?;
+        let is_general_load = a.kind & LOADS != 0 && a.kind & 1 << 26 == 0;
+        if is_general_load && (a.reg == new[0] >> 5 & 31 || a.reg == new[0] >> 16 & 31) {
+            return None;
+        }
+        return Some([new[0], pair(a, access_of(new[1])?)?]);
+    }
+    None
 }

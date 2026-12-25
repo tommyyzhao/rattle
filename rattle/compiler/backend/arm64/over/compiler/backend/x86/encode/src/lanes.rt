@@ -41,8 +41,14 @@ fn copy(w: &mut Words, d: u32, n: u32) {
 
 /// Where the mask in `mask` is set `a`, and else `b`.
 fn choose(w: &mut Words, d: u32, mask: u32, a: u32, b: u32) {
-    w.three(0x6E60_1C00, mask, a, b);
-    copy(w, d, mask);
+    if d == a {
+        w.three(0x6EE0_1C00, d, b, mask);
+    } else if d == b {
+        w.three(0x6EA0_1C00, d, a, mask);
+    } else {
+        w.three(0x6E60_1C00, mask, a, b);
+        copy(w, d, mask);
+    }
 }
 
 /// A constant of 8 bits, in the form that `opcode` says.
@@ -128,27 +134,6 @@ fn on_floats(w: &mut Words, op: FloatLaneOp, f: Float, d: u32, a: u32, b: u32) {
     }
 }
 
-/// Floats to signed numbers of 32 bits. A NaN, and what doesn't fit, gives the least.
-fn singles_to_ints(w: &mut Words, d: u32, b: u32) {
-    spread(w, 0x4F00_6400, U, 0x4F);
-    w.three(0x6EA0_E400, S, U, b);
-    w.two(0x4EA1_B800, T, b);
-    spread(w, 0x4F00_6400, U, 0x80);
-    choose(w, d, S, T, U);
-}
-
-fn doubles_to_ints(w: &mut Words, d: u32, b: u32) {
-    w.put(0xD2E0_0000 | 0x41E0 << 5 | ADDRESS);
-    w.two(0x4E08_0C00, U, ADDRESS);
-    w.three(0x6EE0_E400, S, U, b);
-    w.two(0x4EE1_B800, T, b);
-    w.two(0x0EA1_4800, T, T);
-    w.two(0x0EA1_2800, S, S);
-    spread(w, 0x0F00_6400, U, 0x80);
-    w.three(0x2E60_1C00, S, T, U);
-    copy(w, d, S);
-}
-
 fn packed(w: &mut Words, op: PackedOp, d: u32, a: u32, b: u32) {
     match op {
         PackedOp::Andps => w.three(0x4E20_1C00, d, a, b),
@@ -192,14 +177,18 @@ fn packed(w: &mut Words, op: PackedOp, d: u32, a: u32, b: u32) {
             w.two(0x6EA0_2800, d, T);
         }
         PackedOp::Cvtdq2ps => w.two(0x4E21_D800, d, b),
-        PackedOp::Cvttps2dq => singles_to_ints(w, d, b),
+        // A NaN gives 0, and what doesn't fit the nearest number that does, as of `FloatToInt`.
+        PackedOp::Cvttps2dq => w.two(0x4EA1_B800, d, b),
         PackedOp::Cvtps2pd => w.two(0x0E61_7800, d, b),
         PackedOp::Cvtpd2ps => w.two(0x0E61_6800, d, b),
         PackedOp::Cvtdq2pd => {
             w.two(0x0F20_A400, T, b);
             w.two(0x4E61_D800, d, T);
         }
-        PackedOp::Cvttpd2dq => doubles_to_ints(w, d, b),
+        PackedOp::Cvttpd2dq => {
+            w.two(0x4EE1_B800, T, b);
+            w.two(0x0EA1_4800, d, T);
+        }
         PackedOp::Pmaddubsw => {
             w.two(0x2F08_A400, T, a);
             w.two(0x0F08_A400, U, b);
@@ -310,6 +299,10 @@ fn shuffle(w: &mut Words, d: u32, n: u32, order: u32) {
         0xFA => w.three(0x4E80_7800, d, n, n),
         0x88 => w.three(0x4E80_1800, d, n, n),
         0xDD => w.three(0x4E80_5800, d, n, n),
+        0x1B => {
+            w.two(0x4EA0_0800, T, n);
+            w.three(0x6E00_4000, d, T, T);
+        }
         _ => {
             for k in 0..4 {
                 let from = order >> (2 * k) & 3;
@@ -320,14 +313,20 @@ fn shuffle(w: &mut Words, d: u32, n: u32, order: u32) {
     }
 }
 
-/// The top bit of each lane.
-fn signs(w: &mut Words, width: Width, d: u32, n: u32) {
+/// The top bit of each lane. For lanes of 8 bits `R` takes a bit for each, unless it has them already.
+fn signs(w: &mut Words, width: Width, is_whole: bool, d: u32, n: u32) {
     match width {
         Width::W8 => {
-            w.constant(ADDRESS, 0x8040_2010_0804_0201);
-            w.two(0x4E08_0C00, U, ADDRESS);
-            w.two(0x4F09_0400, T, n);
-            w.three(0x4E20_1C00, T, T, U);
+            if !w.is_known {
+                w.constant(ADDRESS, 0x8040_2010_0804_0201);
+                w.two(0x4E08_0C00, R, ADDRESS);
+            }
+            if is_whole {
+                w.three(0x4E20_1C00, T, n, R);
+            } else {
+                w.two(0x4F09_0400, T, n);
+                w.three(0x4E20_1C00, T, T, R);
+            }
             w.three(0x6E00_4000, U, T, T);
             w.three(0x4E00_3800, T, T, U);
             w.two(0x4E71_B800, T, T);
@@ -335,21 +334,15 @@ fn signs(w: &mut Words, width: Width, d: u32, n: u32) {
         }
         Width::W32 => {
             w.two(0x6F21_0400, T, n);
-            w.two(0x4E08_3C00, ADDRESS, T);
-            w.two(0x4E18_3C00, VALUE, T);
-            w.three(0xAA40_0000 | 31 << 10, ADDRESS, ADDRESS, ADDRESS);
-            w.three(0xAA40_0000 | 31 << 10, VALUE, VALUE, VALUE);
-            if let Some(three) = bitmask::fields(3) {
-                w.two(0x9200_0000 | three, ADDRESS, ADDRESS);
-            }
-            w.field(0x3300_0000, Size::S64, ADDRESS, VALUE, 62, 1);
-            w.copy(Size::S64, d, ADDRESS);
+            w.two(0x6F61_1400, T, T);
+            w.two(0x0E04_3C00, ADDRESS, T);
+            w.two(0x0E14_3C00, VALUE, T);
+            w.three(0x2A00_0000 | 2 << 10, d, ADDRESS, VALUE);
         }
         Width::W64 => {
-            w.two(0x4E08_3C00, ADDRESS, n);
-            w.two(0x4E18_3C00, VALUE, n);
-            w.shift_right(Size::S64, ADDRESS, ADDRESS, 63);
-            w.shift_right(Size::S64, VALUE, VALUE, 63);
+            w.two(0x6F41_0400, T, n);
+            w.two(0x4E08_3C00, ADDRESS, T);
+            w.two(0x4E18_3C00, VALUE, T);
             w.three(0xAA00_0000 | 1 << 10, d, ADDRESS, VALUE);
         }
         Width::W16 => w.is_bad = true,
@@ -368,7 +361,8 @@ fn whole(w: &mut Words, by: Whole, d: u32, a: u32, b: u32) {
     }
 }
 
-pub fn operation(w: &mut Words, op: Op) {
+/// `is_lean` says that each byte of the mask that it reads is 0 or 255.
+pub fn operation(w: &mut Words, op: Op, is_lean: bool) {
     match op {
         Op::Movaps { dst, src } => {
             let (d, n) = (w.v(dst), w.v(src));
@@ -400,7 +394,7 @@ pub fn operation(w: &mut Words, op: Op) {
         }
         Op::Signs { w: width, dst, src } => {
             let (d, n) = (w.g(dst), w.v(src));
-            signs(w, width, d, n);
+            signs(w, width, is_lean, d, n);
         }
         Op::MixLanes {
             f,
@@ -413,6 +407,7 @@ pub fn operation(w: &mut Words, op: Op) {
             match f {
                 Mix::Singles => w.three(0x4E20_CC00, d, a, b),
                 Mix::Doubles => w.three(0x4E60_CC00, d, a, b),
+                Mix::Tops if is_lean => w.three(0x6E60_1C00, d, b, a),
                 Mix::Tops => {
                     w.two(0x4F09_0400, T, d);
                     choose(w, d, T, b, a);

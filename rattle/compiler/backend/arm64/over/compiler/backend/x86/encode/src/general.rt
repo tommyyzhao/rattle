@@ -22,6 +22,8 @@ pub enum Need {
     /// Of 8 or 16 bits: whether they are equal and, after a comparison, which are less without a sign.
     Order,
     All,
+    /// Of floats: arm64's own. Of anything else: none, in fewer words, as `Keeps::Lean` says.
+    Lean,
 }
 
 const STACK: u32 = 4;
@@ -63,6 +65,13 @@ pub fn instruction(w: &mut Words, inst: &Inst) {
                 let at = w.whole_address(mem);
                 let (size, r) = (log_of(width) << 30, w.g(reg));
                 w.two(0x089F_FC00 | size, r, at);
+            }
+            A64::Joined { words } => {
+                for word in words {
+                    if word != 0 {
+                        w.put(word);
+                    }
+                }
             }
             A64::Far { dst } => {
                 let d = w.g(dst);
@@ -119,6 +128,7 @@ fn need_of(keeps: Keeps) -> Need {
         Keeps::Fits => Need::Fits,
         Keeps::Order => Need::Order,
         Keeps::Quiet => Need::None,
+        Keeps::Lean => Need::Lean,
     }
 }
 
@@ -277,6 +287,7 @@ fn alu(w: &mut Words, need: Need, op: AluOp, s: Size, d: u32, a: u32, b: u32) {
             no_carry(w, need);
         }
         AluOp::Sub => w.three(0x4B00_0000 | sf(s) | sets, d, a, b),
+        AluOp::Cmp if need == Need::None => {}
         AluOp::Cmp => w.three(0x6B00_0000 | sf(s), ZERO, a, b),
         AluOp::And => {
             w.three(0x0A00_0000 | sf(s) | sets * 3, d, a, b);
@@ -315,6 +326,9 @@ fn alu_constant(w: &mut Words, need: Need, op: AluOp, s: Size, d: u32, a: u32, v
         Size::S32 => bitmask::fields_32(value as u32),
         Size::S64 => bitmask::fields(value),
     };
+    if op == AluOp::Cmp && need == Need::None {
+        return;
+    }
     let is_short = far < 4096 || (far < 1 << 24 && far % 4096 == 0);
     let imm = if far < 4096 {
         (far as u32) << 10
@@ -732,24 +746,37 @@ fn divide(w: &mut Words, signed: bool, s: Size, b: u32) {
             w.put(0x9B00_8000 | VALUE << 16 | ADDRESS << 10 | 2);
         }
         (false, Size::S64) => {
+            // Past the five words that divide 64 bits.
             w.put(0xB500_00A2);
-            w.three(0x9AC0_0800, ADDRESS, 0, b);
-            w.three(0x9B00_8000, 2, ADDRESS, b);
-            w.put(0xAA10_03E0);
-            w.put(0x1400_000B);
-            w.three(0xAA00_0000, VALUE, ZERO, b);
-            w.put(0xD280_0810);
-            w.put(0xBA00_0000);
-            w.put(0xBA02_0042);
-            w.put(0xFA51_3042);
-            w.put(0x5400_0043);
-            w.put(0xCB11_0042);
-            w.put(0xD100_0610);
-            w.put(0xB5FF_FF50);
-            w.put(0xBA00_0000);
+            divide_low(w, s, b);
+            w.put(0x1400_0000 | (LONG_DIVISION.len() + 5) as u32 - 1);
+            w.two(0xDAC0_1000, ADDRESS, b);
+            w.two(0x9E67_0000, 16, ADDRESS);
+            w.three(0x9AC0_2000, VALUE, b, ADDRESS);
+            for word in LONG_DIVISION {
+                w.put(word);
+            }
         }
     }
 }
+
+/// Divides rax alone, where rdx is 0.
+fn divide_low(w: &mut Words, s: Size, b: u32) {
+    w.three(0x1AC0_0800 | sf(s), ADDRESS, 0, b);
+    w.three(0x1B00_8000 | sf(s), 2, ADDRESS, b);
+    w.three(0x2A00_0000 | sf(s), 0, ZERO, ADDRESS);
+}
+
+/// Divides rdx and rax by X17, a divisor whose top bit is set, after shifting them as far as D16 says it was: Knuth's
+/// algorithm D with two digits of 32 bits, each at most two too large before it is put right.
+const LONG_DIVISION: [u32; 43] = [
+    0x2A30_03F3, 0xD341_FC14, 0x9AD3_2694, 0x9AD0_2042, 0xAA14_0042, 0x9AD0_2000, 0xD360_FE33, 0x9AD3_0854,
+    0x9B13_8A95, 0xD360_FE96, 0xB500_00D6, 0x9BB1_7E96, 0xD360_FC10, 0xAA15_8210, 0xEB10_02DF, 0x5400_00A9,
+    0xD100_0694, 0x8B13_02B5, 0xD360_FEB6, 0xB4FF_FED6, 0xD360_FC10, 0xAA02_8210, 0x9B11_C282, 0xB360_7E80,
+    0x9AD3_0854, 0x9B13_8A95, 0xD360_FE96, 0xB500_00D6, 0x9BB1_7E96, 0x2A00_03F0, 0xAA15_8210, 0xEB10_02DF,
+    0x5400_00A9, 0xD100_0694, 0x8B13_02B5, 0xD360_FEB6, 0xB4FF_FED6, 0x2A00_03F0, 0xAA02_8210, 0x9B11_C282,
+    0xB340_7E80, 0x9E66_0210, 0x9AD0_2442,
+];
 
 fn bit_count(w: &mut Words, need: Need, op: BitsOp, s: Size, d: u32, a: u32) {
     match op {
@@ -888,39 +915,6 @@ fn float_arithmetic(w: &mut Words, op: FloatOp, f: Float, dst: Vreg, first: Vreg
         Some((opcode, true)) => w.three(opcode | type_of(f), d, a, b),
         Some((opcode, false)) => w.two(opcode | type_of(f), d, b),
         None => w.is_bad = true,
-    }
-}
-
-/// Toward zero. A NaN, and what doesn't fit, gives the least number.
-fn truncate(w: &mut Words, need: Need, f: Float, s: Size, d: u32, x: u32) {
-    if need != Need::None {
-        w.put(0xD53B_4200 | RIGHT);
-    }
-    w.two(0x1E38_0000 | sf(s) | type_of(f), d, x);
-    let limit = match (f, s) {
-        (Float::F32, Size::S32) => 0x4F00,
-        (Float::F32, Size::S64) => 0x5F00,
-        (Float::F64, Size::S32) => 0x41E0,
-        (Float::F64, Size::S64) => 0x43E0,
-    };
-    match f {
-        Float::F32 => {
-            w.put(0x52A0_0000 | limit << 5 | ADDRESS);
-            w.two(0x1E27_0000, 16, ADDRESS);
-        }
-        Float::F64 => {
-            w.put(0xD2E0_0000 | limit << 5 | ADDRESS);
-            w.two(0x9E67_0000, 16, ADDRESS);
-        }
-    }
-    w.put(0x1E20_2000 | type_of(f) | 16 << 16 | x << 5);
-    match s {
-        Size::S32 => w.put(0x52B0_0000 | ADDRESS),
-        Size::S64 => w.put(0xD2F0_0000 | ADDRESS),
-    }
-    w.three(0x1A80_4000 | sf(s), d, d, ADDRESS);
-    if need != Need::None {
-        w.put(0xD51B_4200 | RIGHT);
     }
 }
 
@@ -1071,11 +1065,19 @@ fn operation(w: &mut Words, need: Need, op: Op) {
             match op {
                 WideOp::Mul => wide_product(w, need, false, s, b),
                 WideOp::Imul => wide_product(w, need, true, s, b),
+                WideOp::Div if need == Need::Lean => divide_low(w, s, b),
                 WideOp::Div => divide(w, false, s, b),
                 WideOp::Idiv => divide(w, true, s, b),
             }
         }
         Op::Cdq { s } => w.shift_signed(s, 2, 0, bits(s) - 1),
+        Op::Set {
+            cond,
+            dst: Rm::Reg { reg },
+        } if need == Need::Lean => {
+            let d = w.g(reg);
+            take_flag(w, d, condition(cond));
+        }
         Op::Set { cond, dst } => {
             take_flag(w, LEFT, condition(cond));
             match dst {
@@ -1120,6 +1122,10 @@ fn operation(w: &mut Words, need: Need, op: Op) {
             let b = read(w, src, log(s));
             match s {
                 Size::S64 => {
+                    if h == l {
+                        w.three(0x9BC0_7C00, h, 2, b);
+                        return;
+                    }
                     w.three(0x9BC0_7C00, ADDRESS, 2, b);
                     w.three(0x9B00_7C00, l, 2, b);
                     w.three(0xAA00_0000, h, ZERO, ADDRESS);
@@ -1184,7 +1190,9 @@ fn operation(w: &mut Words, need: Need, op: Op) {
                 let a = w.v(a);
                 let b = read_float(w, b, f);
                 w.three(0x1E20_2000 | type_of(f), 0, a, b);
-                w.three(0x1E20_7400 | type_of(f), 5, a, b);
+                if need != Need::Lean {
+                    w.three(0x1E20_7400 | type_of(f), 5, a, b);
+                }
             }
         }
         Op::IntToFloat { f, s, dst, src, .. } => {
@@ -1195,7 +1203,8 @@ fn operation(w: &mut Words, need: Need, op: Op) {
         Op::FloatToInt { f, s, dst, src } => {
             let d = w.g(dst);
             let x = read_float(w, src, f);
-            truncate(w, need, f, s, d, x);
+            // A NaN gives 0, and what doesn't fit the nearest number that does. `cast.rt` counts on it.
+            w.two(0x1E38_0000 | sf(s) | type_of(f), d, x);
         }
         Op::FloatToFloat { to, dst, src, .. } => {
             let d = w.v(dst);
@@ -1210,7 +1219,7 @@ fn operation(w: &mut Words, need: Need, op: Op) {
                 }
             }
         }
-        _ => lanes::operation(w, op),
+        _ => lanes::operation(w, op, need == Need::Lean),
     }
 }
 

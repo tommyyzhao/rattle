@@ -429,6 +429,8 @@ pub enum A64 {
     Store { w: Width, mem: Mem, reg: Reg },
     /// The address of a symbol, which the linker fills in.
     Far { dst: Reg },
+    /// Words that take the place of two instructions'. A 0 is none.
+    Joined { words: [u32; 2] },
 }
 
 /// Which flags an operation of arm64's leaves as x86's would.
@@ -444,4 +446,8 @@ pub enum Keeps {
     Order,
     /// All but PF, or, if it compares floats, all but SF and OF.
     Full,
+    /// None, or of floats those that arm64 gives, where what is around the operation makes it shorter: a comparison of
+    /// floats whose readers ask by arm64's conditions, a choice by a mask or its signs where each byte is 0 or 255, a
+    /// `set` of a register that is 0 above, and a division whose upper half is 0.
+    Lean,
 }

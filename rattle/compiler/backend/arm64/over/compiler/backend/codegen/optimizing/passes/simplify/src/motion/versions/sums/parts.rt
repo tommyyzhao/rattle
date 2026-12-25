@@ -1,0 +1,700 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! The sums of a loop, what each turn may add to them, and the facts that the check is to follow.
+
+ghost { from Rattle.mid.specs.TheConstants use INSTS };
+ghost { from Rattle.simplify.specs.Kept use Good };
+ghost {
+  from Rattle.simplify.specs.TheConstants use motion-versions-sums-parts-MAX_LINKS as MAX_LINKS
+};
+ghost { from Rattle.simplify.specs.Checks.Versions use Gathered as Gathered_, Listed };
+
+use crate::motion::versions::check::room::{FAR, HALF, between, far_of, has_turns, high_product, product, shifted};
+use crate::motion::versions::plan::{AT_ONCE, Fact, Space};
+use crate::motion::versions::search::blocks::Blocks;
+use crate::motion::versions::search::count::writer;
+use ids::{Label, Run};
+use machine::{Size, Width};
+use mid::{BLOCKS, BinOp, Cond, DivOp, Func, Inst, Operand, Reg, Term, Test, UnOp};
+use mid_func::operand::{imm, reg, same};
+use support::word;
+
+pub const MAX_SUMS: usize = 3;
+
+/// The most registers through which a sum goes in a turn.
+pub const MAX_LINKS: usize = 8;
+
+/// A version for fewer turns does not pay.
+const LEAST_TURNS: u64 = 1024;
+
+/// A test that a sum is low enough at the start, and its fact.
+#[derive(Clone, Copy)]
+pub struct Low {
+    pub test: Test,
+    pub fact: u64,
+}
+
+fn is_low(phi: Reg, top: u64) -> Test {
+    Test::Int {
+        cond: Cond::Ule,
+        w: Width::W64,
+        lhs: reg(phi),
+        rhs: imm(top / 2),
+    }
+}
+
+/// The registers that hold one sum, each with what was added so far.
+#[derive(Drop)]
+struct Links {
+    regs: [Reg; MAX_LINKS],
+    added: [u64; MAX_LINKS],
+    len: usize,
+    each: u64,
+    /// Whether the sum has a sign.
+    signed: bool,
+}
+
+#[derive(Drop)]
+pub struct Parts {
+    pub facts: [Fact; AT_ONCE],
+    pub len: usize,
+    /// A sum with a sign has two.
+    pub lows: [Low; 2 * MAX_SUMS],
+    pub nlows: usize,
+    nsums: usize,
+    counter: Reg,
+    has_signs: bool,
+    pub turns: u64,
+    /// The facts that hold as a turn starts, as it ends, and that one is left.
+    pub fresh: u64,
+    pub spent: u64,
+    pub left: u64,
+}
+
+/// How many lines a bound is followed through.
+const DEPTH: u32 = 6;
+
+/// The most that the operand holds.
+fn bound(f: &Func, blocks: &Blocks, x: Operand) -> Option<u64> {
+    bound_in(f, blocks, x, DEPTH)
+}
+
+fn all_of(s: Size) -> u64 {
+    match s {
+        Size::S32 => HALF,
+        Size::S64 => u64::MAX,
+    }
+}
+
+fn bound_in(f: &Func, blocks: &Blocks, x: Operand, depth: u32) -> Option<u64> {
+    if let Operand::Imm { bits } = x {
+        return Some(bits);
+    }
+    if depth == 0 {
+        return None;
+    }
+    let of = |x: Operand| bound_in(f, blocks, x, depth - 1);
+    let least = |x: Option<u64>, y: u64| match x {
+        Some(x) => x.min(y),
+        None => y,
+    };
+    match writer(f, blocks, x)? {
+        Inst::Load { w, .. } => Some(word::mask(w)),
+        Inst::Zext { from, src, .. } => Some(least(of(reg(src)), word::mask(from))),
+        Inst::Set { .. } => Some(1),
+        Inst::Un {
+            op: UnOp::CountOnes | UnOp::LeadingZeros | UnOp::TrailingZeros,
+            s,
+            ..
+        } => Some(if matches!(s, Size::S32) { 32 } else { 64 }),
+        Inst::Div {
+            op,
+            s,
+            lhs,
+            rhs: Operand::Imm { bits },
+            ..
+        } if 0 < bits && bits <= all_of(s) => match op {
+            DivOp::Div => Some(of(lhs)? / bits),
+            DivOp::Rem => Some(bits - 1),
+            _ => None,
+        },
+        Inst::Select { test, yes, no, .. } => match distance(f, blocks, test, yes, no) {
+            Some((x, y)) => Some(of(x)?.max(of(y)?)),
+            None => Some(of(yes)?.max(of(no)?)),
+        },
+        Inst::Bin { op, s, lhs, rhs, .. } => match (op, rhs) {
+            (BinOp::And, _) => match (of(lhs), of(rhs)) {
+                (Some(x), Some(y)) => Some(x.min(y)),
+                (one, other) => one.or(other),
+            },
+            (BinOp::Or | BinOp::Xor, _) => {
+                let most = of(lhs)?.max(of(rhs)?);
+                Some(if most == 0 { 0 } else { u64::MAX >> most.leading_zeros() })
+            }
+            (BinOp::Add, _) => of(lhs)?.checked_add(of(rhs)?),
+            (BinOp::Mul, _) => product(of(lhs)?, of(rhs)?),
+            (BinOp::MulHigh, _) => Some(high_product(s, of(lhs)?, of(rhs)?)),
+            (BinOp::Shr, Operand::Imm { bits }) => {
+                let all = shifted(s, bits)?;
+                Some(least(of(lhs).map(|x| x >> bits), all))
+            }
+            (BinOp::Shl, Operand::Imm { bits }) => {
+                shifted(s, bits)?;
+                let most = of(lhs)?;
+                if most <= u64::MAX >> bits { Some(most << bits) } else { None }
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The two numbers, if the choice is of the larger less the smaller.
+fn distance(f: &Func, blocks: &Blocks, test: Test, yes: Operand, no: Operand) -> Option<(Operand, Operand)> {
+    let Test::Int {
+        cond: Cond::Ult | Cond::Ule | Cond::Ugt | Cond::Uge,
+        lhs,
+        rhs,
+        ..
+    } = test
+    else {
+        return None;
+    };
+    let is_difference = |x: Operand| match writer(f, blocks, x) {
+        Some(Inst::Bin {
+            op: BinOp::Sub,
+            lhs: a,
+            rhs: b,
+            ..
+        }) => same(a, lhs) && same(b, rhs) || same(a, rhs) && same(b, lhs),
+        _ => false,
+    };
+    if is_difference(yes) && is_difference(no) { Some((lhs, rhs)) } else { None }
+}
+
+/// How far from 0 the operand may be, as a signed number of 64 bits.
+fn reach(f: &Func, blocks: &Blocks, x: Operand, depth: u32) -> Option<u64> {
+    if let Operand::Imm { bits } = x {
+        return Some((bits as i64).unsigned_abs());
+    }
+    if let Some(most) = bound(f, blocks, x) {
+        if most <= FAR {
+            return Some(most);
+        }
+    }
+    if depth == 0 {
+        return None;
+    }
+    let of = |x: Operand| reach(f, blocks, x, depth - 1);
+    match writer(f, blocks, x)? {
+        Inst::Sext {
+            from, to: Size::S64, ..
+        } => Some(far_of(from)),
+        Inst::Select { yes, no, .. } => Some(of(yes)?.max(of(no)?)),
+        Inst::Bin {
+            op,
+            s: Size::S64,
+            lhs,
+            rhs,
+            ..
+        } => match op {
+            BinOp::Add | BinOp::Sub => of(lhs)?.checked_add(of(rhs)?),
+            BinOp::Mul => product(of(lhs)?, of(rhs)?),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn traps(f: &Func, to: Label) -> bool {
+    matches!(f.blocks[to.id as usize % BLOCKS].term, Term::Stuck)
+}
+
+/// The test before a panic, if the block ends in one.
+fn guard(f: &Func, block: Label) -> Option<Test> {
+    let term = &f.blocks[block.id as usize % BLOCKS].term;
+    match *term {
+        Term::Branch { test, yes, no } if traps(f, yes) || traps(f, no) => Some(test),
+        _ => None,
+    }
+}
+
+/// The same, or a test that was raised from before a panic, and leads to the rest of it.
+fn early_guard(f: &Func, block: Label) -> Option<Test> {
+    let term = &f.blocks[block.id as usize % BLOCKS].term;
+    match *term {
+        Term::Branch { test, yes, .. } if guard(f, yes).is_some() => Some(test),
+        _ => guard(f, block),
+    }
+}
+
+/// Whether the loop makes a test before a panic.
+pub fn may_have(f: &Func, blocks: &Blocks) -> bool
+    requires { Listed f.now blocks.now }
+{
+    for k in 0..blocks.len {
+        if guard(f, blocks.list[k]).is_some() {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether the row moves what the turn before left, as the first rows of a head do.
+fn is_first(f: &Func, first: u32, row: u32) -> bool
+    requires { row < INSTS }
+{
+    let Inst::Move { src, .. } = f.insts[row as usize] else {
+        return false;
+    };
+    for before in first..row {
+        if let Inst::Move { dst, .. } = f.insts[before as usize] {
+            if same(src, reg(dst)) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Whether every way round hands the register the same value.
+fn takes_only(f: &Func, blocks: &Blocks, phi: Reg, next: Operand) -> bool
+    requires { Good f.now × Listed f.now blocks.now }
+{
+    for k in 0..blocks.len {
+        let rows = blocks.rows(f, k);
+        for row in rows.first..rows.first + rows.len {
+            if let Inst::Move { dst, src } = f.insts[row as usize] {
+                if dst.id == phi.id && !same(src, next) {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+/// Whether each turn adds a number to the register, so that a chain can count its tests.
+fn is_counter(f: &Func, blocks: &Blocks, phi: Reg) -> bool
+    requires { Good f.now × Listed f.now blocks.now }
+{
+    let Some(Inst::Move { src: next, .. }) = writer(f, blocks, reg(phi)) else {
+        return false;
+    };
+    let Some(
+        Inst::Bin {
+            op: BinOp::Add,
+            lhs,
+            rhs: Operand::Imm { .. },
+            ..
+        },
+    ) = writer(f, blocks, next)
+    else {
+        return false;
+    };
+    matches!(writer(f, blocks, lhs), Some(Inst::Move { src, .. }) if same(src, reg(phi)))
+        && takes_only(f, blocks, phi, next)
+}
+
+impl Links {
+    fn of(&self, x: Operand) -> Option<u64>
+        requires { self.now.len ≤ MAX_LINKS }
+    {
+        for k in 0..self.len {
+            if same(x, reg(self.regs[k])) {
+                return Some(self.added[k]);
+            }
+        }
+        None
+    }
+
+    fn put(&mut self, r: Reg, added: u64) -> bool
+        requires { self.old.len ≤ MAX_LINKS }
+        ensures { self.new.len ≤ MAX_LINKS }
+    {
+        self.each = self.each.max(added);
+        if self.of(reg(r)).is_some() {
+            return true;
+        }
+        if self.len == MAX_LINKS {
+            return false;
+        }
+        self.regs[self.len] = r;
+        self.added[self.len] = added;
+        self.len += 1;
+        true
+    }
+
+    /// Follows the sum over the row. Returns false where it takes what has no bound.
+    fn follow(&mut self, f: &Func, blocks: &Blocks, inst: &Inst) -> bool
+        requires { Good f.now × Listed f.now blocks.now × (self.old.len ≤ MAX_LINKS) }
+        ensures { self.new.len ≤ MAX_LINKS }
+    {
+        match *inst {
+            Inst::Move { dst, src } => match self.of(src) {
+                Some(added) => self.put(dst, added),
+                None => true,
+            },
+            Inst::Bin {
+                op: BinOp::Add,
+                dst,
+                lhs,
+                rhs,
+                ..
+            } => {
+                let (added, part) = match (self.of(lhs), self.of(rhs)) {
+                    (Some(added), None) => (added, rhs),
+                    (None, Some(added)) => (added, lhs),
+                    _ => return true,
+                };
+                let most = if self.signed { reach(f, blocks, part, DEPTH) } else { bound(f, blocks, part) };
+                match most {
+                    Some(most) => self.put(dst, added.saturating_add(most)),
+                    None => false,
+                }
+            }
+            Inst::Bin {
+                op: BinOp::Sub,
+                dst,
+                lhs,
+                rhs,
+                ..
+            } if self.signed => match self.of(lhs) {
+                Some(added) => match reach(f, blocks, rhs, DEPTH) {
+                    Some(most) => self.put(dst, added.saturating_add(most)),
+                    None => false,
+                },
+                None => true,
+            },
+            Inst::Select { dst, yes, no, .. } => match (self.of(yes), self.of(no)) {
+                (Some(one), Some(other)) => self.put(dst, one.max(other)),
+                _ => true,
+            },
+            _ => true,
+        }
+    }
+
+    fn follow_all(&mut self, f: &Func, blocks: &Blocks) -> bool
+        requires { Good f.now × Listed f.now blocks.now × (self.old.len ≤ MAX_LINKS) }
+        ensures { self.new.len ≤ MAX_LINKS }
+    {
+        for k in 0..blocks.len {
+            let rows = blocks.rows(f, k);
+            for row in rows.first..rows.first + rows.len {
+                if !self.follow(f, blocks, &f.insts[row as usize]) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    fn is_seen(&self, f: &Func, blocks: &Blocks, x: Operand) -> bool
+        requires { Good f.now × Listed f.now blocks.now × (self.now.len ≤ MAX_LINKS) }
+    {
+        if let Some(Inst::Un { src, .. }) = writer(f, blocks, x) {
+            return self.of(reg(src)).is_some();
+        }
+        self.of(x).is_some()
+    }
+
+    /// The greatest number that a test before a panic lets the sum reach.
+    fn top(&self, f: &Func, blocks: &Blocks) -> Option<u64>
+        requires { Good f.now × Listed f.now blocks.now × (self.now.len ≤ MAX_LINKS) }
+    {
+        for k in 0..blocks.len {
+            if let Some(Test::Int { cond, w, lhs, rhs }) = early_guard(f, blocks.list[k]) {
+                if self.is_seen(f, blocks, lhs) || self.is_seen(f, blocks, rhs) {
+                    let is_signed = matches!(cond, Cond::Slt | Cond::Sge);
+                    return Some(word::mask(w) >> is_signed as u32);
+                }
+            }
+        }
+        None
+    }
+
+    /// Whether a test before a panic asks if the signed sum went the way that its term's sign says.
+    fn is_tested_by_sign(&self, f: &Func, blocks: &Blocks) -> bool {
+        for k in 0..blocks.len {
+            let Some(Test::Int {
+                cond: Cond::Ne | Cond::Eq,
+                lhs,
+                rhs,
+                ..
+            }) = early_guard(f, blocks.list[k])
+            else {
+                continue;
+            };
+            for flag in [lhs, rhs] {
+                if let Some(Inst::Set {
+                    test: Test::Int {
+                        cond: Cond::Slt,
+                        lhs,
+                        rhs,
+                        ..
+                    },
+                    ..
+                }) = writer(f, blocks, flag)
+                {
+                    if self.of(lhs).is_some() && self.of(rhs).is_some() {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+}
+
+impl Parts {
+    pub fn new(counter: Reg) -> Parts
+        ensures { Gathered_ result }
+    {
+        Parts {
+            facts: [Fact::Nothing; AT_ONCE],
+            len: 0,
+            lows: [Low {
+                test: is_low(counter, 0),
+                fact: 0,
+            }; 2 * MAX_SUMS],
+            nlows: 0,
+            nsums: 0,
+            counter,
+            has_signs: false,
+            turns: HALF,
+            fresh: 0,
+            spent: 0,
+            left: 0,
+        }
+    }
+
+    /// Returns the fact's bit, or none if there is no room.
+    fn add(&mut self, fact: Fact) -> u64
+        requires { Gathered_ self.old }
+        ensures { Gathered_ self.new × (self.new.nsums ≡ self.old.nsums) }
+    {
+        if self.len == AT_ONCE {
+            return 0;
+        }
+        self.facts[self.len] = fact;
+        self.len += 1;
+        1 << (self.len - 1)
+    }
+
+    fn add_room(&mut self, links: &Links, k: usize, extra: u64, top: u64) -> u64 {
+        let space = Space {
+            turns: self.counter,
+            each: links.each,
+            extra,
+            top,
+        };
+        let of = links.regs[k];
+        self.add(if links.signed { Fact::Sway { of, space } } else { Fact::Room { of, space } })
+    }
+
+    fn add_low(&mut self, test: Test) {
+        let fact = self.add(Fact::Tested { test, out: true });
+        self.lows[self.nlows] = Low { test, fact };
+        self.nlows += 1;
+    }
+
+    fn add_sum(&mut self, links: &Links, top: u64) {
+        let (phi, each) = (links.regs[0], links.each);
+        if self.nsums == MAX_SUMS || each == 0 || each > HALF || top / 2 / each < LEAST_TURNS {
+            return;
+        }
+        self.turns = self.turns.min(top / 2 / each);
+        self.fresh |= self.add_room(links, 0, each, top);
+        self.spent |= self.add_room(links, 0, 0, top);
+        for k in 1..links.len {
+            self.add_room(links, k, each.saturating_sub(links.added[k]), top);
+            self.add_room(links, k, 0, top);
+        }
+        if links.signed {
+            for test in between(phi, top / 2) {
+                self.add_low(test);
+            }
+        } else {
+            self.add_low(is_low(phi, top));
+        }
+        self.nsums += 1;
+    }
+
+    fn note(&mut self, f: &Func, blocks: &Blocks, inst: Inst) {
+        match inst {
+            Inst::Un {
+                op: UnOp::Not,
+                s,
+                dst,
+                src: of,
+            } => {
+                self.add(Fact::Flip { dst, of, s });
+            }
+            Inst::Bin {
+                op: BinOp::Add,
+                dst,
+                lhs: Operand::Reg { reg: of },
+                ..
+            } => {
+                self.add(Fact::Above { dst, of });
+                self.note_most(f, blocks, dst);
+            }
+            Inst::Set {
+                test: Test::Int {
+                    cond: Cond::Slt,
+                    w: Width::W64,
+                    lhs: Operand::Reg { reg: low },
+                    rhs,
+                },
+                dst,
+            } if self.has_signs => match rhs {
+                Operand::Reg { reg: high } => {
+                    self.add(Fact::Below { dst, low, high });
+                }
+                Operand::Imm { bits: 0 } => {
+                    self.add(Fact::Negative { dst, of: low });
+                }
+                _ => {}
+            },
+            Inst::Load { dst, .. }
+            | Inst::Zext { dst, .. }
+            | Inst::Sext { dst, .. }
+            | Inst::Set { dst, .. }
+            | Inst::Select { dst, .. }
+            | Inst::Un { dst, .. }
+            | Inst::Div { dst, .. }
+            | Inst::Bin { dst, .. } => self.note_most(f, blocks, dst),
+            _ => {}
+        }
+        self.note_ways(inst);
+    }
+
+    /// What the register holds at the most, with a sign if it has one.
+    fn note_most(&mut self, f: &Func, blocks: &Blocks, of: Reg) {
+        if let Some(top) = bound(f, blocks, reg(of)) {
+            self.add(Fact::Most { of, top });
+        } else if self.has_signs {
+            if let Some(top) = reach(f, blocks, reg(of), DEPTH) {
+                if top <= FAR {
+                    self.add(Fact::Near { of, top });
+                }
+            }
+        }
+    }
+
+    /// Whether a signed sum goes through the register.
+    fn is_signed(&self, x: Reg) -> bool {
+        for k in 0..self.len {
+            if let Fact::Sway { of, .. } = self.facts[k] {
+                if of.id == x.id {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// What a difference takes from what, and what a signed sum gains or loses.
+    fn note_ways(&mut self, inst: Inst) {
+        let Inst::Bin {
+            op,
+            s: Size::S64,
+            dst,
+            lhs: Operand::Reg { reg: x },
+            rhs: Operand::Reg { reg: y },
+        } = inst
+        else {
+            return;
+        };
+        match op {
+            BinOp::Sub if self.is_signed(x) => {
+                self.add(Fact::Moved { dst, of: x, by: y, less: true });
+            }
+            BinOp::Sub => {
+                self.add(Fact::Less { dst, of: x, by: y });
+            }
+            BinOp::Add if self.is_signed(x) => {
+                self.add(Fact::Moved { dst, of: x, by: y, less: false });
+            }
+            BinOp::Add if self.is_signed(y) => {
+                self.add(Fact::Moved { dst, of: y, by: x, less: false });
+            }
+            _ => {}
+        }
+    }
+
+    fn take(&mut self, f: &Func, blocks: &Blocks, inst: &Inst)
+        requires { Good f.now × Listed f.now blocks.now × Gathered_ self.old }
+        ensures { Gathered_ self.new }
+    {
+        let Inst::Move { src, .. } = *inst else {
+            return;
+        };
+        let Operand::Reg { reg: phi } = src else {
+            return;
+        };
+        let mut links = Links {
+            regs: [phi; MAX_LINKS],
+            added: [0; MAX_LINKS],
+            len: 1,
+            each: 0,
+            signed: false,
+        };
+        if is_counter(f, blocks, phi) {
+            return;
+        }
+        if links.follow_all(f, blocks) {
+            if let Some(top) = links.top(f, blocks) {
+                self.add_sum(&links, top);
+                return;
+            }
+        }
+        links.len = 1;
+        links.each = 0;
+        links.signed = true;
+        if links.follow_all(f, blocks) && links.is_tested_by_sign(f, blocks) {
+            self.has_signs = true;
+            self.add_sum(&links, FAR);
+        }
+    }
+
+    fn note_rows(&mut self, f: &Func, blocks: &Blocks, rows: Run)
+        requires {
+            Good f.now
+            × Listed f.now blocks.now
+            × Gathered_ self.old
+            × (rows.first + rows.len ≤ INSTS)
+        }
+        ensures { Gathered_ self.new }
+    {
+        for row in rows.first..rows.first + rows.len {
+            self.note(f, blocks, f.insts[row as usize]);
+        }
+    }
+
+    /// Whether the loop has such a sum.
+    pub fn find(&mut self, f: &Func, blocks: &Blocks) -> bool
+        requires { Good f.now × Listed f.now blocks.now × (0 < blocks.now.len) × Gathered_ self.old }
+        ensures { Gathered_ self.new }
+    {
+        let rows = blocks.rows(f, 0);
+        for row in rows.first..rows.first + rows.len {
+            if !is_first(f, rows.first, row) {
+                break;
+            }
+            self.take(f, blocks, &f.insts[row as usize]);
+        }
+        if self.nsums == 0 {
+            return false;
+        }
+        self.left = self.add(Fact::Tested {
+            test: has_turns(self.counter),
+            out: true,
+        });
+        for k in 0..blocks.len {
+            self.note_rows(f, blocks, blocks.rows(f, k));
+        }
+        true
+    }
+}

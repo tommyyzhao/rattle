@@ -23,7 +23,7 @@
 //!
 //! A kernel that does what this can't compile is refused, with the reason. None is compiled in part.
 
-#![targets("x86_64-linux", "x86_64-windows")]
+#![targets("x86_64-linux", "x86_64-windows", "aarch64-macos")]
 
 mod aggregates;
 mod builtins;

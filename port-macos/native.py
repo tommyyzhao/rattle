@@ -9,8 +9,12 @@ that it depends on.
 
 Objects are built with --baseline, from source, unless -O3 is given: then each crate's bodies are optimized with
 those of all the crates below it, and the code is that of `rattle build -O3`, which has no proof. --proved takes the
-proved generator's, which is several times as large and slow."""
-import os, subprocess, sys, time
+proved generator's, which is several times as large and slow.
+
+What a step wrote into FOLDER in an earlier run is kept if the compiler, the options, all that the step reads and what it
+wrote are still the same bytes, wherever FOLDER and TREE are. NAME.STEP.key has their hashes. A step reads the files that
+its options name, and its crate's `src`."""
+import functools, hashlib, os, subprocess, sys, time
 from concurrent.futures import ThreadPoolExecutor
 here = os.path.dirname(os.path.realpath(__file__))
 compiler, tree = os.path.realpath(os.environ.get("RATTLE", f"{here}/build/rattle-a64")), os.path.realpath(os.environ.get("TREE", f"{here}/build/arm64/rattle"))
@@ -35,14 +39,45 @@ def closure(name, seen):
     if name not in seen: seen.append(name)
     return seen
 order = closure(main, [])
-failed, done = [], {}
+failed, done, ran = [], {}, []
 
-def run(name, step, *options):
+def hash_of(path):
+    """Of a file, or of all the files in a folder and their names."""
+    if os.path.isdir(path):
+        files = sorted(os.path.join(at, f) for at, _, names in os.walk(path) for f in names)
+        return hashlib.sha256(repr([(os.path.relpath(f, path), hash_of(f)) for f in files]).encode()).hexdigest()
+    with open(path, "rb") as file: return hashlib.file_digest(file, "sha256").hexdigest()
+
+@functools.cache
+def hash_at(path, inode, size, changed): return hash_of(path)
+
+def input_hash(path):
+    """The same, without reading a file twice while it stays as it is."""
+    if os.path.isdir(path): return hash_of(path)
+    it = os.stat(path); return hash_at(path, it.st_ino, it.st_size, it.st_mtime_ns)
+
+def run(name, step, *options, codegen=None):
+    """With `codegen`, the step writes that file too."""
+    to, root = f"{out}/{name}.{step}", crates[name][0]
+    key, made = f"{to}.key", [to, *([codegen] if codegen else [])]
+    reads = [os.path.join(tree, os.path.dirname(o) if o == root else o) for o in options]
+    words = [target, [o.replace(out, "") for o in options], bool(codegen)]
+    def inputs(): return hashlib.sha256(repr([words, input_hash(compiler), [input_hash(p) for p in reads if os.path.exists(p)]]).encode()).hexdigest()
+    def outputs(): return "".join("\n" + hash_of(f) for f in made)
+    before = inputs()
+    if all(map(os.path.exists, [key, *made])) and open(key).read() == before + outputs(): return
+    # Without its key first, so that a run which stops here leaves nothing that the next one would keep.
+    if os.path.exists(key): os.remove(key)
+    ran.append(to)
+    if codegen: options = (*options, "--codegen-output", f"{out}/{name}.rtc")  # it takes no other ending
     result = subprocess.run([compiler, step, "--library-crates", "core,os,access,heap,global,alloc,std",
-        "--crate-name", name, "--output", f"{out}/{name}.{step}", *target, *options], cwd=tree, capture_output=True, text=True)
+        "--crate-name", name, "--output", to, *target, *options], cwd=tree, capture_output=True, text=True)
     if result.returncode or result.stderr.strip():
         print(f"{name} {step}: exit {result.returncode}\n{result.stderr[-2000:]}", flush=True)
-    if result.returncode: failed.append((name, step))
+    if result.returncode: failed.append((name, step)); return
+    if codegen: os.replace(f"{out}/{name}.rtc", codegen)
+    if inputs() != before: return  # something was edited meanwhile, so the next run does this step again
+    with open(key, "w") as file: file.write(before + outputs())
 
 def interfaces(name):
     return [w for d in crates[name][1:] for w in ("--interface", f"{out}/{d}.interface", "--codegen-interface", f"{out}/{d}.codegen-interface")]
@@ -56,9 +91,8 @@ def after(name, steps):
         for f in done[d]: f.result()
     if failed: return
     for step in steps:
-        both = f"{out}/{name}.rtc" if step == "interface" and writes_both else None  # it takes no other ending
-        run(name, step, *interfaces(name), *(["--baseline"] if step == "object" else []), *(["--codegen-output", both] if both else []), crates[name][0])
-        if both and os.path.exists(both): os.replace(both, f"{out}/{name}.codegen-interface")
+        run(name, step, *interfaces(name), *(["--baseline"] if step == "object" else []), crates[name][0],
+            codegen=f"{out}/{name}.codegen-interface" if step == "interface" and writes_both else None)
 
 started = time.time()
 with ThreadPoolExecutor(os.cpu_count()) as pool:
@@ -79,4 +113,4 @@ if failed: sys.exit(f"{len(failed)} steps failed")
 run(main, "link", "--unproved", *(["--image", image] if image else []), *[f"{out}/{n}.object" for n in order])
 if failed: sys.exit("the link failed")
 os.replace(f"{out}/{main}.link", f"{out}/{main}"); os.chmod(f"{out}/{main}", 0o755)
-print(f"{len(order)} crates, {time.time() - started:.1f} s", flush=True)
+print(f"{len(order)} crates, {len(ran)} steps, {time.time() - started:.1f} s", flush=True)

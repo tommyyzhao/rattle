@@ -49,10 +49,12 @@ fn main() {
     macro_rules! run {
         ($m:ident, $t:ty) => {{
             let top = <$t>::MAX as f64;
-            // Numbers that are at most this. Most lists have both signs, and one in four a number at the very end.
+            // Numbers that are at most this, or in one list of four just this. Most have both signs, and one in four a number
+            // at the very end.
             let some = |len: usize, most: f64, k: u64| -> Vec<$t> {
                 let is_up = <$t>::MIN == 0 || r(5) % 3 == 0;
-                let mut all: Vec<$t> = (0..len as u64).map(|i| { let x = (mix(i ^ k << 32 ^ case) % 4096) as f64 / 4096.0; ((if is_up { x } else { x * 2.0 - 1.0 }) * most) as $t }).collect();
+                let is_even = r(5) % 4 == 0;
+                let mut all: Vec<$t> = (0..len as u64).map(|i| { let x = if is_even { 1.0 } else { (mix(i ^ k << 32 ^ case) % 4096) as f64 / 4096.0 }; ((if is_up { x } else { x * 2.0 - 1.0 }) * most) as $t }).collect();
                 if len > 0 && r(k + 50) % 4 == 0 { all[r(k + 51) as usize % len] = [<$t>::MIN, <$t>::MAX, <$t>::MAX / 2][(r(k + 52) % 3) as usize]; }
                 all
             };

@@ -61,14 +61,15 @@ macro_rules! loops {
             fn run_apart(is_list: bool) {
                 let size = size_of::<$t>();
                 let mut o: Vec<$t> = (0..9000).map(|_| 0 as $t).collect();
-                for len in (1..100).chain([1000, 2047, 2048]) {
+                for len in (1..100).chain([1000, 1400, 2047, 2048]) {
                     for rows in [2, 3, 4] {
-                        // All rows end where nothing is mapped, and the last has the number that ends the loop.
-                        let at = |k: usize| (APART + k * 32768 + 16384 - len * size) as *mut $t;
+                        // The first row ends where nothing is mapped, and the last has the number that ends the loop.
+                        let apart = 32768 - if len * size <= 11200 { 1600 } else { 0 };
+                        let at = |k: usize| (APART + k * apart + 16384 - len * size) as *mut $t;
                         for k in 0..rows { for i in 0..len { unsafe { *at(k).add(i) = (i % 2) as $t; } } }
                         unsafe { *at(rows - 1).add(len - 1) = <$t>::MAX; }
                         let all: Vec<*const $t> = (0..rows).map(|k| at(k) as *const $t).collect();
-                        let first = unsafe { if is_list { lists(o.as_mut_ptr(), &all, black_box(8000)) } else { self::rows(o.as_mut_ptr(), at(0), 32768 / size, rows, black_box(8000)) } };
+                        let first = unsafe { if is_list { lists(o.as_mut_ptr(), &all, black_box(8000)) } else { self::rows(o.as_mut_ptr(), at(0), apart / size, rows, black_box(8000)) } };
                         println!("{len} {rows} {first} {}", o[..first].iter().fold(0u64, |h, &x| h.wrapping_mul(31).wrapping_add(x as u64)));
                     }
                 }

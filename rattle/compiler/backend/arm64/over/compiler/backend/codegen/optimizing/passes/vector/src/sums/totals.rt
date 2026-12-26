@@ -39,6 +39,9 @@ const MULTIPLIED_WORDS: u32 = 16;
 /// come those of 16 and 32 bits.
 const ADDED_PAIRS: u8 = 120;
 
+/// The same for signed lanes of 16 bits and of 32.
+const ADDED_SIGNED_PAIRS: [u8; 2] = [109, 124];
+
 /// The words of a sum by the operation.
 pub fn words_by(op: BinOp) -> u32
     ensures { result ≡ words_by op }
@@ -159,6 +162,16 @@ fn pairs(e: &mut Emitter, a: Words) -> Words
     let to = lanes::twice(a.of.w);
     let op = LaneOp::Slide { skip: ADDED_PAIRS + word::bytes(a.of.w).trailing_zeros() as u8 };
     across(e, op, Width::W64, to, a, a.of)
+}
+
+/// Lanes of the width `to` with the sum of these signed ones, which are of 16 bits at least.
+pub fn widened_signed(e: &mut Emitter, a: Words, to: Width) -> Words {
+    let mut now = a;
+    while is_wider(to, now.of.w) {
+        let skip = ADDED_SIGNED_PAIRS[(now.of.w == Width::W32) as usize];
+        now = across(e, LaneOp::Slide { skip }, Width::W64, lanes::twice(now.of.w), now, now.of);
+    }
+    now
 }
 
 /// Lanes of twice the width with the same sum. Four lanes' sum fits one, so the words may be

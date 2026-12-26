@@ -27,6 +27,7 @@ use crate::widths::signed::signed_fit;
 use machine::{Size, Width};
 use mid::{BinOp, Func, Inst, LaneSet, Operand, VectorOp};
 use mid_func::lanes;
+use mid_func::operand::reg;
 
 /// The narrower lanes whose whole products give a product in `w` bits.
 pub fn long_product(
@@ -134,6 +135,29 @@ pub fn add(b: &mut Body, held: &Held, nth: usize, op: BinOp, part: Operand, w: W
     true
 }
 
+/// Takes the part into the sum where it is a signed number of fewer bits. One line adds those two by two.
+fn add_signed(b: &mut Body, nth: usize, op: BinOp, part: Operand, w: Width) -> bool {
+    let to = b.sums[nth];
+    let Operand::Reg { reg: r } = part else {
+        return false;
+    };
+    let Some(row) = b.t.writer(b.f, r) else {
+        return false;
+    };
+    let Inst::Sext { from: from @ (Width::W16 | Width::W32), src, .. } = b.t.row(b.f, row) else {
+        return false;
+    };
+    if op != BinOp::Add || w != to.w || !is_wider(to.w, from) || !b.has_lanes(src) {
+        return false;
+    }
+    let of = b.value(reg(src), from);
+    b.e.must_fill(from);
+    let len = b.e.words(from);
+    let words = totals::widened_signed(&mut b.e, Words { of, len }, to.w);
+    b.sums[nth] = totals::taken(&mut b.e, to, op, words);
+    true
+}
+
 pub fn add_part(b: &mut Body, held: &Held, nth: usize, op: BinOp, part: Operand, w: Width)
     requires {
         Set b.old
@@ -143,7 +167,7 @@ pub fn add_part(b: &mut Body, held: &Held, nth: usize, op: BinOp, part: Operand,
     }
     ensures { Moved b.old b.new held.now nth × TookPart b.old b.new held.now nth op part }
 {
-    if !add(b, held, nth, op, part, w) {
+    if !add_signed(b, nth, op, part, w) && !add(b, held, nth, op, part, w) {
         sums::add_plain(b, held, nth, op, part, w);
     }
 }

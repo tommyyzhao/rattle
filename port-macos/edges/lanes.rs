@@ -58,6 +58,13 @@ fn main() {
     each!(l, u64, u64, |x| x.wrapping_mul(x));
     each!(l, u64, u64, |x| (x ^ x >> 30).wrapping_mul(0x1_0000_0001) ^ x >> 27);
     each!(l, u64, u64, |x| x.count_ones() as u64);
+    let i: Vec<i16> = l.iter().map(|&x| x as i16).collect();
+    each!(w, i32, i64, |x| x as i64);
+    each!(w, i32, i64, |x| (x ^ 5) as i64);
+    each!(&i[..], i16, i32, |x| x as i32);
+    each!(&i[..], i16, i64, |x| x as i64);
+    each!(l, u64, u64, |x| (x | !0xf0).count_ones() as u64);
+    each!(l, u64, u64, |x| (x.count_ones() + (x ^ x << 1).count_ones()) as u64);
     each!(u, u32, u32, |x| x.count_ones());
     each!(h, u16, u32, |x| x.count_ones());
     each!(b, u8, u32, |x| x.count_ones());

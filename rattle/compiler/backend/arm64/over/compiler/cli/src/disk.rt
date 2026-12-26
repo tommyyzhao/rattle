@@ -383,14 +383,17 @@ pub fn axioms_beside(executable: &str) -> String {
 
 #[unconfined]
 pub fn write_executable(path: &str, bytes: &Rope) -> Result<(), String> {
-    write_executable_with(path, bytes, &mac::Linked { foreign: None, has_stubs: false })
-}
-
-/// The same, for a program that calls the functions of another library.
-#[unconfined]
-pub fn write_executable_with(path: &str, bytes: &Rope, linked: &mac::Linked<'_>) -> Result<(), String> {
     let (mut file, partial) = begin_executable(path)?;
     let outcome = write_rope(&mut file, bytes).map_err(|error| cannot("write", path, &error));
+    end_executable(path, file, &partial, outcome)
+}
+
+/// Release the linker's runs before reading the staged ELF and building the Mach-O image.
+#[unconfined]
+pub fn write_program(path: &str, bytes: Rope, linked: &mac::Linked<'_>) -> Result<(), String> {
+    let (mut file, partial) = begin_executable(path)?;
+    let outcome = write_rope(&mut file, &bytes).map_err(|error| cannot("write", path, &error));
+    drop(bytes);
     end_executable_with(path, file, &partial, outcome, linked)
 }
 

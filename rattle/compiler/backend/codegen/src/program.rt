@@ -111,7 +111,7 @@ pub(crate) fn link_calling(
     for object in objects {
         batches.append(&mut object.into_batches());
     }
-    parallel::leave(pool, batches);
+    parallel::drop_all(pool, batches);
     linked.map_err(|error| BuildError::Link(error))
 }
 

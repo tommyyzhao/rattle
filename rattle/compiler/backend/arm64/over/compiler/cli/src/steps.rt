@@ -216,9 +216,13 @@ pub fn link_inputs(
         return windows_link::link(arguments, inputs, pool);
     }
     if let Some(path) = arguments.image {
-        let image = disk::read(path)?;
-        if let Some(library) = mac::library_path(&image) {
-            return link_beside(arguments, library, stored::load_whole(inputs, pool)?, pool);
+        // Keep only the install name while decoding the objects.
+        let library = {
+            let image = disk::read(path)?;
+            mac::library_path(&image).map(|name| String::from(name))
+        };
+        if let Some(library) = library {
+            return link_beside(arguments, library.as_str(), stored::load_whole(inputs, pool)?, pool);
         }
         return link_hosted(arguments, path, stored::load_whole(inputs, pool)?, pool);
     }
@@ -236,9 +240,7 @@ pub fn link_inputs(
     let program = with_debug_info(arguments, program, positions)?;
 
     let linked = mac::Linked { foreign: None, has_stubs };
-    let outcome = disk::write_executable_with(arguments.output, &program, &linked);
-    parallel::leave(pool, program.into_runs());
-    outcome
+    disk::write_program(arguments.output, program, &linked)
 }
 
 /// With `-g`, the file gets line tables for the functions that `positions` place, whose relative paths
@@ -348,9 +350,7 @@ fn link_beside(arguments: &Arguments<'_>, library: &str, objects: Vec<Object>, p
         names: names.iter().map(|name| name.as_str()).collect(),
     };
     let linked = mac::Linked { foreign: Some(&foreign), has_stubs };
-    let outcome = disk::write_executable_with(arguments.output, &program, &linked);
-    parallel::leave(pool, program.into_runs());
-    outcome
+    disk::write_program(arguments.output, program, &linked)
 }
 
 /// Gives each `BL` and `B` of optimized code a stub, if the program's code may reach past 128 MiB, which they reach.
@@ -420,10 +420,10 @@ fn boundary_of(arguments: &Arguments<'_>, objects: &[Object]) -> Result<Boundary
 }
 
 fn pruned(objects: Vec<Object>, roots: Vec<ItemId>, pool: &Pool) -> Vec<Object> {
-    let needed = link_prune::without_pointees(&link_prune::prune(&objects, roots, pool), pool);
-    // As in `interface`.
-    std::mem::forget(objects);
-    needed
+    let reached = link_prune::prune(&objects, roots, pool);
+    // Release unreachable batches before laying out and signing the executable.
+    drop(objects);
+    link_prune::without_pointees(&reached, pool)
 }
 
 /// Refuses two paths with one id, for a step that joins crates' MIR. `main` counts even if it is missing.

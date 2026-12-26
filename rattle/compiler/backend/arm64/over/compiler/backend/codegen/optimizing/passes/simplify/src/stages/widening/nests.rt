@@ -1451,7 +1451,8 @@ fn part_ways(f: &mut Func, spare: &mut Func, s: &mut Scratch) -> bool {
         if (0..f.nblocks).any(|b| later[b] && other[b] && f.blocks[b].insts.len > 0) {
             continue;
         }
-        let mut names: Vec<Reg> = (0..f.nregs).map(|id| Reg { id: id as u32 }).collect();
+        // Lines that follow a loop before this one may read registers that it has added.
+        let mut names: Vec<Reg> = (0..spare.nregs).map(|id| Reg { id: id as u32 }).collect();
         let mut parted: Vec<(Reg, Reg)> = Vec::new();
         for b in 0..f.nblocks {
             if !later[b] || other[b] {

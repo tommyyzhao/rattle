@@ -11,17 +11,25 @@ fn mix(mut x: u64) -> u64 {
 }
 
 #[inline(never)]
+fn other(i: usize) -> usize {
+    black_box(i) & 5
+}
+
+#[inline(never)]
 fn nothing(i: usize) -> usize {
     black_box(i) * 0
 }
 
-const LOOPS: usize = 30;
+const LOOPS: usize = 40;
 const PLACES: usize = 8;
 
 macro_rules! loops {
     ($name:ident, $t:ty) => {
         mod $name {
             use super::*;
+
+            /// The sign bit, or the one below it.
+            const HIGH: $t = <$t>::MAX / 2 + 1;
 
             #[inline(never)] fn one(o: &mut [$t], a: &[$t], c: &[$t], p: &mut [[$t; 2]], k: $t, m: $t, n: usize, which: usize) -> $t {
                 let mut s = 0 as $t;
@@ -55,6 +63,16 @@ macro_rules! loops {
                     26 => for i in 0..o.len() { let x; if a[i] > k { s = s.wrapping_add(a[i]); x = m; } else { s = s.wrapping_add(1); x = n as $t; } o[i] = x.wrapping_mul(3) ^ 5; },
                     27 => for i in 0..o.len() { let x; if a[i] > k { o[i] = a[i]; x = m; } else { o[i] = 1; x = n as $t; } p[i][0] = x.wrapping_mul(3) ^ 5; },
                     28 => for i in 0..o.len() { let x; if a[i] > k { p[i][0] = a[i]; x = i; } else { p[i][0] = 1; x = i + n; } if x >= n * 6 { break; } o[i] = 3; },
+                    29 => for i in 0..a.len() { if i < n { s = other(s as usize) as $t; } s = s.wrapping_add(a[i]); },
+                    30 => for i in 0..o.len() { if i < n * 3 { s = other(i) as $t; } o[i] = a[i] + 1; },
+                    31 => for i in 0..o.len() { if m == 0 && i < n * 3 { s = other(i) as $t; } o[i] = a[i] + 1; },
+                    32 => { let mut v = Vec::new(); for i in 0..a.len() { if i >= n * 4 { s = other(i) as $t; } v.push(a[i] ^ 3); } for x in &v { s = s.wrapping_mul(3).wrapping_add(*x); } },
+                    33 => for i in 0..o.len() { let x = a[i].wrapping_mul(HIGH + 37); o[i] = if x > HIGH + 1 { x ^ 9 } else { x.wrapping_add(1) }; },
+                    34 => for i in 0..o.len() { let x = a[i].wrapping_mul(HIGH + 37); o[i] = if x > k.wrapping_mul(HIGH + 21) { x ^ 9 } else { x.wrapping_add(1) }; },
+                    35 => for i in 0..o.len() { let x = a[i].wrapping_mul(37); o[i] = x ^ ((x.wrapping_sub(97) < 26) as $t) << 5; },
+                    36 => for i in 0..o.len() { let x = a[i].wrapping_mul(HIGH + 37); o[i] = if HIGH + 5 > x { x } else { 3 }; p[i][0] = if x > HIGH + 5 { HIGH + 5 } else { 1 }; },
+                    37 => for i in 0..o.len() { let x = a[i].wrapping_mul(HIGH + 37); o[i] = if x > HIGH + 5 { x ^ 9 } else { x.wrapping_add(k) }; },
+                    38 => for i in 0..a.len() { s = s.wrapping_add((a[i].wrapping_mul(HIGH + 37) > HIGH + 19) as $t); },
                     _ => for x in a { let mut y = *x; for t in c { y = y.wrapping_sub(*t); } if y > k { s = s.wrapping_add(1); } },
                 }
                 s

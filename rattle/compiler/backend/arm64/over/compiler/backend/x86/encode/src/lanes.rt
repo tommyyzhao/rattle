@@ -316,6 +316,7 @@ fn align(w: &mut Words, skip: u32, d: u32, a: u32, b: u32) {
         104..=106 => return w.three(0x4E00_5800 | (skip - 104) << 22, d, a, b),
         108 => return w.three(0x4E80_1800, d, a, b),
         128 | 129 => return w.three(0x4E00_1800 | (skip - 128) << 22, d, a, b),
+        140..=143 => return w.three(0x6E20_3400 | (skip - 140) << 22, d, a, b),
         107 => return w.three(0x4EA0_8C00, d, a, b),
         120..=122 => return w.two(0x6E20_2800 | (skip - 120) << 22, d, b),
         109 => return w.two(0x4E60_2800, d, b),

@@ -51,6 +51,7 @@ class Loop:
         if x < 0.8: return f"(({a}) {r.choice('&|^')} ({b}))"
         if x < 0.87: return f"(({a}) {r.choice(['<<', '>>'])} {r.randrange(8)})"
         if x < 0.92: return f"({a}).{r.choice(['max', 'min'])}({b})"
+        if x < 0.935: return f"((({a}) {r.choice(['<', '>', '<='])} ({b})) as {self.t})"
         if x < 0.95: return f"(({a}) / ({r.choice([2, 3, 7, 10])}))"
         if x < 0.97: return f"(({a}) as {r.choice(['u8', 'i16', 'u32', 'i64'])} as {self.t})"
         # What fails here would end the program, so it is of small numbers.
@@ -78,7 +79,7 @@ class Loop:
             self.names += 1; y = f"y{self.names}"; e = self.expr(1)
             by = f"{y} = {y} + c[t] * {self.expr(0)};" if self.is_float else f"{y} = {y}.wrapping_mul(3) ^ c[t];"
             self.vars.append(y); return f"let mut {y}: {self.t} = {e}; for t in 0..{r.choice(['c.len()', 'c.len()', 'n.min(c.len())'])} {{ {by} }}"
-        if x > 0.985: v = r.choice(["s", "z"]); return f"if {self.cond(1)} {{ {v} = called({v}); }}"
+        if x > 0.975: v = r.choice(["s", "z"]); return f"if {self.cond(1)} {{ {v} = called({v}); }}"
         return f"if {self.cond(1)} {{ {r.choice(['break', 'continue', 'return (s, z, i)'])}; }}"
     def text(self):
         r, n = self.r, self.name

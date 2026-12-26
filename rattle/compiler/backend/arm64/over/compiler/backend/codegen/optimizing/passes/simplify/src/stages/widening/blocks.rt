@@ -959,7 +959,7 @@ impl Plan {
                     let (cond_out, next, out) = if takes { (negated(cond), yes, no) } else { (cond, no, yes) };
                     let (x, y) = (self.value(lhs), self.value(rhs));
                     if !stays(yes) || !stays(no) {
-                        self.test(by, cond_out, w, lhs, rhs, out)?;
+                        self.test(by, a, cond_out, w, lhs, rhs, out)?;
                         next
                     } else if self.range(cond_out, w, x, y).is_some() {
                         next
@@ -1681,7 +1681,7 @@ impl Plan {
     }
 
     /// Notes a test after which the turn leaves the loop.
-    fn test(&mut self, by: Of, cond: Cond, w: Width, lhs: Operand, rhs: Operand, out: Label) -> Option<()> {
+    fn test(&mut self, by: Of, analyses: &Analyses, cond: Cond, w: Width, lhs: Operand, rhs: Operand, out: Label) -> Option<()> {
         let (a, b) = (self.value(lhs), self.value(rhs));
         let known = self.known.len();
         if self.is_short {
@@ -1695,15 +1695,15 @@ impl Plan {
             self.asks.push(ask);
             return Some(());
         }
-        // The turn before has passed the test, if it came by here with the same and didn't go the rare way at this very one.
+        // The turn before has passed the test, if it came by here with the same and the other way doesn't lead back.
         let is_same_test = self.is_always && !self.may_differ(lhs) && !self.may_differ(rhs);
-        let is_passed = is_same_test && (self.keeps || !matches!(self.rare, Some(rare) if rare.id == out.id));
+        let is_passed = is_same_test && (self.keeps || !analyses.loops.contains(&analyses.graph, self.head, out));
         match (a, b) {
             (Value::Fixed { .. }, Value::Fixed { .. }) => {
                 self.loads_first = false;
                 return if self.is_common && is_passed { Some(()) } else { None };
             }
-            (Value::Step { .. }, Value::Fixed { .. } | Value::Step { .. }) | (Value::Fixed { .. }, Value::Step { .. }) if !is_passed && !self.has_all_ways => return None,
+            (Value::Step { .. }, Value::Fixed { .. } | Value::Step { .. }) | (Value::Fixed { .. }, Value::Step { .. }) if !is_passed && !self.has_all_ways && cond != Cond::Eq => return None,
             _ if !self.is_common && self.rare.is_some() && is_one_step(a, b) => return None,
             (Value::Step { of, add, plus }, Value::Fixed { of: end }) if w == Width::W64 => {
                 self.bounds.push(Bound { cond, of, add, plus, end, out, known });
@@ -2237,7 +2237,7 @@ impl Plan {
                     return None;
                 };
                 let (cond, out) = if yes.id == next.id { (negated(cond), no) } else { (cond, yes) };
-                self.test(by, cond, w, lhs, rhs, out)?;
+                self.test(by, a, cond, w, lhs, rhs, out)?;
             }
         }
         Some(())
@@ -2733,7 +2733,7 @@ fn plan_case(by: Of, a: &Analyses, head: Label, list: &mut Regs, settles: bool, 
                     (false, true) => (cond, no, yes),
                     _ => return None,
                 };
-                p.test(by, cond, w, lhs, rhs, out)?;
+                p.test(by, a, cond, w, lhs, rhs, out)?;
                 next
             }
             _ => return None,

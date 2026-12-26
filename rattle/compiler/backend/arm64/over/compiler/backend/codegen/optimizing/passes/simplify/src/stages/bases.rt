@@ -1,0 +1,157 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Sums of a base and an index that a block's accesses share. An access of x86-64 adds a distance to these, and one of
+//! arm64 doesn't, so that each such access would first compute the sum. The encoder shares the last two sums at no
+//! cost. Where a block has more, as an unrolled turn over several arrays, each gets a register.
+
+use crate::edit;
+use ids::{Class, Label};
+use mid::{Addr, Base, Func, Index, Inst, MAX_GROWN_INSTS, MAX_GROWN_REGS, Reg};
+use mid_func::build;
+use mid_func::operand::same_start;
+use mid_func::regs::{Regs, reads, term_reads, writes};
+
+/// How many sums the encoder holds.
+const HELD: usize = 2;
+
+/// How many registers a block may want for its sums and what it reads of others.
+const ROOM: usize = 20;
+
+/// The most sums of a function.
+const MOST: usize = 256;
+
+/// The accesses from one row to another whose addresses begin with the same sum.
+#[derive(Clone, Copy)]
+struct Shared {
+    at: Addr,
+    first: u32,
+    last: u32,
+    /// How many of these are at a distance.
+    far: u32,
+    block: u32,
+}
+
+fn address(inst: &Inst) -> Option<Addr> {
+    match *inst {
+        Inst::Load { addr, .. } | Inst::Store { addr, .. } => match (addr.base, addr.index) {
+            (Base::Reg { .. }, Index::Scaled { .. }) => Some(addr),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn is_of(at: Addr, r: Reg) -> bool {
+    matches!(at.base, Base::Reg { reg } if reg.id == r.id) || matches!(at.index, Index::Scaled { reg, .. } if reg.id == r.id)
+}
+
+/// How many general registers the block reads that others write, or an earlier turn of it.
+fn handed(f: &Func, block: usize, list: &mut Regs) -> usize {
+    let (mut own, mut found): (Vec<Reg>, Vec<Reg>) = (Vec::new(), Vec::new());
+    let insts = f.blocks[block].insts;
+    for row in insts.first..insts.first + insts.len + 1 {
+        if row < insts.first + insts.len {
+            reads(f, &f.insts[row as usize], list);
+        } else {
+            term_reads(f, &f.blocks[block].term, list);
+        }
+        for r in list.regs[..list.len].iter() {
+            let is_general = matches!(f.classes[r.id as usize], Class::Int);
+            if is_general && !own.iter().chain(&found).any(|other| other.id == r.id) {
+                found.push(*r);
+            }
+        }
+        if row < insts.first + insts.len {
+            writes(f, &f.insts[row as usize], list);
+            own.extend(list.regs[..list.len].iter().map(|r| *r));
+        }
+    }
+    found.len()
+}
+
+/// The sums of the block that are worth a register each.
+fn shared(f: &Func, block: usize, list: &mut Regs) -> Vec<Shared> {
+    let (mut open, mut done): (Vec<Shared>, Vec<Shared>) = (Vec::new(), Vec::new());
+    let insts = f.blocks[block].insts;
+    for row in insts.first..insts.first + insts.len {
+        let inst = &f.insts[row as usize];
+        if let Some(at) = address(inst) {
+            let far = (at.disp != 0) as u32;
+            match open.iter_mut().find(|s| same_start(s.at, at)) {
+                Some(s) => {
+                    s.last = row;
+                    s.far += far;
+                }
+                None => open.push(Shared { at, first: row, last: row, far, block: block as u32 }),
+            }
+        }
+        if let Inst::Call { .. } | Inst::Bulk { .. } = inst {
+            done.append(&mut open);
+        }
+        writes(f, inst, list);
+        for k in 0..open.len() {
+            if list.regs[..list.len].iter().any(|r| is_of(open[k].at, *r)) {
+                done.push(open[k]);
+            }
+        }
+        open.retain(|s| !list.regs[..list.len].iter().any(|r| is_of(s.at, *r)));
+    }
+    done.append(&mut open);
+    done.retain(|s| s.far > 1);
+    if done.len() <= HELD {
+        return Vec::new();
+    }
+    done.sort_by_key(|s| u32::MAX - s.far);
+    done.truncate(ROOM.saturating_sub(handed(f, block, list)));
+    if done.len() <= HELD { Vec::new() } else { done }
+}
+
+/// Gives whether it changed the function.
+pub fn share(f: &mut Func, out: &mut Func) -> bool {
+    let mut list = Regs::new();
+    let mut all: Vec<Shared> = Vec::new();
+    for b in 0..f.nblocks {
+        if all.len() < MOST {
+            all.append(&mut shared(f, b, &mut list));
+        }
+    }
+    if all.is_empty() || f.ninsts + all.len() > MAX_GROWN_INSTS || f.nregs + all.len() > MAX_GROWN_REGS {
+        return false;
+    }
+    edit::begin(f, out);
+    edit::name_blocks(f, out);
+    for b in 0..f.nblocks {
+        let label = Label { id: b as u32 };
+        build::start(out, label);
+        let mut own: Vec<(Shared, Reg)> = Vec::new();
+        for s in all.iter().filter(|s| s.block == label.id) {
+            own.push((*s, build::fresh(out, Class::Int)));
+        }
+        let insts = f.blocks[b].insts;
+        for row in insts.first..insts.first + insts.len {
+            for (s, dst) in own.iter().filter(|(s, _)| s.first == row) {
+                build::push(out, Inst::Lea { dst: *dst, addr: Addr { disp: 0, ..s.at } });
+            }
+            let mut inst = f.insts[row as usize];
+            if let Some(at) = address(&inst) {
+                let is_own = |s: &Shared| s.first <= row && row <= s.last && same_start(s.at, at);
+                if let Some((_, r)) = own.iter().find(|(s, _)| is_own(s)) {
+                    if let Inst::Load { addr, .. } | Inst::Store { addr, .. } = &mut inst {
+                        *addr = Addr { base: Base::Reg { reg: *r }, index: Index::None, disp: at.disp };
+                    }
+                }
+            }
+            if !matches!(inst, Inst::Nop) {
+                edit::copy_row(f, out, inst);
+            }
+        }
+        let term = edit::copy_term(f, out, f.blocks[b].term);
+        build::end(out, label, term);
+    }
+    if out.full {
+        return false;
+    }
+    edit::replace_with(f, out);
+    true
+}

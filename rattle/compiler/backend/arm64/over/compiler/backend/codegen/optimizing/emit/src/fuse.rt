@@ -404,6 +404,7 @@ fn know_masks(items: &mut [Item], named: &[bool]) {
                         LaneOp::UnpackLow | LaneOp::UnpackHigh => both,
                         _ => false,
                     },
+                    Whole::Align { skip: 140..=143 } => true,
                     Whole::Floats { op, .. } => {
                         matches!(op, FloatLaneOp::Eq | FloatLaneOp::Ne | FloatLaneOp::Lt | FloatLaneOp::Le)
                     }

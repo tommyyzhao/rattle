@@ -3,6 +3,8 @@
 
 //! The order of the stages.
 
+mod above;
+mod bases;
 pub mod carrying;
 mod counts;
 mod early;
@@ -85,7 +87,7 @@ fn run_stages(
     merge_twins(f, spare, s, phis);
     merge_stores(f, s);
     sweep_last(f, s);
-    if counts::join(f) {
+    if counts::join(f) | above::name(f) {
         sweep_last(f, s);
     }
     halves::name(f);
@@ -100,6 +102,7 @@ fn run_stages(
     moving::sink_steps(f, spare, s);
     steps::ends::join_ends(f, spare, s, eq);
     tidying::tidy_and_drop(f, spare, s, effort.parts_exits);
+    bases::share(f, spare);
     Ok(())
 }
 

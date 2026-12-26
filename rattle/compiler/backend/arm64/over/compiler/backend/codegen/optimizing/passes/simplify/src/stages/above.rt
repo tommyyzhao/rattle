@@ -1,0 +1,237 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Unsigned lanes that are above others. x86-64 has only the signed order, which is that of the unsigned ones with their
+//! sign bits turned. arm64 has both. Earlier stages know what the turned ones mean, so this comes after them.
+
+use machine::Width;
+use mid::{BinOp, Cond, Func, Inst, LaneOp, Operand, Reg, VectorOp};
+use mid_func::operand::reg;
+use mid_func::regs::{Regs, reads, term_reads, writes};
+
+/// Counts that no slide of bytes has: an unsigned order of lanes of 8 bits, and then of those of 16, 32 and 64.
+const ABOVE: u8 = 140;
+
+/// Where each register is written, if it is once, and how often it is read.
+#[derive(Drop)]
+struct Uses {
+    writes: Vec<u32>,
+    row: Vec<u32>,
+    reads: Vec<u32>,
+}
+
+fn uses(f: &Func) -> Uses {
+    let mut uses = Uses { writes: vec![0; f.nregs], row: vec![0; f.nregs], reads: vec![0; f.nregs] };
+    let mut list = Regs::new();
+    for r in f.results[f.params.first as usize..(f.params.first + f.params.len) as usize].iter() {
+        uses.writes[r.id as usize] += 1;
+    }
+    for b in 0..f.nblocks {
+        let insts = f.blocks[b].insts;
+        for row in insts.first..insts.first + insts.len {
+            reads(f, &f.insts[row as usize], &mut list);
+            for r in list.regs[..list.len].iter() {
+                uses.reads[r.id as usize] += 1;
+            }
+            writes(f, &f.insts[row as usize], &mut list);
+            for r in list.regs[..list.len].iter() {
+                uses.writes[r.id as usize] += 1;
+                uses.row[r.id as usize] = row;
+            }
+        }
+        term_reads(f, &f.blocks[b].term, &mut list);
+        for r in list.regs[..list.len].iter() {
+            uses.reads[r.id as usize] += 1;
+        }
+    }
+    uses
+}
+
+fn signs(w: Width) -> (u8, u64) {
+    match w {
+        Width::W8 => (0, 0x8080_8080_8080_8080),
+        Width::W16 => (1, 0x8000_8000_8000_8000),
+        Width::W32 => (2, 0x8000_0000_8000_0000),
+        Width::W64 => (3, 1 << 63),
+    }
+}
+
+/// The row that alone writes the register.
+fn maker(uses: &Uses, of: Operand) -> Option<usize> {
+    match of {
+        Operand::Reg { reg: r } if uses.writes[r.id as usize] == 1 => Some(uses.row[r.id as usize] as usize),
+        _ => None,
+    }
+}
+
+fn number(f: &Func, uses: &Uses, of: Operand) -> Option<u64> {
+    if let Operand::Imm { bits } = of {
+        return Some(bits);
+    }
+    match f.insts[maker(uses, of)?] {
+        Inst::Move { src: Operand::Imm { bits }, .. } => Some(bits),
+        _ => None,
+    }
+}
+
+/// What has its sign bits turned here.
+fn turned(f: &Func, uses: &Uses, of: Operand, signs: u64) -> Option<Operand> {
+    let Inst::Lanes { op: LaneOp::Each { op: BinOp::Xor }, lhs, rhs, .. } = f.insts[maker(uses, of)?] else {
+        return None;
+    };
+    let own = if number(f, uses, rhs) == Some(signs) {
+        lhs
+    } else if number(f, uses, lhs) == Some(signs) {
+        rhs
+    } else {
+        return None;
+    };
+    // It has to be the same where the lanes are compared.
+    maker(uses, own)?;
+    Some(own)
+}
+
+/// A side of a comparison: what is turned, or a number that is turned itself.
+#[derive(Clone, Copy)]
+enum Side {
+    Turned(Operand),
+    Number(Reg),
+}
+
+fn side(f: &Func, uses: &Uses, of: Operand, signs: u64) -> Option<Side> {
+    if let Some(own) = turned(f, uses, of, signs) {
+        return Some(Side::Turned(own));
+    }
+    match (of, number(f, uses, of)) {
+        (Operand::Reg { reg: r }, Some(_)) => Some(Side::Number(r)),
+        _ => None,
+    }
+}
+
+fn sides(f: &Func, uses: &Uses, row: usize) -> Option<(Side, Side, Width)> {
+    let Inst::Lanes { op: LaneOp::Test { cond: Cond::Sgt }, w, lhs, rhs, .. } = f.insts[row] else {
+        return None;
+    };
+    let (_, signs) = signs(w);
+    let (a, b) = (side(f, uses, lhs, signs)?, side(f, uses, rhs, signs)?);
+    if let (Side::Number(_), Side::Number(_)) = (a, b) { None } else { Some((a, b, w)) }
+}
+
+/// The number in each lane, if it is the same in all.
+fn in_all(bits: u64, w: Width) -> Option<u64> {
+    let (_, signs) = signs(w);
+    let ones = signs / (signs & signs.wrapping_neg());
+    let low = bits & (((signs & signs.wrapping_neg()) - 1) * 2 + 1);
+    if low.wrapping_mul(ones) == bits { Some(low) } else { None }
+}
+
+/// A bit that is set where lanes are below a number, as x86-64 makes it: the clamped difference is above 0 there, and so
+/// what is added carries it into that bit, which a mask then cuts out. Here a comparison does for the first two lines.
+/// Gives the rows of the difference and of the mask.
+fn bit_below(f: &Func, uses: &Uses, row: usize) -> Option<(usize, Reg)> {
+    let Inst::Lanes { op: LaneOp::Each { op: BinOp::And }, lhs, rhs, .. } = f.insts[row] else {
+        return None;
+    };
+    let mask = number(f, uses, rhs)?;
+    let at = maker(uses, lhs)?;
+    let Inst::Lanes { op: LaneOp::Each { op: BinOp::Add }, w, dst, lhs: x, rhs: y } = f.insts[at] else {
+        return None;
+    };
+    let (of, added) = match (number(f, uses, x), number(f, uses, y)) {
+        (None, Some(added)) => (x, added),
+        (Some(added), None) => (y, added),
+        _ => return None,
+    };
+    let first = maker(uses, of)?;
+    let Inst::Lanes { op: LaneOp::Vector { op: VectorOp::SubClamped }, w: own, dst: below, lhs: most, .. } = f.insts[first] else {
+        return None;
+    };
+    let (mask, added, most) = (in_all(mask, w)?, in_all(added, w)?, in_all(number(f, uses, most)?, w)?);
+    let is_carried = mask.is_power_of_two() && added == mask - 1 && most <= mask;
+    let is_alone = uses.reads[dst.id as usize] == 1 && uses.reads[below.id as usize] == 1;
+    if own == w && is_carried && is_alone { Some((first, below)) } else { None }
+}
+
+/// Gives whether some lines may be left without a use.
+pub fn name(f: &mut Func) -> bool {
+    let is_clamped = |inst: &Inst| matches!(inst, Inst::Lanes { op: LaneOp::Vector { op: VectorOp::SubClamped }, .. });
+    let is_changed = if f.insts[..f.ninsts].iter().any(is_clamped) { compare_for_bits(f) } else { false };
+    compare_unsigned(f) | is_changed
+}
+
+fn compare_for_bits(f: &mut Func) -> bool {
+    let uses = uses(f);
+    let mut is_changed = false;
+    for b in 0..f.nblocks {
+        let insts = f.blocks[b].insts;
+        for row in insts.first as usize..(insts.first + insts.len) as usize {
+            let Some((first, below)) = bit_below(f, &uses, row) else {
+                continue;
+            };
+            if let Inst::Lanes { w, dst, lhs, rhs, .. } = f.insts[first] {
+                f.insts[first] = Inst::Lanes { op: LaneOp::Slide { skip: ABOVE + signs(w).0 }, w: Width::W64, dst, lhs, rhs };
+            }
+            if let Inst::Lanes { lhs, .. } = &mut f.insts[row] {
+                *lhs = reg(below);
+            }
+            is_changed = true;
+        }
+    }
+    is_changed
+}
+
+fn compare_unsigned(f: &mut Func) -> bool {
+    let has_any = |f: &Func| f.insts[..f.ninsts].iter().any(|inst| matches!(inst, Inst::Lanes { op: LaneOp::Test { cond: Cond::Sgt }, .. }));
+    if !has_any(f) {
+        return false;
+    }
+    let uses = uses(f);
+    let mut found: Vec<(usize, Side, Side, Width)> = Vec::new();
+    for b in 0..f.nblocks {
+        let insts = f.blocks[b].insts;
+        for row in insts.first as usize..(insts.first + insts.len) as usize {
+            if let Some((x, y, w)) = sides(f, &uses, row) {
+                found.push((row, x, y, w));
+            }
+        }
+    }
+    // A number is changed where it is written, so only these lines may read it, all of the same width.
+    let mut numbers: Vec<(Reg, Width, u32, bool)> = Vec::new();
+    for (_, x, y, w) in &found {
+        for side in [*x, *y] {
+            if let Side::Number(r) = side {
+                match numbers.iter_mut().find(|(own, ..)| own.id == r.id) {
+                    Some((_, was, count, is_good)) => {
+                        *count += 1;
+                        *is_good &= was == w;
+                    }
+                    None => numbers.push((r, *w, 1, true)),
+                }
+            }
+        }
+    }
+    let is_free = |r: Reg| numbers.iter().any(|(own, _, count, is_good)| own.id == r.id && *is_good && *count == uses.reads[r.id as usize]);
+    // The other side of each line with a number is turned, so whether the number is free is all that it waits for.
+    found.retain(|(_, x, y, _)| [*x, *y].iter().all(|side| match side {
+        Side::Number(r) => is_free(*r),
+        Side::Turned(_) => true,
+    }));
+    let of = |side: Side| match side {
+        Side::Turned(own) => own,
+        Side::Number(r) => reg(r),
+    };
+    for (row, x, y, w) in &found {
+        if let Inst::Lanes { dst, .. } = f.insts[*row] {
+            let skip = ABOVE + signs(*w).0;
+            f.insts[*row] = Inst::Lanes { op: LaneOp::Slide { skip }, w: Width::W64, dst, lhs: of(*x), rhs: of(*y) };
+        }
+    }
+    for (r, w, _, _) in &numbers {
+        if is_free(*r) {
+            if let Inst::Move { src: Operand::Imm { bits }, dst } = f.insts[uses.row[r.id as usize] as usize] {
+                f.insts[uses.row[r.id as usize] as usize] = Inst::Move { src: Operand::Imm { bits: bits ^ signs(*w).1 }, dst };
+            }
+        }
+    }
+    !found.is_empty()
+}

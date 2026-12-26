@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! What arm64 does along with an operation: it extends, shifts or multiplies an operand first, and writes a register
-//! apart from the two that it reads. A line that only readies an operand for one other goes into that one. For this the
+//! What arm64 does along with an operation: it extends, shifts or multiplies an operand first, also on lanes, and writes
+//! a register apart from the two that it reads. A line that only readies an operand for one other goes into that one. For this the
 //! registers that something may read after each line have to be known. No proof covers this, as none covers `-O3` on
 //! arm64.
 
@@ -10,18 +10,20 @@ use crate::line::{Line, Referent};
 use ids::At;
 use low_func::regs::Locs;
 use low_func::target::Machine;
-use machine::{Reg, Size, Width};
+use machine::{Reg, Size, Vreg, Width};
 use o3_graph::{Graph, Target};
 use object::Symbol;
 use wide_low::Loc;
-use x64::{A64, AluOp, Inst, Keeps, Mem, Op, Rm, ShiftOp};
+use x64::{A64, AluOp, Inst, Keeps, LaneOp, Mem, Op, Rm, ShiftOp, Whole, Xm};
 use x64_asm::Item;
 use x64_machine::X64;
 
-/// A bit for each register.
-type Set = u32;
+/// A bit for each register, the vector registers after the others.
+type Set = u64;
 
-const ALL: Set = u32::MAX;
+const ALL: Set = u64::MAX;
+
+const VECTORS: Set = ALL << 32;
 
 /// The stack pointer, this thread's block and the stack's limit, which callees rely on.
 const KEPT: Set = 1 << 4 | 1 << 14 | 1 << 15;
@@ -33,6 +35,10 @@ const NOTHING: Item = Item::Inst { inst: Inst::Vzeroupper };
 
 fn bit(reg: Reg) -> Set {
     1 << (reg.n % 32)
+}
+
+fn vector_bit(reg: Vreg) -> Set {
+    1 << (32 + reg.n % 32)
 }
 
 fn of_mem(mem: Mem) -> Set {
@@ -57,8 +63,10 @@ const NONE: Effect = Effect { reads: 0, writes: 0 };
 fn set_of(locs: &Locs) -> Set {
     let mut set = 0;
     for k in 0..locs.len {
-        if let Loc::Gpr { reg } = locs.locs[k] {
-            set |= bit(reg);
+        match locs.locs[k] {
+            Loc::Gpr { reg } => set |= bit(reg),
+            Loc::Xmm { xmm } => set |= vector_bit(xmm),
+            _ => {}
         }
     }
     set
@@ -86,7 +94,7 @@ fn effect_of(item: &Item, list: &mut Locs) -> Effect {
     }
 }
 
-/// The registers that the function's callee takes its arguments in, or all that something may.
+/// The general registers that the function's callee takes its arguments in, or all that something may.
 fn arguments(graph: &Graph, symbol: Symbol) -> Set {
     let mut set = 0;
     let mut is_known = false;
@@ -171,7 +179,11 @@ impl Folding<'_> {
     /// The line before the kth that writes the register whole, if the way from there to the kth is straight and nothing
     /// on it reads or changes the register.
     fn writer(&self, k: usize, reg: Reg) -> Option<usize> {
-        let own = bit(reg);
+        self.maker(k, bit(reg))
+    }
+
+    /// The same of the register that this bit is for.
+    fn maker(&self, k: usize, own: Set) -> Option<usize> {
         for at in (k.saturating_sub(REACH)..k).rev() {
             match self.items[at] {
                 Item::Jcc { to, .. } => {
@@ -348,6 +360,40 @@ impl Folding<'_> {
         true
     }
 
+    /// Adds to lanes of `first` what a line above has multiplied or extended into `second`, which then goes.
+    fn added(&mut self, k: usize, w: Width, dst: Vreg, first: Vreg, second: Vreg) -> bool {
+        let own = vector_bit(second);
+        if first.n == second.n || (self.lives.after[k] & own != 0 && dst.n != second.n) {
+            return false;
+        }
+        let Some(at) = self.maker(k, own) else {
+            return false;
+        };
+        let Some(Op::Vector { by, first: a, src: Xm::Xmm { xmm: b }, .. }) = quiet_at(self.items, at) else {
+            return false;
+        };
+        let (d, x, y, n) = (dst.n % 32, a.n % 32, b.n % 32, first.n % 32);
+        let is_own = dst.n == first.n;
+        let (word, reads) = match (by, w) {
+            // `mla`, and the same of a whole product: `smlal` and `smlal2`.
+            (Whole::Lanes { op: LaneOp::Mul, w: Width::W16 }, Width::W16) if is_own => (0x4E60_9400 | y << 16 | x << 5 | d, true),
+            (Whole::Lanes { op: LaneOp::Mul, w: Width::W32 }, Width::W32) if is_own => (0x4EA0_9400 | y << 16 | x << 5 | d, true),
+            (Whole::Align { skip: 80 }, Width::W64) if is_own => (0x0EA0_8000 | y << 16 | x << 5 | d, true),
+            (Whole::Align { skip: 81 }, Width::W64) if is_own => (0x4EA0_8000 | y << 16 | x << 5 | d, true),
+            // `saddw` and `saddw2`.
+            (Whole::Lanes { op: LaneOp::Extend, w: Width::W32 }, Width::W64) => (0x0EA0_1000 | y << 16 | n << 5 | d, false),
+            (Whole::Align { skip: 66 }, Width::W64) => (0x4EA0_1000 | y << 16 | n << 5 | d, false),
+            _ => return false,
+        };
+        let from = vector_bit(b) | if reads { vector_bit(a) } else { 0 };
+        if from & own != 0 || !self.holds(at, k, from) {
+            return false;
+        }
+        self.take(at, k, from);
+        self.put(k, word, from | vector_bit(first), vector_bit(dst));
+        true
+    }
+
     /// The register that `reg` is a copy of before the line at `at`, which is gone, if it still is at `k`.
     fn copied_before(&mut self, at: usize, k: usize, reg: Reg) -> Reg {
         let Some(from) = self.writer(at, reg) else {
@@ -373,6 +419,11 @@ impl Folding<'_> {
             }
             Op::Alu { op, w: Width::W64, dst, src: Rm::Reg { reg } } => {
                 self.alu(k, keeps, op, Size::S64, dst, reg);
+            }
+            Op::Vector { by: Whole::Lanes { op: LaneOp::Add, w }, dst, first, src: Xm::Xmm { xmm } } => {
+                if !self.added(k, w, dst, first, xmm) {
+                    self.added(k, w, dst, xmm, first);
+                }
             }
             // Only whether some bit is left is asked.
             Op::Shift { op: ShiftOp::Shr, s: Size::S64, dst: Rm::Reg { reg }, count }
@@ -421,7 +472,7 @@ pub fn fold(items: &mut [Item], lines: &[Line], graph: &Graph, needs: &[u8], nam
     let mut effects: Vec<Effect> = Vec::with_capacity(lines.len());
     for (line, item) in lines.iter().zip(items.iter()) {
         effects.push(match *line {
-            Line::CallTo(Referent::Symbol(symbol)) => Effect { reads: KEPT | arguments(graph, symbol), writes: ALL },
+            Line::CallTo(Referent::Symbol(symbol)) => Effect { reads: KEPT | VECTORS | arguments(graph, symbol), writes: ALL },
             _ => effect_of(item, &mut list),
         });
     }

@@ -283,6 +283,16 @@ fn align(w: &mut Words, skip: u32, d: u32, a: u32, b: u32) {
         86..=88 => return w.two(0x6E30_A800 | (skip - 86) << 22, d, a),
         90..=92 => return w.two(0x4E31_B800 | (skip - 90) << 22, d, a),
         93 => return w.two(0x5EF1_B800, d, a),
+        94..=96 => return w.two(0x4E30_A800 | (skip - 94) << 22, d, a),
+        100 | 101 => {
+            // This adds to the register that it writes.
+            let to = if d == b && d != a { T } else { d };
+            copy(w, to, a);
+            w.two(if skip == 100 { 0x4EA0_6800 } else { 0x6EA0_6800 }, to, b);
+            return copy(w, d, to);
+        }
+        102 => return w.three(0x4EA0_7400, d, a, b),
+        103 => return w.three(0x6EA0_B400, d, a, b),
         82 | 83 => {
             let unsigned = if skip == 82 { 1 << 29 } else { 0 };
             w.three(0x0EA0_C000 | unsigned, T, a, b);

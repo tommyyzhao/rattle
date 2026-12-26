@@ -267,6 +267,8 @@ pub fn way_of(op: LaneOp, w: Width) -> Way
         LaneOp::Choose { cond } => choose(cond, w),
         LaneOp::Lookup { high } if w == Width::W8 || w == Width::W16 => Way::Lookup { high },
         LaneOp::Lookup { .. } => Way::Missing,
+        // What arm64 does with each two words of two registers.
+        LaneOp::Slide { skip } if w == Width::W64 && skip >= 100 => Way::Wordwise { by: Whole::Align { skip } },
         LaneOp::Slide { skip } if w == Width::W64 && (skip < 8 || skip >= 85) => Way::Slide { skip },
         LaneOp::Slide { .. } => Way::Missing,
         LaneOp::FloatChoose { greater: false } => floats(FloatLaneOp::Min, w),

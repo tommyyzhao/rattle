@@ -75,7 +75,41 @@ macro_rules! loops {
                 }
             }
 
+            /// The same going down, by which the turns get to the first number of a page that has none before it.
+            #[inline(never)] unsafe fn down(o: *mut $t, a: *const $t, b: *const $t, from: usize, which: usize) -> usize {
+                let mut i = from as isize;
+                let mut s = 1 as $t;
+                unsafe { match which {
+                    0 => while i > -8000 { match (*a.offset(i)).checked_add(*b.offset(i)) { Some(z) => *o.offset(i) = z, None => break } i -= 1; },
+                    1 => while i > -8000 { match s.checked_add(*a.offset(i)) { Some(z) => s = z, None => break } i -= 1; },
+                    _ => while i > -8000 {
+                        let Some(z) = (*b.offset(i)).checked_add(1) else { break };
+                        let Some(z) = z.checked_sub(*a.offset(i)) else { break };
+                        *o.offset(i) = z;
+                        i -= 1;
+                    },
+                } }
+                (from as isize - i) as usize
+            }
+
+            fn run_down() {
+                let size = size_of::<$t>();
+                let mut o: Vec<$t> = (0..18000).map(|_| 0 as $t).collect();
+                let b: Vec<$t> = (0..18000).map(|i| (i % 2) as $t).collect();
+                for len in (1..140).chain([1000, 1400, 2047, 2048]) {
+                    for which in 0..3 {
+                        let at = (APART + 32768) as *mut $t;
+                        for i in 0..len { unsafe { *at.add(i) = (i % 2) as $t; } }
+                        unsafe { *at = if which == 2 && <$t>::MIN != 0 { <$t>::MIN } else { <$t>::MAX }; }
+                        let (o, b) = unsafe { (o.as_mut_ptr().add(9000), b.as_ptr().add(9000 + len % 2 + if which == 0 { (len + 1) % 2 } else { 0 })) };
+                        let first = unsafe { down(o, at, b, black_box(len - 1), which) };
+                        println!("{len} {which} {first} {}", (0..len).fold(0u64, |h, i| h.wrapping_mul(31).wrapping_add(unsafe { *o.add(i) } as u64)));
+                    }
+                }
+            }
+
             pub fn run(which: usize) {
+                if which == 9 { return run_down(); }
                 if which >= 7 { return run_apart(which == 8); }
                 if which >= 5 { return run_rows([1500, 5000][which - 5]); }
                 let size = size_of::<$t>();
@@ -109,5 +143,5 @@ loops!(u64s, u64);
 
 fn main() {
     let case: usize = std::env::args().nth(1).map_or(0, |a| a.parse().unwrap());
-    [u8s::run, i16s::run, i32s::run, u32s::run, i64s::run, u64s::run][case / 9](case % 9);
+    [u8s::run, i16s::run, i32s::run, u32s::run, i64s::run, u64s::run][case / 10](case % 10);
 }

@@ -263,6 +263,67 @@ mod bytes {
     }
 }
 
+/// Rows whose fields are of several types, and some with many bytes.
+mod mixed {
+    use super::*;
+    #[derive(Clone, Copy)] struct Token { at: u64, len: u32, line: u16, kind: u8, flags: u8 }
+    #[derive(Clone, Copy)] struct Node { a: u64, b: u64, c: u32, d: u32, e: u16, f: u16, g: u8, h: u8, i: i16, j: i32, k: i64, l: [u32; 4] }
+    #[derive(Clone, Copy)] struct Small { a: u8, b: u16, c: u8 }
+
+    #[inline(never)] fn one(t: &mut [Token], v: &mut [Node], s: &mut [Small], o: &mut [u32], k: u32, which: usize) -> (u64, usize) {
+        let (n, mut all) = (t.len(), 0u64);
+        match which {
+            0 => for x in t.iter() { all += x.len as u64; },
+            1 => for x in t.iter() { all = all.max(x.kind as u64); },
+            2 => { let mut m = 0u8; for x in t.iter() { m = m.max(x.kind); } all = m as u64; },
+            3 => all = t.iter().filter(|x| x.kind == k as u8).count() as u64,
+            4 => for x in t.iter_mut() { x.flags |= x.kind; },
+            5 => for x in t.iter_mut() { if x.kind == k as u8 { x.len = x.len.wrapping_add(k); } },
+            6 => for i in 0..n { o[i] = t[i].line as u32 + t[i].kind as u32; },
+            7 => for x in t.iter_mut() { x.at = x.at.wrapping_add(x.len as u64); x.line = x.line.wrapping_add(1); },
+            8 => all = v.iter().filter(|x| x.g == k as u8).count() as u64,
+            9 => { let mut m = 0u8; for x in v.iter() { m = m.max(x.h); } all = m as u64; },
+            10 => for x in v.iter_mut() { x.g = x.h ^ k as u8; },
+            11 => for i in 0..n { o[i] = v[i].e as u32 * v[i].f as u32; },
+            12 => for x in v.iter() { all = all.wrapping_add(x.a ^ x.g as u64); },
+            13 => for x in v.iter_mut() { x.l = [k; 4]; x.g = 1; },
+            14 => for i in 0..n { match v[i].g.checked_add(v[i].h) { Some(z) => v[i].g = z, None => return (all, i) } },
+            15 => for i in 0..n { match v[i].i.checked_sub(k as i16) { Some(z) => v[i].i = z, None => return (all, i) } },
+            16 => for i in 0..n { o[i] = (v[i].j >> 3) as u32 ^ v[i].i as u32; },
+            17 => for x in s.iter_mut() { x.c = x.a; x.b = x.b.wrapping_add(x.a as u16); },
+            18 => for x in s.iter() { all = all.wrapping_add(x.b as u64); if x.c > x.a { all += 1; } },
+            19 => for i in 0..n { s[i].b = t[i].line; s[i].a = v[i].g; },
+            20 => for i in 0..n { o[i] = v[i].l[1].max(v[i].l[3]); v[i].l[0] = o[i]; },
+            21 => for i in 0..n { v[i].k = v[i].j as i64 + v[i].i as i64; },
+            22 => { let (mut m, mut l) = (0u16, u16::MAX); for x in v.iter() { m = m.max(x.e); l = l.min(x.f); } all = (m as u64) << 16 | l as u64; },
+            _ => { let (mut m, mut l) = (i16::MIN, i32::MAX); for x in v.iter() { m = m.max(x.i); l = l.min(x.j); } all = (m as u16 as u64) << 32 | l as u32 as u64; },
+        }
+        (all, n)
+    }
+
+    pub fn run(which: usize, place: usize) {
+        for turn in 0..160u64 {
+            let mut at = (which * 64 + place) as u64 * 100_003 + turn * 5000;
+            let mut raw = || { at += 1; mix(at) };
+            let n = (raw() % if turn % 4 == 0 { 300 } else { 70 }) as usize;
+            let few = turn % 2 == 0;
+            let mut next = || { let x = raw(); if few { x % 5 } else { x } };
+            let mut t: Vec<Token> = (0..n).map(|_| Token { at: next(), len: next() as u32, line: next() as u16, kind: next() as u8, flags: next() as u8 }).collect();
+            let mut v: Vec<Node> = (0..n).map(|_| Node { a: next(), b: next(), c: next() as u32, d: next() as u32, e: next() as u16, f: next() as u16, g: next() as u8, h: next() as u8, i: next() as i16, j: next() as i32, k: next() as i64, l: [next() as u32, next() as u32, next() as u32, next() as u32] }).collect();
+            let mut s: Vec<Small> = (0..n).map(|_| Small { a: next() as u8, b: next() as u16, c: next() as u8 }).collect();
+            let mut o = vec![0u32; n];
+            if matches!(which, 14 | 15) && few && n > 0 { let at = next() as usize * 13 % n; v[at].g = 255; v[at].h = 1; v[at].i = i16::MIN; }
+            let out = one(black_box(&mut t), black_box(&mut v), black_box(&mut s), &mut o, next() as u32 % 5, which);
+            let mut h = 7u64;
+            for x in &t { h = mix(mix(h ^ x.at) ^ x.len as u64) ^ (x.line as u64 | (x.kind as u64) << 16 | (x.flags as u64) << 24); }
+            for x in &v { h = mix(mix(mix(h ^ x.a) ^ x.b) ^ (x.c as u64 | (x.d as u64) << 32)) ^ (x.e as u64 | (x.f as u64) << 16 | (x.g as u64) << 32 | (x.h as u64) << 40 | (x.i as u16 as u64) << 48); h = mix(h ^ x.k as u64) ^ x.j as u32 as u64; for y in x.l { h = mix(h ^ y as u64); } }
+            for x in &s { h = mix(h ^ (x.a as u64 | (x.b as u64) << 8 | (x.c as u64) << 24)); }
+            for x in &o { h = mix(h ^ *x as u64); }
+            println!("{turn} {n} {:?} {h:x}", out);
+        }
+    }
+}
+
 fn main() {
     let case: usize = std::env::args().nth(1).map_or(0, |a| a.parse().unwrap());
     let place = case % PLACES;
@@ -271,5 +332,5 @@ fn main() {
         return [u8s::run, i16s::run, u16s::run, i32s::run, u32s::run, i64s::run, u64s::run][case / LOOPS](case % LOOPS, place);
     }
     let case = case - 7 * LOOPS;
-    if case < 40 { [f32s::run, f64s::run][case / 20](case % 20, place) } else { bytes::run(case - 40, place) }
+    if case < 40 { [f32s::run, f64s::run][case / 20](case % 20, place) } else if case < 70 { bytes::run(case - 40, place) } else { mixed::run(case - 70, place) }
 }

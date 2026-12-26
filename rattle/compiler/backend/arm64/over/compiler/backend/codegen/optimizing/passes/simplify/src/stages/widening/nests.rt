@@ -1025,8 +1025,14 @@ impl Nest {
         });
         let widest = widest.max()?;
         let most = if !self.masks.is_empty() { MOST / 2 } else if sums <= 2 { MOST } else if sums <= 4 { MOST / 2 } else { MOST / 4 };
-        self.turns.push(most / widest);
-        self.turns.push(FEWEST / widest * if self.is_kept || self.is_back { 1 } else { 2 });
+        // The narrowest lanes have to fill a word, or a block would load none of them.
+        let narrowest = (0..f.nregs).filter_map(|id| match self.kinds[id] {
+            Kind::Lanes { w } if self.needed[id] => Some(word::bytes(w) as u64),
+            _ => None,
+        });
+        let least = 8 / narrowest.min()?;
+        self.turns.push((most / widest).max(least));
+        self.turns.push((FEWEST / widest * if self.is_kept || self.is_back { 1 } else { 2 }).max(least));
         Some(())
     }
 
@@ -3549,8 +3555,9 @@ impl Writer {
         let rows: Vec<Inst> = out.insts[self.first..out.ninsts].iter().map(|inst| *inst).collect();
         let mut made = vec![0u32; out.nregs];
         let mut order: Vec<(u32, usize)> = Vec::new();
-        // A place may be loaded after a store to it.
+        // A place may be loaded after a store to it, and stored to after a load or another store.
         let mut stored = 0;
+        let mut places: Vec<(Width, Addr, u32)> = Vec::new();
         for (k, inst) in rows.iter().enumerate() {
             reads(out, inst, list);
             let mut tag = self.tags[k];
@@ -3558,8 +3565,19 @@ impl Writer {
                 tag = tag.max(made[list.regs[q].id as usize]);
             }
             match *inst {
-                Inst::Load { .. } => tag = tag.max(stored),
-                Inst::Store { .. } => stored = stored.max(tag),
+                Inst::Load { w, addr, .. } => {
+                    tag = tag.max(stored);
+                    places.push((w, addr, tag));
+                }
+                Inst::Store { w, addr, .. } => {
+                    for (own, at, was) in &places {
+                        if is_overlaid((w, addr), (*own, *at)) {
+                            tag = tag.max(*was);
+                        }
+                    }
+                    stored = stored.max(tag);
+                    places.push((w, addr, tag));
+                }
                 _ => {}
             }
             if let Written::One { dst } = edit::written_by(inst) {
@@ -3577,6 +3595,12 @@ impl Writer {
         self.first = out.ninsts;
         self.tags = Vec::new();
     }
+}
+
+/// Whether two places by the same registers have bytes in common.
+fn is_overlaid((w, at): (Width, Addr), (own, other): (Width, Addr)) -> bool {
+    let (first, second) = (at.disp as i64, other.disp as i64);
+    same_start(at, other) && first < second + word::bytes(own) as i64 && second < first + word::bytes(w) as i64
 }
 
 /// A number that is no less than all that some register of the turns at hand comes to, and what it is at most.

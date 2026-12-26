@@ -7,12 +7,12 @@
 
 use crate::flags::ZERO;
 use crate::line::{Line, Referent};
-use ids::At;
+use ids::{At, FnId, Signatures};
 use low_func::regs::Locs;
 use low_func::target::Machine;
 use machine::{Reg, Size, Vreg, Width};
 use o3_graph::{Graph, Target};
-use object::Symbol;
+use object::{Runtime, Symbol};
 use wide_low::Loc;
 use x64::{A64, AluOp, Inst, Keeps, LaneOp, Mem, Op, PackedOp, Rm, ShiftOp, Whole, Xm};
 use x64_asm::Item;
@@ -23,10 +23,11 @@ type Set = u64;
 
 const ALL: Set = u64::MAX;
 
-const VECTORS: Set = ALL << 32;
-
 /// The stack pointer, this thread's block and the stack's limit, which callees rely on.
 const KEPT: Set = 1 << 4 | 1 << 14 | 1 << 15;
+
+/// The link register, and those that the encoder takes for itself.
+const APART: Set = 1 << 30 | 0x3F << 16;
 
 /// How far back a line is looked for.
 const REACH: usize = 24;
@@ -94,7 +95,7 @@ fn effect_of(item: &Item, list: &mut Locs) -> Effect {
     }
 }
 
-/// The general registers that the function's callee takes its arguments in, or all that something may.
+/// The registers that the function's callee takes its arguments in, or all that something may.
 fn arguments(graph: &Graph, symbol: Symbol) -> Set {
     let mut set = 0;
     let mut is_known = false;
@@ -102,8 +103,10 @@ fn arguments(graph: &Graph, symbol: Symbol) -> Set {
         if matches!(callee.target, Target::Symbol(own) if own == symbol) {
             is_known = true;
             for k in 0..callee.parameters.len {
-                if let At::Gpr { n } = graph.locations[(callee.parameters.first + k) as usize] {
-                    set |= bit(Reg { n: n as u32 });
+                match graph.locations[(callee.parameters.first + k) as usize] {
+                    At::Gpr { n } => set |= bit(Reg { n: n as u32 }),
+                    At::Xmm { n } => set |= vector_bit(Vreg { n: n as u32 }),
+                    At::Stack { .. } => {}
                 }
             }
         }
@@ -111,11 +114,31 @@ fn arguments(graph: &Graph, symbol: Symbol) -> Set {
     if is_known { set } else { ALL }
 }
 
+/// The registers that the function's caller may read after it: those of its results, those that a callee has to keep
+/// and those that no value is ever put in.
+pub fn returned(signatures: &Signatures, id: FnId) -> Set {
+    let results = signatures.of[id.id as usize].results;
+    let mut set = KEPT | APART;
+    for n in X64::kept() {
+        set |= bit(Reg { n: *n });
+    }
+    for k in 0..results.len {
+        match signatures.ats[(results.first + k) as usize] {
+            At::Gpr { n } => set |= bit(Reg { n: n as u32 }),
+            At::Xmm { n } => set |= vector_bit(Vreg { n: n as u32 }),
+            At::Stack { .. } => {}
+        }
+    }
+    set
+}
+
 /// What may be read from just before the line on, given what may be from just after it.
 fn before(line: &Line, own: Effect, after: Set, labels: &mut [Set], changed: &mut bool) -> Set {
     match *line {
         // What a callee leaves is not counted on.
         Line::CallTo(_) => own.reads | after,
+        // This says that the stack is full, and ends the program.
+        Line::JumpTo(Referent::Symbol(Symbol::Runtime(Runtime::Overflow))) => KEPT,
         Line::JumpTo(_) | Line::BranchTo(_, _) => ALL,
         Line::AddressOf(_, _) => after & !own.writes,
         Line::Item(item) => match item {
@@ -390,6 +413,8 @@ impl Folding<'_> {
             (Whole::Align { skip: 125 }, Width::W16) if is_own => (0x2E20_8000 | y << 16 | x << 5 | d, true),
             (Whole::Align { skip: 126 }, Width::W16) if is_own => (0x6E20_8000 | y << 16 | x << 5 | d, true),
             // `uadalp`, of lanes of 8, 16 and 32 bits.
+            (Whole::Align { skip: 109 }, Width::W32) if is_own => (0x4E60_6800 | y << 5 | d, false),
+            (Whole::Align { skip: 124 }, Width::W64) if is_own => (0x4EA0_6800 | y << 5 | d, false),
             (Whole::Align { skip: 120 }, Width::W16) if is_own => (0x6E20_6800 | y << 5 | d, false),
             (Whole::Align { skip: 121 }, Width::W32) if is_own => (0x6E60_6800 | y << 5 | d, false),
             (Whole::Align { skip: 122 }, Width::W64) if is_own => (0x6EA0_6800 | y << 5 | d, false),
@@ -566,13 +591,14 @@ fn sf(s: Size) -> u32 {
 }
 
 /// Folds the items, which are those of the lines. `needs` says which flags are read after each, and `named` which
-/// labels something names.
-pub fn fold(items: &mut [Item], lines: &[Line], graph: &Graph, needs: &[u8], named: &[bool]) {
+/// labels something names. `returned` are the registers that the function's caller may read.
+pub fn fold(items: &mut [Item], lines: &[Line], graph: &Graph, needs: &[u8], named: &[bool], returned: Set) {
     let mut list = Locs::new();
     let mut effects: Vec<Effect> = Vec::with_capacity(lines.len());
     for (line, item) in lines.iter().zip(items.iter()) {
         effects.push(match *line {
-            Line::CallTo(Referent::Symbol(symbol)) => Effect { reads: KEPT | VECTORS | arguments(graph, symbol), writes: ALL },
+            Line::Item(Item::Inst { inst: Inst::Ret }) => Effect { reads: returned, writes: ALL },
+            Line::CallTo(Referent::Symbol(symbol)) => Effect { reads: KEPT | arguments(graph, symbol), writes: ALL },
             _ => effect_of(item, &mut list),
         });
     }

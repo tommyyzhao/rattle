@@ -41,10 +41,11 @@ pub fn encode(
     code: &mut Code,
     places: &mut Places,
     image: &mut Image,
+    returned: u64,
 ) -> Result<Encoded, Declined>
     ensures { IfOk result λ it. IsEncoded lines.now it.bytes it.ends }
 {
-    if !load(code, laid_out, lines, graph) {
+    if !load(code, laid_out, lines, graph, returned) {
         return Err(Declined::Assemble);
     }
 
@@ -62,7 +63,7 @@ pub fn encode(
 }
 
 /// Returns whether the items fit, and name only labels that exist.
-fn load(code: &mut Code, laid_out: &Code, lines: &[Line], graph: &Graph) -> bool
+fn load(code: &mut Code, laid_out: &Code, lines: &[Line], graph: &Graph, returned: u64) -> bool
     ensures {
         IsTrue result
         → Fine code.new
@@ -85,7 +86,7 @@ fn load(code: &mut Code, laid_out: &Code, lines: &[Line], graph: &Graph) -> bool
         code.items[position] = item;
     }
     let named = fuse::named(&code.items[..lines.len()], labels.len());
-    fold::fold(&mut code.items[..lines.len()], lines, graph, &needs, &named);
+    fold::fold(&mut code.items[..lines.len()], lines, graph, &needs, &named, returned);
     fuse::fuse(&mut code.items[..lines.len()], &needs, &labels);
     frame::pair(&mut code.items[..lines.len()], &named);
     code.nitems = lines.len();

@@ -136,6 +136,7 @@ pub fn emit(
         &mut tables.code,
         &mut tables.places,
         &mut tables.image,
+        fold::returned(signatures, function.id),
     )?;
     let code = relocate::relocate(&lines, encoded, pool)?;
     hooks::assembled(function, &tables.code, &tables.places, &code);

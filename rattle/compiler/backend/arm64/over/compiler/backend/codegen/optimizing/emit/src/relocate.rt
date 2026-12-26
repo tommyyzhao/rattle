@@ -54,11 +54,12 @@ pub fn relocate(lines: &[Line], encoded: Encoded, pool: &[u64]) -> Result<Code, 
                 if pool.is_empty() {
                     return Err(Declined::Assemble);
                 }
-                let target = (pool_start - POOL_HEADER) as u64;
-                let by = target as u32 - (end - 4);
+                // Below 0 where the last instructions take the address.
+                let by = pool_start as i64 - POOL_HEADER as i64 - (end as i64 - 4);
                 if by >= 1 << 20 {
                     return Err(Declined::Assemble);
                 }
+                let by = (by & 0x1F_FFFF) as u32;
                 let at = end as usize - 4;
                 let word = bytes[at] as u32 % 32 | (by % 4) << 29 | (by >> 2) << 5 | 1 << 28;
                 bytes[at..at + 4].copy_from_slice(&word.to_le_bytes());

@@ -12,6 +12,8 @@ roots = sorted(f for kind in ("library", "language", "programs", "dialect", "pan
     if want in f and ".windows." not in f and re.search(r"^(pub )?(total )?fn main\(\)", open(f, errors="replace").read(), re.M))[shard::shards]
 # What differs from one run to the next, whatever the generator.
 VARIES = re.compile(rb"0x[0-9a-f]{6,}|\d+(\.\d+)?(ns|us|ms|s)\b")
+# Two threads of it print with no lock, so its bytes come in any order.
+IN_ANY_ORDER = "programs/printers/src/main.rt"
 
 def one(root):
     with tempfile.TemporaryDirectory() as to:
@@ -23,7 +25,8 @@ def one(root):
             os.makedirs(f"{exe}.d")
             try: r = subprocess.run([exe], capture_output=True, stdin=subprocess.DEVNULL, timeout=60, cwd=f"{exe}.d")
             except subprocess.TimeoutExpired: return "skipped" if not ends else "DIFFERS", "takes over a minute"
-            ends.append((r.returncode, VARIES.sub(b"", r.stdout), VARIES.sub(b"", r.stderr)))
+            text = bytes(sorted(r.stdout)) if root.endswith(IN_ANY_ORDER) else VARIES.sub(b"", r.stdout)
+            ends.append((r.returncode, text, VARIES.sub(b"", r.stderr)))
         return ("same", "") if ends[0] == ends[1] else ("DIFFERS", f"{ends[0][0]} {ends[0][1][-200:]!r} | {ends[1][0]} {ends[1][1][-200:]!r}")
 
 # The library, once. After that no build looks for changes to it, and each has one thread, as there is one build for each

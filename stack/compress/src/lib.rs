@@ -9,8 +9,7 @@
 //! The encoder finds repeats with a hash chain over a 32 KiB window and
 //! writes one block with whichever of the stored, fixed and dynamic codes
 //! (RFC 1951 sections 3.2.6 and 3.2.7) comes out shortest. Tokens are
-//! packed in a u32 each, so the token list uses at most 4 bytes per input
-//! byte. The decoder reads all three block types, and stops at a limit on
+//! packed in a u32 each, with up to 128 KiB of tokens retained. The decoder reads all three block types, and stops at a limit on
 //! the output, so a small input cannot fill the memory.
 //!
 //! The properties kept, tested in `tests.rs`:

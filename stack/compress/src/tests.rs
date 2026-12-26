@@ -268,3 +268,22 @@ fn unzlib_reads_zlib_streams_and_checks_them() {
         assert_eq!(unzlib(&bad, 100), Err(Error::Header), "{head:02x?}");
     }
 }
+
+#[test]
+fn short_scan_and_window_boundaries_round_trip() {
+    for n in [0, 1, 2, 3, 255, 256, 257, 258, 32767, 32768, 32769, 65537] {
+        for input in [noise(n, 42), vec![7; n], (0..n).map(|i| (i % 17) as u8).collect()] {
+            assert_eq!(inflate(&deflate(&input), n).unwrap(), input);
+        }
+    }
+    assert_eq!(deflate(b""), [3, 0]);
+}
+
+#[test]
+fn compressed_block_can_replay_more_than_one_window_of_tokens() {
+    let input: Vec<u8> = noise(200_000, 39).into_iter().map(|byte| byte & 63).collect();
+    assert!(crate::deflate::tokenize(&input).len() > 32768);
+    let packed = deflate(&input);
+    assert!(packed.len() < input.len());
+    assert_eq!(inflate(&packed, input.len()).unwrap(), input);
+}

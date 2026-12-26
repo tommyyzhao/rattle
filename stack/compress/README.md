@@ -27,7 +27,7 @@ The `max` bound stops decompression at that many output bytes, protecting memory
 - **`Content-Encoding: deflate`**: the middleware never sends it, since browsers disagree on whether it means a zlib stream or raw DEFLATE; gzip is what they all accept. The zlib format itself is here, for PNG.
 ## Limits
 
-The encoder tries at most 64 earlier places for each repeat, so its time is linear in the input. Tokens are packed in a u32 each, so the token list uses at most 4 bytes per input byte; the output buffers grow with the input. Code lengths are limited to 15 bits for the literal/length and distance codes and to 7 bits for the code length code, as RFC 1951 section 3.2.7 requires. The decoder stops at `max` bytes of output, so a small stream cannot fill the memory (a 1 KB stream can expand to more than 1 MB). With several gzip members, `max` covers all of their outputs together.
+The encoder scans directly up to 256 input bytes. For larger inputs it tries at most 64 earlier places per repeat. It keeps up to 32,768 packed tokens (128 KiB) and counts the symbols to choose the smallest block. If more tokens are needed for a compressed block, it scans the input a second time. Stored blocks need no replay. Only the output buffer grows without a fixed bound. Code lengths are limited to 15 bits for the literal/length and distance codes and to 7 bits for the code length code, as RFC 1951 section 3.2.7 requires. The decoder stops at `max` bytes of output, so a small stream cannot fill the memory (a 1 KB stream can expand to more than 1 MB). With several gzip members, `max` covers all of their outputs together.
 
 ## Sizes
 

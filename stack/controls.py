@@ -4639,7 +4639,7 @@ CONTROLS = [
       "dynamic_codes_round_trip_through_inflate", "every_dynamic_block_has_a_valid_header", "edge_cases_round_trip",
       "the_code_length_code_uses_repeat_symbols")),
     ("compress", "compress/src/deflate.rs",
-     "if fixed.len() <= stored_len { fixed } else { stored_blocks(data) }", "if fixed.len() <= stored_len || true { fixed } else { stored_blocks(data) }",
+     "if stored_len < fixed_len && stored_len <= dynamic_len {", "if false && stored_len < fixed_len && stored_len <= dynamic_len {",
      ("repetitive_text_gets_smaller_and_noise_stays_near_its_size", "the_smallest_of_the_three_block_types_is_picked",
       "readme_sizes_are_upper_bounds", "dynamic_codes_never_make_the_output_larger")),
     ("compress", "compress/src/inflate.rs",

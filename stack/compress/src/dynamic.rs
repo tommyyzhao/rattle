@@ -3,7 +3,7 @@
 //! bits for the code length code. The encoder builds these codes from the
 //! symbol frequencies of the tokens and writes one dynamic block.
 
-use crate::deflate::{bucket, is_match, literal, match_distance, match_len, Bits, Frequencies, NUM_DIST, NUM_LITLEN};
+use crate::deflate::{distance_code, is_match, length_code, literal, match_distance, match_len, Bits, Frequencies, NUM_DIST, NUM_LITLEN};
 use crate::{DIST_BASE, DIST_EXTRA, LENGTH_BASE, LENGTH_EXTRA};
 
 /// The order code length codes are sent in (RFC 1951 section 3.2.7).
@@ -273,13 +273,18 @@ pub(crate) fn dynamic_size_bits(tables: &Tables, freqs: &Frequencies) -> u64 {
 /// section 3.2.7), built from these tables. The code lengths are at most
 /// 15 bits for the literal/length and distance codes, and at most 7 bits
 /// for the code length code.
+#[cfg(test)]
 pub(crate) fn dynamic_block(tokens: &[u32], tables: &Tables) -> Vec<u8> {
+    write_dynamic(tokens.iter().copied(), tables, 0)
+}
+
+pub(crate) fn write_dynamic(tokens: impl Iterator<Item = u32>, tables: &Tables, size: usize) -> Vec<u8> {
     let litlen_codes = canonical_codes(&tables.litlen);
     let dist_codes = canonical_codes(&tables.dist);
     let code_len_codes = canonical_codes(&tables.code_len);
 
     // Write the block.
-    let mut bits = Bits::new(tokens.len() / 2 + 64);
+    let mut bits = Bits::new(size);
     bits.put(1, 1); // the last block
     bits.put(2, 2); // dynamic codes
     bits.put((tables.hlit - 257) as u32, 5);
@@ -299,15 +304,15 @@ pub(crate) fn dynamic_block(tokens: &[u32], tables: &Tables) -> Vec<u8> {
     }
 
     // The tokens, encoded with the literal/length and distance codes.
-    for &token in tokens {
+    for token in tokens {
         if is_match(token) {
             let len = match_len(token);
             let distance = match_distance(token);
-            let l = bucket(&LENGTH_BASE, len);
+            let l = length_code(len);
             let lit_symbol = 257 + l;
             bits.code(litlen_codes[lit_symbol], tables.litlen[lit_symbol] as u32);
             bits.put((len - LENGTH_BASE[l] as usize) as u32, LENGTH_EXTRA[l] as u32);
-            let d = bucket(&DIST_BASE, distance);
+            let d = distance_code(distance);
             bits.code(dist_codes[d], tables.dist[d] as u32);
             bits.put((distance - DIST_BASE[d] as usize) as u32, DIST_EXTRA[d] as u32);
         } else {

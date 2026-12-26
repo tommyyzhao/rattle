@@ -2,8 +2,8 @@
 //! fixed Huffman codes (RFC 1951 section 3.2.6), the dynamic codes
 //! (section 3.2.7) or as stored blocks, whichever comes out shortest.
 //! Tokens are packed in a u32 each — a literal byte, or a match of 3..=258
-//! bytes at a distance of 1..=32768 — so the token list uses at most 4
-//! bytes per input byte. The block sizes are worked out in bits from the
+//! bytes at a distance of 1..=32768 — with up to one window
+//! of tokens kept. The block sizes are worked out in bits from the
 //! symbol counts, and only the form that wins is written.
 
 use crate::{DIST_BASE, DIST_EXTRA, LENGTH_BASE, LENGTH_EXTRA};
@@ -36,10 +36,10 @@ impl Bits {
     pub(crate) fn put(&mut self, value: u32, count: u32) {
         self.acc |= (value as u64) << self.n;
         self.n += count;
-        while self.n >= 8 {
-            self.out.push(self.acc as u8);
-            self.acc >>= 8;
-            self.n -= 8;
+        if self.n >= 32 {
+            self.out.extend_from_slice(&(self.acc as u32).to_le_bytes());
+            self.acc >>= 32;
+            self.n -= 32;
         }
     }
 
@@ -50,9 +50,8 @@ impl Bits {
     }
 
     pub(crate) fn finish(mut self) -> Vec<u8> {
-        if self.n > 0 {
-            self.out.push(self.acc as u8);
-        }
+        let bytes = self.n.div_ceil(8) as usize;
+        self.out.extend_from_slice(&self.acc.to_le_bytes()[..bytes]);
         self.out
     }
 }
@@ -67,11 +66,53 @@ fn fixed(symbol: u32) -> (u32, u32) {
     }
 }
 
-/// The code of a length or distance: the last base not above it.
-pub(crate) fn bucket(base: &[u16], value: usize) -> usize {
-    base.iter().rposition(|&b| b as usize <= value).expect("lengths start at 3 and distances at 1")
+/// The code of a length 3..=258, less 257: the last base not above it.
+pub(crate) fn length_code(len: usize) -> usize {
+    const CODES: [u8; 256] = codes(&LENGTH_BASE, 3, 1);
+    CODES[len - 3] as usize
 }
 
+/// The code of a distance 1..=32768: the last base not above it.
+pub(crate) fn distance_code(distance: usize) -> usize {
+    // From code 16 on, a base is 1 more than a multiple of 128.
+    const NEAR: [u8; 256] = codes(&DIST_BASE, 1, 1);
+    const FAR: [u8; 256] = codes(&DIST_BASE, 1, 128);
+    if distance <= 256 { NEAR[distance - 1] as usize } else { FAR[(distance - 1) / 128] as usize }
+}
+
+/// For each `i`, the last place in `base` whose value is not above `first + i * step`.
+const fn codes(base: &[u16], first: usize, step: usize) -> [u8; 256] {
+    let mut table = [0u8; 256];
+    let (mut i, mut code) = (0, 0);
+    while i < 256 {
+        while code + 1 < base.len() && base[code + 1] as usize <= first + i * step {
+            code += 1;
+        }
+        table[i] = code as u8;
+        i += 1;
+    }
+    table
+}
+
+/// How many bytes `a` and `b`, which are equally long, have in common at the start.
+fn common_prefix(a: &[u8], b: &[u8]) -> usize {
+    let mut len = 0;
+    while let (Some(x), Some(y)) = (a.get(len..len + 8), b.get(len..len + 8)) {
+        let x = u64::from_le_bytes([x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7]]);
+        let y = u64::from_le_bytes([y[0], y[1], y[2], y[3], y[4], y[5], y[6], y[7]]);
+        if x != y {
+            return len + ((x ^ y).trailing_zeros() / 8) as usize;
+        }
+        len += 8;
+    }
+    len + a[len..].iter().zip(&b[len..]).take_while(|(x, y)| x == y).count()
+}
+
+/// Above this length we allocate a hash table; shorter inputs use a direct
+/// backward scan so small payloads avoid allocating the 256 KiB hash chains.
+const SMALL_DIRECT_LIMIT: usize = 256;
+
+#[inline]
 fn hash(bytes: &[u8]) -> usize {
     let v = (bytes[0] as u32) << 16 | (bytes[1] as u32) << 8 | bytes[2] as u32;
     (v.wrapping_mul(0x9E37_79B1) >> (32 - HASH_BITS)) as usize
@@ -85,8 +126,8 @@ struct Chains {
 }
 
 impl Chains {
-    fn new() -> Chains {
-        Chains { head: vec![NONE; 1 << HASH_BITS], prev: vec![NONE; WINDOW] }
+    fn for_len(len: usize) -> Chains {
+        Chains { head: vec![NONE; 1 << HASH_BITS], prev: vec![NONE; len.min(WINDOW)] }
     }
 
     fn insert(&mut self, data: &[u8], at: usize) {
@@ -112,11 +153,15 @@ impl Chains {
             if distance > WINDOW {
                 break;
             }
-            let len = data[from..from + limit].iter().zip(&data[at..at + limit]).take_while(|(a, b)| a == b).count();
-            if len >= MIN_MATCH && best.is_none_or(|(l, _)| len > l) {
-                best = Some((len, distance));
-                if len == limit {
-                    break;
+            // Only a repeat longer than the best so far counts, and it has the same byte at that length.
+            let beat = best.map_or(MIN_MATCH - 1, |(l, _)| l);
+            if data[from + beat] == data[at + beat] {
+                let len = common_prefix(&data[from..from + limit], &data[at..at + limit]);
+                if len > beat {
+                    best = Some((len, distance));
+                    if len == limit {
+                        break;
+                    }
                 }
             }
             let next = self.prev[from % WINDOW];
@@ -129,6 +174,31 @@ impl Chains {
         }
         best
     }
+}
+
+/// Exact longest-match scan for short inputs without allocating hash chains.
+fn longest_direct(data: &[u8], at: usize) -> Option<(usize, usize)> {
+    if at == 0 || at + MIN_MATCH > data.len() {
+        return None;
+    }
+    let limit = MAX_MATCH.min(data.len() - at);
+    let (b0, b1, b2) = (data[at], data[at + 1], data[at + 2]);
+    let mut best: Option<(usize, usize)> = None;
+    let mut from = at;
+    while from > 0 {
+        from -= 1;
+        if data[from] == b0 && data[from + 1] == b1 && data[from + 2] == b2 {
+            let len =
+                MIN_MATCH + data[from + MIN_MATCH..from + limit].iter().zip(&data[at + MIN_MATCH..at + limit]).take_while(|(a, b)| a == b).count();
+            if best.is_none_or(|(l, _)| len > l) {
+                best = Some((len, at - from));
+                if len == limit {
+                    break;
+                }
+            }
+        }
+    }
+    best
 }
 
 /// The number of literal/length symbols (0..=285).
@@ -177,30 +247,35 @@ pub(crate) fn match_distance(token: u32) -> usize {
     ((token >> 8) & 0x7FFF) as usize + 1
 }
 
-/// All of `data` as packed tokens, in order. The hash chain runs as the
-/// tokens are produced. The list uses at most 4 bytes per input byte: one
-/// token per literal, and a match replaces at least 3 input bytes.
-pub(crate) fn tokenize(data: &[u8]) -> Vec<u32> {
-    let mut tokens = Vec::with_capacity(data.len());
-    let mut chains = Chains::new();
+/// Emit packed tokens in order. The repeat finder owns at most one window.
+fn scan(data: &[u8]) -> impl Iterator<Item = u32> + '_ {
+    let mut chains = (data.len() > SMALL_DIRECT_LIMIT).then(|| Chains::for_len(data.len()));
     let mut at = 0;
-    while at < data.len() {
-        match chains.longest(data, at) {
-            Some((len, distance)) => {
-                tokens.push(pack_match(len, distance));
-                for p in at..at + len {
-                    chains.insert(data, p);
-                }
-                at += len;
-            }
-            None => {
-                tokens.push(pack_literal(data[at]));
-                chains.insert(data, at);
-                at += 1;
+    std::iter::from_fn(move || {
+        if at == data.len() {
+            return None;
+        }
+        let found = match &chains {
+            Some(index) => index.longest(data, at),
+            None => longest_direct(data, at),
+        };
+        let (token, len) = match found {
+            Some((len, distance)) => (pack_match(len, distance), len),
+            None => (pack_literal(data[at]), 1),
+        };
+        if let Some(index) = &mut chains {
+            for p in at..at + len {
+                index.insert(data, p);
             }
         }
-    }
-    tokens
+        at += len;
+        Some(token)
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn tokenize(data: &[u8]) -> Vec<u32> {
+    scan(data).collect()
 }
 
 /// How many times each literal/length and distance symbol appears in the
@@ -219,8 +294,8 @@ impl Frequencies {
         if is_match(token) {
             let len = match_len(token);
             let distance = match_distance(token);
-            self.litlen[257 + bucket(&LENGTH_BASE, len)] += 1;
-            self.dist[bucket(&DIST_BASE, distance)] += 1;
+            self.litlen[257 + length_code(len)] += 1;
+            self.dist[distance_code(distance)] += 1;
         } else {
             self.litlen[literal(token) as usize] += 1;
         }
@@ -255,19 +330,19 @@ pub(crate) fn fixed_size_bits(freqs: &Frequencies) -> u64 {
 }
 
 /// All of the tokens as one last block with the fixed codes.
-fn fixed_block(tokens: &[u32]) -> Vec<u8> {
-    let mut bits = Bits::new(tokens.len() / 2 + 8);
+fn fixed_block(tokens: impl Iterator<Item = u32>, size: usize) -> Vec<u8> {
+    let mut bits = Bits::new(size);
     bits.put(1, 1); // the last block
     bits.put(1, 2); // fixed codes
-    for &token in tokens {
+    for token in tokens {
         if is_match(token) {
             let len = match_len(token);
             let distance = match_distance(token);
-            let l = bucket(&LENGTH_BASE, len);
+            let l = length_code(len);
             let (code, bits_len) = fixed(257 + l as u32);
             bits.code(code, bits_len);
             bits.put((len - LENGTH_BASE[l] as usize) as u32, LENGTH_EXTRA[l] as u32);
-            let d = bucket(&DIST_BASE, distance);
+            let d = distance_code(distance);
             bits.code(d as u32, 5);
             bits.put((distance - DIST_BASE[d] as usize) as u32, DIST_EXTRA[d] as u32);
         } else {
@@ -284,13 +359,10 @@ fn fixed_block(tokens: &[u32]) -> Vec<u8> {
 /// length and its complement, then the bytes as they are.
 fn stored_blocks(data: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(data.len() + 5 * (data.len() / MAX_STORED + 1));
-    let mut pieces: Vec<&[u8]> = data.chunks(MAX_STORED).collect();
-    if pieces.is_empty() {
-        pieces.push(&[]);
-    }
-    let last = pieces.len() - 1;
-    for (i, piece) in pieces.into_iter().enumerate() {
-        out.push(u8::from(i == last)); // BFINAL, then BTYPE 00, then padding
+    // Empty input is handled before the choice of block type.
+    let mut pieces = data.chunks(MAX_STORED);
+    while let Some(piece) = pieces.next() {
+        out.push(u8::from(pieces.len() == 0)); // BFINAL, then BTYPE 00 and padding
         let len = piece.len() as u16;
         out.extend_from_slice(&len.to_le_bytes());
         out.extend_from_slice(&(!len).to_le_bytes());
@@ -301,14 +373,22 @@ fn stored_blocks(data: &[u8]) -> Vec<u8> {
 
 /// `data` as a raw DEFLATE stream (no zlib or gzip wrapper): the shortest
 /// of stored blocks, one fixed-code block and one dynamic-code block. The
-/// tokens are built once; the sizes of the fixed and dynamic forms are
-/// worked out in bits from the symbol counts, and only the winning form is
-/// written.
+/// sizes of the fixed and dynamic forms are worked out in bits from the
+/// symbol counts, and only the winning form is written.
 pub fn deflate(data: &[u8]) -> Vec<u8> {
-    let tokens = tokenize(data);
+    if data.is_empty() {
+        return vec![0x03, 0x00];
+    }
+    let mut tokens = Vec::with_capacity(data.len().min(WINDOW));
     let mut freqs = Frequencies::new();
-    for &token in &tokens {
+    let mut replay = false;
+    for token in scan(data) {
         freqs.count(token);
+        if tokens.len() < WINDOW {
+            tokens.push(token);
+        } else {
+            replay = true;
+        }
     }
     let stored_len = data.len() + 5 * data.len().div_ceil(MAX_STORED).max(1);
 
@@ -317,11 +397,24 @@ pub fn deflate(data: &[u8]) -> Vec<u8> {
     let dynamic_len = crate::dynamic::dynamic_size_bits(&tables, &freqs).div_ceil(8) as usize;
     let fixed_len = fixed_size_bits(&freqs).div_ceil(8) as usize;
 
-    // When the dynamic block is shorter than both others, write only it.
-    if dynamic_len < fixed_len && dynamic_len < stored_len {
-        return crate::dynamic::dynamic_block(&tokens, &tables);
+    // No second scan for stored blocks. Otherwise replay only when the
+    // token stream did not fit in the bounded buffer.
+    if stored_len < fixed_len && stored_len <= dynamic_len {
+        drop(tokens);
+        return stored_blocks(data);
     }
+    if replay {
+        drop(tokens);
+        encode(scan(data), &tables, dynamic_len, fixed_len)
+    } else {
+        encode(tokens.into_iter(), &tables, dynamic_len, fixed_len)
+    }
+}
 
-    let fixed = fixed_block(&tokens);
-    if fixed.len() <= stored_len { fixed } else { stored_blocks(data) }
+fn encode(tokens: impl Iterator<Item = u32>, tables: &crate::dynamic::Tables, dynamic_len: usize, fixed_len: usize) -> Vec<u8> {
+    if dynamic_len < fixed_len {
+        crate::dynamic::write_dynamic(tokens, tables, dynamic_len)
+    } else {
+        fixed_block(tokens, fixed_len)
+    }
 }

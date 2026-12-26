@@ -53,6 +53,7 @@ macro_rules! nests {
             #[inline(never)] pub fn samples(o: &mut [T], n: usize, m: usize, c: &[T]) { for x in 0..n { let mut all = 0.0; for s in 0..m { let mut r = c[s] + x as T * 0.125; let mut k = 0; while r < 50.0 && k < 30 { r = r * 1.5 + c[s]; k += 1; } all += r * k as T; } o[x] = all; } }
             #[inline(never)] pub fn wraps(o: &mut [T], a: &[T], x: &[T], by: usize) { for i in 0..o.len() { let mut s = 0.0; for j in 0..x.len() { s += a[i.wrapping_mul(by).wrapping_add(j)] * x[j]; } o[i] = s; } }
             #[inline(never)] pub fn mixed(o: &[Cell<T>], a: &[&[Cell<T>]], x: &[T]) { for i in 0..o.len() { let mut s = 0.0; for k in 0..x.len() { s += a[k][i].get() * x[k]; } o[i].set(s * 0.125); } }
+            #[inline(never)] pub fn whole(o: &mut [$i], a: &[u8], b: &[$i], m: usize, l: usize) { for i in 0..m { for j in 0..o.len() / m { let mut s = 5; for k in 0..l { s = (s as $i).wrapping_mul(33) ^ (a[i * l + k] as $i).wrapping_mul(7).wrapping_sub(b[k + j]); } o[i * (o.len() / m) + j] = s; } } }
             #[inline(never)] pub fn fours(o: &mut [T], a: &[T], x: &[T]) { for i in 0..o.len() / 4 { let mut s = 0.0; for j in 0..x.len() { s += a[i * 4 + 1] * x[j]; } o[i * 4 + 2] = s; } }
         }
     };
@@ -63,7 +64,7 @@ nests!(f64s, f64, i64);
 
 fn main() {
     let case: u64 = std::env::args().nth(1).unwrap().parse().unwrap();
-    let r = |k: u64| mix(case / 41 * 1000 + k);
+    let r = |k: u64| mix(case / 42 * 1000 + k);
     let few = |k: u64| [0, 1, 2, 3, 5, 8, 13, 20][(r(k) % 8) as usize];
     let n = [0, 1, 3, 4, 7, 8, 9, 15, 16, 17, 31, 32, 33, 40, 64, 70][(r(1) % 16) as usize];
     let (m, l) = (few(2), few(3));
@@ -74,21 +75,21 @@ fn main() {
             let some = |len: usize, k: u64| -> Vec<$t> { (0..len.saturating_sub(less(k)) as u64).map(|i| (mix(i ^ k << 32 ^ case) % 1000) as $t / 64.0 - 3.0).collect() };
             let told = |o: &[$t]| { println!("{} {:?}", o.iter().fold(0u64, |h, &x| mix(h ^ if x.is_nan() { 1 } else { (x as f64).to_bits() })), &o[..o.len().min(4)]); };
             let mut o = some(n + less(9), 50);
-            match case % 41 {
+            match case % 42 {
                 0 => { let mut o = some(m * n, 10); $m::product(&mut o, &some(m * l, 11), &some(l * n, 12), m, n, l); told(&o) }
                 1 | 2 => {
                     // All three lie in one, and may share some.
                     let cells: Vec<Cell<$t>> = some(m * n + m * l + l * n + 40, 13).into_iter().map(Cell::new).collect();
                     let len = cells.len();
                     let at = |k: u64, of: usize| { let from = (r(k) as usize % (len + 1)).min(len.saturating_sub(of)); &cells[from..] };
-                    let (x, y, z) = if case % 41 == 1 { (&cells[..m * n], &cells[(m * n).min(len)..], &cells[(m * n + m * l).min(len)..]) } else { (at(14, m * n), at(15, m * l), at(16, l * n)) };
+                    let (x, y, z) = if case % 42 == 1 { (&cells[..m * n], &cells[(m * n).min(len)..], &cells[(m * n + m * l).min(len)..]) } else { (at(14, m * n), at(15, m * l), at(16, l * n)) };
                     $m::into_place(x, y, z, m, n, l);
                     told(&cells.iter().map(|x| x.get()).collect::<Vec<$t>>())
                 }
                 3 | 4 => {
                     let cells: Vec<Cell<$t>> = some(n * 2 + m + 90, 17).into_iter().map(Cell::new).collect();
                     let len = cells.len();
-                    let from = if case % 41 == 3 { r(18) as usize % 80 } else { n };
+                    let from = if case % 42 == 3 { r(18) as usize % 80 } else { n };
                     let by = r(19) as usize % 80;
                     $m::shared(&cells[from.min(len)..], &cells[by.min(len)..], n, m);
                     told(&cells.iter().map(|x| x.get()).collect::<Vec<$t>>())
@@ -104,7 +105,7 @@ fn main() {
                 13 | 14 => {
                     let both = |len: usize, k: u64| -> Vec<[$t; 2]> { some(len * 2 + 1, k).chunks_exact(2).map(|c| [c[0], c[1]]).collect() };
                     let mut o = both(n, 41);
-                    if case % 41 == 13 { $m::pairs(&mut o, &both(n + l, 42), &some(l, 43)) } else { $m::half(&mut o, &both(n, 42), &some(l, 43)) }
+                    if case % 42 == 13 { $m::pairs(&mut o, &both(n + l, 42), &some(l, 43)) } else { $m::half(&mut o, &both(n, 42), &some(l, 43)) }
                     told(&o.concat())
                 }
                 15 => { $m::bent(&mut o, &some(n * l, 44), &some(l, 45), &some(n, 46)); told(&o) }
@@ -137,9 +138,10 @@ fn main() {
                     $m::mixed(&cells[at..(at + n).min(cells.len()).max(at)], &rows, &some(l, 252));
                     told(&cells.iter().map(|x| x.get()).collect::<Vec<$t>>())
                 }
+                38 => { let m = m.max(1); let mut o = vec![0 as $i; m * n]; let a: Vec<u8> = some(m * l, 270).iter().map(|x| *x as u8).collect(); let b: Vec<$i> = some(n + l, 271).iter().map(|x| *x as $i * 9_999_999).collect(); $m::whole(&mut o, &a, &b, m, l); println!("{:?}", o.iter().fold(0u64, |h, &x| mix(h ^ x as u64))) }
                 // Whole lists of pages, where the last place ends one.
-                38 => { let mut o = some(3000, 92); $m::slides(&mut o, &some(3000 + l, 93), &some(l + 1, 94), 0); told(&o) }
-                39 => { let mut o = some(60 * 61, 95); $m::product(&mut o, &some(60 * 59, 96), &some(59 * 61, 97), 60, 61, 59); told(&o) }
+                39 => { let mut o = some(3000, 92); $m::slides(&mut o, &some(3000 + l, 93), &some(l + 1, 94), 0); told(&o) }
+                40 => { let mut o = some(60 * 61, 95); $m::product(&mut o, &some(60 * 59, 96), &some(59 * 61, 97), 60, 61, 59); told(&o) }
                 _ => { let x: Vec<$t> = some(l, 98).iter().map(|x| if *x > 0.0 { *x * <$t>::MAX } else { *x }).collect(); $m::rows(&mut o, &some(n * l, 99), &x, n); told(&o) }
             }
         }};

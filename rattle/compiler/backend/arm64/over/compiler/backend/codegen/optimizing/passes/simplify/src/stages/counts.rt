@@ -1,0 +1,180 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Sums of counted bits. The counts of a register's bytes take three lines to become those of its words, and unrolled
+//! turns do that for each register. The bytes have room for more counts than one, so they are added first here.
+
+use machine::Width;
+use mid::{BinOp, Func, Inst, LaneOp, Operand, Reg, Term, VectorOp};
+use mid_func::operand::reg;
+use mid_func::regs::{Regs, edge, edges, reads, term_reads, writes};
+
+/// The sums of each two neighbors among lanes of 8 bits, by the count of bytes that `sums/totals` has for them. The next
+/// two are those of 16 and 32.
+const ADDED_PAIRS: u8 = 120;
+
+/// The most that a byte holds, and the most bits that it counts.
+const ROOM: u32 = 255;
+const MOST: u32 = 8;
+
+/// A row, and how many come before it on the way through the blocks.
+#[derive(Clone, Copy)]
+struct Place {
+    row: usize,
+    nth: usize,
+}
+
+/// The rows that make sums of 64 bits of a register's bytes, and the most that each of those is.
+#[derive(Clone, Copy)]
+struct Counted {
+    bytes: Reg,
+    most: u32,
+    rows: [Place; 3],
+}
+
+#[derive(Drop)]
+struct Uses {
+    reads: Vec<u32>,
+    writes: Vec<u32>,
+    /// Where the register is written, if that is before the current row in its run of blocks.
+    place: Vec<Option<Place>>,
+}
+
+fn uses(f: &Func) -> Uses {
+    let mut uses = Uses { reads: vec![0; f.nregs], writes: vec![0; f.nregs], place: vec![None; f.nregs] };
+    let mut list = Regs::new();
+    for b in 0..f.nblocks {
+        let block = &f.blocks[b];
+        for k in block.insts.first..block.insts.first + block.insts.len {
+            reads(f, &f.insts[k as usize], &mut list);
+            for r in list.regs[..list.len].iter() {
+                uses.reads[r.id as usize] += 1;
+            }
+            writes(f, &f.insts[k as usize], &mut list);
+            for r in list.regs[..list.len].iter() {
+                uses.writes[r.id as usize] += 1;
+            }
+        }
+        term_reads(f, &block.term, &mut list);
+        for r in list.regs[..list.len].iter() {
+            uses.reads[r.id as usize] += 1;
+        }
+    }
+    uses
+}
+
+/// How the operand is made of counted bytes, if nothing else reads it or what it comes from.
+fn counted(f: &Func, uses: &Uses, sums: &[(Reg, u32)], of: Operand) -> Option<Counted> {
+    let mut of = of;
+    let mut rows = [Place { row: 0, nth: 0 }; 3];
+    for step in 0..4 {
+        let Operand::Reg { reg: r } = of else {
+            return None;
+        };
+        if uses.writes[r.id as usize] != 1 {
+            return None;
+        }
+        let at = uses.place[r.id as usize]?;
+        if step == 3 {
+            let most = match f.insts[at.row] {
+                Inst::Lanes { op: LaneOp::Vector { op: VectorOp::FloatToInt }, w: Width::W8, .. } => MOST,
+                _ => sums.iter().find(|(sum, _)| sum.id == r.id)?.1,
+            };
+            return Some(Counted { bytes: r, most, rows });
+        }
+        match f.insts[at.row] {
+            Inst::Lanes { op: LaneOp::Slide { skip }, w: Width::W64, lhs, .. } if skip == ADDED_PAIRS + 2 - step && uses.reads[r.id as usize] == if step == 0 { 1 } else { 2 } => {
+                rows[2 - step as usize] = at;
+                of = lhs;
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// The block after each that runs only then, and whether each is such a block. Unrolled turns are still apart.
+fn runs(f: &Func) -> (Vec<Option<usize>>, Vec<bool>) {
+    let mut ways: Vec<u32> = vec![0; f.nblocks];
+    ways[0] = 1;
+    for b in 0..f.nblocks {
+        let term = &f.blocks[b].term;
+        for nth in 0..edges(term) {
+            ways[edge(f, term, nth).id as usize] += 1;
+        }
+    }
+    let mut goes_on = vec![false; f.nblocks];
+    let mut next = vec![None; f.nblocks];
+    for b in 0..f.nblocks {
+        if let Term::Jump { to } = f.blocks[b].term {
+            if ways[to.id as usize] == 1 {
+                next[b] = Some(to.id as usize);
+                goes_on[to.id as usize] = true;
+            }
+        }
+    }
+    (next, goes_on)
+}
+
+/// Returns whether some counts are added as bytes. The lines that this leaves idle stay.
+pub fn join(f: &mut Func) -> bool {
+    let is_count = |inst: &Inst| matches!(*inst, Inst::Lanes { op: LaneOp::Slide { skip }, .. } if skip == ADDED_PAIRS + 2);
+    if !f.insts[..f.ninsts].iter().any(is_count) {
+        return false;
+    }
+    let mut uses = uses(f);
+    let mut sums: Vec<(Reg, u32)> = Vec::new();
+    let mut list = Regs::new();
+    let mut has_changed = false;
+    let (next, goes_on) = runs(f);
+    for first in 0..f.nblocks {
+        if goes_on[first] {
+            continue;
+        }
+        uses.place.fill(None);
+        let mut nth = 0;
+        let mut block = Some(first);
+        while let Some(b) = block {
+            block = next[b];
+            let rows = f.blocks[b].insts;
+            for k in rows.first as usize..(rows.first + rows.len) as usize {
+                if let Inst::Lanes { op: LaneOp::Each { op: BinOp::Add }, w: Width::W64, lhs, rhs, .. } = f.insts[k] {
+                    if let (Some(a), Some(b)) = (counted(f, &uses, &sums, lhs), counted(f, &uses, &sums, rhs)) {
+                        let (early, late) = if a.rows[0].nth < b.rows[0].nth { (a, b) } else { (b, a) };
+                        let is_made = matches!(uses.place[early.bytes.id as usize], Some(at) if at.nth < late.rows[0].nth);
+                        if a.rows[0].nth != b.rows[0].nth && is_made && a.most + b.most <= ROOM {
+                            // The rows of the later one make the sum of the bytes, and then those of that.
+                            let places = [late.rows[0].row, late.rows[1].row, late.rows[2].row, k];
+                            let mut from = early.bytes;
+                            for (step, at) in places.iter().enumerate() {
+                                let Inst::Lanes { dst: to, .. } = f.insts[*at] else {
+                                    unreachable!()
+                                };
+                                f.insts[*at] = if step == 0 {
+                                    Inst::Lanes { op: LaneOp::Each { op: BinOp::Add }, w: Width::W8, dst: to, lhs: reg(early.bytes), rhs: reg(late.bytes) }
+                                } else {
+                                    let skip = ADDED_PAIRS + step as u8 - 1;
+                                    Inst::Lanes { op: LaneOp::Slide { skip }, w: Width::W64, dst: to, lhs: reg(from), rhs: reg(from) }
+                                };
+                                if step == 0 {
+                                    sums.push((to, a.most + b.most));
+                                }
+                                from = to;
+                            }
+                            has_changed = true;
+                            // Such a line names its word twice.
+                            if let Inst::Lanes { dst: last, .. } = f.insts[late.rows[2].row] {
+                                uses.reads[last.id as usize] = 2;
+                            }
+                        }
+                    }
+                }
+                writes(f, &f.insts[k], &mut list);
+                for r in list.regs[..list.len].iter() {
+                    uses.place[r.id as usize] = Some(Place { row: k, nth });
+                }
+                nth += 1;
+            }
+        }
+    }
+    has_changed
+}

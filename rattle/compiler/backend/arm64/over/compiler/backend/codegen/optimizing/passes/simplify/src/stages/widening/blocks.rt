@@ -1680,6 +1680,20 @@ impl Plan {
         self.stores.is_empty() && self.rare.is_none()
     }
 
+    /// Whether each way round ends with this very test, after which it leaves the loop where that holds.
+    fn ends_all(&self, f: &Func, a: &Analyses, cond: Cond, w: Width, lhs: Operand, rhs: Operand) -> bool {
+        (0..f.nblocks).map(|b| Label { id: b as u32 }).all(|b| {
+            if !a.loops.contains(&a.graph, self.head, b) || !leads_to(f, b, self.head) {
+                return true;
+            }
+            let Term::Branch { test: Test::Int { cond: own, w: of, lhs: x, rhs: y }, yes, no } = f.blocks[b.id as usize].term else {
+                return false;
+            };
+            let leaves = if yes.id == self.head.id { negated(own) } else { own };
+            yes.id != no.id && leaves == cond && of == w && same(x, lhs) && same(y, rhs)
+        })
+    }
+
     /// Notes a test after which the turn leaves the loop.
     fn test(&mut self, by: Of, analyses: &Analyses, cond: Cond, w: Width, lhs: Operand, rhs: Operand, out: Label) -> Option<()> {
         let (a, b) = (self.value(lhs), self.value(rhs));
@@ -1696,7 +1710,8 @@ impl Plan {
             return Some(());
         }
         // The turn before has passed the test, if it came by here with the same and the other way doesn't lead back.
-        let is_same_test = self.is_always && !self.may_differ(lhs) && !self.may_differ(rhs);
+        let ends_all = !self.is_always && self.ends_all(by.f, analyses, cond, w, lhs, rhs);
+        let is_same_test = (self.is_always || ends_all) && !self.may_differ(lhs) && !self.may_differ(rhs);
         let is_passed = is_same_test && (self.keeps || !analyses.loops.contains(&analyses.graph, self.head, out));
         match (a, b) {
             (Value::Fixed { .. }, Value::Fixed { .. }) => {
@@ -1704,7 +1719,7 @@ impl Plan {
                 return if self.is_common && is_passed { Some(()) } else { None };
             }
             (Value::Step { .. }, Value::Fixed { .. } | Value::Step { .. }) | (Value::Fixed { .. }, Value::Step { .. }) if !is_passed && !self.has_all_ways && cond != Cond::Eq => return None,
-            _ if !self.is_common && self.rare.is_some() && is_one_step(a, b) => return None,
+            _ if !self.is_common && !ends_all && self.rare.is_some() && is_one_step(a, b) => return None,
             (Value::Step { of, add, plus }, Value::Fixed { of: end }) if w == Width::W64 => {
                 self.bounds.push(Bound { cond, of, add, plus, end, out, known });
                 return Some(());

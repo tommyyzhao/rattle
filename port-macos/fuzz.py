@@ -73,6 +73,7 @@ class Loop:
             s = r.choice(["s", "z"]); e = self.expr(2)
             if self.is_float: return r.choice([f"if {e} < {s} {{ {s} = {e}; }}", f"if {e} > {s} {{ {s} = {e}; }}", f"{s} = {s} + {e};"])
             return r.choice([f"{s} = {s}.wrapping_add({e});"] * 3 + [f"{s} = {s}.max({e});", f"{s} = {s}.min({e});", f"{s} ^= {e};", f"match {s}.checked_add({e}) {{ Some(y) => {s} = y, None => {r.choice(['break', 'return (s, z, i)'])} }}"])
+        if x < 0.775: e = self.expr(2); return f"if {e} {r.choice(['<', '>'])} s {{ s = {e}; z = {r.choice(['i as T', self.load(), 'k'])}; }}"
         if x < 0.8 and not self.is_float: return f"match ({self.expr(1)}).checked_{r.choice(['add', 'sub', 'mul'])}({self.expr(1)}) {{ Some(y) => o[i] = y, None => {r.choice(['break', 'return (s, z, i)', 'continue'])} }}"
         if x < 0.92 and d > 0: return f"if {self.cond(1)} {self.block(d - 1, 2)}" + (f" else {self.block(d - 1, 2)}" if r.random() < 0.5 else "")
         if x < 0.96 and d > 0:

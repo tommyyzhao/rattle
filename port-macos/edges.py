@@ -3,11 +3,12 @@
 """edges.py: builds each program of edges/ with rustc and with compile.sh, runs each of its cases with both, and compares
 what they print, and where and why they panic. Arguments name programs, or else all are run. It needs rustc, and
 build/rattle-a64."""
-import os, re, subprocess, sys, tempfile
+import itertools, os, re, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 here = os.path.dirname(os.path.realpath(__file__)); COUNTS = {"signs": 120, "guards": 9 * 60, "adapters": 20 * 12, "divides": 7 * 40, "rounds": 11 * 8, "found": 10 * 8, "ways": 4 * 43 * 8, "main": 3 + 12 * 8, "searches": 8 * 3, "checks": 8 * 15 * 12, "blocks": 8 * 32 * 14, "pages": 6 * 11, "held": 17 * 120, "floats": 240, "finds": 480, "lanes": 240, "states": 360, "ranges": 26 * 150, "nests": 43 * 150, "narrows": 1600, "falls": 7 * 24 * 10, "rows": (7 * 52 + 2 * 20 + 30 + 24) * 6, "quotients": 23, "sums": 23 * 160}
 COUNTS = {name: count for name, count in COUNTS.items() if not sys.argv[1:] or name in sys.argv[1:]}
-CASES = [(name, k) for name, count in COUNTS.items() for k in range(count)]
+if not COUNTS: sys.exit("no matching edge programs")
+CASES = ((name, k) for name, count in COUNTS.items() for k in range(count))
 # What pages.rs reads. It is there before the program starts, as Rattle's programs call no function of C.
 PAGES = """#include <sys/mman.h>
 #include <stdlib.h>
@@ -29,11 +30,17 @@ with tempfile.TemporaryDirectory() as to, ThreadPoolExecutor(4) as pool:
         ends = 2 if name.startswith("guards") else 3
         return r.returncode == 0, r.stdout + b"\n".join(b":".join(m[1].split(b":")[:ends]) + b" " + m[2] for m in re.finditer(rb"panicked at .*?(:\d+:\d+):\n(.*)", r.stderr))
     def one(case): return run(f"{case[0]}-rust", case[1]), run(f"{case[0]}-rattle", case[1])
-    results = list(pool.map(one, CASES))
-bad = [k for k, (a, b) in enumerate(results) if a != b]
-for k in bad[:5]:
-    a, b = results[k]; x, y = a[1].splitlines(), b[1].splitlines()
-    at = next((i for i in range(min(len(x), len(y))) if x[i] != y[i]), min(len(x), len(y)))
-    print(f"{CASES[k]}: ends well {a[0]} {b[0]}, line {at}:\n  rustc  {x[at:at+1]}\n  rattle {y[at:at+1]}"[:900])
-print(f"{len(CASES) - len(bad)} cases agree, {len(bad)} differ; {sum(not a[0] for a, _ in results)} panic")
+    # Executor.map eagerly queues the iterable on older Python versions.
+    # Keep a small batch and only the first five diagnostics.
+    bad, panics = 0, 0
+    while batch := list(itertools.islice(CASES, 64)):
+        for case, (a, b) in zip(batch, pool.map(one, batch)):
+            panics += not a[0]
+            if a == b: continue
+            bad += 1
+            if bad > 5: continue
+            x, y = a[1].splitlines(), b[1].splitlines()
+            at = next((i for i in range(min(len(x), len(y))) if x[i] != y[i]), min(len(x), len(y)))
+            print(f"{case}: ends well {a[0]} {b[0]}, line {at}:\n  rustc  {x[at:at+1]}\n  rattle {y[at:at+1]}"[:900])
+print(f"{sum(COUNTS.values()) - bad} cases agree, {bad} differ; {panics} panic")
 sys.exit(bool(bad))

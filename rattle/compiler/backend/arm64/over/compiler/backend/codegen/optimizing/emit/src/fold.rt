@@ -386,7 +386,8 @@ impl Folding<'_> {
             _ => return false,
         };
         let from = vector_bit(b) | if reads { vector_bit(a) } else { 0 };
-        if from & own != 0 || !self.holds(at, k, from) {
+        // What is extended in its own register is still there once that line is gone.
+        if (from & own != 0 && reads) || !self.holds(at, k, from) {
             return false;
         }
         self.take(at, k, from);
@@ -480,5 +481,11 @@ pub fn fold(items: &mut [Item], lines: &[Line], graph: &Graph, needs: &[u8], nam
     let mut f = Folding { items, effects, lives, named };
     for k in 1..needs.len() {
         f.step(k, needs[k]);
+    }
+    // A line that is gone by now may have been all that wrote over what another one extends or multiplies.
+    for k in 1..needs.len() {
+        if let Item::Inst { inst: Inst::A64 { form: A64::Coded { op: Op::Vector { .. }, .. } } } = f.items[k] {
+            f.step(k, needs[k]);
+        }
     }
 }

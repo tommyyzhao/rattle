@@ -36,7 +36,7 @@ const MAX_ROWS: u32 = 96;
 
 /// The most bytes of a block that one line loads or stores, and its most turns.
 const BYTES: u64 = 64;
-const MAX_TURNS: u64 = 32;
+const MAX_TURNS: u64 = 64;
 
 /// The most words that totals are kept in.
 const MAX_TOTALS: usize = 16;
@@ -123,6 +123,8 @@ struct Plan {
     sums: Vec<Sum>,
     /// Whether each way round comes through the block at hand.
     is_common: bool,
+    /// Whether each turn that its bounds let through loads all that it may, before any check can leave the loop.
+    loads_first: bool,
 }
 
 /// The function and where each register is written.
@@ -286,6 +288,7 @@ impl Plan {
                 if !self.stores.is_empty() {
                     return None;
                 }
+                self.loads_first &= self.is_common && self.asks.is_empty();
                 let value = match self.place(addr) {
                     Some(at) => self.node(Node::Load { w, at }),
                     None => Value::Unknown,
@@ -546,11 +549,8 @@ impl Plan {
             return 0;
         };
         steps.push(v);
-        let own = match (op, number(b)) {
-            (BinOp::Mul | BinOp::Shl, _) => 2,
-            (_, Some(_)) => 2,
-            _ => 3,
-        };
+        // A sum is tested with others by a few lines for a whole block.
+        let own = if matches!(op, BinOp::Mul | BinOp::Shl) { 2 } else { 1 };
         own + self.trail(by, a, w, leaves, steps, depth - 1) + self.trail(by, b, w, leaves, steps, depth - 1)
     }
 
@@ -598,6 +598,44 @@ impl Plan {
         (far, had)
     }
 
+    /// The leaves of which `far` needs no more than their upper 8 bits: with 2^25 for each, all results stay well within
+    /// their width. More is not known of a small negative number by these.
+    fn coarse(&self, by: Of, far: &[(Value, Width)], had: &[Value]) -> Vec<Value> {
+        let is_near = |v: Value| matches!(self.bound(by, v, MAX_DEPTH), Some(most) if most < 1 << 30);
+        let is_leaf = |x: Value| matches!(self.node_of(x), Some(Node::Load { w: Width::W32, .. }));
+        if far.is_empty() || !far.iter().all(|(v, _)| is_near(*v)) || !had.iter().all(|x| is_leaf(*x)) {
+            return Vec::new();
+        }
+        // Something else may need them whole.
+        let is_whole = self.sums.iter().any(|s| s.w == Width::W32) || self.asks.iter().any(|ask| match *ask {
+            Ask::Over { op: BinOp::Mul, a, b, .. } => number(b).is_none() && number(a).is_none(),
+            _ => false,
+        });
+        if is_whole { Vec::new() } else { had.iter().map(|x| *x).collect() }
+    }
+
+    /// How far from 0 the value lies at most, if what is loaded lies within 2^25.
+    fn bound(&self, by: Of, v: Value, depth: u32) -> Option<u64> {
+        let w = Width::W32;
+        let v = self.core(by, v, w);
+        if let Some(x) = number(v) {
+            return Some(signed(w, x).unsigned_abs());
+        }
+        match self.node_of(v)? {
+            Node::Load { .. } => Some(1 << 25),
+            Node::Bin { op, a, b, .. } if depth > 0 => {
+                let (x, y) = (self.bound(by, a, depth - 1)?, self.bound(by, b, depth - 1)?);
+                match op {
+                    BinOp::Add | BinOp::Sub => Some(x + y),
+                    BinOp::Mul => x.checked_mul(y),
+                    BinOp::Shl if y < 32 => x.checked_mul(1 << y),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
     /// The operands of a checked product of two that turns change.
     fn product_of(&self, by: Of, v: Value) -> Option<(Value, Value)> {
         match self.node_of(v) {
@@ -640,6 +678,38 @@ impl Plan {
             }
             _ => false,
         }
+    }
+
+    /// The number whose signed remainder by a power of 2 is compared with 0, and the lower bits that are then 0. To the
+    /// number is added what keeps the remainder of a negative one below 0, and that is taken off again.
+    fn rest_of(&self, by: Of, a: Value, b: Value) -> Option<(Value, u64)> {
+        let w = Width::W32;
+        let (a, b) = (self.core(by, a, w), self.core(by, b, w));
+        let (cut, more) = match self.node_of(a)? {
+            Node::Bin { op: BinOp::Sub, a: cut, b: more, .. } if number(b) == Some(0) => (self.core(by, cut, w), more),
+            _ if number(b).is_none() => (a, b),
+            _ => return None,
+        };
+        let Node::Bin { op: BinOp::And, a: sum, b: low, .. } = self.node_of(cut)? else {
+            return None;
+        };
+        let low = word::low(w, number(low)?);
+        let Node::Bin { op: BinOp::Add, a: x, b: y, .. } = self.node_of(self.core(by, sum, w))? else {
+            return None;
+        };
+        let of = if self.is_alike(by, y, more, w, 2) {
+            x
+        } else if self.is_alike(by, x, more, w, 2) {
+            y
+        } else {
+            return None;
+        };
+        let Node::Bin { op: BinOp::Shr, s: Size::S32, b: count, .. } = self.node_of(self.core(by, more, w))? else {
+            return None;
+        };
+        let count = number(count)?;
+        let is_below = (1..32).contains(&count) && word::mask(w) >> count <= low;
+        if is_below && (low + 1).is_power_of_two() { Some((of, low)) } else { None }
     }
 
     /// The lanes of 32 bits whose extensions the value has, and whether they are signed.
@@ -986,6 +1056,7 @@ fn plan(by: Of, a: &Analyses, head: Label, list: &mut Regs, settles: bool) -> Op
         steps: Vec::new(),
         sums: Vec::new(),
         is_common: true,
+        loads_first: true,
     };
     let mut rows = 0;
     for blocks in [&path].into_iter().chain(&ways) {
@@ -1081,6 +1152,12 @@ struct Maker {
     totals: Vec<Total>,
     /// The results whose checks these totals make, as lanes that would overflow are then as far from 0 as can be.
     covered: Vec<Value>,
+    /// The results that are made by operations which stop at the outermost numbers, and those of them that only a look at
+    /// their upper bits tells whether they have.
+    clamps: Vec<(Value, Width, LaneOp)>,
+    tops: Vec<(Value, Width, bool)>,
+    /// The values whose largest number is only known by its upper bits.
+    coarse: Vec<Value>,
     distances: Vec<(Value, Vec<Reg>)>,
 }
 
@@ -1166,6 +1243,9 @@ impl Maker {
             held: Vec::new(),
             totals: Vec::new(),
             covered: Vec::new(),
+            clamps: Vec::new(),
+            tops: Vec::new(),
+            coarse: Vec::new(),
             distances: Vec::new(),
         }
     }
@@ -1289,8 +1369,8 @@ impl Maker {
                 }
                 let x = self.lanes_of(out, by, p, a, w)?;
                 let y = self.lanes_of(out, by, p, b, w)?;
-                if w == Width::W32 && self.is_covered(v) && p.checked(by, v, w).is_some() {
-                    return each(out, by, clamped(op), w, &x, &y);
+                if let Some((_, _, clamped)) = self.clamps.iter().find(|(was, own, _)| *own == w && is_same(*was, v)).copied() {
+                    return each(out, by, clamped, w, &x, &y);
                 }
                 each(out, by, of_bin(op), w, &x, &y)
             }
@@ -1378,6 +1458,12 @@ impl Maker {
 
     /// All ones in the lanes where the test holds, or where it does not.
     fn mask(&mut self, out: &mut Func, by: Of, p: &Plan, cond: Cond, w: Width, a: Value, b: Value) -> Option<(Vec<Reg>, bool)> {
+        if let (Some((of, low)), Width::W32, Cond::Eq | Cond::Ne) = (p.rest_of(by, a, b), w, cond) {
+            let x = self.lanes_of(out, by, p, of, w)?;
+            let y = self.still(out, imm(low), w);
+            let meets = wordwise(out, LaneOp::Slide { skip: MEETS }, Width::W64, x.len(), |q| (reg(x[q]), reg(y[q])));
+            return Some((meets, cond == Cond::Eq));
+        }
         let (cond, swaps, is_not) = on_lanes(cond);
         let x = self.lanes_of(out, by, p, a, w)?;
         let y = self.lanes_of(out, by, p, b, w)?;
@@ -1465,13 +1551,17 @@ impl Maker {
                 reg(bin(out, BinOp::Mul, x, y))
             }
             (_, Some(_)) => {
-                let words = if is_signed { self.distances_of(out, by, p, v, w)? } else { self.lanes_of(out, by, p, v, w)? };
-                if self.all.is_some() {
-                    let most = fresh(out);
-                    self.held.push((words, Largest { w, is_signed: false }, most));
-                    reg(most)
+                if is_signed && self.coarse.iter().any(|x| is_same(*x, v)) {
+                    let words = self.lanes_of(out, by, p, v, w)?;
+                    let (words, own) = self.uppers(out, words, w);
+                    let words = self.distances(out, by, &words, own)?;
+                    let upper = self.largest(out, by, words, own)?;
+                    // What the lower bits have is less than one more.
+                    let next = bin(out, BinOp::Add, reg(upper), imm(1));
+                    reg(bin(out, BinOp::Shl, reg(next), imm((bits(w) - bits(own)) as u64)))
                 } else {
-                    reg(largest_of(out, by, words, w)?)
+                    let words = if is_signed { self.distances_of(out, by, p, v, w)? } else { self.lanes_of(out, by, p, v, w)? };
+                    reg(self.largest(out, by, words, w)?)
                 }
             }
             _ => return None,
@@ -1502,6 +1592,9 @@ impl Maker {
         }
         if op == BinOp::Mul {
             return self.ask_product(out, by, p, w, is_signed, a, b);
+        }
+        if self.tops.iter().any(|(v, own, sign)| *own == w && *sign == is_signed && p.is_result(by, *v, op, a, b, w)) {
+            return Some(());
         }
         if is_signed && w == Width::W32 {
             for v in self.covered.iter().map(|v| *v).collect::<Vec<Value>>() {
@@ -1729,6 +1822,12 @@ const ADD_PAIRS_UNSIGNED: u8 = 101;
 const APART: u8 = 102;
 
 const HIGH_ROUNDED: u8 = 103;
+
+/// The upper halves of lanes of 16 bits of two words, as one. After it come those of 32 and 64 bits.
+const UPPERS: u8 = 104;
+
+/// All ones in the lanes of 32 bits where both have some bit.
+const MEETS: u8 = 107;
 
 /// The sum or difference, or the outermost number where that overflows.
 const fn clamped(op: BinOp) -> LaneOp {
@@ -1963,14 +2062,20 @@ impl Plan {
         all
     }
 
-    /// The turns until some load gets to the end of its page. The byte before is one that the turn before has loaded.
+    /// The turns until some load gets to the end of its page. The turn at hand loads from there in any case, or else the
+    /// byte before is one that the turn before has loaded.
     fn paged(&self, out: &mut Func, loads: &[(Width, Addr)]) -> Reg {
         let mut least: Option<Reg> = None;
         for (w, at) in loads {
             let next = fresh(out);
             build::push(out, Inst::Lea { dst: next, addr: *at });
-            let back = bin(out, BinOp::Sub, imm(0), reg(next));
-            let bytes = bin(out, BinOp::And, reg(back), imm(PAGE - 1));
+            let bytes = if self.loads_first {
+                let gone = bin(out, BinOp::And, reg(next), imm(PAGE - 1));
+                bin(out, BinOp::Sub, imm(PAGE), reg(gone))
+            } else {
+                let back = bin(out, BinOp::Sub, imm(0), reg(next));
+                bin(out, BinOp::And, reg(back), imm(PAGE - 1))
+            };
             let turns = bin(out, BinOp::Shr, reg(bytes), imm(word::bytes(*w).trailing_zeros() as u64));
             least = Some(match least {
                 None => turns,
@@ -2028,7 +2133,7 @@ impl Plan {
 
     /// Writes the wide loop with what an earlier try found that it needs before it.
     fn write(&self, out: &mut Func, by: Of, a: &Analyses, before: &Maker) -> Option<Maker> {
-        let [first, back, near, ready, wide, on, done, wait, never] = [(); 9].map(|_| build::label(out));
+        let [first, back, gate, near, ready, wide, on, done, wait, never] = [(); 10].map(|_| build::label(out));
         // The turns until the next try, and how many follow a block that fails. Then the blocks left.
         let (left, pause, count) = (fresh(out), fresh(out), fresh(out));
         // The most blocks that are next looked at as one.
@@ -2045,16 +2150,33 @@ impl Plan {
         let set = |out: &mut Func, dst: Reg, to: Operand| build::push(out, Inst::Move { dst, src: to });
 
         build::start(out, first);
-        set(out, left, imm(1));
+        set(out, left, imm(!self.loads_first as u64));
+        if self.loads_first {
+            // The first turn may come with a register past its end, as none has passed a test yet.
+            for b in self.bounds.iter().filter(|b| b.cond != Cond::Eq) {
+                let at = match b.plus {
+                    Some(plus) => bin(out, BinOp::Add, reg(b.of), reg(plus)),
+                    None => b.of,
+                };
+                let cond = if matches!(b.cond, Cond::Uge | Cond::Ugt) { Cond::Ugt } else { Cond::Sgt };
+                let is_past = fresh(out);
+                let test = Test::Int { cond, w: Width::W64, lhs: reg(at), rhs: b.end };
+                build::push(out, Inst::Set { test, dst: is_past });
+                let either = bin(out, BinOp::Or, reg(left), reg(is_past));
+                set(out, left, reg(either));
+            }
+        }
         set(out, pause, imm(self.turns));
         if let Some(most) = most {
             set(out, most, imm(u64::MAX));
         }
-        build::end(out, first, Term::Jump { to: self.head });
+        build::end(out, first, Term::Jump { to: gate });
         build::start(out, back);
         let fewer = bin(out, BinOp::Sub, reg(left), imm(1));
         set(out, left, reg(fewer));
-        build::end(out, back, Term::Branch { test: test(Cond::Eq, fewer, 0), yes: near, no: self.head });
+        build::end(out, back, Term::Jump { to: gate });
+        build::start(out, gate);
+        build::end(out, gate, Term::Branch { test: test(Cond::Eq, left, 0), yes: near, no: self.head });
         build::start(out, never);
         set(out, left, imm(0));
         build::end(out, never, Term::Jump { to: self.head });
@@ -2070,7 +2192,7 @@ impl Plan {
         build::start(out, parted);
         let last = self.part(out, &before.loads, parted, never)?;
         let paged = self.paged(out, &before.loads);
-        let next = bin(out, BinOp::Add, reg(paged), imm(1));
+        let next = bin(out, BinOp::Add, reg(paged), imm(!self.loads_first as u64));
         set(out, left, reg(next));
         let by_turns = self.turns.trailing_zeros() as u64;
         let mut blocks = bin(out, BinOp::Shr, reg(paged), imm(by_turns));
@@ -2095,10 +2217,11 @@ impl Plan {
         let rest = bin(out, BinOp::Sub, reg(left), reg(gone));
         let mut m = Maker::new(self.turns);
         (m.far, m.had) = self.far(by);
+        m.coarse = self.coarse(by, &m.far, &m.had);
         if self.is_held() {
-            // Where fewer blocks are done than there are, the next try is a turn after them.
+            // Where fewer blocks are done than there are, the next try comes right after them.
             let test = Test::Int { cond: Cond::Ult, w: Width::W64, lhs: reg(blocks), rhs: reg(whole) };
-            build::push(out, Inst::Select { test, dst: left, yes: imm(1), no: reg(rest) });
+            build::push(out, Inst::Select { test, dst: left, yes: imm(!self.loads_first as u64), no: reg(rest) });
             m.all = Some(gone);
         } else {
             set(out, left, reg(rest));
@@ -2116,7 +2239,7 @@ impl Plan {
         if let Some(most) = most {
             build::end(out, ready, Term::Jump { to: on });
             self.hold(out, by, &mut m, Held { wide, on, done, wait, count, pause, most })?;
-            build::end(out, done, Term::Jump { to: self.head });
+            build::end(out, done, Term::Jump { to: gate });
             return Some(m);
         }
         build::end(out, ready, Term::Jump { to: wide });
@@ -2126,6 +2249,7 @@ impl Plan {
         for ask in &self.asks {
             m.ask(out, by, self, *ask)?;
         }
+        m.ask_tops(out, by, self)?;
         let mut stored: Vec<Vec<Reg>> = Vec::new();
         for s in &self.stores {
             if self.stride(s.at) != word::bytes(s.w) as i64 {
@@ -2164,7 +2288,7 @@ impl Plan {
         build::end(out, on, Term::Branch { test: test(Cond::Ne, fewer, 0), yes: wide, no: done });
         build::start(out, done);
         set(out, pause, imm(self.turns));
-        build::end(out, done, Term::Jump { to: self.head });
+        build::end(out, done, Term::Jump { to: gate });
         Some(m)
     }
 }
@@ -2207,11 +2331,78 @@ impl Maker {
                 self.covered.push(*v);
             }
         }
+        for v in &self.covered {
+            if let Some((op, _, _)) = p.checked(by, *v, Width::W32) {
+                self.clamps.push((*v, Width::W32, clamped(op)));
+            }
+        }
+        for ask in &p.asks {
+            let Ask::Over { op: op @ (BinOp::Add | BinOp::Sub), w: w @ (Width::W32 | Width::W64), is_signed, a, b } = *ask else {
+                continue;
+            };
+            // An unsigned difference stops at 0, which many have.
+            if (op == BinOp::Sub && !is_signed) || p.sum_of(by, a, w).is_some() || p.sum_of(by, b, w).is_some() {
+                continue;
+            }
+            for nth in 0..p.nodes.len() {
+                let v = Value::Node { nth };
+                let is_known = self.far.iter().any(|(x, own)| *own == w && p.is_alike(by, *x, v, w, 0));
+                if !is_known && matches!(p.nodes[nth], Node::Bin { .. }) && p.is_result(by, v, op, a, b, w) {
+                    if !self.clamps.iter().any(|(x, own, _)| *own == w && is_same(*x, v)) {
+                        self.clamps.push((v, w, if is_signed { clamped(op) } else { vector(VectorOp::AddClamped) }));
+                        self.tops.push((v, w, is_signed));
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    /// The upper bits of lanes, as many as leave two words, or 8 of each. Gives how many bits these are.
+    fn uppers(&self, out: &mut Func, words: Vec<Reg>, w: Width) -> (Vec<Reg>, Width) {
+        let (mut words, mut w) = (words, w);
+        while words.len() > 2 && w != Width::W8 {
+            let skip = UPPERS + place_of(w) - 1;
+            words = wordwise(out, LaneOp::Slide { skip }, Width::W64, words.len() / 2, |q| (reg(words[2 * q]), reg(words[2 * q + 1])));
+            w = lanes::half(w);
+        }
+        (words, w)
+    }
+
+    /// Asks whether the results that stop at the outermost numbers stay off them, by their upper bits.
+    fn ask_tops(&mut self, out: &mut Func, by: Of, p: &Plan) -> Option<()> {
+        let mut found: Vec<(Vec<Reg>, Width, bool)> = Vec::new();
+        for (v, w, is_signed) in self.tops.iter().map(|top| *top).collect::<Vec<(Value, Width, bool)>>() {
+            let words = self.lanes_of(out, by, p, v, w)?;
+            let (mut words, w) = self.uppers(out, words, w);
+            if is_signed {
+                words = self.distances(out, by, &words, w)?;
+            }
+            match found.iter_mut().find(|(was, own, sign)| *own == w && *sign == is_signed && was.len() == words.len()) {
+                Some(same) => same.0 = each(out, by, larger(Largest { w, is_signed: false }), w, &same.0, &words)?,
+                None => found.push((words, w, is_signed)),
+            }
+        }
+        for (words, w, is_signed) in found {
+            let most = self.largest(out, by, words, w)?;
+            self.signs.push(bin(out, BinOp::Sub, imm(largest(w, is_signed) - 1), reg(most)));
+        }
+        Some(())
+    }
+
+    /// The largest lane as an unsigned number, of this block or of all that are looked at as one.
+    fn largest(&mut self, out: &mut Func, by: Of, words: Vec<Reg>, w: Width) -> Option<Reg> {
+        if self.all.is_none() {
+            return largest_of(out, by, words, w);
+        }
+        let most = fresh(out);
+        self.held.push((words, Largest { w, is_signed: false }, most));
+        Some(most)
     }
 
     /// Without this the loop has a version that needs no such tests.
     fn is_worth_it(&self) -> bool {
-        !self.clear.is_empty() || !self.totals.is_empty() || self.most.iter().any(|(_, _, _, most)| matches!(most, Operand::Reg { .. }))
+        !self.clear.is_empty() || !self.tops.is_empty() || !self.totals.is_empty() || self.most.iter().any(|(_, _, _, most)| matches!(most, Operand::Reg { .. }))
     }
 
     /// Ends the block with the tests that no turn leaves the loop by a check, and gives the one that goes on.
@@ -2248,6 +2439,7 @@ impl Plan {
         for ask in &self.asks {
             m.ask(out, by, self, *ask)?;
         }
+        m.ask_tops(out, by, self)?;
         if !m.is_worth_it() {
             return None;
         }

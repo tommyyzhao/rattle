@@ -292,6 +292,8 @@ fn align(w: &mut Words, skip: u32, d: u32, a: u32, b: u32) {
             return copy(w, d, to);
         }
         102 => return w.three(0x4EA0_7400, d, a, b),
+        104..=106 => return w.three(0x4E00_5800 | (skip - 104) << 22, d, a, b),
+        107 => return w.three(0x4EA0_8C00, d, a, b),
         103 => return w.three(0x6EA0_B400, d, a, b),
         82 | 83 => {
             let unsigned = if skip == 82 { 1 << 29 } else { 0 };

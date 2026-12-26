@@ -543,6 +543,10 @@ pub fn in_low_word(cx: &mut Cx, op: LaneOp, w: Width, of: Sides) -> Vreg
         }
         Way::Lookup { high } => in_half(cx, high, of),
         Way::Slide { skip } => slid(cx, skip, of),
+        Way::Uppers { skip } => {
+            let both = two(cx, of.lhs, of.rhs);
+            words::apply(cx, Whole::Align { skip }, both, both)
+        }
         Way::ShiftHalves { op } => {
             let first = one(cx, of.lhs);
             let second = one(cx, of.rhs);
@@ -662,6 +666,11 @@ pub fn together(cx: &mut Cx, op: LaneOp, w: Width, low: Sides, high: Sides) -> V
             let first = two(cx, low.lhs, high.lhs);
             let second = two(cx, low.rhs, high.rhs);
             shifted_halves(cx, op, first, second)
+        }
+        Way::Uppers { skip } => {
+            let first = two(cx, low.lhs, low.rhs);
+            let second = two(cx, high.lhs, high.rhs);
+            words::apply(cx, Whole::Align { skip }, first, second)
         }
         Way::Slide { skip } => {
             if operand::same(low.rhs, high.lhs) {

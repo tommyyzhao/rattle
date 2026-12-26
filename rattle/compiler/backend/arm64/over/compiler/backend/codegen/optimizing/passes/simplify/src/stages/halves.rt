@@ -1,0 +1,32 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! The lower or upper halves of the lanes of two registers. x86-64 chooses any four lanes by one shuffle, and for arm64
+//! that is a lane at a time. These two choices have instructions there.
+
+use crate::stages::widening::blocks::LOWERS;
+use machine::Width;
+use mid::{Func, Inst, LaneOp, Operand, VectorOp};
+use mid_func::operand;
+
+/// As `LOWERS`, for the upper ones.
+const UPPERS: u8 = 106;
+
+pub fn name(f: &mut Func) {
+    for row in 0..f.ninsts {
+        let Inst::Lanes { op, w: Width::W32, dst, lhs, rhs } = f.insts[row] else {
+            continue;
+        };
+        let skip = match op {
+            LaneOp::Vector { op: VectorOp::Narrow } | LaneOp::Pick { low: 0, high: 2 } => LOWERS,
+            LaneOp::Pick { low: 1, high: 3 } => UPPERS,
+            _ => continue,
+        };
+        // Both halves of one word, or of a constant, have better ways.
+        if let (Operand::Reg { .. }, Operand::Reg { .. }) = (lhs, rhs) {
+            if !operand::same(lhs, rhs) {
+                f.insts[row] = Inst::Lanes { op: LaneOp::Slide { skip }, w: Width::W64, dst, lhs, rhs };
+            }
+        }
+    }
+}

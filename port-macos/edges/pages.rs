@@ -93,7 +93,6 @@ macro_rules! loops {
             }
 
             fn run_down() {
-                let size = size_of::<$t>();
                 let mut o: Vec<$t> = (0..18000).map(|_| 0 as $t).collect();
                 let b: Vec<$t> = (0..18000).map(|i| (i % 2) as $t).collect();
                 for len in (1..140).chain([1000, 1400, 2047, 2048]) {
@@ -108,7 +107,65 @@ macro_rules! loops {
                 }
             }
 
+            /// Of rows whose last field, or first one, is the last one of the memory.
+            #[inline(never)] unsafe fn apart(o: *mut $t, a: *const $t, by: usize, turns: usize, which: usize) -> usize {
+                let mut s = 1 as $t;
+                unsafe { match (which, by) {
+                    (0, 2) => for i in 0..turns { *o.add(i) = *a.add(2 * i) ^ 1; },
+                    (0, 3) => for i in 0..turns { *o.add(i) = *a.add(3 * i) ^ 1; },
+                    (0, 4) => for i in 0..turns { *o.add(i) = *a.add(4 * i) ^ 1; },
+                    (0, _) => for i in 0..turns { *o.add(i) = *a.add(8 * i) ^ 1; },
+                    (1, 2) => for i in 0..turns { s = s.wrapping_add(*a.add(2 * i)); },
+                    (1, 3) => for i in 0..turns { s = s.wrapping_add(*a.add(3 * i)); },
+                    (1, 4) => for i in 0..turns { s = s.wrapping_add(*a.add(4 * i)); },
+                    (1, _) => for i in 0..turns { s = s.wrapping_add(*a.add(8 * i)); },
+                    (2, 2) => for i in 0..turns { match (*a.add(2 * i)).checked_add(1) { Some(z) => *o.add(i) = z, None => return i } },
+                    (2, 3) => for i in 0..turns { match (*a.add(3 * i)).checked_add(1) { Some(z) => *o.add(i) = z, None => return i } },
+                    (2, 4) => for i in 0..turns { match (*a.add(4 * i)).checked_add(1) { Some(z) => *o.add(i) = z, None => return i } },
+                    (2, _) => for i in 0..turns { match (*a.add(8 * i)).checked_add(1) { Some(z) => *o.add(i) = z, None => return i } },
+                    (3, 2) => for i in 0..turns { match s.checked_add(*a.add(2 * i)) { Some(z) => s = z, None => return i } },
+                    (3, 3) => for i in 0..turns { match s.checked_add(*a.add(3 * i)) { Some(z) => s = z, None => return i } },
+                    (3, 4) => for i in 0..turns { match s.checked_add(*a.add(4 * i)) { Some(z) => s = z, None => return i } },
+                    (3, _) => for i in 0..turns { match s.checked_add(*a.add(8 * i)) { Some(z) => s = z, None => return i } },
+                    // Going down from the last row.
+                    (4, 2) => for i in (0..turns).rev() { *o.add(i) = *a.add(2 * i) ^ 1; },
+                    (4, 3) => for i in (0..turns).rev() { *o.add(i) = *a.add(3 * i) ^ 1; },
+                    (4, 4) => for i in (0..turns).rev() { *o.add(i) = *a.add(4 * i) ^ 1; },
+                    (4, _) => for i in (0..turns).rev() { *o.add(i) = *a.add(8 * i) ^ 1; },
+                    // What is stored is the last of the memory.
+                    (_, 2) => for i in 0..turns { *(a as *mut $t).add(2 * i) = *o.add(i) ^ 1; },
+                    (_, 3) => for i in 0..turns { *(a as *mut $t).add(3 * i) = *o.add(i) ^ 1; },
+                    (_, 4) => for i in 0..turns { *(a as *mut $t).add(4 * i) = *o.add(i) ^ 1; },
+                    (_, _) => for i in 0..turns { *(a as *mut $t).add(8 * i) = *o.add(i) ^ 1; },
+                } }
+                s as usize
+            }
+
+            fn run_apart_fields() {
+                let size = size_of::<$t>();
+                for len in (1..100).chain([200, 250, 256]) {
+                    for by in [2, 3, 4, 8] {
+                        for which in 0..6 {
+                            let all = (len - 1) * by + 1;
+                            if all * size > 16384 { continue; }
+                            let mut o: Vec<$t> = (0..9000).map(|i| (i % 3) as $t).collect();
+                            // Nothing comes before the memory either, and that is where the first row begins.
+                            for at in [END - all * size, APART + 16384 - all * size, APART] {
+                                let at = at as *mut $t;
+                                for i in 0..all { unsafe { *at.add(i) = (i % 5 % 2) as $t; } }
+                                let counts = which == 2 || which == 3;
+                                if counts { unsafe { *at.add(all - 1) = <$t>::MAX; } }
+                                let last = unsafe { apart(o.as_mut_ptr(), at, by, black_box(if counts { 8000 } else { len }), which) };
+                                let sum = |h: u64, x: &$t| h.wrapping_mul(31).wrapping_add(*x as u64);
+                                println!("{len} {by} {which} {last} {} {}", o[..len].iter().fold(0, sum), (0..all).fold(0, |h, i| sum(h, unsafe { &*at.add(i) })));
+                            }
+                        }
+                    }
+                }
+            }
+
             pub fn run(which: usize) {
+                if which == 10 { return run_apart_fields(); }
                 if which == 9 { return run_down(); }
                 if which >= 7 { return run_apart(which == 8); }
                 if which >= 5 { return run_rows([1500, 5000][which - 5]); }
@@ -143,5 +200,5 @@ loops!(u64s, u64);
 
 fn main() {
     let case: usize = std::env::args().nth(1).map_or(0, |a| a.parse().unwrap());
-    [u8s::run, i16s::run, i32s::run, u32s::run, i64s::run, u64s::run][case / 10](case % 10);
+    [u8s::run, i16s::run, i32s::run, u32s::run, i64s::run, u64s::run][case / 11](case % 11);
 }

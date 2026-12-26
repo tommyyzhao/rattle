@@ -28,7 +28,7 @@ pub fn packs(op: LaneOp) -> bool {
         }
         LaneOp::Pick { .. } => true,
         // The upper or lower halves of the lanes of two words.
-        LaneOp::Slide { skip } => matches!(skip, 104..=106 | 108),
+        LaneOp::Slide { skip } => matches!(skip, 104..=106 | 108 | 128..=129),
         _ => false,
     }
 }

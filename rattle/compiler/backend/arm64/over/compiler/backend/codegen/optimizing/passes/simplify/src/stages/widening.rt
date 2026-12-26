@@ -8,7 +8,7 @@ ghost { from Rattle.simplify.specs.Bounds.Lent use Fresh, Ready as Ready_, Saved
 ghost { from Rattle.simplify.specs.View use Analyzed };
 ghost { from RattleLemmas.Results use IfOk };
 
-mod blocks;
+pub mod blocks;
 mod checks;
 mod nests;
 mod searches;

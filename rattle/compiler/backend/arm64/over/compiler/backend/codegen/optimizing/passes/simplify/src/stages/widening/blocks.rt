@@ -21,6 +21,10 @@
 //! Turns may also go down in memory. A block then has its last turn in its first lane, and what is said here of what comes
 //! after a load or a page holds of what comes before.
 //!
+//! What a turn loads or stores may also be a field of a row, with others between it and that of the next turn. Two
+//! neighbors are then one lane of twice the width, of which each is a half, and so on up to 64 bits. Beyond that each
+//! turn has a word of its own.
+//!
 //! A loop that stores nothing does all blocks up to there as one. Its totals, its largest numbers and what its checks
 //! find stay on lanes, and are only looked at after the last block. If some turn may have left the loop, the registers
 //! get back what they held before the first, and the next try is of one block.
@@ -102,6 +106,8 @@ enum Making {
     Bin { op: BinOp, s: Size, a: Operand, b: Operand },
     Lea { at: Addr },
     Load { w: Width, at: Addr },
+    /// So many times what a register that steps holds, which then steps too. Each try begins with it.
+    Times { of: Reg, by: u64 },
 }
 
 #[derive(Clone, Copy)]
@@ -170,13 +176,17 @@ struct Sum {
     last: Value,
 }
 
-/// A register that holds the least of floats so far, or the greatest, which are of no other kind than numbers.
+/// A register that holds the least of floats so far, or the greatest, which are of no other kind than numbers. Or that
+/// of integers, of which `sign` says whether they are signed.
 #[derive(Clone, Copy)]
 struct Best {
     of: Reg,
     w: Width,
     by: Value,
     is_most: bool,
+    sign: Option<bool>,
+    /// For integers, what the register gets at the end of a turn.
+    last: Value,
 }
 
 #[derive(Drop)]
@@ -201,8 +211,8 @@ struct Plan {
     exits: Vec<Option<Vec<Left>>>,
     /// Where a turn goes that the wide loop leaves to the old one, as few turns seem to go there.
     rare: Option<Label>,
-    /// The loop finds this and checks nothing.
-    best: Option<Best>,
+    /// What the loop finds. Where it finds floats, it checks nothing.
+    bests: Vec<Best>,
     /// A choice between what a register holds and something new is taken for the first. A turn where it isn't is a rare one.
     keeps: bool,
     /// Whether some such choice is of where the turn is.
@@ -293,6 +303,26 @@ pub fn of_float(f: Float) -> Width {
     }
 }
 
+/// The most bytes from a turn's row to that of the next, and how many bytes of rows a block has.
+const MAX_ROW: u64 = 256;
+const ROWS: u64 = 128;
+
+/// Fields of the rows that a loop goes over: where the first one is, the bytes from there to the end of the last, and
+/// those from a row to the next.
+#[derive(Clone, Copy)]
+struct Rowed {
+    at: Addr,
+    len: i64,
+    by: i64,
+}
+
+/// Two places whose rows don't step alike.
+#[derive(Clone, Copy)]
+struct Apart {
+    store: Rowed,
+    other: Rowed,
+}
+
 /// Whether the test holds of two numbers that are the same.
 fn may_be_level(cond: Cond) -> bool {
     matches!(cond, Cond::Eq | Cond::Uge | Cond::Sge | Cond::Ule | Cond::Sle)
@@ -321,7 +351,7 @@ impl Plan {
             loads_first: true,
             exits: Vec::new(),
             rare: None,
-            best: None,
+            bests: Vec::new(),
             keeps: false,
             finds: false,
             is_short: false,
@@ -343,6 +373,7 @@ impl Plan {
                 }
                 (Making::Lea { at }, Making::Lea { at: own }) => same_addr(at, own),
                 (Making::Load { w, at }, Making::Load { w: own, at: from }) => w == own && same_addr(at, from),
+                (Making::Times { of, by }, Making::Times { of: own, by: times }) => of.id == own.id && by == times,
                 _ => false,
             };
             if is_same && m.class == class {
@@ -492,7 +523,8 @@ impl Plan {
             }
         }
         if let Index::Scaled { reg: index, scale } = addr.index {
-            match self.value(reg(index)) {
+            let index = self.value(reg(index));
+            match self.index_of(index) {
                 Value::Fixed { of: of @ Operand::Reg { reg: by } } if !self.is_loaded(of) => {
                     self.add_to_base(&mut at, Index::Scaled { reg: by, scale })?;
                 }
@@ -552,11 +584,9 @@ impl Plan {
     /// Whether both have the same bounds and steps.
     fn is_like(&self, other: &Plan) -> bool {
         let is_known = |(r, step): &(Reg, i64)| other.steps.iter().any(|(q, by)| q.id == r.id && by == step);
-        let is_best = match (self.best, other.best) {
-            (Some(x), Some(y)) => x.of.id == y.of.id && x.w == y.w && is_same(x.by, y.by),
-            _ => false,
-        };
-        is_best
+        let is_best = |(x, y): (&Best, &Best)| x.of.id == y.of.id && x.w == y.w && is_same(x.by, y.by);
+        self.bests.len() == other.bests.len()
+            && self.bests.iter().zip(&other.bests).all(is_best)
             && self.bounds.len() == other.bounds.len()
             && self.bounds.iter().zip(&other.bounds).all(is_same_bound)
             && self.steps.len() == other.steps.len()
@@ -590,8 +620,50 @@ impl Plan {
         }
     }
 
+    /// How many times what a register held when the turn began the value is, and what is added to that.
+    fn times_of(&self, v: Value, depth: u32) -> Option<(Reg, u64, i64)> {
+        let small = |by: u64, add: i64| by <= MAX_ROW && add.unsigned_abs() < PAGE;
+        let (of, by, add) = match v {
+            Value::Step { of, add, plus: None } => (of, 1, add),
+            Value::Node { nth } if depth > 0 => match self.nodes[nth] {
+                Node::Bin { op, s: Size::S64, a, b } => {
+                    let (of, by, add) = self.times_of(a, depth - 1)?;
+                    match (op, number(b)) {
+                        (BinOp::Shl, Some(k)) if k < 9 => (of, by << k, add << k),
+                        (BinOp::Mul, Some(k)) if k > 0 && k <= MAX_ROW => (of, by * k, add * k as i64),
+                        (BinOp::Add, None) => {
+                            let (own, more, plus) = self.times_of(b, depth - 1)?;
+                            if own.id != of.id {
+                                return None;
+                            }
+                            (of, by + more, add + plus)
+                        }
+                        _ => return None,
+                    }
+                }
+                _ => return None,
+            },
+            _ => return None,
+        };
+        if small(by, add) { Some((of, by, add)) } else { None }
+    }
+
+    /// The index as a register that steps. Rows of more bytes than an address can scale have their index multiplied.
+    fn index_of(&mut self, v: Value) -> Value {
+        if self.next == 0 || !matches!(v, Value::Node { .. }) {
+            return v;
+        }
+        let Some((of, by, add)) = self.times_of(v, 3) else {
+            return v;
+        };
+        match self.make(Class::Int, Making::Times { of, by }) {
+            Operand::Reg { reg } => Value::Step { of: reg, add, plus: None },
+            _ => v,
+        }
+    }
+
     /// The address by what its registers held when the turn began.
-    fn place(&self, addr: Addr) -> Option<Addr> {
+    fn place(&mut self, addr: Addr) -> Option<Addr> {
         let mut at = addr;
         if let Base::Reg { reg: base } = addr.base {
             match self.value(reg(base)) {
@@ -604,7 +676,8 @@ impl Plan {
             }
         }
         if let Index::Scaled { reg: index, scale } = addr.index {
-            match self.value(reg(index)) {
+            let index = self.value(reg(index));
+            match self.index_of(index) {
                 Value::Fixed { of: Operand::Reg { reg } } => at.index = Index::Scaled { reg, scale },
                 Value::Step { of, add, plus: None } => {
                     at.index = Index::Scaled { reg: of, scale };
@@ -687,7 +760,7 @@ impl Plan {
     fn is_set_once(&mut self, r: Reg, of: Operand) -> bool {
         self.loads_first = false;
         matches!(of, Operand::Reg { reg } if reg.id == r.id)
-            || (self.latches.len() == 1 && self.rare.is_none() && self.best.is_none() && !self.is_short)
+            || (self.latches.len() == 1 && self.rare.is_none() && self.bests.is_empty() && !self.is_short)
     }
 
     fn row(&mut self, f: &Func, inst: &Inst, list: &mut Regs) -> Option<()> {
@@ -703,13 +776,14 @@ impl Plan {
                 return Some(());
             }
             Inst::Load { w, dst, addr } => {
-                if !self.stores.is_empty() {
-                    return None;
-                }
                 self.loads_first &= self.is_common && self.asks.is_empty();
                 let value = match self.place(addr) {
-                    Some(at) => self.node(Node::Load { w, at }),
-                    None => Value::Unknown,
+                    Some(at) => match self.after_stores(w, at)? {
+                        Some(was) => self.node(Node::Ext { from: w, is_signed: false, of: was }),
+                        None => self.node(Node::Load { w, at }),
+                    },
+                    None if self.stores.is_empty() => Value::Unknown,
+                    None => return None,
                 };
                 (dst, value)
             }
@@ -763,6 +837,17 @@ impl Plan {
                 let op = if s == Size::S32 { vector(VectorOp::FloatToInt) } else { LaneOp::Slide { skip: DOUBLES_TO_LONGS } };
                 (dst, self.line(op, width(s), dst, self.value(reg(src)), self.value(reg(src))))
             }
+            Inst::FloatNeg { f, dst, src } => {
+                let sign = Value::Fixed { of: imm(1 << (bits(of_float(f)) - 1)) };
+                (dst, self.line(LaneOp::Each { op: BinOp::Xor }, of_float(f), dst, self.value(reg(src)), sign))
+            }
+            Inst::Select { test: test @ Test::Float { .. }, dst, yes, no } => match self.of_floats(test) {
+                Some((a, w)) => {
+                    let (yes, no) = (self.value(yes), self.value(no));
+                    (dst, self.node(Node::Select { cond: Cond::Ne, w, a, b: Value::Fixed { of: imm(0) }, yes, no }))
+                }
+                None => (dst, Value::Unknown),
+            },
             Inst::Set { test: Test::Int { cond, w, lhs, rhs }, dst } => {
                 let (a, b) = (self.value(lhs), self.value(rhs));
                 (dst, self.node(Node::Set { cond, w, a, b }))
@@ -842,10 +927,33 @@ impl Plan {
                         join
                     }
                 }
+                Term::Branch { test: test @ Test::Float { .. }, yes, no } => {
+                    let join = way.joins[block.id as usize];
+                    let head = self.head;
+                    let stays = |b: Label| a.loops.contains(&a.graph, head, b) && !has_call(f, b);
+                    if depth == 0 || !stays(yes) && yes.id != join.id || !stays(no) && no.id != join.id || !(join.id == to.id || stays(join)) {
+                        return None;
+                    }
+                    let (mask, w) = self.of_floats(test)?;
+                    self.both(by, a, way, (Cond::Ne, w, mask, Value::Fixed { of: imm(0) }), [yes, no], join, list, depth - 1)?;
+                    join
+                }
                 _ => return None,
             };
         }
         Some(())
+    }
+
+    /// A value whose lanes have all bits where the test of floats holds, and else none.
+    fn of_floats(&mut self, test: Test) -> Option<(Value, Width)> {
+        let Test::Float { cond, f, lhs, rhs } = test else {
+            return None;
+        };
+        let (a, b) = (self.value(reg(lhs)), self.value(reg(rhs)));
+        if is_fixed(a) && is_fixed(b) {
+            return None;
+        }
+        Some((self.node(Node::Line { op: LaneOp::FloatTest { cond }, w: of_float(f), a, b }), of_float(f)))
     }
 
     /// Reads both ways up to where they join.
@@ -896,16 +1004,16 @@ impl Plan {
         }
         self.known.extend(all);
         // Each place gets what it has where a way doesn't store there.
-        for s in yes_puts.iter().chain(no_puts.iter().filter(|s| !yes_puts.iter().any(|t| same_addr(t.at, s.at)))) {
+        let is_first = |puts: &Vec<Store>, k: usize| !puts[..k].iter().any(|t| same_addr(t.at, puts[k].at));
+        let firsts = (0..yes_puts.len()).filter(|k| is_first(&yes_puts, *k)).map(|k| yes_puts[k]);
+        let others = (0..no_puts.len()).filter(|k| is_first(&no_puts, *k)).map(|k| no_puts[k]);
+        for s in firsts.chain(others.filter(|s| !yes_puts.iter().any(|t| same_addr(t.at, s.at)))) {
+            let s = &s;
             let is_own = |t: &Store| same_addr(t.at, s.at) && t.w == s.w;
-            let here = self.sure.iter().find(|(w, at, value)| *w == s.w && same_addr(*at, s.at) && value.is_some()).and_then(|(_, _, value)| *value);
+            let before = self.stores.iter().rev().find(|t| is_own(*t)).map(|t| t.src);
+            let here = before.or_else(|| self.sure.iter().find(|(w, at, value)| *w == s.w && same_addr(*at, s.at) && value.is_some()).and_then(|(_, _, value)| *value));
             let of = |puts: &Vec<Store>| {
-                let mut own = puts.iter().filter(|t| is_own(*t));
-                match (own.next(), own.next()) {
-                    (Some(t), None) => Some(t.src),
-                    (None, _) => here,
-                    _ => None,
-                }
+                puts.iter().rev().find(|t| is_own(*t)).map(|t| t.src).or(here)
             };
             let (yes, no) = (of(&yes_puts)?, of(&no_puts)?);
             let src = if is_same(yes, no) { yes } else { self.node(Node::Select { cond, w, a: x, b: y, yes, no }) };
@@ -926,11 +1034,16 @@ impl Plan {
                 return Some(true);
             }
             Inst::Load { w, dst, addr } => {
-                if !self.stores.is_empty() {
-                    return None;
-                }
                 let value = match self.place_made(addr) {
                     Some((at, is_still)) => {
+                        if is_still && !self.stores.is_empty() {
+                            return None;
+                        }
+                        if let Some(was) = self.after_stores(w, at)? {
+                            let value = self.node(Node::Ext { from: w, is_signed: false, of: was });
+                            self.known.push((dst, value));
+                            return Some(true);
+                        }
                         if !self.is_common && !self.is_within(w, at) {
                             return None;
                         }
@@ -1324,6 +1437,120 @@ impl Plan {
         }
     }
 
+    /// The most that two products add up to, where one has a factor and the other what that leaves of a number.
+    fn shared(&self, a: Value, b: Value, depth: u32) -> Option<u64> {
+        let (Node::Bin { op: BinOp::Mul, a: p, b: x, .. }, Node::Bin { op: BinOp::Mul, a: q, b: y, .. }) = (self.node_of(a)?, self.node_of(b)?) else {
+            return None;
+        };
+        for (p, x) in [(p, x), (x, p)] {
+            for (q, y) in [(q, y), (y, q)] {
+                for (part, rest) in [(p, q), (q, p)] {
+                    let whole = match self.node_of(rest) {
+                        Some(Node::Bin { op: BinOp::Xor, a, b, .. }) if is_same(a, part) => number(b).filter(|c| c.wrapping_add(1).is_power_of_two()),
+                        Some(Node::Bin { op: BinOp::Sub, a, b, .. }) if is_same(b, part) => number(a),
+                        _ => None,
+                    };
+                    if let Some(whole) = whole && self.most(part, depth - 1)? <= whole {
+                        return self.most(x, depth - 1)?.max(self.most(y, depth - 1)?).checked_mul(whole);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// The bytes that a value of 32 bits is put together from, each a number or the low bits of another value.
+    fn bytes_of(&self, by: Of, v: Value, depth: u32) -> Option<[Value; 4]> {
+        let zero = Value::Fixed { of: imm(0) };
+        let v = self.core(by, v, Width::W32);
+        if let Some(x) = number(v) {
+            return Some([0, 8, 16, 24].map(|k| Value::Fixed { of: imm(x >> k & 0xFF) }));
+        }
+        if matches!(self.most(v, MAX_DEPTH), Some(most) if most <= 0xFF) {
+            return Some([v, zero, zero, zero]);
+        }
+        let Node::Bin { op, a, b, .. } = self.node_of(v)? else {
+            return None;
+        };
+        if depth == 0 {
+            return None;
+        }
+        let mut all = self.bytes_of(by, a, depth - 1)?;
+        match (op, number(b)) {
+            (BinOp::Shl, Some(k @ (8 | 16 | 24))) => {
+                let places = k as usize / 8;
+                for q in (0..4).rev() {
+                    all[q] = if q < places { zero } else { all[q - places] };
+                }
+            }
+            (BinOp::Or, _) => {
+                for (own, other) in all.iter_mut().zip(self.bytes_of(by, b, depth - 1)?) {
+                    *own = match (number(*own), number(other)) {
+                        (Some(0), _) => other,
+                        (_, Some(0)) => *own,
+                        (Some(x), Some(y)) => Value::Fixed { of: imm(x | y) },
+                        _ => return None,
+                    };
+                }
+            }
+            _ => return None,
+        }
+        Some(all)
+    }
+
+    /// The most that the value is as an unsigned number, where its lines tell that nothing overflows.
+    fn most(&self, v: Value, depth: u32) -> Option<u64> {
+        if let Some(x) = number(v) {
+            return Some(x);
+        }
+        let node = self.node_of(v)?;
+        if depth == 0 {
+            return None;
+        }
+        let most = |v: Value| self.most(v, depth - 1);
+        match node {
+            Node::Load { w, .. } if w != Width::W64 => Some(largest(w, false)),
+            Node::Ext { from, is_signed: false, of } => {
+                let end = largest(from, false);
+                Some(most(of).map_or(end, |x| x.min(end)))
+            }
+            Node::Bin { op, s, a, b } => {
+                let found = match op {
+                    BinOp::Add => match self.shared(a, b, depth) {
+                        Some(sum) => sum,
+                        None => most(a)?.checked_add(most(b)?)?,
+                    },
+                    BinOp::Xor => {
+                        let ones = number(b)?;
+                        if !(ones.wrapping_add(1)).is_power_of_two() || most(a)? > ones {
+                            return None;
+                        }
+                        ones
+                    }
+                    BinOp::Mul => most(a)?.checked_mul(most(b)?)?,
+                    BinOp::Shl => most(a)?.checked_mul(1 << number(b).filter(|k| *k < 32)?)?,
+                    BinOp::Shr => most(a)? >> number(b).filter(|k| *k < 32)?,
+                    BinOp::And => match (most(a), most(b)) {
+                        (Some(x), Some(y)) => x.min(y),
+                        (x, y) => x.or(y)?,
+                    },
+                    BinOp::Sub => {
+                        let from = number(a)?;
+                        if most(b)? > from {
+                            return None;
+                        }
+                        from
+                    }
+                    _ => return None,
+                };
+                if found <= largest(width(s), false) { Some(found) } else { None }
+            }
+            Node::Select { yes, no, .. } => Some(most(yes)?.max(most(no)?)),
+            Node::Set { .. } => Some(1),
+            _ => None,
+        }
+    }
+
     /// Whether the value of 32 bits is known not to be negative, if its checks pass.
     fn is_positive(&self, by: Of, v: Value, depth: u32) -> bool {
         let v = self.core(by, v, Width::W32);
@@ -1456,6 +1683,11 @@ impl Plan {
     }
 
     fn step(&self, r: Reg) -> i64 {
+        for m in &self.made {
+            if let Making::Times { of, by } = m.by && m.dst.id == r.id {
+                return self.step(of) * by as i64;
+            }
+        }
         self.steps.iter().find(|(of, _)| of.id == r.id).map_or(0, |(_, by)| *by)
     }
 
@@ -1476,16 +1708,155 @@ impl Plan {
         self.stores.iter().map(|s| s.at).chain(loads).any(|at| self.stride(at) < 0)
     }
 
-    /// Where a block starts whose first turn loads or stores a lane from there, if its turns go on by one lane.
-    fn start_of(&self, w: Width, at: Addr) -> Option<Addr> {
-        let lane = word::bytes(w) as i64;
-        if !self.falls() {
-            return if self.stride(at) == lane { Some(at) } else { None };
+    /// What the turns load and store from places that step.
+    fn places(&self) -> Vec<(Width, Addr)> {
+        let loads = self.nodes.iter().filter_map(|n| if let Node::Load { w, at } = n { Some((*w, *at)) } else { None });
+        self.stores.iter().map(|s| (s.w, s.at)).chain(loads).filter(|(_, at)| self.stride(*at) != 0).collect()
+    }
+
+    /// Whether some lane isn't right after that of the turn before.
+    fn has_rows(&self) -> bool {
+        self.places().iter().any(|(w, at)| self.stride(*at).unsigned_abs() != word::bytes(*w) as u64)
+    }
+
+    /// The places of all loads that the value comes of.
+    fn origins(&self, v: Value, all: &mut Vec<Addr>, depth: u32) {
+        let Some(node) = self.node_of(v) else {
+            return;
+        };
+        if depth == 0 {
+            return;
         }
-        if self.stride(at) != -lane || self.best.is_some() || self.keeps {
+        match node {
+            Node::Load { at, .. } => all.push(at),
+            Node::Ext { of, .. } | Node::Not { of, .. } | Node::Div { a: of, .. } => self.origins(of, all, depth - 1),
+            Node::Bin { a, b, .. } | Node::Set { a, b, .. } | Node::Line { a, b, .. } => {
+                self.origins(a, all, depth - 1);
+                self.origins(b, all, depth - 1);
+            }
+            Node::Select { a, b, yes, no, .. } => {
+                for v in [a, b, yes, no] {
+                    self.origins(v, all, depth - 1);
+                }
+            }
+            Node::Place { .. } => {}
+        }
+    }
+
+    /// Whether rows that are stored go as fast by the loop that others make of it: where whole rows are made of what
+    /// is at the same places in others, no lane has to move, and lanes of rows that no register divides move one by one.
+    fn is_better_left(&self) -> bool {
+        if !self.asks.is_empty() || self.stores.is_empty() || !self.has_rows() {
+            return false;
+        }
+        let Some(rows) = self.rowed(&self.places()) else {
+            return false;
+        };
+        let is_odd = |s: &Store| !self.stride(s.at).unsigned_abs().is_power_of_two();
+        if self.stores.iter().any(is_odd) {
+            return true;
+        }
+        let place = |at: Addr| rows.iter().find(|r| same_start(r.at, at)).map(|r| at.disp as i64 - r.at.disp as i64);
+        let is_level = |s: &Store| {
+            let mut all = Vec::new();
+            self.origins(s.src, &mut all, MAX_DEPTH);
+            let own: i64 = self.stores.iter().filter(|t| same_start(t.at, s.at)).map(|t| word::bytes(t.w) as i64).sum();
+            own == self.stride(s.at).abs() && all.iter().all(|at| place(*at) == place(s.at) && self.stride(*at) == self.stride(s.at))
+        };
+        self.stores.iter().all(is_level)
+    }
+
+    /// How many bytes a turn's lane is from that of the next, if a block may have such lanes.
+    fn row_of(&self, w: Width, at: Addr) -> Option<u64> {
+        let (stride, lane) = (self.stride(at), word::bytes(w) as u64);
+        let by = stride.unsigned_abs();
+        if by < lane || by > MAX_ROW || (stride < 0) != self.falls() {
             return None;
         }
-        Some(Addr { disp: moved(at.disp, -lane * (self.turns as i64 - 1))?, ..at })
+        let is_plain = by == lane || (self.asks.is_empty() && !self.reaches());
+        if self.falls() && (!self.bests.is_empty() || self.keeps || !is_plain) { None } else { Some(by) }
+    }
+
+    /// The lane of twice the width that has this one and its neighbor, and whether this is the upper half. Lanes pair
+    /// from the first field of the row on.
+    fn wider(&self, w: Width, at: Addr) -> Option<(bool, Addr)> {
+        let lane = word::bytes(w) as i64;
+        let first = self.places().iter().filter(|(_, own)| same_start(*own, at)).map(|(_, own)| own.disp as i64).min()?;
+        let from_first = at.disp as i64 - first;
+        if from_first % lane != 0 {
+            return None;
+        }
+        let is_upper = from_first / lane % 2 == 1;
+        Some((is_upper, Addr { disp: moved(at.disp, if is_upper { -lane } else { 0 })?, ..at }))
+    }
+
+    /// Where the bytes end that a turn loads to get this lane.
+    fn end_of(&self, w: Width, at: Addr) -> Option<i64> {
+        let by = self.stride(at).unsigned_abs();
+        let (mut w, mut at) = (w, at);
+        while w != Width::W64 && by != word::bytes(w) as u64 {
+            if by < 2 * word::bytes(w) as u64 {
+                return None;
+            }
+            (_, at) = self.wider(w, at)?;
+            w = lanes::twice(w);
+        }
+        Some(at.disp as i64 + word::bytes(w) as i64)
+    }
+
+    /// Whether some turn loads bytes past the last field of its row. The row of the next turn has those.
+    fn reaches(&self) -> bool {
+        let places = self.places();
+        let last = |at: Addr| places.iter().filter(|(_, own)| same_start(*own, at)).map(|(w, own)| own.disp as i64 + word::bytes(*w) as i64).max();
+        places.iter().any(|(w, at)| matches!((self.end_of(*w, *at), last(*at)), (Some(end), Some(last)) if end > last))
+    }
+
+    /// The place of the nth lane of a block, whose first turn has it there.
+    fn place_of_lane(&self, at: Addr, nth: u64) -> Option<Addr> {
+        let turn = if self.falls() { self.turns - 1 - nth } else { nth };
+        Some(Addr { disp: moved(at.disp, self.stride(at) * turn as i64)?, ..at })
+    }
+
+    /// The fields by their rows. A row may have no more than its bytes.
+    fn rowed(&self, places: &[(Width, Addr)]) -> Option<Vec<Rowed>> {
+        let mut all: Vec<Rowed> = Vec::new();
+        for (w, at) in places {
+            let (first, end) = (at.disp as i64, at.disp as i64 + word::bytes(*w) as i64);
+            match all.iter_mut().find(|r| same_start(r.at, *at)) {
+                Some(r) => {
+                    let (from, to) = (first.min(r.at.disp as i64), end.max(r.at.disp as i64 + r.len));
+                    *r = Rowed { at: if first < r.at.disp as i64 { *at } else { r.at }, len: to - from, by: r.by };
+                }
+                None => all.push(Rowed { at: *at, len: end - first, by: self.stride(*at) }),
+            }
+        }
+        if all.iter().all(|r| r.by != 0 && r.len <= r.by.abs()) { Some(all) } else { None }
+    }
+
+    /// What a load finds that comes after the stores so far: what the last one to its place has put there, or nothing of
+    /// theirs. Gives `None` if that is not known.
+    fn after_stores(&self, w: Width, at: Addr) -> Option<Option<Value>> {
+        for s in self.stores.iter().rev() {
+            if same_addr(s.at, at) && s.w == w {
+                return Some(Some(s.src));
+            }
+            let ends = |w: Width, at: Addr| at.disp as i64 + word::bytes(w) as i64;
+            if !same_start(s.at, at) || (ends(s.w, s.at) > at.disp as i64 && ends(w, at) > s.at.disp as i64) {
+                return None;
+            }
+        }
+        Some(None)
+    }
+
+    /// Leaves only the last store to each place. Loads between two have what the first one stored.
+    fn drop_stores(&mut self) {
+        let mut kept: Vec<Store> = Vec::new();
+        for s in self.stores.iter().rev() {
+            if !kept.iter().any(|t| t.w == s.w && same_addr(t.at, s.at)) {
+                kept.push(*s);
+            }
+        }
+        self.stores = kept.iter().rev().map(|s| *s).collect();
     }
 
     /// Whether the steps lead away from where the bound would end the loop. As the turn before has passed the test, all do
@@ -1564,9 +1935,12 @@ impl Plan {
 
     /// Fills in what the next turn reads. Gives whether the loop is one that blocks may go over.
     fn settle(&mut self, by: Of, a: &Analyses) -> Option<()> {
+        self.drop_stores();
         for k in 0..self.written.len() {
             let r = self.written[k];
-            let is_known = self.steps.iter().any(|(of, _)| of.id == r.id) || self.sums.iter().any(|s| s.of.id == r.id);
+            let is_known = self.steps.iter().any(|(of, _)| of.id == r.id)
+                || self.sums.iter().any(|s| s.of.id == r.id)
+                || self.bests.iter().any(|best| best.of.id == r.id);
             if is_known || !a.live.at_entry(&a.graph, self.head, r) {
                 continue;
             }
@@ -1577,12 +1951,15 @@ impl Plan {
                 Value::Step { of, add, plus: None } if of.id == r.id => self.steps.push((r, add)),
                 v => match self.total(by, r, v) {
                     Some(sum) => self.sums.push(sum),
-                    None => return None,
+                    None => {
+                        let best = self.found(by, r, v)?;
+                        self.bests.push(best);
+                    }
                 },
             }
         }
         for r in &self.ranges {
-            if !self.step(r.of).unsigned_abs().is_power_of_two() {
+            if self.step(r.of) == 0 {
                 return None;
             }
         }
@@ -1615,7 +1992,7 @@ impl Plan {
                     Left { dst: *r, of: reg(of), add: add - self.step(of) }
                 }
                 v => {
-                    let own = self.best.filter(|best| is_same(best.by, v) && !self.is_kept(best.of)).map(|best| best.of);
+                    let own = self.bests.iter().find(|best| self.is_last(best, v)).map(|best| best.of);
                     let of = own.or_else(|| self.sums.iter().find(|s| is_same(s.last, v)).map(|s| s.of))?;
                     Left { dst: *r, of: reg(of), add: 0 }
                 }
@@ -1625,9 +2002,64 @@ impl Plan {
         Some(all)
     }
 
+    /// Whether the value is what the turn leaves in this register, which it writes.
+    fn is_last(&self, best: &Best, v: Value) -> bool {
+        match best.sign {
+            Some(_) => is_same(best.last, v),
+            None => is_same(best.by, v) && !self.is_kept(best.of),
+        }
+    }
+
+    /// Whether what holds after a bound in another case is so in this one too: registers may get the same number.
+    fn is_same_left(&self, x: &Option<Vec<Left>>, y: &Option<Vec<Left>>) -> bool {
+        let (Some(x), Some(y)) = (x, y) else {
+            return false;
+        };
+        let find = |of: Operand| self.bests.iter().find(|best| same(reg(best.of), of) && !self.is_kept(best.of));
+        let is_alike = |l: &Left, k: &Left| match (find(l.of), find(k.of)) {
+            (Some(p), Some(q)) => is_same(p.by, q.by),
+            _ => same(l.of, k.of),
+        };
+        x.len() == y.len() && x.iter().zip(y).all(|(l, k)| l.dst.id == k.dst.id && l.add == k.add && is_alike(l, k))
+    }
+
+    /// What the turns find in the register, if the value is the lesser or the greater of that and an integer.
+    fn found(&self, by: Of, r: Reg, v: Value) -> Option<Best> {
+        let Node::Select { cond, w, a, b, yes, no } = self.node_of(v)? else {
+            return None;
+        };
+        let is_own = |x: Value| matches!(self.core(by, x, w), Value::Step { of, add: 0, plus: None } if of.id == r.id);
+        let (cond, x) = match (is_own(yes), is_own(no)) {
+            (false, true) => (cond, yes),
+            (true, false) => (negated(cond), no),
+            _ => return None,
+        };
+        let cond = if is_own(a) && self.is_alike(by, b, x, w, 0) {
+            cond
+        } else if is_own(b) && self.is_alike(by, a, x, w, 0) {
+            swapped(cond)
+        } else {
+            return None;
+        };
+        // The register is written in the way that its lanes are extended.
+        let is_plain = matches!(self.node_of(x)?, Node::Load { w: own, .. } | Node::Ext { from: own, is_signed: false, .. } if own == w);
+        if w == Width::W64 || !is_plain {
+            return None;
+        }
+        // It takes the number where this holds of what it has and the number.
+        let (is_most, is_signed) = match cond {
+            Cond::Slt | Cond::Sle => (true, true),
+            Cond::Sgt | Cond::Sge => (false, true),
+            Cond::Ult | Cond::Ule => (true, false),
+            Cond::Ugt | Cond::Uge => (false, false),
+            _ => return None,
+        };
+        Some(Best { of: r, w, by: x, is_most, sign: Some(is_signed), last: v })
+    }
+
     /// Whether a turn leaves the register as it is or adds a number to it.
     fn is_kept(&self, of: Reg) -> bool {
-        let is_best = matches!(self.best, Some(best) if best.of.id == of.id);
+        let is_best = self.bests.iter().any(|best| best.of.id == of.id);
         !self.sums.iter().any(|s| s.of.id == of.id) && (!is_best || matches!(self.value(reg(of)), Value::Step { .. }))
     }
 
@@ -1635,11 +2067,24 @@ impl Plan {
     /// before anything else.
     fn ends_whole(&self, k: usize) -> bool {
         let b = &self.bounds[k];
+        if self.reaches() {
+            return false;
+        }
         matches!(self.exits.get(k), Some(Some(_))) || (b.add == 0 && !self.leads_away(b) && may_be_level(b.cond))
     }
 
     /// Sets how many turns a block has. Gives whether that is enough.
     fn size(&mut self) -> bool {
+        if !self.bests.is_empty() && !self.is_held() {
+            return false;
+        }
+        for k in 0..self.made.len() {
+            let of = self.made[k].dst;
+            if matches!(self.made[k].by, Making::Times { .. }) && !self.steps.iter().any(|(r, _)| r.id == of.id) {
+                let step = self.step(of);
+                self.steps.push((of, step));
+            }
+        }
         let mut most = 8;
         let mut note = |w: Width| most = bits(w).max(most);
         for n in &self.nodes {
@@ -1653,7 +2098,7 @@ impl Plan {
         for s in &self.sums {
             note(if self.is_held() && s.w == Width::W64 && self.narrower(s.by).is_some() { Width::W32 } else { s.w });
         }
-        if let Some(best) = self.best {
+        for best in &self.bests {
             note(best.w);
         }
         for ask in &self.asks {
@@ -1665,7 +2110,7 @@ impl Plan {
         }
         self.turns = (BYTES * 8 / most as u64).min(MAX_TURNS);
         // Each total waits for its last addition, so that few lines in a block leave some of their time unused.
-        if self.is_held() && (most == 32 || self.best.is_some()) && self.nodes.iter().filter(|n| matches!(n, Node::Load { .. })).count() == 1 {
+        if self.is_held() && (most == 32 || !self.bests.is_empty()) && self.nodes.iter().filter(|n| matches!(n, Node::Load { .. })).count() == 1 {
             self.turns *= 2;
         }
         for b in &self.bounds {
@@ -1683,7 +2128,22 @@ impl Plan {
                 self.turns /= 2;
             }
         }
-        (self.turns >= 8 || (self.is_short && self.turns >= 4)) && !(self.bounds.is_empty() && self.ranges.is_empty())
+        let has_rows = self.has_rows();
+        if self.is_better_left() {
+            return false;
+        }
+        if has_rows {
+            let bytes: i64 = self.rowed(&self.places()).map_or(i64::MAX, |rows| rows.iter().map(|r| r.len).sum());
+            while self.turns > 4 && self.turns as i64 > ROWS as i64 / bytes {
+                self.turns /= 2;
+            }
+        }
+        (self.turns >= 8 || ((self.is_short || has_rows) && self.turns >= 4)) && !(self.bounds.is_empty() && self.ranges.is_empty())
+    }
+
+    /// Whether the loop has nothing that others don't do as well: no check, and no rows as far as that is known.
+    fn is_idle(&self, settles: bool) -> bool {
+        self.asks.is_empty() && if settles { !self.has_rows() } else { !self.nodes.iter().any(|n| matches!(n, Node::Load { .. })) && self.stores.is_empty() }
     }
 
     /// Reads these blocks of a turn. The last goes on to `to`, or in two ways.
@@ -1974,14 +2434,14 @@ fn plan_by(by: Of, a: &Analyses, head: Label, list: &mut Regs, settles: bool, on
         loads_first: true,
         exits: Vec::new(),
         rare,
-        best: None,
+        bests: Vec::new(),
         keeps: only == Some(KEEPS),
         finds: false,
         is_short: false,
         ranges: Vec::new(),
         stills: Vec::new(),
         made: Vec::new(),
-        next: 0,
+        next: by.next as u32,
         rows: 0,
         sure: Vec::new(),
     };
@@ -2022,7 +2482,7 @@ fn plan_by(by: Of, a: &Analyses, head: Label, list: &mut Regs, settles: bool, on
             p.settle(by, a)?;
             p.leave(a);
         }
-        return if p.asks.is_empty() || (settles && !p.size()) { None } else { Some(p) };
+        return if p.is_idle(settles) || (settles && !p.size()) { None } else { Some(p) };
     }
     for way in &ways {
         p.latches.push(way[way.len() - 1]);
@@ -2040,7 +2500,7 @@ fn plan_by(by: Of, a: &Analyses, head: Label, list: &mut Regs, settles: bool, on
         if settles {
             p.settle(by, a)?;
         }
-        if p.stores.len() != stores {
+        if p.stores.len() != stores || !p.bests.is_empty() {
             return None;
         }
         read.push(Way {
@@ -2059,15 +2519,27 @@ fn plan_by(by: Of, a: &Analyses, head: Label, list: &mut Regs, settles: bool, on
         return None;
     };
     if !settles {
-        return if first.asks.is_empty() && second.asks.is_empty() { None } else { Some(p) };
+        return if first.asks.is_empty() && second.asks.is_empty() && p.is_idle(false) { None } else { Some(p) };
     }
     p.join(by, test, first, second, asks)?;
-    if p.asks.is_empty() || !p.size() { None } else { Some(p) }
+    if p.is_idle(true) || !p.size() { None } else { Some(p) }
 }
 
 impl Best {
     fn nth(self) -> u8 {
         self.is_most as u8 + 2 * (self.w == Width::W64) as u8
+    }
+
+    /// What finds the better one of each two lanes, and how wide these are.
+    fn op(self) -> (LaneOp, Width) {
+        let cond = match (self.sign, self.is_most) {
+            (None, _) => return (LaneOp::Slide { skip: LEAST + self.nth() }, Width::W64),
+            (Some(true), true) => Cond::Sgt,
+            (Some(true), false) => Cond::Slt,
+            (Some(false), true) => Cond::Ugt,
+            (Some(false), false) => Cond::Ult,
+        };
+        (LaneOp::Choose { cond }, self.w)
     }
 }
 
@@ -2087,50 +2559,57 @@ fn plan_best(by: Of, a: &Analyses, head: Label, list: &mut Regs, settles: bool) 
     if !has_test {
         return None;
     }
-    let mut first: Option<(Plan, bool)> = None;
-    let mut takes = [false; 4];
-    for case in [BELOW, ABOVE, LEVEL, APART_FROM_ALL] {
-        let (p, is_taken) = plan_case(by, a, head, list, settles, case)?;
-        if !settles {
-            return Some(p);
+    let mut pairs: Vec<Pair> = Vec::new();
+    let mut first = plan_case(by, a, head, list, settles, &[BELOW; MAX_PAIRS], &mut pairs, true)?;
+    if !settles {
+        return Some(first);
+    }
+    // Each may stand in any way, except that all that are compared with the same number find whether it is one.
+    let mut cases = [BELOW; MAX_PAIRS];
+    for nth in 1..4usize.pow(pairs.len() as u32) {
+        for (k, case) in cases[..pairs.len()].iter_mut().enumerate() {
+            *case = nth >> (2 * k) & 3;
         }
-        takes[case] = is_taken;
-        first = Some(match first {
-            None => (p, is_taken),
-            Some((mut was, was_taken)) => {
-                if !was.is_like(&p) {
-                    return None;
-                }
-                for (x, y) in was.exits.iter_mut().zip(&p.exits) {
-                    if !is_same_left(x, y) {
-                        *x = None;
-                    }
-                }
-                (was, was_taken)
+        let is_nan = |k: usize| cases[k] == APART_FROM_ALL;
+        let is_split = |k: usize, q: usize| is_same(pairs[k].number, pairs[q].number) && is_nan(k) != is_nan(q);
+        if (0..pairs.len()).any(|k| (0..k).any(|q| is_split(k, q))) {
+            continue;
+        }
+        let p = plan_case(by, a, head, list, settles, &cases, &mut pairs, false)?;
+        if !first.is_like(&p) {
+            return None;
+        }
+        for (x, y) in first.exits.iter_mut().zip(&p.exits) {
+            if !p.is_same_left(x, y) {
+                *x = None;
             }
-        });
-    }
-    let (mut p, _) = first?;
-    let is_most = takes[BELOW];
-    if takes[ABOVE] == is_most || takes[APART_FROM_ALL] {
-        return None;
-    }
-    // The case is of the best one so far, and of the number the other way round.
-    p.best = p.best.map(|best| Best { is_most, ..best });
-    Some(p)
-}
-
-fn is_same_left(x: &Option<Vec<Left>>, y: &Option<Vec<Left>>) -> bool {
-    match (x, y) {
-        (Some(x), Some(y)) => {
-            x.len() == y.len() && x.iter().zip(y).all(|(l, k)| l.dst.id == k.dst.id && same(l.of, k.of) && l.add == k.add)
         }
-        _ => false,
     }
+    for (pair, best) in pairs.iter().zip(&mut first.bests) {
+        // The case is of the best one so far, and of the number the other way round.
+        // What it does with no number is left to the old loop, which gets all turns where there is one.
+        best.is_most = pair.takes[BELOW]?;
+        if pair.takes[ABOVE]? == best.is_most {
+            return None;
+        }
+    }
+    Some(first)
 }
 
-/// Reads the turn where the best one so far stands so to the number. Gives whether the turn takes the number.
-fn plan_case(by: Of, a: &Analyses, head: Label, list: &mut Regs, settles: bool, case: usize) -> Option<(Plan, bool)> {
+/// How many registers may hold the best of what a loop has come by.
+const MAX_PAIRS: usize = 4;
+
+/// A register that holds the best one so far, what it is compared with, and whether it takes that in each case.
+#[derive(Drop)]
+struct Pair {
+    of: Reg,
+    w: Width,
+    number: Value,
+    takes: [Option<bool>; 4],
+}
+
+/// Reads the turn where the best ones so far stand so to their numbers. The first time finds these.
+fn plan_case(by: Of, a: &Analyses, head: Label, list: &mut Regs, settles: bool, cases: &[usize], pairs: &mut Vec<Pair>, finds: bool) -> Option<Plan> {
     let f = by.f;
     let mut p = Plan::new(head);
     p.note_written(by, a, list);
@@ -2141,20 +2620,19 @@ fn plan_case(by: Of, a: &Analyses, head: Label, list: &mut Regs, settles: bool, 
         }
     }
     let (mut block, mut steps, mut rows) = (head, 0, 0);
-    let mut best: Option<(Reg, Width)> = None;
-    let mut number: Option<Value> = None;
-    let mut is_forked = false;
+    // What is compared with itself.
+    let mut alone: Vec<Value> = Vec::new();
     while steps == 0 || block.id != head.id {
         steps += 1;
         let insts = f.blocks[block.id as usize].insts;
         rows += insts.len;
-        if steps > MAX_PATH || rows > MAX_ROWS || !a.loops.contains(&a.graph, head, block) || has_call(f, block) {
+        if steps > MAX_PATH * MAX_PAIRS || rows > MAX_ROWS || !a.loops.contains(&a.graph, head, block) || has_call(f, block) {
             return None;
         }
-        p.is_common = !is_forked;
+        p.is_common = p.latches.iter().all(|latch| a.dom.dominates(block, *latch));
         for row in insts.first..insts.first + insts.len {
             let inst = &f.insts[row as usize];
-            if is_forked && matches!(inst, Inst::Load { .. }) {
+            if !p.is_common && matches!(inst, Inst::Load { .. }) {
                 return None;
             }
             p.row(f, inst, list)?;
@@ -2162,34 +2640,24 @@ fn plan_case(by: Of, a: &Analyses, head: Label, list: &mut Regs, settles: bool, 
         block = match f.blocks[block.id as usize].term {
             Term::Jump { to } => to,
             Term::Branch { test: Test::Float { cond, f: format, lhs, rhs }, yes, no } => {
-                is_forked = true;
-                let w = of_float(format);
-                // Whether each side is the best one so far.
-                let mut is_best = [false; 2];
-                for (k, side) in [lhs, rhs].iter().enumerate() {
-                    match p.value(reg(*side)) {
-                        Value::Step { of, add: 0, plus: None } => {
-                            if matches!(best, Some((was, own)) if was.id != of.id || own != w) {
-                                return None;
-                            }
-                            best = Some((of, w));
-                            is_best[k] = true;
-                        }
-                        v @ Value::Node { .. } => {
-                            if matches!(number, Some(was) if !is_same(was, v)) {
-                                return None;
-                            }
-                            number = Some(v);
-                        }
-                        _ => return None,
+                let (is_less, is_level) = match (p.value(reg(lhs)), p.value(reg(rhs))) {
+                    (Value::Step { of, add: 0, plus: None }, Value::Step { of: other, add: 0, plus: None }) if of.id == other.id => {
+                        pairs.iter().find(|pair| pair.of.id == of.id)?;
+                        (false, true)
                     }
-                }
-                let is_nan = case == APART_FROM_ALL;
-                let (is_less, is_level) = match is_best {
-                    [true, true] => (false, true),
-                    [false, false] => (false, !is_nan),
-                    [true, false] => (case == BELOW, case == LEVEL),
-                    [false, true] => (case == ABOVE, case == LEVEL),
+                    (x @ Value::Node { .. }, y @ Value::Node { .. }) if is_same(x, y) => {
+                        alone.push(x);
+                        (false, !pairs.iter().zip(cases).any(|(pair, case)| is_same(pair.number, x) && *case == APART_FROM_ALL))
+                    }
+                    (Value::Step { of, add: 0, plus: None }, number @ Value::Node { .. }) => {
+                        let case = cases[pair_of(pairs, of, of_float(format), number, finds)?];
+                        (case == BELOW, case == LEVEL)
+                    }
+                    (number @ Value::Node { .. }, Value::Step { of, add: 0, plus: None }) => {
+                        let case = cases[pair_of(pairs, of, of_float(format), number, finds)?];
+                        (case == ABOVE, case == LEVEL)
+                    }
+                    _ => return None,
                 };
                 let holds = match cond {
                     FloatCond::Eq => is_level,
@@ -2212,22 +2680,28 @@ fn plan_case(by: Of, a: &Analyses, head: Label, list: &mut Regs, settles: bool, 
             _ => return None,
         };
     }
-    let ((of, w), number) = (best?, number?);
-    if !p.stores.is_empty() || !p.asks.is_empty() {
+    if pairs.is_empty() || !p.stores.is_empty() || !p.asks.is_empty() || !alone.iter().all(|v| pairs.iter().any(|pair| is_same(pair.number, *v))) {
         return None;
     }
-    let last = p.value(reg(of));
-    let is_taken = is_same(last, number);
-    if !is_taken && !matches!(last, Value::Step { of: own, add: 0, plus: None } if own.id == of.id) {
-        return None;
+    for (pair, case) in pairs.iter_mut().zip(cases) {
+        let last = p.value(reg(pair.of));
+        let is_taken = is_same(last, pair.number);
+        if !is_taken && !matches!(last, Value::Step { of: own, add: 0, plus: None } if own.id == pair.of.id) {
+            return None;
+        }
+        // The others' cases must not matter.
+        if *pair.takes[*case].get_or_insert(is_taken) != is_taken {
+            return None;
+        }
+        p.bests.push(Best { of: pair.of, w: pair.w, by: pair.number, is_most: false, sign: None, last: Value::Unknown });
     }
-    p.best = Some(Best { of, w, by: number, is_most: false });
     if !settles {
-        return Some((p, is_taken));
+        return Some(p);
     }
     for k in 0..p.written.len() {
         let r = p.written[k];
-        if r.id == of.id || p.steps.iter().any(|(own, _)| own.id == r.id) || !a.live.at_entry(&a.graph, head, r) {
+        let is_known = p.bests.iter().any(|best| best.of.id == r.id) || p.steps.iter().any(|(own, _)| own.id == r.id);
+        if is_known || !a.live.at_entry(&a.graph, head, r) {
             continue;
         }
         match p.value(reg(r)) {
@@ -2242,7 +2716,19 @@ fn plan_case(by: Of, a: &Analyses, head: Label, list: &mut Regs, settles: bool, 
         return None;
     }
     p.leave(a);
-    Some((p, is_taken))
+    Some(p)
+}
+
+/// The place of the register among those that hold the best one so far, if it is compared with this number alone.
+fn pair_of(pairs: &mut Vec<Pair>, of: Reg, w: Width, number: Value, finds: bool) -> Option<usize> {
+    if let Some(k) = pairs.iter().position(|pair| pair.of.id == of.id) {
+        return if is_same(pairs[k].number, number) && pairs[k].w == w { Some(k) } else { None };
+    }
+    if !finds || pairs.len() == MAX_PAIRS {
+        return None;
+    }
+    pairs.push(Pair { of, w, number, takes: [None; 4] });
+    Some(pairs.len() - 1)
 }
 
 /// Writes the lanes of a block. What each value has is kept, so that it is written once.
@@ -2255,6 +2741,8 @@ struct Maker {
     spread: Vec<(Operand, Width, Reg)>,
     fixed: Vec<(Reg, Width, bool, Reg)>,
     loads: Vec<(Width, Addr)>,
+    /// The lanes that have been loaded, also those that others are halves of.
+    rows: Vec<(Width, Addr, Vec<Reg>)>,
     /// Words that are 0 where the turns pass their checks, and numbers that are then not negative.
     clear: Vec<Vec<Reg>>,
     signs: Vec<Reg>,
@@ -2355,6 +2843,7 @@ impl Maker {
             spread: Vec::new(),
             fixed: Vec::new(),
             loads: Vec::new(),
+            rows: Vec::new(),
             clear: Vec::new(),
             signs: Vec::new(),
             far: Vec::new(),
@@ -2399,7 +2888,9 @@ impl Maker {
             Value::Fixed { of } => return Some(self.still(out, of, w)),
             Value::Node { nth } => self.lanes_of_node(out, by, p, v, p.nodes[nth], w)?,
             // Only the turns of the old loop change it.
-            Value::Step { of, add: 0, plus: None } if p.step(of) == 0 && !p.sums.iter().any(|s| s.of.id == of.id) => {
+            Value::Step { of, add: 0, plus: None }
+                if p.step(of) == 0 && !p.sums.iter().any(|s| s.of.id == of.id) && !p.bests.iter().any(|b| b.of.id == of.id) =>
+            {
                 return Some(self.still(out, reg(of), w));
             }
             _ => return None,
@@ -2436,17 +2927,39 @@ impl Maker {
         Some(words)
     }
 
+    /// The lanes that the turns load from there on, each from its row.
+    fn loaded(&mut self, out: &mut Func, p: &Plan, w: Width, at: Addr) -> Option<Vec<Reg>> {
+        if let Some((_, _, words)) = self.rows.iter().find(|(own, from, _)| *own == w && same_addr(*from, at)) {
+            return Some(copied(words));
+        }
+        let (by, lane) = (p.row_of(w, at)?, word::bytes(w) as u64);
+        let words: Vec<Reg> = if by != lane && w != Width::W64 {
+            if by < 2 * lane {
+                return None;
+            }
+            let (is_upper, from) = p.wider(w, at)?;
+            let whole = self.loaded(out, p, lanes::twice(w), from)?;
+            halves(out, if is_upper { UPPERS + place_of(w) } else { LOWER_HALVES[place_of(w) as usize] }, &whole)
+        } else {
+            let mut words = Vec::new();
+            let start = p.place_of_lane(at, 0)?;
+            for q in 0..self.count(w) as u64 {
+                let addr = if by == lane { Addr { disp: moved(start.disp, 8 * q as i64)?, ..start } } else { p.place_of_lane(at, q)? };
+                let dst = build::fresh(out, Class::Float);
+                build::push(out, Inst::Load { w: Width::W64, dst, addr });
+                words.push(dst);
+            }
+            words
+        };
+        self.rows.push((w, at, copied(&words)));
+        Some(words)
+    }
+
     fn lanes_of_node(&mut self, out: &mut Func, by: Of, p: &Plan, v: Value, node: Node, w: Width) -> Option<Vec<Reg>> {
         match node {
             Node::Load { w: own, at } if own == w => {
-                let start = p.start_of(w, at)?;
                 self.loads.push((w, at));
-                let words: Vec<Reg> = (0..self.count(w)).map(|_| build::fresh(out, Class::Float)).collect();
-                for (q, &dst) in words.iter().enumerate() {
-                    let addr = Addr { disp: moved(start.disp, 8 * q as i64)?, ..start };
-                    build::push(out, Inst::Load { w: Width::W64, dst, addr });
-                }
-                Some(words)
+                self.loaded(out, p, w, at)
             }
             Node::Load { w: own, .. } if bits(own) < bits(w) => {
                 let words = self.lanes_of(out, by, p, v, own)?;
@@ -2488,6 +3001,19 @@ impl Maker {
                 }
                 Some(made)
             }
+            Node::Bin { op: BinOp::Or, .. } if w == Width::W32 && p.bytes_of(by, v, 4).is_some() => {
+                let bytes = p.bytes_of(by, v, 4)?;
+                let mut all: Vec<Vec<Reg>> = Vec::new();
+                for byte in bytes {
+                    all.push(self.lanes_of(out, by, p, byte, Width::W8)?);
+                }
+                let mut own = Width::W8;
+                while own != w {
+                    all = (0..all.len() / 2).map(|k| zipped(out, own, &all[2 * k], &all[2 * k + 1])).collect();
+                    own = lanes::twice(own);
+                }
+                all.pop()
+            }
             Node::Bin { op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::And | BinOp::Or | BinOp::Xor, a, b, .. } => {
                 let Node::Bin { op, .. } = node else {
                     return None;
@@ -2510,6 +3036,34 @@ impl Maker {
                     return each(out, by, clamped, w, &x, &y);
                 }
                 each(out, by, of_bin(op), w, &x, &y)
+            }
+            // Upper bits come down into the lanes, so these are cut only after that.
+            Node::Bin { op: BinOp::Shr, s, a, b } if bits(w) < bits(width(s)) && !p.is_extended(by, a, w, false) => {
+                let count = number(b)?;
+                let mut from = lanes::twice(w);
+                // The lanes have all bits that are left, or nothing is above what they have.
+                let is_enough = |from: Width| {
+                    count + bits(w) as u64 <= bits(from) as u64 || matches!(p.most(a, MAX_DEPTH), Some(most) if most <= largest(from, false))
+                };
+                while from != width(s) && !is_enough(from) {
+                    from = lanes::twice(from);
+                }
+                let mut words = if count == bits(from) as u64 / 2 && from != Width::W8 {
+                    let x = self.lanes_of(out, by, p, a, from)?;
+                    from = lanes::half(from);
+                    halves(out, UPPERS + place_of(from), &x)
+                } else {
+                    let x = self.lanes_of(out, by, p, a, from)?;
+                    if count >= bits(from) as u64 || !lanes::has(by.set, vector(VectorOp::Shr), from) {
+                        return None;
+                    }
+                    wordwise(out, vector(VectorOp::Shr), from, x.len(), |q| (reg(x[q]), imm(count)))
+                };
+                while from != w {
+                    from = lanes::half(from);
+                    words = halves(out, LOWER_HALVES[place_of(from) as usize], &words);
+                }
+                Some(words)
             }
             Node::Bin { op, s, a, b } => {
                 let count = number(b)?;
@@ -2617,6 +3171,9 @@ impl Maker {
             let y = self.still(out, imm(low), w);
             let meets = wordwise(out, LaneOp::Slide { skip: MEETS }, Width::W64, x.len(), |q| (reg(x[q]), reg(y[q])));
             return Some((meets, cond == Cond::Eq));
+        }
+        if let (Some(Node::Line { op: LaneOp::FloatTest { .. }, .. }), Some(0), Cond::Eq | Cond::Ne) = (p.node_of(a), number(b), cond) {
+            return Some((self.lanes_of(out, by, p, a, w)?, cond == Cond::Eq));
         }
         let (cond, swaps, is_not) = on_lanes(cond);
         let x = self.lanes_of(out, by, p, a, w)?;
@@ -3011,6 +3568,9 @@ const MEETS: u8 = 107;
 /// The lower halves of lanes of 64 bits of two words, as one.
 pub const LOWERS: u8 = 108;
 
+/// The same for lanes of 16 bits and of 32, before those.
+const LOWER_HALVES: [u8; 3] = [128, 129, LOWERS];
+
 /// The lesser of two floats, or a NaN if either is one, and after it the greater, of 32 bits and then of 64.
 const LEAST: u8 = 116;
 
@@ -3020,6 +3580,18 @@ const LEAST_OF_ALL: [u8; 4] = [97, 98, 89, 99];
 const DOUBLES_TO_LONGS: u8 = 110;
 
 pub const LONGS_TO_DOUBLES: u8 = 112;
+
+/// Lanes of twice the width, whose lower halves are the first lanes and whose upper ones the second.
+fn zipped(out: &mut Func, w: Width, low: &[Reg], high: &[Reg]) -> Vec<Reg> {
+    (0..2 * low.len())
+        .map(|q| {
+            let dst = build::fresh(out, Class::Float);
+            let op = vector(if q % 2 == 0 { VectorOp::ZipLow } else { VectorOp::ZipHigh });
+            build::push(out, Inst::Lanes { op, w, dst, lhs: reg(low[q / 2]), rhs: reg(high[q / 2]) });
+            dst
+        })
+        .collect()
+}
 
 /// What this makes of each two neighbors.
 fn halves(out: &mut Func, skip: u8, words: &[Reg]) -> Vec<Reg> {
@@ -3212,6 +3784,15 @@ fn is_mate(a: LaneOp, b: LaneOp) -> bool {
     }
 }
 
+fn divided(out: &mut Func, of: Reg, by: u64) -> Reg {
+    if by.is_power_of_two() {
+        return bin(out, BinOp::Shr, reg(of), imm(by.trailing_zeros() as u64));
+    }
+    let dst = fresh(out);
+    build::push(out, Inst::Div { op: DivOp::Div, s: Size::S64, dst, lhs: reg(of), rhs: imm(by) });
+    dst
+}
+
 fn lesser(out: &mut Func, a: Reg, b: Reg) -> Reg {
     let dst = fresh(out);
     let test = Test::Int { cond: Cond::Ult, w: Width::W64, lhs: reg(a), rhs: reg(b) };
@@ -3288,7 +3869,7 @@ impl Plan {
                 let from = bin(out, BinOp::Sub, reg(r.of), r.first);
                 bin(out, BinOp::Add, reg(from), imm(1))
             };
-            go_on(out, test(Cond::Uge, left, step.unsigned_abs() * self.turns), no);
+            go_on(out, test(if self.reaches() { Cond::Ugt } else { Cond::Uge }, left, step.unsigned_abs() * self.turns), no);
             let len = bin(out, BinOp::Sub, r.end, r.first);
             go_on(out, Test::Int { cond: Cond::Ule, w: Width::W64, lhs: reg(left), rhs: reg(len) }, wait);
             all.push(left);
@@ -3303,6 +3884,7 @@ impl Plan {
                 Making::Bin { op, s, a, b } => Inst::Bin { op, s, dst: m.dst, lhs: a, rhs: b },
                 Making::Lea { at } => Inst::Lea { dst: m.dst, addr: at },
                 Making::Load { w, at } => Inst::Load { w, dst: m.dst, addr: at },
+                Making::Times { .. } => continue,
             };
             if matches!(m.by, Making::Load { .. }) == loads {
                 build::push(out, inst);
@@ -3354,7 +3936,7 @@ impl Plan {
         let mut least: Option<Reg> = None;
         if self.is_short {
             // What is loaded once has to keep apart from what these turns store.
-            let widest = self.stores.iter().map(|s| word::bytes(s.w) as u64).max();
+            let widest = self.stores.iter().map(|s| self.stride(s.at).unsigned_abs().next_power_of_two()).max();
             let all = fresh(out);
             build::push(out, Inst::Move { dst: all, src: imm(widest.map_or(1 << 32, |w| PAGE / w)) });
             least = Some(all);
@@ -3362,9 +3944,39 @@ impl Plan {
                 return all;
             }
         }
+        if self.asks.is_empty() {
+            let all = fresh(out);
+            build::push(out, Inst::Move { dst: all, src: imm(1 << 32) });
+            return all;
+        }
         for (w, at) in loads {
             let next = fresh(out);
             build::push(out, Inst::Lea { dst: next, addr: *at });
+            let (row, lane) = (self.stride(*at).unsigned_abs(), word::bytes(*w) as u64);
+            if row != lane {
+                // The last bytes that a turn loads are no more than a row from the first.
+                let end = self.end_of(*w, *at).map_or(row, |end| (end - at.disp as i64) as u64);
+                let turns = if self.loads_first {
+                    let gone = bin(out, BinOp::And, reg(next), imm(PAGE - 1));
+                    let bytes = bin(out, BinOp::Sub, imm(PAGE + row - end), reg(gone));
+                    divided(out, bytes, row)
+                } else {
+                    // The turn before has loaded its field, but what comes after that may be on another page.
+                    let known = bin(out, BinOp::Sub, reg(next), imm(row - lane));
+                    let back = bin(out, BinOp::Sub, imm(0), reg(known));
+                    let bytes = bin(out, BinOp::And, reg(back), imm(PAGE - 1));
+                    let more = bin(out, BinOp::Add, reg(bytes), imm(lane + row - end));
+                    let all = divided(out, more, row);
+                    let some = fresh(out);
+                    build::push(out, Inst::Set { test: test(Cond::Ne, all, 0), dst: some });
+                    bin(out, BinOp::Sub, reg(all), reg(some))
+                };
+                least = Some(match least {
+                    None => turns,
+                    Some(was) => lesser(out, was, turns),
+                });
+                continue;
+            }
             let bytes = if self.falls() && self.loads_first {
                 let ahead = bin(out, BinOp::And, reg(next), imm(PAGE - 1));
                 bin(out, BinOp::Add, reg(ahead), imm(word::bytes(*w) as u64))
@@ -3394,9 +4006,126 @@ impl Plan {
         }
     }
 
+    /// The same where the turns go over rows. Those that don't step alike are left to `late`, for when it is known how many
+    /// turns there are.
+    fn part_rows(&self, out: &mut Func, loads: &[(Width, Addr)], block: Label, no: Label, late: &mut Vec<Apart>) -> Option<Label> {
+        let stores: Vec<(Width, Addr)> = self.stores.iter().map(|s| (s.w, s.at)).collect();
+        let loads: Vec<(Width, Addr)> = loads.iter().map(|l| *l).collect();
+        // Within one row nothing meets what is in another.
+        self.rowed(&stores.iter().chain(&loads).map(|p| *p).collect::<Vec<(Width, Addr)>>())?;
+        let (stored, loaded) = (self.rowed(&stores)?, self.rowed(&loads)?);
+        let mut block = block;
+        for (k, s) in stored.iter().enumerate() {
+            let others = stored[..k].iter().map(|r| (*r, true));
+            for (r, is_store) in loaded.iter().map(|r| (*r, false)).chain(others) {
+                if same_start(r.at, s.at) {
+                    continue;
+                }
+                if r.by != s.by {
+                    if self.falls() {
+                        return None;
+                    }
+                    late.push(Apart { store: *s, other: r });
+                    continue;
+                }
+                let (by, all) = (r.by.abs(), (self.turns as i64 - 1) * r.by.abs());
+                let first = if is_store || self.falls() { 1 - all - s.len } else { by - s.len + 1 };
+                let last = if self.falls() && !is_store { r.len - 1 - by } else { all + r.len - 1 };
+                let (to, from) = (fresh(out), fresh(out));
+                build::push(out, Inst::Lea { dst: to, addr: s.at });
+                build::push(out, Inst::Lea { dst: from, addr: r.at });
+                let gap = bin(out, BinOp::Sub, reg(to), reg(from));
+                let past = bin(out, BinOp::Sub, reg(gap), imm(first as u64));
+                let next = build::label(out);
+                build::end(out, block, Term::Branch { test: test(Cond::Uge, past, (last - first + 1) as u64), yes: next, no });
+                build::start(out, next);
+                block = next;
+            }
+        }
+        Some(block)
+    }
+
+    /// Ends the block with the tests that so many turns store nothing where they load or store by rows that step otherwise.
+    fn end_apart(&self, out: &mut Func, late: &[Apart], turns: Reg, block: Label, no: Label) -> Label {
+        let mut block = block;
+        for Apart { store, other } in late {
+            let (to, from) = (fresh(out), fresh(out));
+            build::push(out, Inst::Lea { dst: to, addr: store.at });
+            build::push(out, Inst::Lea { dst: from, addr: other.at });
+            for (a, b, by) in [(from, to, store.by), (to, from, other.by)] {
+                let gap = bin(out, BinOp::Sub, reg(a), reg(b));
+                let all = bin(out, BinOp::Mul, reg(turns), imm(by as u64));
+                let next = build::label(out);
+                build::end(out, block, Term::Branch { test: Test::Int { cond: Cond::Uge, w: Width::W64, lhs: reg(gap), rhs: reg(all) }, yes: next, no });
+                build::start(out, next);
+                block = next;
+            }
+        }
+        block
+    }
+
+    /// Writes the lanes to where the turns store them, neighbors as one lane of twice the width.
+    fn put(&self, out: &mut Func, stored: &[Vec<Reg>]) -> Option<()> {
+        let mut parts: Vec<(Width, Addr, Vec<Reg>)> = Vec::new();
+        for (s, words) in self.stores.iter().zip(stored) {
+            parts.push((s.w, s.at, copied(words)));
+        }
+        let is_single = |w: Width, at: Addr| w != Width::W64 && self.stride(at).unsigned_abs() != word::bytes(w) as u64;
+        loop {
+            let mut pair = None;
+            for (i, (w, at, _)) in parts.iter().enumerate() {
+                if !is_single(*w, *at) || self.row_of(*w, *at)? < 2 * word::bytes(*w) as u64 || self.wider(*w, *at)?.0 {
+                    continue;
+                }
+                let next = at.disp as i64 + word::bytes(*w) as i64;
+                let other = parts.iter().position(|(own, to, _)| own == w && same_start(*to, *at) && to.disp as i64 == next);
+                if let Some(j) = other {
+                    pair = Some((i, j));
+                    break;
+                }
+            }
+            let Some((i, j)) = pair else {
+                break;
+            };
+            let (w, at) = (parts[i].0, parts[i].1);
+            let mut both = Vec::new();
+            for (x, y) in parts[i].2.iter().zip(&parts[j].2) {
+                for op in [VectorOp::ZipLow, VectorOp::ZipHigh] {
+                    let dst = build::fresh(out, Class::Float);
+                    build::push(out, Inst::Lanes { op: vector(op), w, dst, lhs: reg(*x), rhs: reg(*y) });
+                    both.push(dst);
+                }
+            }
+            parts.remove(i.max(j));
+            parts.remove(i.min(j));
+            parts.push((lanes::twice(w), at, both));
+        }
+        for (w, at, words) in &parts {
+            let (by, lane) = (self.row_of(*w, *at)?, word::bytes(*w) as u64);
+            for (q, r) in words.iter().enumerate() {
+                let q = q as u64;
+                if by == lane {
+                    let start = self.place_of_lane(*at, 0)?;
+                    let addr = Addr { disp: moved(start.disp, 8 * q as i64)?, ..start };
+                    build::push(out, Inst::Store { w: Width::W64, addr, src: reg(*r) });
+                } else if *w == Width::W64 {
+                    build::push(out, Inst::Store { w: *w, addr: self.place_of_lane(*at, q)?, src: reg(*r) });
+                } else if *w == Width::W32 {
+                    let upper = build::fresh(out, Class::Float);
+                    build::push(out, Inst::Lanes { op: vector(VectorOp::Shr), w: Width::W64, dst: upper, lhs: reg(*r), rhs: imm(32) });
+                    build::push(out, Inst::Store { w: *w, addr: self.place_of_lane(*at, 2 * q)?, src: reg(*r) });
+                    build::push(out, Inst::Store { w: *w, addr: self.place_of_lane(*at, 2 * q + 1)?, src: reg(upper) });
+                } else {
+                    return None;
+                }
+            }
+        }
+        Some(())
+    }
+
     /// Tests that no store of a block meets a load of a later turn, or another store. Loads come first in a turn.
     /// Gives the block that goes on, or nothing if they are known to meet.
-    fn part(&self, out: &mut Func, loads: &[(Width, Addr)], block: Label, no: Label) -> Option<Label> {
+    fn part(&self, out: &mut Func, loads: &[(Width, Addr)], block: Label, no: Label, late: &mut Vec<Apart>) -> Option<Label> {
         let mut block = block;
         for s in &self.stores {
             for m in &self.made {
@@ -3408,7 +4137,7 @@ impl Plan {
                 build::push(out, Inst::Lea { dst: by, addr: s.at });
                 let gap = bin(out, BinOp::Sub, reg(to), reg(by));
                 // What the turns store goes from the first lane on, up or down.
-                let (own, lane) = (word::bytes(w) as u64, word::bytes(s.w) as u64);
+                let (own, lane) = (word::bytes(w) as u64, self.stride(s.at).unsigned_abs());
                 let (after, len) = if self.falls() { (lane, PAGE + lane + own) } else { (PAGE, PAGE + own) };
                 let past = bin(out, BinOp::Sub, reg(gap), imm(after));
                 let next = build::label(out);
@@ -3417,6 +4146,9 @@ impl Plan {
                 build::start(out, next);
                 block = next;
             }
+        }
+        if self.has_rows() {
+            return self.part_rows(out, loads, block, no, late);
         }
         for (k, s) in self.stores.iter().enumerate() {
             let others = self.stores[..k].iter().map(|t| (t.w, t.at, true));
@@ -3519,6 +4251,11 @@ impl Plan {
         build::end(out, wait, Term::Jump { to: self.head });
 
         build::start(out, near);
+        for m in &self.made {
+            if let Making::Times { of, by } = m.by {
+                build::push(out, Inst::Bin { op: BinOp::Mul, s: Size::S64, dst: m.dst, lhs: reg(of), rhs: imm(by) });
+            }
+        }
         let parted = build::label(out);
         let ahead = if self.is_short {
             self.end_by_ranges(out, near, parted, never, wait)
@@ -3526,7 +4263,8 @@ impl Plan {
             self.end_by_bounds(out, near, parted, never)
         };
         build::start(out, parted);
-        let last = self.part(out, &before.loads, parted, never)?;
+        let mut late = Vec::new();
+        let last = self.part(out, &before.loads, parted, never, &mut late)?;
         self.write_made(out, true);
         let paged = self.paged(out, &before.loads);
         let next = bin(out, BinOp::Add, reg(paged), imm(!self.loads_first as u64));
@@ -3538,16 +4276,17 @@ impl Plan {
         build::start(out, ready);
         for (k, (b, ahead)) in self.bounds.iter().zip(&ahead).enumerate() {
             let step = self.step(b.of).unsigned_abs();
-            if !step.is_power_of_two() {
+            if step == 0 {
                 return None;
             }
             let whole = bin(out, BinOp::Sub, reg(*ahead), imm(!self.ends_whole(k) as u64));
-            let own = bin(out, BinOp::Shr, reg(whole), imm(by_turns + step.trailing_zeros() as u64));
+            let own = divided(out, whole, step << by_turns);
             blocks = lesser(out, blocks, own);
         }
         for (r, ahead) in self.ranges.iter().zip(&ahead) {
             let step = self.step(r.of).unsigned_abs();
-            let own = bin(out, BinOp::Shr, reg(*ahead), imm(by_turns + step.trailing_zeros() as u64));
+            let whole = bin(out, BinOp::Sub, reg(*ahead), imm(self.reaches() as u64));
+            let own = divided(out, whole, step << by_turns);
             blocks = lesser(out, blocks, own);
         }
         let whole = blocks;
@@ -3587,6 +4326,7 @@ impl Plan {
             self.end_by_exits(out, done, gate);
             return Some(m);
         }
+        let ready = self.end_apart(out, &late, gone, ready, never);
         build::end(out, ready, Term::Jump { to: wide });
 
         build::start(out, wide);
@@ -3597,16 +4337,14 @@ impl Plan {
         m.ask_limit(out, by, self)?;
         m.ask_tops(out, by, self)?;
         let mut stored: Vec<Vec<Reg>> = Vec::new();
-        let mut starts: Vec<Addr> = Vec::new();
         for s in &self.stores {
-            starts.push(self.start_of(s.w, s.at)?);
             stored.push(m.lanes_of(out, by, self, s.src, s.w)?);
         }
         let mut added: Vec<Vec<Reg>> = Vec::new();
         for s in &self.sums {
             added.push(m.lanes_of(out, by, self, s.by, s.w)?);
         }
-        if !self.is_short && !m.is_worth_it() {
+        if !self.is_short && !self.has_rows() && !m.is_worth_it() {
             return None;
         }
         let clear = m.all_clear(out, by)?.map(|words| any_of(out, &words));
@@ -3614,12 +4352,7 @@ impl Plan {
         build::end(out, block, Term::Jump { to: on });
 
         build::start(out, on);
-        for (start, words) in starts.iter().zip(&stored) {
-            for (q, r) in words.iter().enumerate() {
-                let addr = Addr { disp: moved(start.disp, 8 * q as i64)?, ..*start };
-                build::push(out, Inst::Store { w: Width::W64, addr, src: reg(*r) });
-            }
-        }
+        self.put(out, &stored)?;
         for (s, words) in self.sums.iter().zip(&added) {
             let all = summed(out, by, copied(words), *s)?;
             set(out, s.of, reg(all));
@@ -3826,14 +4559,14 @@ impl Plan {
         let set = |out: &mut Func, dst: Reg, to: Operand| build::push(out, Inst::Move { dst, src: to });
         build::start(out, at.wide);
         let first = out.ninsts;
-        m.is_best = self.best.is_some();
+        m.is_best = !self.bests.is_empty();
         m.choose(out, by, self);
         m.cover(by, self);
         for ask in &self.asks {
             m.ask(out, by, self, *ask)?;
         }
         m.ask_tops(out, by, self)?;
-        if !self.is_short && !m.is_worth_it() {
+        if !self.is_short && !self.has_rows() && !m.is_worth_it() {
             return None;
         }
         // Where the lines that add to registers begin and end.
@@ -3862,11 +4595,16 @@ impl Plan {
             }
         }
         ends.push(out.ninsts);
-        let mut bests: Vec<Reg> = Vec::new();
-        if let Some(best) = self.best {
+        let mut bests: Vec<Vec<Reg>> = Vec::new();
+        for best in &self.bests {
             let words = m.lanes_of(out, by, self, best.by, best.w)?;
-            let op = LaneOp::Slide { skip: LEAST + best.nth() };
-            bests = kept_over(out, op, Width::W64, &words, words.len(), &mut Vec::new());
+            let (op, w) = best.op();
+            if !lanes::has(by.set, op, w) && best.sign.is_some() {
+                return None;
+            }
+            ends.push(out.ninsts);
+            let count = if self.bests.len() > 2 { 4 } else { words.len() };
+            bests.push(kept_over(out, op, w, &words, count, &mut Vec::new()));
             ends.push(out.ninsts);
         }
         let mut held: Vec<(Vec<Reg>, Largest, Reg)> = Vec::new();
@@ -3889,7 +4627,7 @@ impl Plan {
         }
         m.clear = clear;
         // What is in general registers comes of the largest numbers, so it waits for the last block.
-        let kept: Vec<Reg> = zeros.iter().chain(&bests).map(|r| *r).collect();
+        let kept: Vec<Reg> = zeros.iter().chain(bests.iter().flatten()).map(|r| *r).collect();
         let rows = ordered(out, first, &ends, &kept);
         out.ninsts = first;
         let mut late: Vec<Inst> = Vec::new();
@@ -3917,9 +4655,9 @@ impl Plan {
         for zero in &zeros {
             set(out, *zero, imm(0));
         }
-        if let Some(best) = self.best {
+        for (best, kept) in self.bests.iter().zip(&bests) {
             let start = spread(out, reg(best.of), best.w);
-            for r in &bests {
+            for r in kept {
                 set(out, *r, reg(start));
             }
         }
@@ -3950,14 +4688,27 @@ impl Plan {
                 }
             }
         }
-        let mut found: Option<(Reg, Reg)> = None;
-        if let Some(best) = self.best {
-            let mut words = bests;
+        let mut found: Vec<(Reg, Reg)> = Vec::new();
+        for (best, words) in self.bests.iter().zip(bests) {
+            let (op, w) = best.op();
+            let mut words = words;
             while words.len() > 2 {
-                words = halved(out, by, LaneOp::Slide { skip: LEAST + best.nth() }, Width::W64, &words)?;
+                words = halved(out, by, op, w, &words)?;
             }
-            let bits = across(out, LEAST_OF_ALL[best.nth() as usize], &words);
-            found = Some((best.of, m.ask_best(out, best, bits)));
+            let Some(is_signed) = best.sign else {
+                let bits = across(out, LEAST_OF_ALL[best.nth() as usize], &words);
+                found.push((best.of, m.ask_best(out, *best, bits)));
+                continue;
+            };
+            // The least is what is left of all ones by the greatest of what the others leave.
+            let turned = |out: &mut Func, r: Reg| if best.is_most { r } else { bin(out, BinOp::Xor, reg(r), imm(u64::MAX)) };
+            if !best.is_most {
+                let ones = spread(out, imm(u64::MAX), Width::W64);
+                words = wordwise(out, of_bin(BinOp::Xor), Width::W64, 2, |q| (reg(words[q]), reg(ones)));
+            }
+            let all = across(out, if is_signed { LARGEST_SIGNED } else { LARGEST } + place_of(best.w), &words);
+            let all = turned(out, all);
+            found.push((best.of, extended(out, best.w, false, all)));
         }
         let clear = m.all_clear(out, by)?.map(|words| any_of(out, &words));
         for inst in late {
@@ -3974,7 +4725,7 @@ impl Plan {
             };
             set(out, s.of, reg(all));
         }
-        if let Some((of, all)) = found {
+        for (of, all) in found {
             set(out, of, reg(all));
         }
         build::end(out, block, Term::Jump { to: at.done });

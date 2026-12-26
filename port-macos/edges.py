@@ -5,7 +5,7 @@ what they print, and where and why they panic. Arguments name programs, or else 
 build/rattle-a64."""
 import os, re, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
-here = os.path.dirname(os.path.realpath(__file__)); COUNTS = {"main": 3 + 12 * 8, "searches": 8 * 3, "checks": 8 * 15 * 12, "blocks": 8 * 32 * 14, "pages": 6 * 7, "held": 17 * 120, "floats": 240, "finds": 480, "lanes": 240, "states": 360, "ranges": 26 * 150, "nests": 43 * 150, "quotients": 23, "sums": 19 * 160}
+here = os.path.dirname(os.path.realpath(__file__)); COUNTS = {"main": 3 + 12 * 8, "searches": 8 * 3, "checks": 8 * 15 * 12, "blocks": 8 * 32 * 14, "pages": 6 * 9, "held": 17 * 120, "floats": 240, "finds": 480, "lanes": 240, "states": 360, "ranges": 26 * 150, "nests": 43 * 150, "quotients": 23, "sums": 23 * 160}
 COUNTS = {name: count for name, count in COUNTS.items() if not sys.argv[1:] or name in sys.argv[1:]}
 CASES = [(name, k) for name, count in COUNTS.items() for k in range(count)]
 # What pages.rs reads. It is there before the program starts, as Rattle's programs call no function of C.
@@ -14,6 +14,7 @@ PAGES = """#include <sys/mman.h>
 __attribute__((constructor)) static void start(void) {
   if (mmap((void *)0x700000000, 65536, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE | MAP_FIXED, -1, 0) == MAP_FAILED) abort();
   if (mmap((void *)0x700010000, 65536, PROT_NONE, MAP_ANON | MAP_PRIVATE | MAP_FIXED, -1, 0) == MAP_FAILED) abort();
+  for (long k = 0; k < 8; k++) if (mmap((void *)(0x700020000 + k * 16384), 16384, k % 2 ? PROT_NONE : PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE | MAP_FIXED, -1, 0) == MAP_FAILED) abort();
 }"""
 with tempfile.TemporaryDirectory() as to, ThreadPoolExecutor(4) as pool:
     def build(name):

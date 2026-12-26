@@ -1,9 +1,11 @@
 // Loops of checked arithmetic that count on a failing check to stop them before the end of their memory. `edges.py` maps
-// 64 KB at `END - 65536` before the program starts, and nothing after them, so a load too far ends the program. The first
+// 64 KB at `END - 65536` before the program starts, and nothing after them, so a load too far ends the program. From
+// `APART` on it maps 16 KB four times, and leaves out as much after each. The first
 // argument picks a type, then a loop.
 use std::hint::black_box;
 
 const END: usize = 0x7_0001_0000;
+const APART: usize = 0x7_0002_0000;
 
 macro_rules! loops {
     ($name:ident, $t:ty) => {
@@ -50,7 +52,30 @@ macro_rules! loops {
                 }
             }
 
+            /// The same of rows that each have a place of their own.
+            #[inline(never)] unsafe fn lists(o: *mut $t, a: &[*const $t], turns: usize) -> usize {
+                for i in 0..turns { let mut s = 1 as $t; for k in 0..a.len() { match s.checked_add(unsafe { *a[k].add(i) }) { Some(z) => s = z, None => return i } } unsafe { *o.add(i) = s } }
+                turns
+            }
+
+            fn run_apart(is_list: bool) {
+                let size = size_of::<$t>();
+                let mut o: Vec<$t> = (0..9000).map(|_| 0 as $t).collect();
+                for len in (1..100).chain([1000, 2047, 2048]) {
+                    for rows in [2, 3, 4] {
+                        // All rows end where nothing is mapped, and the last has the number that ends the loop.
+                        let at = |k: usize| (APART + k * 32768 + 16384 - len * size) as *mut $t;
+                        for k in 0..rows { for i in 0..len { unsafe { *at(k).add(i) = (i % 2) as $t; } } }
+                        unsafe { *at(rows - 1).add(len - 1) = <$t>::MAX; }
+                        let all: Vec<*const $t> = (0..rows).map(|k| at(k) as *const $t).collect();
+                        let first = unsafe { if is_list { lists(o.as_mut_ptr(), &all, black_box(8000)) } else { self::rows(o.as_mut_ptr(), at(0), 32768 / size, rows, black_box(8000)) } };
+                        println!("{len} {rows} {first} {}", o[..first].iter().fold(0u64, |h, &x| h.wrapping_mul(31).wrapping_add(x as u64)));
+                    }
+                }
+            }
+
             pub fn run(which: usize) {
+                if which >= 7 { return run_apart(which == 8); }
                 if which >= 5 { return run_rows([1500, 5000][which - 5]); }
                 let size = size_of::<$t>();
                 let mut o: Vec<$t> = (0..9000).map(|_| 0 as $t).collect();
@@ -83,5 +108,5 @@ loops!(u64s, u64);
 
 fn main() {
     let case: usize = std::env::args().nth(1).map_or(0, |a| a.parse().unwrap());
-    [u8s::run, i16s::run, i32s::run, u32s::run, i64s::run, u64s::run][case / 7](case % 7);
+    [u8s::run, i16s::run, i32s::run, u32s::run, i64s::run, u64s::run][case / 9](case % 9);
 }

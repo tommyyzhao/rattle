@@ -24,6 +24,10 @@ macro_rules! loops {
             #[inline(never)] pub fn least(o: &mut [$t], b: &[$t], by: usize, l: usize) { for i in 0..o.len() { let mut s = 0; for k in 0..l { let x = b[k * by + i]; s = s * 2 + x; } o[i] = s; } }
             #[inline(never)] pub fn zipped(o: &mut [$t], a: &[$t], x: &[$t]) { for (i, o) in o.iter_mut().enumerate() { *o = x.iter().zip(&a[i..]).map(|(x, y)| x * y).fold(0, |s, x| s + x); } }
             #[inline(never)] pub fn lists(o: &mut [$t], a: &[$t], b: &[Vec<$t>]) { for i in 0..o.len() { let mut s = 0; for k in 0..a.len() { s += a[k] * b[k][i]; } o[i] = s; } }
+            #[inline(never)] pub fn square(o: &mut [$t], x: &[$t], k: &[$t], w: usize, r: usize) { for i in 0..o.len() { let mut s = 4; for y in 0..r { for x_ in 0..r { s += x[y * w + i + x_] * k[y * r + x_]; } } o[i] = s; } }
+            #[inline(never)] pub fn both(o: &mut [$t], x: &[$t], c: &[$t]) { for (o, w) in o.iter_mut().zip(x.windows(c.len().max(1))) { *o = w.iter().zip(c).fold(0, |s, (x, y)| s + x * y); } }
+            #[inline(never)] pub fn rows(o: &mut [$t], x: &[Vec<$t>], c: &[$t]) { for i in 0..o.len() { let mut s = 0; for (r, c) in x.iter().zip(c) { s += r[i] * c; } o[i] = s; } }
+            #[inline(never)] pub fn joined(o: &mut [$t], a: &[$t], b: &[$t], by: usize, l: usize) { for i in 0..o.len() { let mut s = 1; for k in 0..l { s += a[k]; } for k in 0..l { s += b[k * by + i]; } o[i] = s; } }
         }
     };
 }
@@ -36,7 +40,7 @@ loops!(i64s, i64);
 
 fn main() {
     let case: u64 = std::env::args().nth(1).unwrap().parse().unwrap();
-    let r = |k: u64| mix(case / 19 * 1000 + k);
+    let r = |k: u64| mix(case / 23 * 1000 + k);
     let n = [0, 1, 4, 7, 8, 9, 10, 16, 17, 31, 33, 40, 64, 65, 70, 5000][(r(1) % 16) as usize];
     let l = [0, 1, 2, 3, 5, 8, 13][(r(2) % 7) as usize];
     let by = n + (r(3) % 4) as usize * 5;
@@ -57,7 +61,7 @@ fn main() {
             let (each, one) = ((top * near / l.max(1) as f64).sqrt() * 1.4, top * near / l.max(1) as f64);
             let bytes: Vec<u8> = (0..by * l + n).map(|i| mix(i as u64 ^ case) as u8).collect();
             let mut o = vec![0 as $t; n];
-            match case % 19 {
+            match case % 23 {
                 0 => { $m::product(&mut o, &some(l, each, 10), &some(by * l, each, 11), by, black_box(7)); told(&o) }
                 1 => { println!("{:?}", $m::stops(&mut o, &some(l, each, 10), &some(by * l, each, 11), by)); told(&o) }
                 2 => { $m::slides(&mut o, &some(n + l, each, 12), &some(l, each, 13)); told(&o) }
@@ -74,6 +78,10 @@ fn main() {
                 13 => { $m::least(&mut o, &some(by * l, top * near / (1u64 << l) as f64, 28), by, l); told(&o) }
                 14 => { $m::zipped(&mut o, &some(n + l, each, 29), &some(l, each, 30)); told(&o) }
                 15 => { let b: Vec<Vec<$t>> = (0..l as u64).map(|k| some(n, each, 31 + k)).collect(); $m::lists(&mut o, &some(l, each, 30), &b); told(&o) }
+                19 => { let r = (l as f64).sqrt() as usize; $m::square(&mut o, &some(by * r + r, each, 32), &some(r * r, each, 33), by, r); told(&o) }
+                20 => { $m::both(&mut o, &some(n + l, each, 34), &some(l, each, 35)); told(&o) }
+                21 => { let b: Vec<Vec<$t>> = (0..l as u64).map(|k| some(n + (r(60 + k) % 40 / 39) as usize, each, 31 + k)).collect(); $m::rows(&mut o, &b, &some(l, each, 30)); told(&o) }
+                22 => { $m::joined(&mut o, &some(l, one * 0.5, 36), &some(by * l, one * 0.5, 37), by, l); told(&o) }
                 k => {
                     let of = |x: Vec<$t>| -> Vec<i32> { x.iter().map(|&x| x as i32 >> [0, 1, 8][(r(6) % 3) as usize]).collect() };
                     let (a, b) = (of(some(l, top, 40)), of(some(by * l, top, 41)));

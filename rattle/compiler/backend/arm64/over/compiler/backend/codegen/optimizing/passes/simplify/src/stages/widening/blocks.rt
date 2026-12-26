@@ -156,6 +156,10 @@ struct Plan {
     rare: Option<Label>,
     /// The loop finds this and checks nothing.
     best: Option<Best>,
+    /// A choice between what a register holds and something new is taken for the first. A turn where it isn't is a rare one.
+    keeps: bool,
+    /// Whether some such choice is of where the turn is.
+    finds: bool,
 }
 
 /// The function and where each register is written.
@@ -248,6 +252,8 @@ impl Plan {
             exits: Vec::new(),
             rare: None,
             best: None,
+            keeps: false,
+            finds: false,
         }
     }
 
@@ -376,6 +382,28 @@ impl Plan {
         if is_fixed(a) && is_fixed(b) { self.kept(dst) } else { self.node(Node::Line { op, w, a, b }) }
     }
 
+    fn kept_choice(&mut self, cond: Cond, w: Width, a: Value, b: Value, yes: Value, no: Value) -> Option<Value> {
+        let is_kept = |v: Value| matches!(v, Value::Step { add: 0, plus: None, .. });
+        let is_known = |by: Cond| {
+            let is = |ask: &Ask| matches!(*ask, Ask::Test { cond, w: of, a: x, b: y } if cond == by && of == w && is_same(x, a) && is_same(y, b));
+            self.asks.iter().any(is)
+        };
+        let (cond, value, new) = match (is_kept(yes), is_kept(no)) {
+            (false, true) => (cond, no, yes),
+            (true, false) => (negated(cond), yes, no),
+            // One of the two is the place of the turn at hand, which the choice of the number tells from the other.
+            (true, true) if is_known(negated(cond)) => (negated(cond), yes, no),
+            (true, true) if !is_same(yes, no) => (cond, no, yes),
+            _ => return None,
+        };
+        let is_known = is_known(cond);
+        self.finds |= matches!(new, Value::Step { .. });
+        if !is_known {
+            self.asks.push(Ask::Test { cond, w, a, b });
+        }
+        Some(value)
+    }
+
     /// What each turn computes anew of the same.
     fn kept(&self, dst: Reg) -> Value {
         if self.is_common { Value::Fixed { of: reg(dst) } } else { Value::Unknown }
@@ -458,6 +486,10 @@ impl Plan {
             Inst::Select { test: Test::Int { cond, w, lhs, rhs }, dst, yes, no } => {
                 let (a, b) = (self.value(lhs), self.value(rhs));
                 let (yes, no) = (self.value(yes), self.value(no));
+                if self.keeps && let Some(value) = self.kept_choice(cond, w, a, b, yes, no) {
+                    self.known.push((dst, value));
+                    return Some(());
+                }
                 (dst, self.node(Node::Select { cond, w, a, b, yes, no }))
             }
             _ => {
@@ -1271,16 +1303,25 @@ fn plan(by: Of, a: &Analyses, head: Label, list: &mut Regs, settles: bool) -> Op
     plan_by(by, a, head, list, settles, None)
         .or_else(|| plan_by(by, a, head, list, settles, Some(1)))
         .or_else(|| plan_by(by, a, head, list, settles, Some(0)))
+        .or_else(|| plan_by(by, a, head, list, settles, Some(KEEPS)).filter(|p| p.finds))
 }
 
-/// `only` says which of two ways the turns go that the wide loop does.
+/// Not one of two ways, but the only one, where a search keeps what it has.
+const KEEPS: usize = 2;
+
+/// `only` says which of two ways the turns go that the wide loop does, or `KEEPS`.
 fn plan_by(by: Of, a: &Analyses, head: Label, list: &mut Regs, settles: bool, only: Option<usize>) -> Option<Plan> {
     let f = by.f;
     let mut path = Vec::new();
     let fork = follow(f, a, head, head, &mut path)?;
     let mut ways: Vec<Vec<Label>> = Vec::new();
     let mut rare = None;
-    if let Some(only) = only {
+    if only == Some(KEEPS) {
+        if fork.is_some() {
+            return None;
+        }
+        rare = Some(head);
+    } else if let Some(only) = only {
         let (yes, no) = fork?;
         let (from, other) = if only == 0 { (yes, no) } else { (no, yes) };
         if from.id == head.id || follow(f, a, head, from, &mut path)?.is_some() {
@@ -1313,6 +1354,8 @@ fn plan_by(by: Of, a: &Analyses, head: Label, list: &mut Regs, settles: bool, on
         exits: Vec::new(),
         rare,
         best: None,
+        keeps: only == Some(KEEPS),
+        finds: false,
     };
     let mut rows = 0;
     for blocks in [&path].into_iter().chain(&ways) {

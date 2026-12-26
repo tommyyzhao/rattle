@@ -374,7 +374,8 @@ impl Folding<'_> {
             return false;
         };
         let (d, x, y, n) = (dst.n % 32, a.n % 32, b.n % 32, first.n % 32);
-        let is_own = dst.n == first.n;
+        // The register that a product is added to is written over. A copy into another one costs no time.
+        let is_own = dst.n == first.n || (d != x && d != y);
         let (word, reads) = match (by, w) {
             // `mls`
             (Whole::Lanes { op: LaneOp::Mul, w: Width::W16 }, Width::W16) if is_own && is_less => (0x6E60_9400 | y << 16 | x << 5 | d, true),
@@ -385,6 +386,9 @@ impl Folding<'_> {
             (Whole::Lanes { op: LaneOp::Mul, w: Width::W32 }, Width::W32) if is_own => (0x4EA0_9400 | y << 16 | x << 5 | d, true),
             (Whole::Align { skip: 80 }, Width::W64) if is_own => (0x0EA0_8000 | y << 16 | x << 5 | d, true),
             (Whole::Align { skip: 81 }, Width::W64) if is_own => (0x4EA0_8000 | y << 16 | x << 5 | d, true),
+            // `umlal` and `umlal2`, of bytes.
+            (Whole::Align { skip: 125 }, Width::W16) if is_own => (0x2E20_8000 | y << 16 | x << 5 | d, true),
+            (Whole::Align { skip: 126 }, Width::W16) if is_own => (0x6E20_8000 | y << 16 | x << 5 | d, true),
             // `uadalp`, of lanes of 8, 16 and 32 bits.
             (Whole::Align { skip: 120 }, Width::W16) if is_own => (0x6E20_6800 | y << 5 | d, false),
             (Whole::Align { skip: 121 }, Width::W32) if is_own => (0x6E60_6800 | y << 5 | d, false),
@@ -396,11 +400,33 @@ impl Folding<'_> {
         };
         let from = vector_bit(b) | if reads { vector_bit(a) } else { 0 };
         // What is extended in its own register is still there once that line is gone.
-        if (from & own != 0 && reads) || !self.holds(at, k, from) {
+        if from & own != 0 && reads && dst.n == second.n {
             return false;
         }
-        self.take(at, k, from);
+        // It takes the place of either line.
+        let k = if self.holds(at, k, from) {
+            self.take(at, k, from);
+            k
+        } else if !is_less && self.holds(at, k, vector_bit(first)) && (dst.n == second.n || self.is_free(at, k, vector_bit(dst))) {
+            if dst.n == first.n && !self.is_free(at, k, vector_bit(dst)) {
+                return false;
+            }
+            self.items[k] = NOTHING;
+            self.effects[k] = NONE;
+            for j in at..k {
+                self.lives.after[j] |= vector_bit(dst);
+            }
+            at
+        } else {
+            return false;
+        };
         self.put(k, word, from | vector_bit(first), vector_bit(dst));
+        // `saddw` leaves its first operand.
+        let is_apart = matches!(by, Whole::Lanes { op: LaneOp::Extend, .. } | Whole::Align { skip: 66 });
+        if dst.n != first.n && !is_apart {
+            let copy = 0x4EA0_1C00 | n << 16 | n << 5 | d;
+            self.items[k] = Item::Inst { inst: Inst::A64 { form: A64::Joined { words: [copy, word] } } };
+        }
         true
     }
 

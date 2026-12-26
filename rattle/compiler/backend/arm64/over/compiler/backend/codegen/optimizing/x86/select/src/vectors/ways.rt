@@ -211,8 +211,8 @@ fn vector(op: VectorOp, w: Width) -> Way
         VectorOp::NarrowFloats => Way::Halve {
             op: PackedOp::Cvtpd2ps,
         },
-        VectorOp::MulLongLow if w == Width::W32 => Way::LongLow,
-        VectorOp::MulLongHigh if w == Width::W32 => Way::LongHigh,
+        VectorOp::MulLongLow if w == Width::W32 || w == Width::W8 => Way::LongLow,
+        VectorOp::MulLongHigh if w == Width::W32 || w == Width::W8 => Way::LongHigh,
         VectorOp::SpreadLow => Way::ExtendLow {
             by: Whole::Spread { w },
         },

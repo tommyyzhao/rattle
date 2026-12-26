@@ -54,6 +54,9 @@ const LONG_LOW: u8 = 80;
 
 const LONG_HIGH: u8 = 81;
 
+/// The same of unsigned bytes.
+const LONG_BYTES: u8 = 125;
+
 /// The bytes that a word names in a table, if each names one or none.
 const LOOK_UP: u8 = 84;
 
@@ -474,7 +477,7 @@ fn shifted_halves(cx: &mut Cx, op: ShiftOp, of: Vreg, by: Vreg) -> Vreg
 }
 
 /// The product of the low lanes, and above it that of the high lanes.
-fn long_products(cx: &mut Cx, of: Sides) -> Vreg
+fn long_products(cx: &mut Cx, w: Width, of: Sides) -> Vreg
     requires { Ready_ cx.old × SidesOk cx.old of }
     ensures {
         Two cx.old cx.new result
@@ -482,16 +485,17 @@ fn long_products(cx: &mut Cx, of: Sides) -> Vreg
           (result_of (LaneOp.Vector VectorOp.MulLongHigh) Width__.W32 of)
     }
 {
+    let (on_low, on_high) = if w == Width::W8 { (LONG_BYTES, LONG_BYTES + 1) } else { (LONG_LOW, LONG_HIGH) };
     if let (Operand::Reg { reg: a }, Operand::Reg { reg: b }) = (of.lhs, of.rhs) {
         if class(cx.f, a) == Class::High && class(cx.f, b) == Class::High {
             let first = cx.use_high(a);
             let second = cx.use_high(b);
-            return words::apply(cx, Whole::Align { skip: LONG_HIGH }, first, second);
+            return words::apply(cx, Whole::Align { skip: on_high }, first, second);
         }
     }
     let first = one(cx, of.lhs);
     let second = one(cx, of.rhs);
-    words::apply(cx, Whole::Align { skip: LONG_LOW }, first, second)
+    words::apply(cx, Whole::Align { skip: on_low }, first, second)
 }
 
 /// A register whose low word is the result.
@@ -520,9 +524,9 @@ pub fn in_low_word(cx: &mut Cx, op: LaneOp, w: Width, of: Sides) -> Vreg
             words::high_word(cx, both)
         }
         Way::Halve { op } => halved(cx, op, of),
-        Way::LongLow => long_products(cx, of),
+        Way::LongLow => long_products(cx, w, of),
         Way::LongHigh => {
-            let both = long_products(cx, of);
+            let both = long_products(cx, w, of);
             words::high_word(cx, both)
         }
         Way::ExtendLow { by } => extended(cx, by, of.rhs),
@@ -630,7 +634,7 @@ pub fn together(cx: &mut Cx, op: LaneOp, w: Width, low: Sides, high: Sides) -> V
             counted(cx, op, w, src, low.rhs)
         }
         Way::ZipLow => zipped(cx, w, low),
-        Way::LongLow => long_products(cx, low),
+        Way::LongLow => long_products(cx, w, low),
         Way::ExtendLow { by } => extended(cx, by, low.rhs),
         Way::Halve { op } => {
             let first = halved(cx, op, low);

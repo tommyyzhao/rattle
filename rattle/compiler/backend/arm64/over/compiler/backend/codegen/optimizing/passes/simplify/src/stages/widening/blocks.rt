@@ -2986,7 +2986,7 @@ fn across(out: &mut Func, skip: u8, words: &[Reg]) -> Reg {
 }
 
 /// A number that is 0 where the words are.
-fn any_of(out: &mut Func, words: &[Reg]) -> Reg {
+pub fn any_of(out: &mut Func, words: &[Reg]) -> Reg {
     if words.len() == 1 { taken(out, words[0]) } else { across(out, ANY, words) }
 }
 

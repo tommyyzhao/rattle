@@ -14,7 +14,7 @@ use machine::{Reg, Size, Vreg, Width};
 use o3_graph::{Graph, Target};
 use object::Symbol;
 use wide_low::Loc;
-use x64::{A64, AluOp, Inst, Keeps, LaneOp, Mem, Op, Rm, ShiftOp, Whole, Xm};
+use x64::{A64, AluOp, Inst, Keeps, LaneOp, Mem, Op, PackedOp, Rm, ShiftOp, Whole, Xm};
 use x64_asm::Item;
 use x64_machine::X64;
 
@@ -430,6 +430,62 @@ impl Folding<'_> {
         true
     }
 
+    /// Whether the registers hold at `k` what they do after the line at `from`, once the line at `gone` is.
+    fn holds_without(&self, from: usize, k: usize, gone: usize, regs: Set) -> bool {
+        (from + 1..k).all(|at| at == gone || self.effects[at].writes & regs == 0)
+    }
+
+    /// Joins the bits of one register that a mask has and those of another that it lacks, which two lines above have cut
+    /// out: `bit`, `bsl` or `bif`, by which of the three is written over. A copy costs no time.
+    fn chosen(&mut self, k: usize, dst: Vreg, first: Vreg, second: Vreg) -> bool {
+        let (a, b) = (vector_bit(first), vector_bit(second));
+        let own = vector_bit(dst);
+        if first.n == second.n || self.lives.after[k] & (a | b) & !own != 0 {
+            return false;
+        }
+        let (Some(at), Some(other)) = (self.maker(k, a), self.maker(k, b)) else {
+            return false;
+        };
+        let packed = |at: usize| match quiet_at(self.items, at) {
+            Some(Op::Vector { by: Whole::Packed { op }, first, src: Xm::Xmm { xmm }, .. }) => Some((op, first, xmm)),
+            _ => None,
+        };
+        let (Some((PackedOp::Andps, p, q)), Some((PackedOp::Andnps, mask, y))) = (packed(at), packed(other)) else {
+            return false;
+        };
+        let x = if p.n == mask.n {
+            q
+        } else if q.n == mask.n {
+            p
+        } else {
+            return false;
+        };
+        let (x_mask, y_mask) = (vector_bit(x) | vector_bit(mask), vector_bit(y) | vector_bit(mask));
+        if at == other || !self.holds_without(at, k, other, x_mask) || !self.holds_without(other, k, at, y_mask) {
+            return false;
+        }
+        // The later of the two may read what the earlier one has written.
+        if at < other && y_mask & a != 0 || other < at && x_mask & b != 0 {
+            return false;
+        }
+        let (d, m, x_n, y_n) = (dst.n % 32, mask.n % 32, x.n % 32, y.n % 32);
+        let bit = 0x6EA0_1C00 | m << 16 | x_n << 5 | d;
+        let words = if d == y_n {
+            [bit, 0]
+        } else if d == m {
+            [0x6E60_1C00 | y_n << 16 | x_n << 5 | d, 0]
+        } else if d == x_n {
+            [0x6EE0_1C00 | m << 16 | y_n << 5 | d, 0]
+        } else {
+            [0x4EA0_1C00 | y_n << 16 | y_n << 5 | d, bit]
+        };
+        self.take(at, k, x_mask);
+        self.take(other, k, y_mask);
+        self.effects[k] = Effect { reads: x_mask | y_mask, writes: own };
+        self.items[k] = Item::Inst { inst: Inst::A64 { form: A64::Joined { words } } };
+        true
+    }
+
     /// The register that `reg` is a copy of before the line at `at`, which is gone, if it still is at `k`.
     fn copied_before(&mut self, at: usize, k: usize, reg: Reg) -> Reg {
         let Some(from) = self.writer(at, reg) else {
@@ -463,6 +519,11 @@ impl Folding<'_> {
             }
             Op::Vector { by: Whole::Lanes { op: LaneOp::Sub, w }, dst, first, src: Xm::Xmm { xmm } } => {
                 self.added(k, w, dst, first, xmm, true);
+            }
+            Op::Vector { by: Whole::Packed { op: PackedOp::Orps }, dst, first, src: Xm::Xmm { xmm } } => {
+                if !self.chosen(k, dst, first, xmm) {
+                    self.chosen(k, dst, xmm, first);
+                }
             }
             // Only whether some bit is left is asked.
             Op::Shift { op: ShiftOp::Shr, s: Size::S64, dst: Rm::Reg { reg }, count }

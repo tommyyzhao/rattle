@@ -11,6 +11,9 @@
 //! which is asked too. If a test might not hold, the old loop does all turns. So the wide loops have no tests but those
 //! of their counters, and load only what the old loop loads.
 //!
+//! Lanes may leave an inner loop one by one, as where a turn stops once its sum is large enough. Then each keeps what it
+//! had there, and the loop goes on as long as some lane is in it.
+//!
 //! What an inner loop tests may be loaded in it, as how long each list of a list is. Then the tests go through all turns
 //! of the inner loops one by one, but once for all turns of the outer.
 //!
@@ -20,7 +23,8 @@
 //! The turns that are left after the last whole block are done by going back, so that they end a whole block with some
 //! that are done again. They store the same numbers. That needs loads from places that no turn stores to.
 
-use super::blocks::{LONGS_TO_DOUBLES, LOWERS, bits, copied, of_float, vector, width};
+use super::blocks::{any_of, LONGS_TO_DOUBLES, LOWERS, bits, copied, of_float, vector, width};
+use super::checks::ends_there;
 use super::searches::{bin, fresh, moved, negated, on_lanes, spread, swapped, times, wordwise};
 use crate::analyses::Analyses;
 use crate::branches::copies::redirect;
@@ -78,6 +82,50 @@ enum Part {
     /// The same test in the head of an inner loop, whose turns end with `Back`.
     Head { block: Label, counter: Reg, end: Operand, cond: Cond },
     Back,
+    /// A lane leaves the inner loop of this mask here or not, by a test of its own.
+    Leave { mask: usize, nth: usize },
+    /// The end of that loop, which goes on as long as some lane is in it.
+    Round { mask: usize },
+}
+
+/// An inner loop that each lane leaves by itself, in one of several places. It keeps what it had there.
+#[derive(Drop)]
+struct Mask {
+    head: Label,
+    /// Where all ways out meet.
+    after: Label,
+    /// The width of what the tests compare.
+    w: Width,
+    /// What the function goes on with after the loop, all of which only the ways out write.
+    caught: Vec<Reg>,
+    leaves: Vec<Leave>,
+    /// Where a lane may go past the loop. It is the last of `leaves`, but no part of the loop.
+    has_guard: bool,
+}
+
+impl Mask {
+    fn guard(&self) -> Option<&Leave> {
+        if self.has_guard { self.leaves.last() } else { None }
+    }
+}
+
+#[derive(Drop)]
+struct Leave {
+    block: Label,
+    test: Test,
+    /// Whether a lane stays where the test holds.
+    stays: bool,
+    to: Label,
+    /// What `caught` gets here.
+    gets: Vec<Operand>,
+}
+
+/// A sum of numbers that the turns add to. `by` is what a turn adds.
+#[derive(Clone, Copy)]
+struct Total {
+    of: Reg,
+    s: Size,
+    by: Operand,
 }
 
 #[derive(Drop)]
@@ -94,6 +142,9 @@ struct Nest {
     is_exact: bool,
     /// Whether the loop tests its counter in its head.
     is_first: bool,
+    masks: Vec<Mask>,
+    caught: Vec<bool>,
+    totals: Vec<Total>,
     /// What each turn adds to the registers that the loop keeps, the counter among them.
     steps: Vec<(Reg, i64)>,
     kinds: Vec<Kind>,
@@ -166,6 +217,9 @@ impl Nest {
             is_up: true,
             is_first: false,
             is_exact: false,
+            masks: Vec::new(),
+            caught: vec![false; f.nregs],
+            totals: Vec::new(),
             steps: Vec::new(),
             kinds: vec![Kind::Unseen; f.nregs],
             writers: vec![0; f.nregs],
@@ -190,6 +244,8 @@ impl Nest {
         let is_in = |b: Label| a.graph.reached[b.id as usize] && a.loops.contains(&a.graph, self.head, b);
         let (mut block, mut open): (Label, Vec<(Label, Option<Label>)>) = (self.head, Vec::new());
         let (mut blocks, mut inner) = (0, 0);
+        // The block with a test that a lane may go past the next loop by, and what it stays by.
+        let mut guard: Option<(Label, Test, bool, Label)> = None;
         loop {
             blocks += 1;
             if blocks > MAX_PATH {
@@ -198,13 +254,60 @@ impl Nest {
             if block.id != self.head.id && a.loops.is_head[block.id as usize] {
                 self.path.push(Part::Open { head: block });
                 open.push((block, None));
+                if let Some((leaves, after)) = ways_out(f, a, block) {
+                    let leave = |(from, to): &(Label, Label)| -> Leave {
+                        let test = Test::Int { cond: Cond::Eq, w: Width::W64, lhs: imm(0), rhs: imm(0) };
+                        Leave { block: *from, test, stays: false, to: *to, gets: Vec::new() }
+                    };
+                    let mut leaves: Vec<Leave> = leaves.iter().map(leave).collect();
+                    let has_guard = guard.is_some();
+                    if let Some((block, test, stays, to)) = guard {
+                        leaves.push(Leave { block, test, stays, to, gets: Vec::new() });
+                    }
+                    self.masks.push(Mask { head: block, after, w: Width::W64, caught: Vec::new(), leaves, has_guard });
+                    guard = None;
+                }
+                if guard.is_some() {
+                    return None;
+                }
                 inner += 1;
             }
             self.path.push(Part::Rows { block });
             let term = f.blocks[block.id as usize].term;
             let last = open.last().map(|(b, _)| *b);
             let is_open = |b: Label| matches!(last, Some(own) if own.id == b.id);
+            let mask = self.masks.iter().position(|m| matches!(last, Some(own) if own.id == m.head.id));
             block = match term {
+                Term::Jump { to } if is_open(to) && let Some(mask) = mask => {
+                    self.path.push(Part::Round { mask });
+                    open.pop();
+                    self.masks[mask].after
+                }
+                Term::Branch { test, yes, no } if let Some(mask) = mask => {
+                    let m = &mut self.masks[mask];
+                    let in_loop = m.leaves.len() - m.has_guard as usize;
+                    let nth = m.leaves.iter().take(in_loop).position(|l| l.block.id == block.id);
+                    let stays = match nth {
+                        Some(nth) => m.leaves[nth].to.id != yes.id,
+                        None => is_in(yes),
+                    };
+                    let (on, off) = if stays { (yes, no) } else { (no, yes) };
+                    match nth {
+                        Some(nth) => {
+                            (m.leaves[nth].test, m.leaves[nth].stays) = (test, stays);
+                            self.path.push(Part::Leave { mask, nth });
+                        }
+                        None if !is_in(off) && is_in(on) => self.path.push(Part::Go { test, holds: stays }),
+                        None => return None,
+                    }
+                    if is_open(on) {
+                        self.path.push(Part::Round { mask });
+                        open.pop();
+                        self.masks[mask].after
+                    } else {
+                        on
+                    }
+                }
                 Term::Jump { to } => {
                     if to.id == self.head.id {
                         return if open.is_empty() && inner > 0 { self.first_test(f) } else { None };
@@ -248,8 +351,13 @@ impl Nest {
                             }
                             (false, false) => return None,
                         };
-                        self.path.push(Part::Go { test, holds });
-                        if holds { yes } else { no }
+                        let (on, off) = if holds { (yes, no) } else { (no, yes) };
+                        if is_in(off) && let Test::Float { .. } = test && let Some(after) = guarded(f, a, on) && way(f, off).iter().any(|b| b.id == after.id) && guard.is_none() {
+                            guard = Some((block, test, holds, off));
+                        } else {
+                            self.path.push(Part::Go { test, holds });
+                        }
+                        on
                     }
                 }
                 _ => return None,
@@ -299,12 +407,12 @@ impl Nest {
         for p in &self.path {
             match *p {
                 Part::Open { .. } => depth += 1,
-                Part::Close { .. } | Part::Back => depth -= 1,
+                Part::Close { .. } | Part::Back | Part::Round { .. } => depth -= 1,
                 Part::Rows { block } => {
                     let insts = f.blocks[block.id as usize].insts;
                     all.extend((insts.first..insts.first + insts.len).map(|row| (row, depth)));
                 }
-                Part::Go { .. } | Part::Head { .. } => {}
+                Part::Go { .. } | Part::Head { .. } | Part::Leave { .. } => {}
             }
         }
         all
@@ -491,9 +599,7 @@ impl Nest {
             },
             Inst::FloatBin { f: own, .. } | Inst::FloatNeg { f: own, .. } => lanes(of_float(own)),
             Inst::FloatToFloat { to, .. } => lanes(of_float(to)),
-            Inst::IntToFloat { f: own, s, .. } => {
-                if of_float(own) == width(s) || own == Float::F64 { lanes(of_float(own)) } else { Kind::Bad }
-            }
+            Inst::IntToFloat { f: own, .. } => lanes(of_float(own)),
             Inst::Lanes { op, w, .. } if is_line(op) => lanes(w),
             Inst::Select { test, .. } => match test {
                 Test::Int { w, .. } if w == Width::W32 || w == Width::W64 => lanes(w),
@@ -501,6 +607,18 @@ impl Nest {
                 _ => Kind::Bad,
             },
             _ => Kind::Bad,
+        }
+    }
+
+    /// The line, where a choice by the sign of a number that steps is known. Then the number is asked to have none.
+    fn line(&self, inst: &Inst) -> Inst {
+        match *inst {
+            Inst::Select { test: Test::Int { cond: Cond::Slt, w: Width::W64, lhs, rhs: Operand::Imm { bits: 0 } }, dst, no, .. }
+                if matches!(self.kind(lhs), Kind::Linear { .. }) && self.kind(lhs) != SAME =>
+            {
+                Inst::Move { dst, src: no }
+            }
+            _ => *inst,
         }
     }
 
@@ -514,11 +632,11 @@ impl Nest {
         while grew {
             grew = false;
             for (row, _) in rows.iter().rev() {
-                let inst = &f.insts[*row as usize];
+                let inst = &self.line(&f.insts[*row as usize]);
                 let Written::One { dst } = edit::written_by(inst) else {
                     continue;
                 };
-                if !marks[dst.id as usize] {
+                if !marks[dst.id as usize] || self.caught[dst.id as usize] {
                     continue;
                 }
                 reads(f, inst, list);
@@ -526,6 +644,19 @@ impl Nest {
                     let was = &mut marks[list.regs[k].id as usize];
                     grew |= !*was;
                     *was = true;
+                }
+            }
+            for m in &self.masks {
+                for (k, r) in m.caught.iter().enumerate() {
+                    if !marks[r.id as usize] {
+                        continue;
+                    }
+                    for l in &m.leaves {
+                        if let Operand::Reg { reg: own } = l.gets[k] {
+                            grew |= !marks[own.id as usize];
+                            marks[own.id as usize] = true;
+                        }
+                    }
                 }
             }
         }
@@ -620,10 +751,13 @@ impl Nest {
         for id in 0..f.nregs {
             let r = Reg { id: id as u32 };
             if self.writers[id] != 0 && a.live.at_entry(&a.graph, self.head, r) {
-                let by = self.step(f, &rows, r)?;
-                self.steps.push((r, by));
+                match self.step(f, &rows, r) {
+                    Some(by) => self.steps.push((r, by)),
+                    None => self.totals.push(self.total(f, &rows, r)?),
+                }
             }
         }
+        self.find_caught(f, a, &rows, list)?;
         // What a turn leaves for the next one is written after all that it reads.
         let mut is_left = vec![false; f.nregs];
         for (row, _) in &rows {
@@ -673,8 +807,19 @@ impl Nest {
                 roots.extend((0..list.len).map(|k| list.regs[k]));
             }
         }
-        if roots.is_empty() {
+        if roots.is_empty() && self.totals.is_empty() {
             return None;
+        }
+        for t in &self.totals {
+            if let Operand::Reg { reg } = t.by {
+                roots.push(reg);
+            }
+        }
+        for m in &self.masks {
+            for l in &m.leaves {
+                term_reads(f, &Term::Branch { test: l.test, yes, no }, list);
+                roots.extend((0..list.len).map(|k| list.regs[k]));
+            }
         }
         let stored = roots.len();
         for p in &self.path {
@@ -689,8 +834,11 @@ impl Nest {
             }
         }
         self.needed = self.mark(f, &rows, &roots, list);
+        if self.totals.iter().any(|t| self.needed[t.of.id as usize] || !self.has_low(t.by, width(t.s))) || !self.is_masked_right(f, set, &rows) {
+            return None;
+        }
         for (row, _) in &rows {
-            let inst = &f.insts[*row as usize];
+            let inst = &self.line(&f.insts[*row as usize]);
             if self.is_done(inst) && !self.is_possible(f, set, inst, list) {
                 return None;
             }
@@ -700,10 +848,10 @@ impl Nest {
         for id in 0..f.nregs {
             let is_lanes = matches!(self.kinds[id], Kind::Lanes { .. });
             if self.needed[id] && self.inside[id] && is_lanes && self.writers[id] > 1 {
-                if f.classes[id] != Class::Float {
+                if f.classes[id] != Class::Float && !self.caught[id] && self.masks.is_empty() {
                     return None;
                 }
-                sums += 1;
+                sums += (f.classes[id] == Class::Float) as usize;
             }
         }
         let places = self.places(f, &rows);
@@ -711,7 +859,7 @@ impl Nest {
         for p in places.iter().filter(|p| p.is_store && p.depth > 0) {
             sums += places.iter().any(|q| !q.is_store && q.depth > 0 && same_addr(p.at, q.at) && q.w == p.w) as usize;
         }
-        if sums == 0 || sums > 6 {
+        if sums == 0 || sums > if self.masks.is_empty() { 6 } else { 8 } {
             return None;
         }
         for (k, p) in places.iter().enumerate() {
@@ -723,6 +871,8 @@ impl Nest {
             }
             self.is_back |= places.iter().enumerate().any(|(n, q)| n != k && !q.is_store && self.is_own(p, q));
         }
+        // A turn that is done again would add again.
+        self.is_back |= !self.totals.is_empty();
         let mut roots: Vec<Reg> = Vec::new();
         for p in &places {
             if let Base::Reg { reg } = p.at.base {
@@ -748,13 +898,24 @@ impl Nest {
             roots.extend((0..list.len).map(|k| list.regs[k]));
         }
         for (row, _) in &rows {
-            if let Some((x, y)) = self.short_product(&f.insts[*row as usize]) {
-                for of in [x, y] {
-                    if let Operand::Reg { reg } = of {
-                        roots.push(reg);
-                    }
+            for (of, _) in self.short(&f.insts[*row as usize]) {
+                if let Operand::Reg { reg } = of {
+                    roots.push(reg);
                 }
             }
+        }
+        for m in &self.masks {
+            for l in &m.leaves {
+                // By a counter, if by no lanes.
+                term_reads(f, &Term::Branch { test: l.test, yes, no }, list);
+                if (0..list.len).all(|k| self.kind(reg(list.regs[k])) == SAME) {
+                    roots.extend((0..list.len).map(|k| list.regs[k]));
+                }
+            }
+            roots.extend(self.narrow(f, m).iter().filter_map(|(of, _)| match of {
+                Operand::Reg { reg } => Some(*reg),
+                Operand::Imm { .. } => None,
+            }));
         }
         self.tested = self.mark(f, &rows, &roots, list);
 
@@ -787,7 +948,7 @@ impl Nest {
             _ => 1,
         });
         let widest = widest.max()?;
-        let most = if sums <= 2 { MOST } else if sums <= 4 { MOST / 2 } else { MOST / 4 };
+        let most = if !self.masks.is_empty() { MOST / 2 } else if sums <= 2 { MOST } else if sums <= 4 { MOST / 2 } else { MOST / 4 };
         self.turns.push(most / widest);
         self.turns.push(FEWEST / widest * if self.is_kept || self.is_back { 1 } else { 2 });
         Some(())
@@ -801,11 +962,11 @@ impl Nest {
         while grew {
             grew = false;
             for (row, _) in rows {
-                let inst = &f.insts[*row as usize];
+                let inst = &self.line(&f.insts[*row as usize]);
                 let Written::One { dst } = edit::written_by(inst) else {
                     continue;
                 };
-                if self.steps.iter().any(|(r, _)| r.id == dst.id) {
+                if self.caught[dst.id as usize] || self.steps.iter().any(|(r, _)| r.id == dst.id) {
                     continue;
                 }
                 let was = self.kinds[dst.id as usize];
@@ -813,27 +974,244 @@ impl Nest {
                 grew |= now != was;
                 self.kinds[dst.id as usize] = now;
             }
+            for k in 0..self.masks.len() {
+                let m = &self.masks[k];
+                let w = m.leaves.iter().filter_map(|l| self.compared(&l.test)).max_by_key(|w| bits(*w));
+                let Some(w) = w else {
+                    continue;
+                };
+                let mut found: Vec<(Reg, Kind)> = Vec::new();
+                for (nth, r) in m.caught.iter().enumerate() {
+                    let mut own = Kind::Unseen;
+                    for l in &m.leaves {
+                        own = join(own, self.kind(l.gets[nth]));
+                    }
+                    // All lanes have one number at a time, but leave with different ones.
+                    if let Kind::Linear { .. } = own {
+                        own = if f.classes[r.id as usize] == Class::Int || w == Width::W64 { Kind::Lanes { w } } else { Kind::Bad };
+                    }
+                    found.push((*r, own));
+                }
+                grew |= self.masks[k].w != w;
+                self.masks[k].w = w;
+                for (r, own) in &found {
+                    let was = self.kinds[r.id as usize];
+                    let now = join(was, *own);
+                    grew |= now != was;
+                    self.kinds[r.id as usize] = now;
+                }
+            }
         }
+    }
+
+    /// The width of what a test compares lane by lane.
+    fn compared(&self, test: &Test) -> Option<Width> {
+        let is_apart = |of: Operand| !matches!(self.kind(of), Kind::Unseen) && self.kind(of) != SAME;
+        match *test {
+            Test::Int { w, lhs, rhs, .. } if is_apart(lhs) || is_apart(rhs) => Some(w),
+            Test::Float { f, lhs, rhs, .. } if is_apart(reg(lhs)) || is_apart(reg(rhs)) => Some(of_float(f)),
+            _ => None,
+        }
+    }
+
+    /// The sum that a register is of what the turns add to it, which they do in no other way.
+    fn total(&self, f: &Func, rows: &[(u32, u32)], r: Reg) -> Option<Total> {
+        let is_own = |row: u32| matches!(edit::written_by(&f.insts[row as usize]), Written::One { dst } if dst.id == r.id);
+        let mut own = rows.iter().filter(|(row, _)| is_own(*row));
+        let Some((row, 0)) = own.next() else {
+            return None;
+        };
+        let Inst::Move { src: Operand::Reg { reg: sum }, .. } = f.insts[*row as usize] else {
+            return None;
+        };
+        if own.next().is_some() || self.writers[sum.id as usize] != 1 {
+            return None;
+        }
+        let Inst::Bin { op: BinOp::Add, s, lhs, rhs, .. } = f.insts[self.row[sum.id as usize] as usize] else {
+            return None;
+        };
+        let is_it = |of: Operand| matches!(of, Operand::Reg { reg } if self.ahead(f, r, reg) == Some(0));
+        match (is_it(lhs), is_it(rhs)) {
+            (true, false) => Some(Total { of: r, s, by: rhs }),
+            (false, true) => Some(Total { of: r, s, by: lhs }),
+            _ => None,
+        }
+    }
+
+    /// Finds what each lane takes along where it leaves a loop.
+    fn find_caught(&mut self, f: &Func, a: &Analyses, rows: &[(u32, u32)], list: &mut Regs) -> Option<()> {
+        for k in 0..self.masks.len() {
+            let (head, after) = (self.masks[k].head, self.masks[k].after);
+            let is_in = |b: Label| a.graph.reached[b.id as usize] && a.loops.contains(&a.graph, head, b);
+            // The last thing that each way out writes to a register.
+            let got = |l: &Leave, r: Reg| -> Option<Operand> {
+                let mut blocks = vec![l.block];
+                let mut at = l.to;
+                while at.id != after.id {
+                    blocks.push(at);
+                    at = match f.blocks[at.id as usize].term {
+                        Term::Jump { to } => to,
+                        _ => return None,
+                    };
+                }
+                for b in blocks.iter().rev() {
+                    let insts = f.blocks[b.id as usize].insts;
+                    for row in (insts.first..insts.first + insts.len).rev() {
+                        if let Inst::Move { dst, src } = f.insts[row as usize] && dst.id == r.id {
+                            return Some(src);
+                        }
+                    }
+                }
+                None
+            };
+            let mut caught: Vec<Reg> = Vec::new();
+            for id in 0..f.nregs {
+                let r = Reg { id: id as u32 };
+                let in_loop = self.masks[k].leaves.len() - self.masks[k].has_guard as usize;
+                if a.live.at_entry(&a.graph, after, r) && self.masks[k].leaves.iter().take(in_loop).any(|l| got(l, r).is_some()) {
+                    caught.push(r);
+                }
+            }
+            for b in 0..f.nblocks {
+                let own = Label { id: b as u32 };
+                if !is_in(own) {
+                    continue;
+                }
+                let insts = f.blocks[b].insts;
+                for row in insts.first..insts.first + insts.len {
+                    let inst = &f.insts[row as usize];
+                    reads(f, inst, list);
+                    if (0..list.len).any(|n| caught.iter().any(|r| r.id == list.regs[n].id)) {
+                        return None;
+                    }
+                    match *inst {
+                        Inst::Store { .. } => return None,
+                        _ => {}
+                    }
+                    // All else that it writes ends with it.
+                    if let Written::One { dst } = edit::written_by(inst) && a.live.at_entry(&a.graph, after, dst) && !caught.iter().any(|r| r.id == dst.id) {
+                        return None;
+                    }
+                }
+            }
+            for l in 0..self.masks[k].leaves.len() {
+                let mut gets: Vec<Operand> = Vec::new();
+                for r in &caught {
+                    let of = got(&self.masks[k].leaves[l], *r)?;
+                    if caught.iter().any(|own| same(reg(*own), of)) {
+                        return None;
+                    }
+                    gets.push(of);
+                }
+                self.masks[k].leaves[l].gets = gets;
+            }
+            for r in &caught {
+                self.caught[r.id as usize] = true;
+                self.inside[r.id as usize] = true;
+                self.writers[r.id as usize] = 2;
+            }
+            self.masks[k].caught = caught;
+        }
+        Some(())
+    }
+
+    /// Whether lanes can do the tests of such loops, and what they leave with. They load only what is the same for all, as
+    /// some lane still loads it.
+    fn is_masked_right(&self, f: &Func, set: &LaneSet, rows: &[(u32, u32)]) -> bool {
+        for m in &self.masks {
+            if m.w != Width::W32 && m.w != Width::W64 {
+                return false;
+            }
+            for l in &m.leaves {
+                let is_right = match l.test {
+                    Test::Int { cond, w, lhs, rhs } => match self.compared(&l.test) {
+                        Some(_) => w == m.w && lanes::has(set, LaneOp::Test { cond: on_lanes(cond).0 }, w) && self.has_low(lhs, w) && self.has_low(rhs, w),
+                        None => true,
+                    },
+                    Test::Float { cond, f: own, lhs, rhs } => {
+                        let w = of_float(own);
+                        self.compared(&l.test).is_none()
+                            || w == m.w && lanes::has(set, LaneOp::FloatTest { cond }, w) && self.fits(f, reg(lhs), w) && self.fits(f, reg(rhs), w)
+                    }
+                };
+                if !is_right {
+                    return false;
+                }
+                for (r, of) in m.caught.iter().zip(&l.gets) {
+                    if !self.needed[r.id as usize] {
+                        continue;
+                    }
+                    let Kind::Lanes { w } = self.kinds[r.id as usize] else {
+                        return false;
+                    };
+                    let is_asked = self.narrow(f, m).iter().any(|(own, _)| same(*own, *of));
+                    if w != Width::W32 && w != Width::W64 || !(self.fits(f, *of, w) || is_asked && self.has_low(*of, w)) {
+                        return false;
+                    }
+                }
+            }
+        }
+        for (k, p) in self.path.iter().enumerate() {
+            if let Part::Open { head } = *p && self.masks.iter().any(|m| m.head.id == head.id) {
+                let Some((own, _, _, _, _)) = self.inner(f, k) else {
+                    return false;
+                };
+                for (row, _) in &own {
+                    if let Inst::Load { dst, .. } = f.insts[*row as usize]
+                        && self.needed[dst.id as usize]
+                        && (self.kinds[dst.id as usize] != SAME || self.masks.iter().any(|m| m.head.id == head.id && m.has_guard))
+                    {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    /// The numbers that lanes leave with in fewer bits than they might have, and the most that they may be.
+    fn narrow(&self, f: &Func, m: &Mask) -> Vec<(Operand, u64)> {
+        let mut all = Vec::new();
+        for l in &m.leaves {
+            for (r, of) in m.caught.iter().zip(&l.gets) {
+                let is_asked = self.needed[r.id as usize] && f.classes[r.id as usize] == Class::Int && known(*of).is_none();
+                if is_asked && self.kinds[r.id as usize] == (Kind::Lanes { w: Width::W32 }) && matches!(self.kind(*of), Kind::Linear { .. }) {
+                    all.push((*of, word::mask(Width::W32)));
+                }
+            }
+        }
+        all
     }
 
     /// Whether the wide loops do the line. The registers that the loop keeps step at the end of each block of turns.
     fn is_done(&self, inst: &Inst) -> bool {
         match edit::written_by(inst) {
-            Written::One { dst } => self.needed[dst.id as usize] && !self.steps.iter().any(|(r, _)| r.id == dst.id),
+            Written::One { dst } => self.needed[dst.id as usize] && !self.caught[dst.id as usize] && !self.steps.iter().any(|(r, _)| r.id == dst.id),
             _ => matches!(inst, Inst::Store { .. }),
         }
     }
 
-    /// The operands of a product of lanes of 64 bits, which have to be short.
-    fn short_product(&self, inst: &Inst) -> Option<(Operand, Operand)> {
+    /// What the line takes of which lanes hold fewer bits, and the most that it may be.
+    fn short(&self, inst: &Inst) -> Vec<(Operand, u64)> {
+        let Written::One { dst } = edit::written_by(inst) else {
+            return Vec::new();
+        };
+        if !self.needed[dst.id as usize] {
+            return Vec::new();
+        }
+        if let Inst::Move { .. } = self.line(inst) {
+            return match *inst {
+                Inst::Select { test: Test::Int { lhs, .. }, .. } => vec![(lhs, i64::MAX as u64)],
+                _ => Vec::new(),
+            };
+        }
+        let Kind::Lanes { .. } = self.kinds[dst.id as usize] else {
+            return Vec::new();
+        };
         match *inst {
-            Inst::Bin { op: BinOp::Mul, s: Size::S64, dst, lhs, rhs } if self.needed[dst.id as usize] => {
-                match self.kinds[dst.id as usize] {
-                    Kind::Lanes { .. } => Some((lhs, rhs)),
-                    _ => None,
-                }
-            }
-            _ => None,
+            Inst::Bin { op: BinOp::Mul, s: Size::S64, lhs, rhs, .. } => vec![(lhs, SHORT), (rhs, SHORT)],
+            Inst::IntToFloat { f: Float::F32, s: Size::S64, src, .. } => vec![(reg(src), SHORT)],
+            _ => Vec::new(),
         }
     }
 
@@ -852,7 +1230,7 @@ impl Nest {
     /// Whether lanes can hold the low bits of the operand at this width.
     fn has_low(&self, of: Operand, w: Width) -> bool {
         match self.kind(of) {
-            Kind::Lanes { w: own } => bits(own) <= bits(w) || own == Width::W64 && w == Width::W32,
+            Kind::Lanes { w: own } => bits(own) <= bits(w) || is_wide(own),
             Kind::Linear { by: Stride::Held } => w == Width::W64,
             Kind::Linear { by: Stride::Known { by } } => by == 0 || w == Width::W64 || w == Width::W32,
             _ => false,
@@ -860,11 +1238,14 @@ impl Nest {
     }
 
     fn is_possible(&self, f: &Func, set: &LaneSet, inst: &Inst, list: &mut Regs) -> bool {
-        let is_wide = |w: Width| w == Width::W32 || w == Width::W64;
         let has = |op: LaneOp, w: Width| lanes::has(set, op, w);
         if let Inst::Store { w, addr, src } = *inst {
             let stride = self.stride(addr);
             let is_next = stride == Some(Stride::Known { by: word::bytes(w) as i64 });
+            let is_cut = matches!(self.kind(src), Kind::Lanes { w: own } if bits(own) > bits(w)) && !is_wide(w);
+            if is_cut && !(has(vector(VectorOp::Pack), w) && has(vector(VectorOp::Pack), Width::W16)) {
+                return false;
+            }
             return (is_next || matches!(stride, Some(Stride::Known { .. })) && is_wide(w)) && self.has_low(src, w);
         }
         let Written::One { dst } = edit::written_by(inst) else {
@@ -918,7 +1299,8 @@ impl Nest {
             }
             Inst::IntToFloat { f: own, s, src, .. } => {
                 let op = if own == Float::F32 { VectorOp::IntToFloat } else { VectorOp::IntToDoubleLow };
-                (s == Size::S64 || has(vector(op), Width::W32) || has(vector(op), Width::W64)) && self.has_low(reg(src), width(s))
+                (s == Size::S64 && own == Float::F64 || has(vector(op), Width::W32) || has(vector(op), Width::W64))
+                    && self.has_low(reg(src), if own == Float::F32 { Width::W32 } else { width(s) })
             }
             Inst::Lanes { op, w: own, lhs, rhs, .. } => {
                 let is_each = matches!(op, LaneOp::Each { .. });
@@ -944,8 +1326,230 @@ impl Nest {
     }
 }
 
+fn is_wide(w: Width) -> bool {
+    w == Width::W32 || w == Width::W64
+}
+
 fn bits_of(s: Size) -> u64 {
     bits(width(s)) as u64
+}
+
+/// The ways out of an innermost loop that lanes may leave one by one, and where they meet. `None` if it has a counter, by
+/// which all lanes leave it.
+fn ways_out(f: &Func, a: &Analyses, head: Label) -> Option<(Vec<(Label, Label)>, Label)> {
+    let is_in = |b: Label| a.graph.reached[b.id as usize] && a.loops.contains(&a.graph, head, b);
+    let depth = a.loops.depth[head.id as usize];
+    let mut all: Vec<(Label, Label)> = Vec::new();
+    let mut is_counted = false;
+    for b in 0..f.nblocks {
+        let from = Label { id: b as u32 };
+        if !is_in(from) {
+            continue;
+        }
+        if a.loops.is_head[b] && b != head.id as usize {
+            return None;
+        }
+        match f.blocks[b].term {
+            Term::Jump { .. } => {}
+            Term::Branch { test, yes, no } => {
+                for to in [yes, no] {
+                    if !is_in(to) && !ends_there(f, to) && a.loops.depth[to.id as usize] + 1 >= depth {
+                        all.push((from, to));
+                        is_counted = matches!(test, Test::Int { cond: Cond::Ult | Cond::Uge | Cond::Ne | Cond::Eq | Cond::Ugt | Cond::Ule, w: Width::W64, .. });
+                    }
+                }
+            }
+            _ => return None,
+        }
+    }
+    if all.is_empty() || all.len() == 1 && is_counted || all.len() > 6 {
+        return None;
+    }
+    let ways: Vec<Vec<Label>> = all.iter().map(|(_, to)| way(f, *to)).collect();
+    let after = *ways[0].iter().find(|b| ways.iter().all(|w| w.iter().any(|own| own.id == b.id)))?;
+    Some((all, after))
+}
+
+/// The blocks from here on that only move registers.
+fn way(f: &Func, from: Label) -> Vec<Label> {
+    let mut way = vec![from];
+    let mut at = from;
+    while let Term::Jump { to } = f.blocks[at.id as usize].term && way.len() < 4 {
+        let is_plain = |row: u32| matches!(f.insts[row as usize], Inst::Move { .. } | Inst::Nop);
+        let insts = f.blocks[at.id as usize].insts;
+        if !(insts.first..insts.first + insts.len).all(is_plain) {
+            break;
+        }
+        way.push(to);
+        at = to;
+    }
+    way
+}
+
+/// Where the ways out of the loop meet that the function goes into from here, if lanes leave it one by one.
+fn guarded(f: &Func, a: &Analyses, from: Label) -> Option<Label> {
+    let mut at = from;
+    for _block in 0..4 {
+        if a.graph.reached[at.id as usize] && a.loops.is_head[at.id as usize] {
+            return ways_out(f, a, at).map(|(_, after)| after);
+        }
+        let Term::Jump { to } = f.blocks[at.id as usize].term else {
+            return None;
+        };
+        at = to;
+    }
+    None
+}
+
+/// Gives what such a loop computes and the function reads later a register of its own, which each way out writes. Whether
+/// there is one.
+fn part_ways(f: &mut Func, spare: &mut Func, s: &mut Scratch) -> bool {
+    let a = &s.analyses;
+    let mut list = Regs::new();
+    let mut is_changed = false;
+    edit::copy(f, spare);
+    for i in 0..a.graph.norder {
+        let head = a.graph.order[i];
+        if !a.loops.is_head[head.id as usize] || a.loops.depth[head.id as usize] < 2 {
+            continue;
+        }
+        let Some((ways, after)) = ways_out(f, a, head) else {
+            continue;
+        };
+        let is_in = |b: usize| a.graph.reached[b] && a.loops.contains(&a.graph, head, Label { id: b as u32 });
+        let mut inside = vec![0u32; f.nregs];
+        let mut outside = vec![false; f.nregs];
+        for b in 0..f.nblocks {
+            let insts = f.blocks[b].insts;
+            for row in insts.first..insts.first + insts.len {
+                if let Written::One { dst } = edit::written_by(&f.insts[row as usize]) {
+                    if is_in(b) { inside[dst.id as usize] += 1 } else { outside[dst.id as usize] = true }
+                }
+            }
+        }
+        // What follows the ways out, and what follows others, as where a turn panics.
+        let mut later = vec![false; f.nblocks];
+        reach(f, a, head, after, &mut later);
+        let mut other = vec![false; f.nblocks];
+        for b in (0..f.nblocks).filter(|b| is_in(*b)) {
+            if let Term::Branch { yes, no, .. } = f.blocks[b].term {
+                for to in [yes, no] {
+                    if !is_in(to.id as usize) && !ways.iter().any(|(from, own)| from.id == b as u32 && own.id == to.id) {
+                        reach(f, a, head, to, &mut other);
+                    }
+                }
+            }
+        }
+        if (0..f.nblocks).any(|b| later[b] && other[b] && f.blocks[b].insts.len > 0) {
+            continue;
+        }
+        let mut names: Vec<Reg> = (0..f.nregs).map(|id| Reg { id: id as u32 }).collect();
+        let mut parted: Vec<(Reg, Reg)> = Vec::new();
+        for b in 0..f.nblocks {
+            if !later[b] || other[b] {
+                continue;
+            }
+            let insts = f.blocks[b].insts;
+            let mut note = |list: &Regs, spare: &mut Func| {
+                for k in 0..list.len {
+                    let r = list.regs[k];
+                    let id = r.id as usize;
+                    if inside[id] == 1 && !outside[id] && names[id].id == r.id {
+                        names[id] = build::fresh(spare, f.classes[id]);
+                        parted.push((r, names[id]));
+                    }
+                }
+            };
+            for row in insts.first..insts.first + insts.len {
+                reads(f, &f.insts[row as usize], &mut list);
+                note(&list, spare);
+            }
+            term_reads(f, &f.blocks[b].term, &mut list);
+            note(&list, spare);
+        }
+        if parted.is_empty() {
+            continue;
+        }
+        is_changed = true;
+        for b in 0..spare.nblocks {
+            let insts = spare.blocks[b].insts;
+            if later[b] && !other[b] {
+                for row in insts.first..insts.first + insts.len {
+                    let inst = spare.insts[row as usize];
+                    match inst {
+                        Inst::Call { args, .. } => {
+                            for k in args.first..args.first + args.len {
+                                spare.operands[k as usize] = edit::renamed_operand(&names, spare.operands[k as usize]);
+                            }
+                        }
+                        _ => spare.insts[row as usize] = renamed(f, spare, &names, inst),
+                    }
+                }
+                match spare.blocks[b].term {
+                    Term::Branch { test, yes, no } => {
+                        spare.blocks[b].term = Term::Branch { test: edit::renamed_test(&names, test), yes, no };
+                    }
+                    Term::Switch { on, cases, otherwise } => {
+                        spare.blocks[b].term = Term::Switch { on: names[on.id as usize], cases, otherwise };
+                    }
+                    Term::Return { values } => {
+                        for k in values.first..values.first + values.len {
+                            spare.operands[k as usize] = edit::renamed_operand(&names, spare.operands[k as usize]);
+                        }
+                    }
+                    _ => {}
+                }
+            } else if ways.iter().any(|(from, _)| from.id == b as u32) {
+                // The block again, with the moves at its end.
+                let first = spare.ninsts;
+                for row in insts.first..insts.first + insts.len {
+                    let inst = spare.insts[row as usize];
+                    build::push(spare, inst);
+                }
+                for (r, own) in &parted {
+                    build::push(spare, Inst::Move { dst: *own, src: reg(*r) });
+                }
+                spare.blocks[b].insts = support::run::from(first, spare.ninsts);
+            }
+        }
+    }
+    if !is_changed || !is_whole(spare, s) {
+        return false;
+    }
+    edit::replace_with(f, spare);
+    s.analyses.update(f);
+    true
+}
+
+/// Marks the blocks that ways from here come to, but for those of the loop.
+fn reach(f: &Func, a: &Analyses, head: Label, from: Label, found: &mut Vec<bool>) {
+    let mut waiting = vec![from];
+    while let Some(b) = waiting.pop() {
+        if found[b.id as usize] || a.graph.reached[b.id as usize] && a.loops.contains(&a.graph, head, b) {
+            continue;
+        }
+        found[b.id as usize] = true;
+        match f.blocks[b.id as usize].term {
+            Term::Jump { to } => waiting.push(to),
+            Term::Branch { yes, no, .. } => {
+                waiting.push(yes);
+                waiting.push(no);
+            }
+            Term::Switch { cases, otherwise, .. } => {
+                for k in cases.first..cases.first + cases.len {
+                    waiting.push(f.cases[k as usize].to);
+                }
+                if let mid::Otherwise::Goto { to } = otherwise {
+                    waiting.push(to);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn renamed(f: &Func, spare: &mut Func, names: &[Reg], inst: Inst) -> Inst {
+    edit::with_reads_renamed(f, spare, names, inst)
 }
 
 /// The blocks that ways from here come to before one of these.
@@ -1074,6 +1678,20 @@ impl Asker {
             Operand::Reg { reg: r } if n.writers[r.id as usize] != 0 => self.spans[r.id as usize],
             _ => Some((of, of)),
         }
+    }
+
+    /// The lesser of two numbers, or the greater.
+    fn outer(&mut self, out: &mut Func, cond: Cond, a: Operand, b: Operand) -> Operand {
+        if same(a, b) {
+            return a;
+        }
+        if let (Some(x), Some(y)) = (known(a), known(b)) {
+            return imm(if cond == Cond::Ult { x.min(y) } else { x.max(y) });
+        }
+        let (a, b) = if known(a).is_some() { (b, a) } else { (a, b) };
+        let dst = fresh(out);
+        build::push(out, Inst::Select { test: Test::Int { cond, w: Width::W64, lhs: a, rhs: b }, dst, yes: a, no: b });
+        reg(dst)
     }
 
     fn held(&self, out: &mut Func, of: Operand) -> Operand {
@@ -1298,6 +1916,24 @@ impl Nest {
             .collect();
         for (k, p) in self.path.iter().enumerate() {
             match *p {
+                Part::Open { head } if self.masks.iter().any(|m| m.head.id == head.id) => {
+                    if self.is_looped {
+                        return None;
+                    }
+                    self.open_mask(f, out, a, &mut asker, k, head)?;
+                    let m = self.masks.iter().find(|m| m.head.id == head.id)?;
+                    if let Some(l) = m.guard() {
+                        for (r, of) in m.caught.iter().zip(&l.gets) {
+                            asker.spans[r.id as usize] = asker.of(self, *of);
+                        }
+                        for (of, most) in self.narrow(f, m) {
+                            if l.gets.iter().any(|own| same(*own, of)) {
+                                let span = asker.of(self, of)?;
+                                asker.within(out, span, most)?;
+                            }
+                        }
+                    }
+                }
                 Part::Open { head } if !self.is_looped => self.open(f, out, a, &mut asker, k, head)?,
                 Part::Open { head } => self.start(f, out, a, &mut asker, k, head)?,
                 Part::Close { counter, end, cond, .. } if self.is_looped => {
@@ -1343,7 +1979,30 @@ impl Nest {
                 Part::Close { .. } => {
                     asker.opened.pop();
                 }
+                Part::Leave { mask, nth } => {
+                    let m = &self.masks[mask];
+                    let l = &m.leaves[nth];
+                    for (of, most) in self.narrow(f, m) {
+                        if l.gets.iter().any(|own| same(*own, of)) {
+                            let span = asker.of(self, of)?;
+                            asker.within(out, span, most)?;
+                        }
+                    }
+                    for (r, of) in m.caught.iter().zip(&l.gets) {
+                        let of = asker.of(self, *of);
+                        let was = asker.spans[r.id as usize];
+                        asker.spans[r.id as usize] = match (was, of) {
+                            (_, None) => None,
+                            (None, of) => if nth == 0 && !m.has_guard { of } else { None },
+                            (Some((a, b)), Some((x, y))) => Some((asker.outer(out, Cond::Ult, a, x), asker.outer(out, Cond::Ugt, b, y))),
+                        };
+                    }
+                }
+                Part::Round { .. } => {}
                 Part::Go { test, holds } => {
+                    for t in &self.totals {
+                        self.add_up(f, out, &mut asker, t, later)?;
+                    }
                     if let Test::Float { lhs, rhs, .. } = test {
                         if self.is_written(reg(lhs)) || self.is_written(reg(rhs)) {
                             return None;
@@ -1379,16 +2038,15 @@ impl Nest {
                             }
                             ends.push(end);
                         }
-                        if let Some((x, y)) = self.short_product(inst) {
-                            for of in [x, y] {
-                                let span = asker.of(self, of)?;
-                                asker.within(out, span, SHORT)?;
-                            }
+                        for (of, most) in self.short(inst) {
+                            let span = asker.of(self, of)?;
+                            asker.within(out, span, most)?;
                         }
+                        let inst = &self.line(inst);
                         let Written::One { dst } = edit::written_by(inst) else {
                             continue;
                         };
-                        if self.tested[dst.id as usize] && !self.steps.iter().any(|(r, _)| r.id == dst.id) {
+                        if self.tested[dst.id as usize] && !self.caught[dst.id as usize] && !self.steps.iter().any(|(r, _)| r.id == dst.id) {
                             asker.spans[dst.id as usize] = asker.row(out, self, inst)?;
                         }
                     }
@@ -1414,6 +2072,105 @@ impl Nest {
             }
         }
         Some(asker.block)
+    }
+
+    /// The span of what a loop keeps that lanes leave one by one. A counter that it is left by goes no further than that.
+    fn open_mask(&self, f: &Func, out: &mut Func, a: &Analyses, asker: &mut Asker, from: usize, head: Label) -> Option<()> {
+        let (rows, _, _, _, _) = self.inner(f, from)?;
+        let m = self.masks.iter().find(|m| m.head.id == head.id)?;
+        for r in self.kept(f, a, &rows, head) {
+            if !self.tested[r.id as usize] {
+                continue;
+            }
+            let Some((low, high)) = asker.spans[r.id as usize] else {
+                continue;
+            };
+            asker.spans[r.id as usize] = None;
+            // Checked sums of 32 bits step no less than others.
+            let Some(by @ 1..=1024) = self.stepped_by(f, &rows, r) else {
+                continue;
+            };
+            for l in &m.leaves {
+                let Test::Int { cond, lhs, rhs, .. } = l.test else {
+                    continue;
+                };
+                let cond = if l.stays { cond } else { negated(cond) };
+                let (cond, of, end) = match cond {
+                    Cond::Ult | Cond::Ule => (cond, lhs, rhs),
+                    Cond::Ugt | Cond::Uge => (swapped(cond), rhs, lhs),
+                    _ => continue,
+                };
+                let (Operand::Reg { reg: of }, Some(end)) = (of, known(end)) else {
+                    continue;
+                };
+                let Some(add) = self.more_by(f, r, of) else {
+                    continue;
+                };
+                // Where a lane stays, the counter and `add` are no more than this.
+                let most = if cond == Cond::Ult { end.checked_sub(1)? } else { end };
+                if add < 0 || most >= SHORT {
+                    continue;
+                }
+                let next = (most as i64 + by - add).max(0) as u64;
+                asker.ask(out, Cond::Ule, high, imm(next))?;
+                asker.spans[r.id as usize] = Some((low, imm(next)));
+                break;
+            }
+        }
+        Some(())
+    }
+
+    /// As `step`, also of numbers of 32 bits.
+    fn stepped_by(&self, f: &Func, rows: &[(u32, u32)], r: Reg) -> Option<i64> {
+        let is_own = |row: u32| matches!(edit::written_by(&f.insts[row as usize]), Written::One { dst } if dst.id == r.id);
+        let (row, _) = *rows.iter().rev().find(|(row, _)| is_own(*row))?;
+        match f.insts[row as usize] {
+            Inst::Move { src: Operand::Reg { reg: next }, .. } => self.more_by(f, r, next),
+            _ => None,
+        }
+    }
+
+    /// As `ahead`, also of numbers of 32 bits, of which the spans say that they don't wrap.
+    fn more_by(&self, f: &Func, of: Reg, from: Reg) -> Option<i64> {
+        let (mut at, mut add) = (from, 0i64);
+        for _step in 0..16 {
+            if at.id == of.id {
+                return Some(add);
+            }
+            if self.writers[at.id as usize] != 1 {
+                return None;
+            }
+            match f.insts[self.row[at.id as usize] as usize] {
+                Inst::Move { src: Operand::Reg { reg }, .. } => at = reg,
+                Inst::Bin { op: BinOp::Add, lhs: Operand::Reg { reg }, rhs: Operand::Imm { bits: x @ 0..=1024 }, .. } => {
+                    at = reg;
+                    add += x as i64;
+                }
+                Inst::Zext { src, .. } | Inst::AssumeFits { src, .. } => at = src,
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    /// The span of a sum that turns add to, once it is known what they add.
+    fn add_up(&self, f: &Func, out: &mut Func, asker: &mut Asker, t: &Total, later: Operand) -> Option<()> {
+        if asker.spans[t.of.id as usize].is_some() || !self.tested[t.of.id as usize] {
+            return Some(());
+        }
+        let Some((_, most)) = asker.of(self, t.by) else {
+            return Some(());
+        };
+        let turns = asker.make(out, BinOp::Add, later, imm(1));
+        let (_, all) = asker.times(out, (turns, turns), (most, most))?;
+        let of = reg(t.of);
+        let (_, high) = asker.add(out, (of, of), (all, all))?;
+        for id in 0..f.nregs {
+            if id == t.of.id as usize || self.writers[id] == 1 && self.ahead(f, t.of, Reg { id: id as u32 }) == Some(0) {
+                asker.spans[id] = Some((of, high));
+            }
+        }
+        Some(())
     }
 
     /// Starts a loop of the tests that goes on turn by turn.
@@ -1562,6 +2319,13 @@ impl Nest {
                         head = Some((counter, end, cond));
                     }
                 }
+                Part::Leave { .. } => {}
+                Part::Round { .. } => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some((rows, Reg { id: 0 }, imm(0), Cond::Eq, false));
+                    }
+                }
                 Part::Back => {
                     depth -= 1;
                     if depth == 0 {
@@ -1662,11 +2426,134 @@ struct Writer {
     /// Where the block's lines begin, and for each how far the lanes are that it is of.
     first: usize,
     tags: Vec<u32>,
+    masks: Vec<Lanes>,
     /// The places that the inner loops at hand store to, and the words that are kept of them until these loops end.
     held: Vec<(Width, Addr, Vec<Reg>)>,
 }
 
+/// A loop that lanes leave one by one, as it is written.
+#[derive(Drop)]
+struct Lanes {
+    after: Label,
+    /// All ones for the lanes that are still in it, at the start of each turn and now.
+    kept: Vec<Reg>,
+    now: Vec<Reg>,
+    /// The same of what the others left with.
+    had: Vec<Vec<Reg>>,
+    has: Vec<Vec<Reg>>,
+}
+
 impl Writer {
+    /// Masks of lanes of one width for lanes of another.
+    fn masked(&mut self, out: &mut Func, mask: &[Reg], from: Width, to: Width) -> Vec<Reg> {
+        if bits(from) > bits(to) {
+            self.halves(out, LaneOp::Slide { skip: LOWERS }, Width::W64, mask)
+        } else {
+            self.widened(out, copied(mask), from, to, true)
+        }
+    }
+
+    /// The first where the mask is set, and else the second.
+    fn chosen(&mut self, out: &mut Func, mask: &[Reg], x: &[Reg], y: &[Reg]) -> Vec<Reg> {
+        let x = self.each(out, LaneOp::Each { op: BinOp::And }, Width::W64, x, mask);
+        let y = self.each(out, vector(VectorOp::AndNot), Width::W64, mask, y);
+        self.each(out, LaneOp::Each { op: BinOp::Or }, Width::W64, &x, &y)
+    }
+
+    fn put(&mut self, out: &mut Func, to: &[Reg], from: &[Reg]) {
+        self.note(out, 0);
+        for (dst, src) in to.iter().zip(from) {
+            build::push(out, Inst::Move { dst: *dst, src: reg(*src) });
+        }
+        self.note(out, LAST);
+    }
+
+    /// Starts with all lanes in the loop.
+    fn open_mask(&mut self, out: &mut Func, n: &Nest, m: &Mask) -> Option<()> {
+        self.note(out, 0);
+        let all = |out: &mut Func, count: usize, src: Operand| -> Vec<Reg> {
+            let words: Vec<Reg> = (0..count).map(|_| build::fresh(out, Class::Float)).collect();
+            for dst in &words {
+                build::push(out, Inst::Move { dst: *dst, src });
+            }
+            words
+        };
+        let kept = all(out, self.count(m.w), imm(u64::MAX));
+        let had: Vec<Vec<Reg>> = m
+            .caught
+            .iter()
+            .map(|r| match n.kinds[r.id as usize] {
+                Kind::Lanes { w } if n.needed[r.id as usize] => all(out, self.count(w), imm(0)),
+                _ => Vec::new(),
+            })
+            .collect();
+        self.note(out, 0);
+        // Each turn reads what the one before has left.
+        let now = copied(&kept);
+        let has = had.iter().map(|words| copied(words)).collect();
+        self.masks.push(Lanes { after: build::label(out), kept, now, had, has });
+        let Some(l) = m.guard() else {
+            return Some(());
+        };
+        let own = self.masks.len() - 1;
+        let now = copied(&self.masks[own].now);
+        let now = if n.compared(&l.test).is_some() {
+            let (holds, is_not) = self.holds(out, n, l.test, m.w)?;
+            let op = if is_not != l.stays { LaneOp::Each { op: BinOp::And } } else { vector(VectorOp::AndNot) };
+            self.each(out, op, Width::W64, &holds, &now)
+        } else {
+            return None;
+        };
+        let kept = copied(&self.masks[own].kept);
+        self.put(out, &kept, &now);
+        for (k, r) in m.caught.iter().enumerate() {
+            if let Kind::Lanes { w } = n.kinds[r.id as usize] && n.needed[r.id as usize] {
+                let words = self.lanes(out, n, l.gets[k], w)?;
+                let had = copied(&self.masks[own].had[k]);
+                self.put(out, &had, &words);
+            }
+        }
+        Some(())
+    }
+
+    /// What the lanes of this mask have here, and the others had.
+    fn catch(&mut self, out: &mut Func, n: &Nest, m: &Mask, l: &Leave, mask: &[Reg]) -> Option<Vec<Vec<Reg>>> {
+        let own = self.masks.len() - 1;
+        let mut all = Vec::new();
+        for (k, r) in m.caught.iter().enumerate() {
+            let Kind::Lanes { w } = n.kinds[r.id as usize] else {
+                return None;
+            };
+            if !n.needed[r.id as usize] {
+                all.push(Vec::new());
+                continue;
+            }
+            let x = self.lanes(out, n, l.gets[k], w)?;
+            let mask = self.masked(out, mask, m.w, w);
+            let y = copied(&self.masks[own].has[k]);
+            all.push(self.chosen(out, &mask, &x, &y));
+        }
+        Some(all)
+    }
+
+    /// The lanes that the test holds for, and whether it is those that it doesn't.
+    fn holds(&mut self, out: &mut Func, n: &Nest, test: Test, w: Width) -> Option<(Vec<Reg>, bool)> {
+        Some(match test {
+            Test::Int { cond, lhs, rhs, .. } => {
+                let (op, is_turned, is_not) = on_lanes(cond);
+                let x = self.lanes(out, n, lhs, w)?;
+                let y = self.lanes(out, n, rhs, w)?;
+                let (x, y) = if is_turned { (y, x) } else { (x, y) };
+                (self.each(out, LaneOp::Test { cond: op }, w, &x, &y), is_not)
+            }
+            Test::Float { cond, lhs, rhs, .. } => {
+                let x = self.lanes(out, n, reg(lhs), w)?;
+                let y = self.lanes(out, n, reg(rhs), w)?;
+                (self.each(out, LaneOp::FloatTest { cond }, w, &x, &y), false)
+            }
+        })
+    }
+
     /// Loads what the inner loops from this part on store to one place of a turn.
     fn hold(&mut self, f: &Func, out: &mut Func, n: &Nest, from: usize) -> Option<()> {
         let (rows, _, _, _, _) = n.inner(f, from)?;
@@ -1828,6 +2715,24 @@ impl Writer {
         words
     }
 
+    fn narrowed(&mut self, out: &mut Func, words: Vec<Reg>, from: Width, to: Width) -> Vec<Reg> {
+        let (mut words, mut from, mut is_first) = (words, from, true);
+        while bits(from) > bits(to) {
+            from = lanes::half(from);
+            if !is_wide(from) && is_first {
+                let mask = self.want(out, Wanted::Spread { of: imm(word::mask(to)), w: lanes::twice(from) });
+                words = self.each(out, LaneOp::Each { op: BinOp::And }, Width::W64, &words, &mask);
+                is_first = false;
+            }
+            words = if from == Width::W32 {
+                self.halves(out, LaneOp::Slide { skip: LOWERS }, Width::W64, &words)
+            } else {
+                self.halves(out, vector(VectorOp::Pack), from, &words)
+            };
+        }
+        words
+    }
+
     /// The low bits of the operand in each lane.
     fn lanes(&mut self, out: &mut Func, n: &Nest, of: Operand, w: Width) -> Option<Vec<Reg>> {
         let by = match n.kind(of) {
@@ -1839,7 +2744,7 @@ impl Writer {
                 return Some(if bits(own) <= bits(w) {
                     self.widened(out, words, own, w, false)
                 } else {
-                    self.halves(out, LaneOp::Slide { skip: LOWERS }, Width::W64, &words)
+                    self.narrowed(out, words, own, w)
                 });
             }
             Kind::Linear { by } => by,
@@ -2125,9 +3030,9 @@ impl Writer {
                 Some(self.halves(out, vector(VectorOp::NarrowFloats), Width::W64, &x))
             }
             Inst::IntToFloat { s, src, .. } => {
-                let x = self.lanes(out, n, reg(src), width(s))?;
+                let x = self.lanes(out, n, reg(src), if w == Width::W32 { w } else { width(s) })?;
                 Some(match (s, w) {
-                    (Size::S32, Width::W32) => self.each(out, vector(VectorOp::IntToFloat), w, &x, &x),
+                    (_, Width::W32) => self.each(out, vector(VectorOp::IntToFloat), w, &x, &x),
                     (Size::S32, _) => self.twice(out, VectorOp::IntToDoubleLow, VectorOp::IntToDoubleHigh, Width::W64, &x, &x),
                     _ => self.each(out, LaneOp::Slide { skip: LONGS_TO_DOUBLES }, w, &x, &x),
                 })
@@ -2139,26 +3044,11 @@ impl Writer {
                 Some(self.each(out, op, if is_each { Width::W64 } else { own }, &x, &y))
             }
             Inst::Select { test, yes, no, .. } => {
-                let (mask, is_not) = match test {
-                    Test::Int { cond, lhs, rhs, .. } => {
-                        let (op, is_turned, is_not) = on_lanes(cond);
-                        let x = self.lanes(out, n, lhs, w)?;
-                        let y = self.lanes(out, n, rhs, w)?;
-                        let (x, y) = if is_turned { (y, x) } else { (x, y) };
-                        (self.each(out, LaneOp::Test { cond: op }, w, &x, &y), is_not)
-                    }
-                    Test::Float { cond, lhs, rhs, .. } => {
-                        let x = self.lanes(out, n, reg(lhs), w)?;
-                        let y = self.lanes(out, n, reg(rhs), w)?;
-                        (self.each(out, LaneOp::FloatTest { cond }, w, &x, &y), false)
-                    }
-                };
+                let (mask, is_not) = self.holds(out, n, test, w)?;
                 let (yes, no) = if is_not { (no, yes) } else { (yes, no) };
                 let x = self.lanes(out, n, yes, w)?;
                 let y = self.lanes(out, n, no, w)?;
-                let x = self.each(out, LaneOp::Each { op: BinOp::And }, Width::W64, &x, &mask);
-                let y = self.each(out, vector(VectorOp::AndNot), Width::W64, &mask, &y);
-                Some(self.each(out, LaneOp::Each { op: BinOp::Or }, Width::W64, &x, &y))
+                Some(self.chosen(out, &mask, &x, &y))
             }
             _ => None,
         }
@@ -2253,6 +3143,28 @@ impl Nest {
         self.path.iter().position(|p| matches!(*p, Part::Rows { block: own } if own.id == block.id))
     }
 
+    /// Adds up the lanes of each total after the loop. Gives the block that does so.
+    fn write_totals(&self, out: &mut Func, added: &[Vec<Reg>], totals: &[(Total, Reg)], next: Label) -> Label {
+        let block = build::label(out);
+        build::start(out, block);
+        for ((t, own), words) in totals.iter().zip(added) {
+            let w = width(t.s);
+            let mut words = copied(words);
+            while words.len() > 1 {
+                words = wordwise(out, LaneOp::Each { op: BinOp::Add }, w, words.len() / 2, |q| (reg(words[2 * q]), reg(words[2 * q + 1])));
+            }
+            let mut sum = fresh(out);
+            build::push(out, Inst::Move { dst: sum, src: reg(words[0]) });
+            if w == Width::W32 {
+                let high = bin(out, BinOp::Shr, reg(sum), imm(32));
+                sum = bin(out, BinOp::Add, reg(sum), reg(high));
+            }
+            build::push(out, Inst::Bin { op: BinOp::Add, s: t.s, dst: *own, lhs: reg(*own), rhs: reg(sum) });
+        }
+        build::end(out, block, Term::Jump { to: next });
+        block
+    }
+
     /// Writes the wide loop that does so many turns at once, from `block` on. Its head is reached with the registers of
     /// `kept`. Gives what it asks for.
     fn write_loop(
@@ -2262,6 +3174,7 @@ impl Nest {
         list: &mut Regs,
         turns: u64,
         kept: &[(Reg, Reg, i64)],
+        totals: &[(Total, Reg)],
         before: &[Wanted],
         (block, head, next): (Label, Label, Label),
     ) -> Option<Vec<Wanted>> {
@@ -2274,6 +3187,7 @@ impl Nest {
             asked: Vec::new(),
             first: 0,
             tags: Vec::new(),
+            masks: Vec::new(),
             held: Vec::new(),
         };
         for id in 0..f.nregs {
@@ -2311,7 +3225,17 @@ impl Nest {
                 w.wanted[k].1 = words;
             }
         }
+        // The lanes of each total, which start at 0.
+        let mut added: Vec<Vec<Reg>> = Vec::new();
+        for (t, _) in totals {
+            let words: Vec<Reg> = (0..w.count(width(t.s))).map(|_| build::fresh(out, Class::Float)).collect();
+            for dst in &words {
+                build::push(out, Inst::Move { dst: *dst, src: imm(0) });
+            }
+            added.push(words);
+        }
         build::end(out, block, Term::Jump { to: head });
+        let next = if totals.is_empty() { next } else { self.write_totals(out, &added, totals, next) };
 
         // The turns that are left. Fewer than a block are done with some that are done already.
         build::start(out, head);
@@ -2353,9 +3277,12 @@ impl Nest {
         }
         for (k, p) in self.path.iter().enumerate() {
             match *p {
-                Part::Open { .. } => {
+                Part::Open { head } => {
                     if heads.is_empty() {
                         w.hold(f, out, self, k)?;
+                    }
+                    if let Some(m) = self.masks.iter().find(|m| m.head.id == head.id) {
+                        w.open_mask(out, self, m)?;
                     }
                     w.arrange(out, list);
                     let inner = build::label(out);
@@ -2365,12 +3292,80 @@ impl Nest {
                     heads.push(inner);
                     at = inner;
                 }
+                Part::Leave { mask, nth } => {
+                    let m = &self.masks[mask];
+                    let l = &m.leaves[nth];
+                    let own = w.masks.len() - 1;
+                    if self.compared(&l.test).is_some() {
+                        let (holds, is_not) = w.holds(out, self, l.test, m.w)?;
+                        let now = copied(&w.masks[own].now);
+                        let is = LaneOp::Each { op: BinOp::And };
+                        let isnt = vector(VectorOp::AndNot);
+                        let on = if is_not != l.stays { is } else { isnt };
+                        let stay = w.each(out, on, Width::W64, &holds, &now);
+                        // Those that stay get it too, and something else once they leave.
+                        w.masks[own].has = w.catch(out, self, m, l, &now)?;
+                        w.masks[own].now = stay;
+                    } else {
+                        // All lanes that are left go at once.
+                        w.arrange(out, list);
+                        let (stays, leaves) = (build::label(out), build::label(out));
+                        let test = edit::renamed_test(&w.names, l.test);
+                        let (yes, no) = if l.stays { (stays, leaves) } else { (leaves, stays) };
+                        build::end(out, at, Term::Branch { test, yes, no });
+                        build::start(out, leaves);
+                        w.begin(out);
+                        let now = copied(&w.masks[own].now);
+                        let found = w.catch(out, self, m, l, &now)?;
+                        for (r, words) in m.caught.iter().zip(&found) {
+                            let to = copied(&w.words[r.id as usize]);
+                            w.put(out, &to, words);
+                        }
+                        w.arrange(out, list);
+                        build::end(out, leaves, Term::Jump { to: w.masks[own].after });
+                        build::start(out, stays);
+                        w.begin(out);
+                        at = stays;
+                    }
+                }
+                Part::Round { mask } => {
+                    let m = &self.masks[mask];
+                    let own = w.masks.pop()?;
+                    w.put(out, &own.kept, &own.now);
+                    for (to, from) in own.had.iter().zip(&own.has) {
+                        w.put(out, to, from);
+                    }
+                    let mut any = copied(&own.now);
+                    while any.len() > 2 {
+                        let (low, high) = any.split_at(any.len() / 2);
+                        any = w.each(out, LaneOp::Each { op: BinOp::Or }, Width::W64, low, high);
+                    }
+                    w.arrange(out, list);
+                    let any = any_of(out, &any);
+                    let leaves = build::label(out);
+                    build::end(out, at, Term::Branch { test: test(Cond::Ne, any, imm(0)), yes: heads.pop()?, no: leaves });
+                    build::start(out, leaves);
+                    w.begin(out);
+                    for (r, words) in m.caught.iter().zip(&own.has) {
+                        let to = copied(&w.words[r.id as usize]);
+                        w.put(out, &to, words);
+                    }
+                    w.arrange(out, list);
+                    build::end(out, leaves, Term::Jump { to: own.after });
+                    build::start(out, own.after);
+                    w.begin(out);
+                    at = own.after;
+                    if heads.is_empty() {
+                        w.let_go(out)?;
+                    }
+                }
                 Part::Go { .. } => {}
                 Part::Rows { block } => {
                     let insts = f.blocks[block.id as usize].insts;
                     for row in insts.first..insts.first + insts.len {
-                        if self.is_done(&f.insts[row as usize]) {
-                            w.row(f, out, self, &f.insts[row as usize])?;
+                        let inst = self.line(&f.insts[row as usize]);
+                        if self.is_done(&inst) {
+                            w.row(f, out, self, &inst)?;
                         }
                     }
                 }
@@ -2421,6 +3416,11 @@ impl Nest {
                 }
             }
         }
+        for ((t, _), words) in totals.iter().zip(&added) {
+            let x = w.lanes(out, self, t.by, width(t.s))?;
+            let sum = w.each(out, LaneOp::Each { op: BinOp::Add }, width(t.s), words, &x);
+            w.put(out, words, &sum);
+        }
         w.arrange(out, list);
         for (_, own, by) in kept {
             let rhs = imm(by.wrapping_mul(turns as i64) as u64);
@@ -2445,12 +3445,16 @@ impl Nest {
         for (r, own, _) in &kept {
             build::push(out, Inst::Move { dst: *own, src: reg(*r) });
         }
+        let totals: Vec<(Total, Reg)> = self.totals.iter().map(|t| (*t, fresh(out))).collect();
+        for (t, own) in &totals {
+            build::push(out, Inst::Move { dst: *own, src: reg(t.of) });
+        }
         let mut block = build::label(out);
         build::end(out, last, Term::Jump { to: block });
         let mut asked = Vec::new();
         for (k, turns) in self.turns.iter().enumerate() {
             let (head, next) = (build::label(out), build::label(out));
-            asked.push(self.write_loop(f, out, list, *turns, &kept, &before[k], (block, head, next))?);
+            asked.push(self.write_loop(f, out, list, *turns, &kept, &totals, &before[k], (block, head, next))?);
             block = next;
         }
         build::start(out, block);
@@ -2488,6 +3492,9 @@ impl Nest {
         for (r, own, _) in &kept {
             build::push(out, Inst::Move { dst: *r, src: reg(*own) });
         }
+        for (t, own) in &totals {
+            build::push(out, Inst::Move { dst: t.of, src: reg(*own) });
+        }
         build::end(out, old, Term::Jump { to: self.head });
         Some(asked)
     }
@@ -2501,6 +3508,7 @@ pub fn widen(f: &mut Func, spare: &mut Func, s: &mut Scratch) -> bool {
     if !(0..f.nblocks).any(|b| s.analyses.graph.reached[b] && s.analyses.loops.depth[b] > 1) {
         return false;
     }
+    let is_parted = part_ways(f, spare, s);
     let set = s.walk.lanes;
     let mut list = Regs::new();
     let Analyses { graph, live, .. } = &mut s.analyses;
@@ -2529,12 +3537,12 @@ pub fn widen(f: &mut Func, spare: &mut Func, s: &mut Scratch) -> bool {
         }
     }
     if found.is_empty() || f.nblocks + 64 * found.len() > BLOCKS / 2 {
-        return false;
+        return is_parted;
     }
     edit::copy(f, spare);
     for (n, asked) in &found {
         if n.write(f, spare, &s.analyses, &mut list, asked).is_none() {
-            return false;
+            return is_parted;
         }
     }
     if !is_whole(spare, s) {

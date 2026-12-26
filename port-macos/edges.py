@@ -5,7 +5,7 @@ what they print, and where and why they panic. Arguments name programs, or else 
 build/rattle-a64."""
 import os, re, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
-here = os.path.dirname(os.path.realpath(__file__)); COUNTS = {"main": 3 + 12 * 8, "searches": 8 * 3, "checks": 8 * 15 * 12, "blocks": 8 * 32 * 14, "pages": 6 * 5, "held": 17 * 120, "floats": 240, "finds": 480, "lanes": 240, "states": 360, "ranges": 26 * 150, "nests": 33 * 150, "quotients": 23}
+here = os.path.dirname(os.path.realpath(__file__)); COUNTS = {"main": 3 + 12 * 8, "searches": 8 * 3, "checks": 8 * 15 * 12, "blocks": 8 * 32 * 14, "pages": 6 * 5, "held": 17 * 120, "floats": 240, "finds": 480, "lanes": 240, "states": 360, "ranges": 26 * 150, "nests": 41 * 150, "quotients": 23}
 COUNTS = {name: count for name, count in COUNTS.items() if not sys.argv[1:] or name in sys.argv[1:]}
 CASES = [(name, k) for name, count in COUNTS.items() for k in range(count)]
 # What pages.rs reads. It is there before the program starts, as Rattle's programs call no function of C.

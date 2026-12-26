@@ -111,6 +111,18 @@ fn stores_ahead(o: &mut [i32], p: &mut [[i32; 3]], u: &[u8], a: &[i32], c: &[i32
     }
 }
 
+#[inline(never)]
+fn stores_again(o: &mut [u16], q: &[[u16; 8]], k: u16, len: usize) {
+    for i in 0..len {
+        let x = k.wrapping_mul(q[i][3]) ^ k;
+        o[i] = k;
+        match (x << 1).checked_sub(k) {
+            Some(y) => o[i] = y,
+            None => continue,
+        }
+    }
+}
+
 fn main() {
     let case: usize = std::env::args().nth(1).map_or(0, |a| a.parse().unwrap());
     let both = |a: u64, b: u64| mix(a) ^ b;
@@ -188,6 +200,12 @@ fn main() {
                 let mut o = words.clone();
                 stores_twice(&mut o, &mut p, &words, &words[8..], &words[..few], bb(k as u32), bb(n), bb(len));
                 sum(&mut o.iter().chain(p.iter().flatten()).map(|x| *x as u64))
+            }
+            8 => {
+                let q: Vec<[u16; 8]> = shorts.chunks_exact(8).map(|c| c.try_into().unwrap()).collect();
+                let mut o = shorts.clone();
+                stores_again(&mut o, &q, bb(k as u16), bb(len));
+                sum(&mut o.iter().map(|x| *x as u64))
             }
             _ => {
                 let mut p: Vec<[i32; 3]> = ints.chunks_exact(3).map(|c| c.try_into().unwrap()).collect();

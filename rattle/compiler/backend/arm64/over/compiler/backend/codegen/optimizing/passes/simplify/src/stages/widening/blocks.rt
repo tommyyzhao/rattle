@@ -2554,10 +2554,14 @@ fn plan_by(by: Of, a: &Analyses, head: Label, list: &mut Regs, settles: bool, on
     for way in &ways {
         p.apart = apart.iter().map(|r| *r).collect();
         p.read(by, a, way, Some(head), list)?;
+        // This comes first, as `settle` leaves one store to each place.
+        if p.stores.len() != stores {
+            return None;
+        }
         if settles {
             p.settle(by, a)?;
         }
-        if p.stores.len() != stores || !p.bests.is_empty() {
+        if !p.bests.is_empty() {
             return None;
         }
         read.push(Way {

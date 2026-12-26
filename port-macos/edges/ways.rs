@@ -20,7 +20,7 @@ fn nothing(i: usize) -> usize {
     black_box(i) * 0
 }
 
-const LOOPS: usize = 40;
+const LOOPS: usize = 43;
 const PLACES: usize = 8;
 
 macro_rules! loops {
@@ -73,6 +73,9 @@ macro_rules! loops {
                     36 => for i in 0..o.len() { let x = a[i].wrapping_mul(HIGH + 37); o[i] = if HIGH + 5 > x { x } else { 3 }; p[i][0] = if x > HIGH + 5 { HIGH + 5 } else { 1 }; },
                     37 => for i in 0..o.len() { let x = a[i].wrapping_mul(HIGH + 37); o[i] = if x > HIGH + 5 { x ^ 9 } else { x.wrapping_add(k) }; },
                     38 => for i in 0..a.len() { s = s.wrapping_add((a[i].wrapping_mul(HIGH + 37) > HIGH + 19) as $t); },
+                    39 => for i in 0..o.len() { let x = a[i] ^ k; o[i] = k; if x >= m { o[i] = x - m; } },
+                    40 => for i in 0..o.len() { let x = a[i]; o[i] = k; if x > k { o[i] = x - k; s = s.wrapping_add(1); } },
+                    41 => for i in 0..o.len() { let x = a[i]; o[i] = k; if x > k { s = s.wrapping_add(1); } else { o[i] = m; s = s.wrapping_add(3); } p[i][1] = a[i]; },
                     _ => for x in a { let mut y = *x; for t in c { y = y.wrapping_sub(*t); } if y > k { s = s.wrapping_add(1); } },
                 }
                 s

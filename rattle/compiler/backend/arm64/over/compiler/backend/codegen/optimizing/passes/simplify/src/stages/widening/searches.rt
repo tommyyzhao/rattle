@@ -449,6 +449,11 @@ pub fn spread(out: &mut Func, of: Operand, w: Width) -> Reg {
     let dst = build::fresh(out, Class::Float);
     let src = match of {
         Operand::Imm { bits } => imm(word::mul(word::low(w, bits), lanes::units(w))),
+        Operand::Reg { reg: src } if w == Width::W32 && out.classes[src.id as usize] == Class::Float => {
+            let op = LaneOp::Vector { op: VectorOp::ZipLow };
+            build::push(out, Inst::Lanes { op, w, dst, lhs: of, rhs: of });
+            return dst;
+        }
         Operand::Reg { reg: src } if w != Width::W64 => {
             let low = fresh(out);
             build::push(out, Inst::Zext { from: w, dst: low, src });

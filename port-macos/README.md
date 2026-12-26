@@ -26,6 +26,7 @@ This fork joins [rattle-foundation/rattle](https://github.com/rattle-foundation/
 ./compile.sh --proved hello.rt       # with the generator whose code is proved, which is much slower
 ./check-o3.py                        # each test program, both ways: output and exit code have to agree
 ./edges.py                           # what -O3 rewrites for arm64, at the edges of its types, against rustc
+./fuzz.py 200 5000                   # random loops, against rustc without its optimizer
 ```
 
 | File | What it does |

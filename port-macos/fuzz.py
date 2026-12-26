@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """Compares random loops built by -O3 for arm64 with rustc's: fuzz.py [PROGRAMS] [FIRST SEED]. Each program has loops over
 slices and arrays of structs, with choices, loops inside, sums, ways out and overflow. One that differs is kept, and named.
 rustc doesn't optimize here: with LLVM 23.1 its -O gives other results than its opt-level 1 for `o[i] = k; match
@@ -17,6 +18,7 @@ macro_rules! whole { ($($t:ty)*) => { $(impl Bits for $t { fn bits(self) -> u64 
 whole!(u8 i16 u16 i32 u32 i64 u64);
 macro_rules! float { ($($t:ty)*) => { $(impl Bits for $t { fn bits(self) -> u64 { if self.is_nan() { 1 } else { self.to_bits() as u64 } } fn made(x: u64) -> Self { if x % 23 == 0 { [<$t>::NAN, <$t>::INFINITY, -0.0, 0.0][(x >> 8) as usize % 4] } else { ((x >> 8) % 400) as $t / 8.0 - 20.0 } } })* } }
 float!(f32 f64);
+#[inline(never)] fn called<T: Bits>(x: T) -> T { T::made(black_box(x.bits() % 1000)) }
 """
 
 class Loop:
@@ -76,6 +78,7 @@ class Loop:
             self.names += 1; y = f"y{self.names}"; e = self.expr(1)
             by = f"{y} = {y} + c[t] * {self.expr(0)};" if self.is_float else f"{y} = {y}.wrapping_mul(3) ^ c[t];"
             self.vars.append(y); return f"let mut {y}: {self.t} = {e}; for t in 0..{r.choice(['c.len()', 'c.len()', 'n.min(c.len())'])} {{ {by} }}"
+        if x > 0.985: v = r.choice(["s", "z"]); return f"if {self.cond(1)} {{ {v} = called({v}); }}"
         return f"if {self.cond(1)} {{ {r.choice(['break', 'continue', 'return (s, z, i)'])}; }}"
     def text(self):
         r, n = self.r, self.name

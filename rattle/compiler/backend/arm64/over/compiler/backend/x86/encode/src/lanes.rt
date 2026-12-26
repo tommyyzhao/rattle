@@ -51,6 +51,11 @@ fn choose(w: &mut Words, d: u32, mask: u32, a: u32, b: u32) {
     }
 }
 
+/// Where the mask goes that `choose` is to choose by. What it makes may take its place, which saves a copy.
+fn mask_for(d: u32, a: u32, b: u32) -> u32 {
+    if d == a || d == b { T } else { d }
+}
+
 /// A constant of 8 bits, in the form that `opcode` says.
 fn spread(w: &mut Words, opcode: u32, d: u32, imm: u32) {
     w.put(opcode | (imm >> 5) << 16 | (imm % 32) << 5 | d);
@@ -121,12 +126,14 @@ fn on_floats(w: &mut Words, op: FloatLaneOp, f: Float, d: u32, a: u32, b: u32) {
             w.two(0x6E20_5800, d, d);
         }
         FloatLaneOp::Min => {
-            w.three(0x6EA0_E400 | t, T, b, a);
-            choose(w, d, T, a, b);
+            let mask = mask_for(d, a, b);
+            w.three(0x6EA0_E400 | t, mask, b, a);
+            choose(w, d, mask, a, b);
         }
         FloatLaneOp::Max => {
-            w.three(0x6EA0_E400 | t, T, a, b);
-            choose(w, d, T, a, b);
+            let mask = mask_for(d, a, b);
+            w.three(0x6EA0_E400 | t, mask, a, b);
+            choose(w, d, mask, a, b);
         }
         FloatLaneOp::Of { op } => match op {
             FloatUn::Sqrt => w.two(0x6EA1_F800 | t, d, b),

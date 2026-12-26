@@ -10,6 +10,7 @@ ghost { from RattleLemmas.Results use IfOk };
 
 mod blocks;
 mod checks;
+mod nests;
 mod searches;
 
 use crate::branches::{costly, either};
@@ -229,6 +230,10 @@ pub fn prepare_loops(
     let before = f.nblocks;
     version_loops(f, spare, s, eq, Wanted::Words)?;
     let had_none = f.nblocks == before;
+    // The loops around others go wide before those are cut in two where some test begins to fail.
+    if nests::widen(f, spare, s) {
+        walk_with_preheaders(f, spare, s, eq)?;
+    }
     flatten_map_loops(f, spare, s, eq, effort)?;
     split_and_hold(f, spare, s, eq, had_none)?;
     limit_loops(f, spare, s, eq)?;

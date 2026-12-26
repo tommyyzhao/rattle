@@ -256,11 +256,11 @@ fn number(v: Value) -> Option<u64> {
     }
 }
 
-fn bits(w: Width) -> u32 {
+pub fn bits(w: Width) -> u32 {
     word::bits(w) as u32
 }
 
-fn width(s: Size) -> Width {
+pub fn width(s: Size) -> Width {
     match s {
         Size::S32 => Width::W32,
         Size::S64 => Width::W64,
@@ -283,7 +283,7 @@ fn is_narrow(from: Width, own: bool, w: Width, is_signed: bool) -> bool {
     if own { is_signed && bits(from) <= bits(w) } else { bits(from) + is_signed as u32 <= bits(w) }
 }
 
-fn of_float(f: Float) -> Width {
+pub fn of_float(f: Float) -> Width {
     match f {
         Float::F32 => Width::W32,
         Float::F64 => Width::W64,
@@ -2270,7 +2270,7 @@ const fn of_bin(op: BinOp) -> LaneOp {
     LaneOp::Each { op }
 }
 
-const fn vector(op: VectorOp) -> LaneOp {
+pub const fn vector(op: VectorOp) -> LaneOp {
     LaneOp::Vector { op }
 }
 
@@ -2280,7 +2280,7 @@ fn halved(out: &mut Func, by: Of, op: LaneOp, w: Width, words: &[Reg]) -> Option
     each(out, by, op, w, &words[..half], &words[half..])
 }
 
-fn copied(words: &[Reg]) -> Vec<Reg> {
+pub fn copied(words: &[Reg]) -> Vec<Reg> {
     words.iter().map(|r| *r).collect()
 }
 
@@ -2953,7 +2953,7 @@ const UPPERS: u8 = 104;
 const MEETS: u8 = 107;
 
 /// The lower halves of lanes of 64 bits of two words, as one.
-const LOWERS: u8 = 108;
+pub const LOWERS: u8 = 108;
 
 /// The lesser of two floats, or a NaN if either is one, and after it the greater, of 32 bits and then of 64.
 const LEAST: u8 = 116;
@@ -2963,7 +2963,7 @@ const LEAST_OF_ALL: [u8; 4] = [97, 98, 89, 99];
 
 const DOUBLES_TO_LONGS: u8 = 110;
 
-const LONGS_TO_DOUBLES: u8 = 112;
+pub const LONGS_TO_DOUBLES: u8 = 112;
 
 /// What this makes of each two neighbors.
 fn halves(out: &mut Func, skip: u8, words: &[Reg]) -> Vec<Reg> {

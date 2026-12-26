@@ -109,7 +109,8 @@ impl Rows {
     }
 
     pub fn is_single(&self, r: Reg) -> bool {
-        self.of[r.id as usize] < MANY
+        // `blocks` names registers that aren't there yet.
+        self.of.get(r.id as usize).is_some_and(|row| *row < MANY)
     }
 
     pub fn line(&self, f: &Func, of: Operand) -> Inst {

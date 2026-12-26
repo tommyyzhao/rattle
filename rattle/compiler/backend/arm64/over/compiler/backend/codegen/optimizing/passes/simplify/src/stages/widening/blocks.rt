@@ -12,6 +12,12 @@
 //! A block may load what the old loop would not have come to, as a check would have left it before. So it stays within
 //! the pages that the turn before it has loaded from. Where one of them ends, the old loop does a turn.
 //!
+//! Where neither of two ways that a turn may go leaves the loop, and where a bound is no plain one, the wide loop takes
+//! the shortest way. Each test on it is to ask whether a register that steps is within some range, so that it is known
+//! before a block whether all its turns go that way. The numbers for that come before the blocks. These may then load
+//! all that the turns load, whatever page it is on. Where a turn may go two ways by what it has loaded, the lanes get the
+//! results of both, and each takes the one of its way.
+//!
 //! A loop that stores nothing does all blocks up to there as one. Its totals, its largest numbers and what its checks
 //! find stay on lanes, and are only looked at after the last block. If some turn may have left the loop, the registers
 //! get back what they held before the first, and the next try is of one block.
@@ -23,7 +29,7 @@ use crate::branches::copies::redirect;
 use crate::steps::keep::is_whole;
 use crate::{Scratch, edit};
 use ids::{Class, Label};
-use machine::{Float, Size, Width};
+use machine::{Float, Scale, Size, Width};
 use mid::{Addr, BLOCKS, Base, BinOp, Cond, DivOp, FloatCond, Func, Index, Inst, LaneOp, LaneSet, MAX_GROWN_INSTS, MAX_GROWN_REGS, Operand, Otherwise, Reg, Term, Test, UnOp, VectorOp};
 use mid_func::operand::{imm, reg, same, same_addr, same_start};
 use mid_func::regs::{Regs, writes};
@@ -37,6 +43,9 @@ const MAX_ROWS: u32 = 96;
 /// The most bytes of a block that one line loads or stores, and its most turns.
 const BYTES: u64 = 64;
 const MAX_TURNS: u64 = 64;
+
+/// How many bits of results a block has at least that is no shorter than it could be.
+const BUSY: u64 = 32 * 128;
 
 /// The most words that totals are kept in.
 const MAX_TOTALS: usize = 16;
@@ -71,6 +80,41 @@ enum Node {
     Select { cond: Cond, w: Width, a: Value, b: Value, yes: Value, no: Value },
     /// What arm64 does lane by lane, also with floats.
     Line { op: LaneOp, w: Width, a: Value, b: Value },
+    /// An address that goes on with the turns.
+    Place { at: Addr },
+}
+
+/// The register is from the first number on and before the second, going up and from the largest number to 0, for as long
+/// as the turns go the shortest way.
+#[derive(Clone, Copy)]
+struct Range {
+    of: Reg,
+    first: Operand,
+    end: Operand,
+}
+
+/// What comes before the blocks, of what no turn changes.
+#[derive(Clone, Copy)]
+enum Making {
+    Bin { op: BinOp, s: Size, a: Operand, b: Operand },
+    Lea { at: Addr },
+    Load { w: Width, at: Addr },
+}
+
+#[derive(Clone, Copy)]
+struct Made {
+    dst: Reg,
+    class: Class,
+    by: Making,
+}
+
+/// A test of what no turn changes, after which the turns go another way.
+#[derive(Clone, Copy)]
+struct Still {
+    cond: Cond,
+    w: Width,
+    a: Operand,
+    b: Operand,
 }
 
 /// The turn leaves the loop by a check where this holds.
@@ -160,6 +204,17 @@ struct Plan {
     keeps: bool,
     /// Whether some such choice is of where the turn is.
     finds: bool,
+    /// Whether the turns are to go the shortest way, and what tells that they do. The registers that are made for that
+    /// have the numbers from `next` on.
+    is_short: bool,
+    ranges: Vec<Range>,
+    stills: Vec<Still>,
+    made: Vec<Made>,
+    next: u32,
+    /// The rows read so far.
+    rows: u32,
+    /// What each turn on the shortest way loads or stores, whatever it loads, with what a load finds.
+    sure: Vec<(Width, Addr, Option<Value>)>,
 }
 
 /// The function and where each register is written.
@@ -168,6 +223,8 @@ struct Of<'a> {
     f: &'a Func,
     rows: &'a Rows,
     set: &'a LaneSet,
+    /// The number of the first register that a plan may make.
+    next: usize,
 }
 
 fn is_same(a: Value, b: Value) -> bool {
@@ -233,6 +290,11 @@ fn of_float(f: Float) -> Width {
     }
 }
 
+/// Whether the test is of a register that steps.
+fn is_one_step(a: Value, b: Value) -> bool {
+    matches!(a, Value::Step { .. }) || matches!(b, Value::Step { .. })
+}
+
 impl Plan {
     fn new(head: Label) -> Plan {
         Plan {
@@ -254,7 +316,209 @@ impl Plan {
             best: None,
             keeps: false,
             finds: false,
+            is_short: false,
+            ranges: Vec::new(),
+            stills: Vec::new(),
+            made: Vec::new(),
+            next: 0,
+            rows: 0,
+            sure: Vec::new(),
         }
+    }
+
+    /// A register that has this before the blocks.
+    fn make(&mut self, class: Class, by: Making) -> Operand {
+        for m in &self.made {
+            let is_same = match (m.by, by) {
+                (Making::Bin { op, s, a, b }, Making::Bin { op: own, s: size, a: x, b: y }) => {
+                    op == own && s == size && same(a, x) && same(b, y)
+                }
+                (Making::Lea { at }, Making::Lea { at: own }) => same_addr(at, own),
+                (Making::Load { w, at }, Making::Load { w: own, at: from }) => w == own && same_addr(at, from),
+                _ => false,
+            };
+            if is_same && m.class == class {
+                return reg(m.dst);
+            }
+        }
+        let dst = Reg { id: self.next + self.made.len() as u32 };
+        self.made.push(Made { dst, class, by });
+        reg(dst)
+    }
+
+    /// The sum of two numbers that no turn changes, or the difference.
+    fn made_sum(&mut self, a: Operand, b: Operand, is_less: bool) -> Operand {
+        match (a, b) {
+            (Operand::Imm { bits }, Operand::Imm { bits: by }) => {
+                imm(if is_less { bits.wrapping_sub(by) } else { bits.wrapping_add(by) })
+            }
+            (_, Operand::Imm { bits: 0 }) => a,
+            (_, Operand::Imm { bits }) => {
+                let by = if is_less { 0u64.wrapping_sub(bits) } else { bits };
+                self.make(Class::Int, Making::Bin { op: BinOp::Add, s: Size::S64, a, b: imm(by) })
+            }
+            (Operand::Imm { bits: 0 }, _) if !is_less => b,
+            _ => {
+                let op = if is_less { BinOp::Sub } else { BinOp::Add };
+                self.make(Class::Int, Making::Bin { op, s: Size::S64, a, b })
+            }
+        }
+    }
+
+    /// Whether the register is loaded before the blocks, when all their tests are done.
+    fn is_loaded(&self, of: Operand) -> bool {
+        self.made.iter().any(|m| matches!(m.by, Making::Load { .. }) && same(reg(m.dst), of))
+    }
+
+    /// The register whose number the value is, or is less, and what that is added to or taken from.
+    fn affine(&mut self, v: Value, depth: u32) -> Option<(Reg, bool, Operand)> {
+        match v {
+            Value::Step { of, add, plus } => {
+                let base = match plus {
+                    Some(plus) => self.made_sum(reg(plus), imm(add as u64), false),
+                    None => imm(add as u64),
+                };
+                Some((of, false, base))
+            }
+            Value::Node { nth } if depth > 0 => match self.nodes[nth] {
+                Node::Not { s: Size::S64, of } => {
+                    let (of, falls, base) = self.affine(of, depth - 1)?;
+                    Some((of, !falls, self.made_sum(imm(u64::MAX), base, true)))
+                }
+                Node::Place { at: Addr { base: Base::Reg { reg: base }, index: Index::Scaled { reg: index, scale: Scale::X1 }, disp } } => {
+                    let does_step = |r: Reg| self.written.iter().any(|w| w.id == r.id);
+                    let (of, by) = match (does_step(base), does_step(index)) {
+                        (false, true) => (index, base),
+                        (true, false) => (base, index),
+                        _ => return None,
+                    };
+                    Some((of, false, self.made_sum(reg(by), imm(disp as i64 as u64), false)))
+                }
+                Node::Bin { op: op @ (BinOp::Add | BinOp::Sub), s: Size::S64, a, b } => {
+                    let is_less = op == BinOp::Sub;
+                    match (a, b) {
+                        (Value::Fixed { of: by }, v) if !self.is_loaded(by) => {
+                            let (of, falls, base) = self.affine(v, depth - 1)?;
+                            Some((of, falls != is_less, self.made_sum(by, base, is_less)))
+                        }
+                        (v, Value::Fixed { of: by }) if !self.is_loaded(by) => {
+                            let (of, falls, base) = self.affine(v, depth - 1)?;
+                            Some((of, falls, self.made_sum(base, by, is_less)))
+                        }
+                        _ => None,
+                    }
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Notes a test after which the turn doesn't go the shortest way.
+    fn range(&mut self, cond: Cond, w: Width, a: Value, b: Value) -> Option<()> {
+        if let (Value::Fixed { of: a }, Value::Fixed { of: b }) = (a, b) {
+            if self.is_loaded(a) || self.is_loaded(b) {
+                return None;
+            }
+            self.stills.push(Still { cond, w, a, b });
+            return Some(());
+        }
+        if w != Width::W64 {
+            return None;
+        }
+        let (v, end, cond) = match (a, b) {
+            (v, Value::Fixed { of }) => (v, of, negated(cond)),
+            (Value::Fixed { of }, v) => (v, of, negated(swapped(cond))),
+            _ => return None,
+        };
+        if self.is_loaded(end) {
+            return None;
+        }
+        let (of, falls, base) = self.affine(v, 4)?;
+        let least = imm(1 << 63);
+        let (first, end) = match cond {
+            Cond::Ult => (imm(0), end),
+            Cond::Ule => (imm(0), self.made_sum(end, imm(1), false)),
+            Cond::Uge => (end, imm(0)),
+            Cond::Ugt => (self.made_sum(end, imm(1), false), imm(0)),
+            Cond::Slt => (least, end),
+            Cond::Sle => (least, self.made_sum(end, imm(1), false)),
+            Cond::Sge => (end, least),
+            Cond::Sgt => (self.made_sum(end, imm(1), false), least),
+            Cond::Ne => (self.made_sum(end, imm(1), false), end),
+            _ => return None,
+        };
+        let (first, end) = if falls {
+            let past = self.made_sum(base, imm(1), false);
+            (self.made_sum(past, end, true), self.made_sum(past, first, true))
+        } else {
+            (self.made_sum(first, base, true), self.made_sum(end, base, true))
+        };
+        if !self.ranges.iter().any(|r| r.of.id == of.id && same(r.first, first) && same(r.end, end)) {
+            self.ranges.push(Range { of, first, end });
+        }
+        Some(())
+    }
+
+    /// The address with what a base or index that no turn changes adds to it made before the blocks, and whether it is
+    /// the same in each turn.
+    fn place_made(&mut self, addr: Addr) -> Option<(Addr, bool)> {
+        let mut at = Addr { index: Index::None, ..addr };
+        let mut is_still = true;
+        if let Base::Reg { reg: base } = addr.base {
+            match self.value(reg(base)) {
+                Value::Fixed { of: of @ Operand::Reg { reg } } if !self.is_loaded(of) => at.base = Base::Reg { reg },
+                Value::Step { of, add, plus: None } => {
+                    at.base = Base::Reg { reg: of };
+                    at.disp = moved(at.disp, add)?;
+                    is_still = false;
+                }
+                Value::Node { nth } => {
+                    let Node::Place { at: from } = self.nodes[nth] else {
+                        return None;
+                    };
+                    at = Addr { disp: moved(from.disp, addr.disp as i64)?, ..from };
+                    is_still = false;
+                }
+                _ => return None,
+            }
+        }
+        if let Index::Scaled { reg: index, scale } = addr.index {
+            match self.value(reg(index)) {
+                Value::Fixed { of: of @ Operand::Reg { reg: by } } if !self.is_loaded(of) => {
+                    self.add_to_base(&mut at, Index::Scaled { reg: by, scale })?;
+                }
+                Value::Step { of, add, plus } => {
+                    if !matches!(at.index, Index::None) {
+                        return None;
+                    }
+                    if let Some(plus) = plus {
+                        if !is_still {
+                            return None;
+                        }
+                        self.add_to_base(&mut at, Index::Scaled { reg: plus, scale })?;
+                    }
+                    at.index = Index::Scaled { reg: of, scale };
+                    at.disp = moved(at.disp, add.checked_mul(times(scale))?)?;
+                    is_still = false;
+                }
+                _ => return None,
+            }
+        }
+        Some((at, is_still))
+    }
+
+    fn add_to_base(&mut self, at: &mut Addr, index: Index) -> Option<()> {
+        if let Base::Reg { reg: base } = at.base && self.written.iter().any(|r| r.id == base.id) && matches!(at.index, Index::None) {
+            // The base steps, so this goes beside it.
+            at.index = index;
+            return Some(());
+        }
+        let Operand::Reg { reg: base } = self.make(Class::Int, Making::Lea { at: Addr { index, disp: 0, ..*at } }) else {
+            return None;
+        };
+        at.base = Base::Reg { reg: base };
+        Some(())
     }
 
     fn note_written(&mut self, by: Of, a: &Analyses, list: &mut Regs) {
@@ -414,10 +678,14 @@ impl Plan {
     /// Whether the register has the value from the first turn on, whichever way that turn went. A block comes after it.
     fn is_set_once(&mut self, r: Reg, of: Operand) -> bool {
         self.loads_first = false;
-        matches!(of, Operand::Reg { reg } if reg.id == r.id) || (self.latches.len() == 1 && self.rare.is_none() && self.best.is_none())
+        matches!(of, Operand::Reg { reg } if reg.id == r.id)
+            || (self.latches.len() == 1 && self.rare.is_none() && self.best.is_none() && !self.is_short)
     }
 
     fn row(&mut self, f: &Func, inst: &Inst, list: &mut Regs) -> Option<()> {
+        if self.is_short && self.short_row(f, inst)? {
+            return Some(());
+        }
         let (dst, value) = match *inst {
             Inst::Nop => return Some(()),
             Inst::Copy { .. } | Inst::Bulk { .. } | Inst::Call { .. } | Inst::Havoc { .. } => return None,
@@ -510,6 +778,184 @@ impl Plan {
         };
         self.known.push((dst, value));
         Some(())
+    }
+
+    /// Whether each turn also reads or writes there, or not far from there on either side.
+    fn is_within(&self, w: Width, at: Addr) -> bool {
+        let ends = |own: Width, disp: i32| disp as i64 + word::bytes(own) as i64;
+        let near = |own: &Addr| same_start(*own, at) && (own.disp as i64 - at.disp as i64).abs() < PAGE as i64 / 4;
+        self.sure.iter().any(|(_, own, _)| near(own) && own.disp <= at.disp)
+            && self.sure.iter().any(|(own, from, _)| near(from) && ends(*own, from.disp) >= ends(w, at.disp))
+    }
+
+    /// Reads the turns from this block on up to another, where each goes the shortest way, or both ways if what is loaded
+    /// tells which.
+    fn walk(&mut self, by: Of, a: &Analyses, way: &Shortest, from: Label, to: Label, list: &mut Regs, depth: u32) -> Option<()> {
+        let f = by.f;
+        // A whole turn begins where it ends.
+        let (mut block, mut begins) = (from, depth == MAX_FORKS);
+        while block.id != to.id || begins {
+            begins = false;
+            if !a.loops.is_in(self.head, block) || has_call(f, block) {
+                return None;
+            }
+            let insts = f.blocks[block.id as usize].insts;
+            self.rows += insts.len;
+            if self.rows > MAX_SHORT {
+                return None;
+            }
+            for row in insts.first..insts.first + insts.len {
+                self.row(f, &f.insts[row as usize], list)?;
+            }
+            block = match f.blocks[block.id as usize].term {
+                Term::Jump { to } => to,
+                Term::Branch { test: Test::Int { cond, w, lhs, rhs }, yes, no } => {
+                    let head = self.head;
+                    let stays = |b: Label| a.loops.contains(&a.graph, head, b) && !has_call(f, b);
+                    let takes = match (stays(yes), stays(no)) {
+                        (true, true) => way.takes_yes[block.id as usize],
+                        (true, false) => true,
+                        (false, true) => false,
+                        (false, false) => return None,
+                    };
+                    let (cond_out, next, out) = if takes { (negated(cond), yes, no) } else { (cond, no, yes) };
+                    let (x, y) = (self.value(lhs), self.value(rhs));
+                    if !stays(yes) || !stays(no) {
+                        self.test(by, cond_out, w, lhs, rhs, out)?;
+                        next
+                    } else if self.range(cond_out, w, x, y).is_some() {
+                        next
+                    } else {
+                        let join = way.joins[block.id as usize];
+                        if depth == 0 || !(join.id == to.id || stays(join)) {
+                            return None;
+                        }
+                        self.both(by, a, way, (cond, w, x, y), [yes, no], join, list, depth - 1)?;
+                        join
+                    }
+                }
+                _ => return None,
+            };
+        }
+        Some(())
+    }
+
+    /// Reads both ways up to where they join.
+    fn both(
+        &mut self,
+        by: Of,
+        a: &Analyses,
+        way: &Shortest,
+        test: (Cond, Width, Value, Value),
+        ways: [Label; 2],
+        join: Label,
+        list: &mut Regs,
+        depth: u32,
+    ) -> Option<()> {
+        let (known, stores, was_common) = (self.known.len(), self.stores.len(), self.is_common);
+        self.is_common = false;
+        let mut found: Vec<(Vec<(Reg, Value)>, Vec<Store>)> = Vec::new();
+        for from in ways {
+            // What is stored on one way isn't there on the other.
+            self.walk(by, a, way, from, join, list, depth)?;
+            let own = self.known[known..].iter().map(|k| *k).collect();
+            let put = self.stores[stores..].iter().map(|s| *s).collect();
+            self.known.truncate(known);
+            self.stores.truncate(stores);
+            found.push((own, put));
+        }
+        self.is_common = was_common;
+        let (Some((no, no_puts)), Some((yes, yes_puts))) = (found.pop(), found.pop()) else {
+            return None;
+        };
+        let (cond, w, x, y) = test;
+        let mut all: Vec<(Reg, Value)> = Vec::new();
+        for (r, _) in yes.iter().chain(&no) {
+            if all.iter().any(|(own, _)| own.id == r.id) {
+                continue;
+            }
+            let last = |own: &Vec<(Reg, Value)>| own.iter().rev().find(|(of, _)| of.id == r.id).map(|(_, v)| *v);
+            let was = self.value(reg(*r));
+            let (yes, no) = (last(&yes).unwrap_or(was), last(&no).unwrap_or(was));
+            let value = if is_same(yes, no) {
+                yes
+            } else if matches!(yes, Value::Unknown) || matches!(no, Value::Unknown) {
+                Value::Unknown
+            } else {
+                self.node(Node::Select { cond, w, a: x, b: y, yes, no })
+            };
+            all.push((*r, value));
+        }
+        self.known.extend(all);
+        // Each place gets what it has where a way doesn't store there.
+        for s in yes_puts.iter().chain(no_puts.iter().filter(|s| !yes_puts.iter().any(|t| same_addr(t.at, s.at)))) {
+            let is_own = |t: &Store| same_addr(t.at, s.at) && t.w == s.w;
+            let here = self.sure.iter().find(|(w, at, value)| *w == s.w && same_addr(*at, s.at) && value.is_some()).and_then(|(_, _, value)| *value);
+            let of = |puts: &Vec<Store>| {
+                let mut own = puts.iter().filter(|t| is_own(*t));
+                match (own.next(), own.next()) {
+                    (Some(t), None) => Some(t.src),
+                    (None, _) => here,
+                    _ => None,
+                }
+            };
+            let (yes, no) = (of(&yes_puts)?, of(&no_puts)?);
+            let src = if is_same(yes, no) { yes } else { self.node(Node::Select { cond, w, a: x, b: y, yes, no }) };
+            self.stores.push(Store { w: s.w, at: s.at, src });
+        }
+        Some(())
+    }
+
+    /// Reads a line that is taken otherwise on the shortest way. Gives whether it is one.
+    fn short_row(&mut self, f: &Func, inst: &Inst) -> Option<bool> {
+        let (dst, value) = match *inst {
+            Inst::Store { w, addr, src } => {
+                let (at, _) = self.place_made(addr)?;
+                self.stores.push(Store { w, at, src: self.value(src) });
+                if self.is_common {
+                    self.sure.push((w, at, None));
+                }
+                return Some(true);
+            }
+            Inst::Load { w, dst, addr } => {
+                if !self.stores.is_empty() {
+                    return None;
+                }
+                let value = match self.place_made(addr) {
+                    Some((at, is_still)) => {
+                        if !self.is_common && !self.is_within(w, at) {
+                            return None;
+                        }
+                        let value = if is_still {
+                            Value::Fixed { of: self.make(f.classes[dst.id as usize], Making::Load { w, at }) }
+                        } else {
+                            self.node(Node::Load { w, at })
+                        };
+                        if self.is_common {
+                            self.sure.push((w, at, Some(value)));
+                        }
+                        value
+                    }
+                    None => return None,
+                };
+                self.loads_first &= self.asks.is_empty();
+                (dst, value)
+            }
+            Inst::Lea { dst, addr } => match self.place_made(addr) {
+                Some((at, true)) => (dst, Value::Fixed { of: self.make(Class::Int, Making::Lea { at }) }),
+                Some((at, false)) if matches!(at.index, Index::Scaled { .. }) => (dst, self.node(Node::Place { at })),
+                _ => return Some(false),
+            },
+            Inst::Bin { op, s, dst, lhs, rhs } => match (self.value(lhs), self.value(rhs)) {
+                (Value::Fixed { of: a }, Value::Fixed { of: b }) if !self.is_loaded(a) && !self.is_loaded(b) => {
+                    (dst, Value::Fixed { of: self.make(Class::Int, Making::Bin { op, s, a, b }) })
+                }
+                _ => return Some(false),
+            },
+            _ => return Some(false),
+        };
+        self.known.push((dst, value));
+        Some(true)
     }
 
     fn extended(&mut self, from: Width, is_signed: bool, dst: Reg, src: Reg) -> Value {
@@ -958,8 +1404,24 @@ impl Plan {
     fn test(&mut self, by: Of, cond: Cond, w: Width, lhs: Operand, rhs: Operand, out: Label) -> Option<()> {
         let (a, b) = (self.value(lhs), self.value(rhs));
         let known = self.known.len();
+        if self.is_short {
+            if self.range(cond, w, a, b).is_some() {
+                return Some(());
+            }
+            if !self.is_common || !ends_there(by.f, out) {
+                return None;
+            }
+            let ask = self.ask_of(by, cond, w, a, b);
+            self.asks.push(ask);
+            return Some(());
+        }
         match (a, b) {
-            (Value::Fixed { .. }, Value::Fixed { .. }) => return Some(()),
+            (Value::Fixed { .. }, Value::Fixed { .. }) => {
+                // The turn before has passed it, if it came by here.
+                self.loads_first = false;
+                return if self.is_common { Some(()) } else { None };
+            }
+            _ if !self.is_common && self.rare.is_some() && is_one_step(a, b) => return None,
             (Value::Step { of, add, plus }, Value::Fixed { of: end }) if w == Width::W64 => {
                 self.bounds.push(Bound { cond, of, add, plus, end, out, known });
                 return Some(());
@@ -1080,6 +1542,11 @@ impl Plan {
                 },
             }
         }
+        for r in &self.ranges {
+            if !self.step(r.of).unsigned_abs().is_power_of_two() {
+                return None;
+            }
+        }
         if self.bounds.iter().all(|b| self.suits(b)) { Some(()) } else { None }
     }
 
@@ -1169,7 +1636,15 @@ impl Plan {
                 }
             }
         }
-        self.turns >= 8 && !self.bounds.is_empty()
+        if self.is_short {
+            // Where a turn has much to do, short blocks go as fast, and leave fewer turns to the old loop.
+            let widths = self.nodes.iter().filter_map(|n| if let Node::Load { w, .. } = n { Some(*w) } else { None });
+            let least = widths.chain(self.stores.iter().map(|s| s.w)).map(word::bytes).min().unwrap_or(1) as u64;
+            while self.turns * least > 16 && self.turns > 4 && self.turns * self.nodes.len() as u64 * most as u64 > BUSY {
+                self.turns /= 2;
+            }
+        }
+        (self.turns >= 8 || (self.is_short && self.turns >= 4)) && !(self.bounds.is_empty() && self.ranges.is_empty())
     }
 
     /// Reads these blocks of a turn. The last goes on to `to`, or in two ways.
@@ -1314,6 +1789,103 @@ fn plan(by: Of, a: &Analyses, head: Label, list: &mut Regs, settles: bool) -> Op
         .or_else(|| plan_by(by, a, head, list, settles, Some(1)))
         .or_else(|| plan_by(by, a, head, list, settles, Some(0)))
         .or_else(|| plan_by(by, a, head, list, settles, Some(KEEPS)).filter(|p| p.finds))
+        .or_else(|| plan_short(by, a, head, list, settles))
+}
+
+/// The most rows of the shortest way.
+const MAX_SHORT: u32 = 256;
+
+/// How many forks may lie within each other.
+const MAX_FORKS: u32 = 6;
+
+/// For each block of a loop that ends with a test, whether the way with the fewest rows and tests goes on where that
+/// holds, and where its two ways join. A test whether two numbers are the same seldom finds that.
+#[derive(Drop)]
+struct Shortest {
+    takes_yes: Vec<bool>,
+    joins: Vec<Label>,
+}
+
+impl Shortest {
+    fn new(f: &Func, a: &Analyses, head: Label) -> Shortest {
+        let far = u32::MAX;
+        let mut costs: Vec<u32> = (0..f.nblocks).map(|_| far).collect();
+        let mut way = Shortest { takes_yes: vec![false; f.nblocks], joins: (0..f.nblocks).map(|_| head).collect() };
+        let rank = |b: Label| if b.id == head.id { far } else { a.graph.rank[b.id as usize] };
+        for i in (0..a.graph.norder).rev() {
+            let block = a.graph.order[i];
+            let k = block.id as usize;
+            if !a.loops.is_in(head, block) || has_call(f, block) {
+                continue;
+            }
+            // What comes later has its cost already.
+            let cost_of = |to: Label| {
+                if to.id == head.id {
+                    0
+                } else if a.loops.contains(&a.graph, head, to) && rank(to) > a.graph.rank[k] {
+                    costs[to.id as usize]
+                } else {
+                    far
+                }
+            };
+            let after = match f.blocks[k].term {
+                Term::Jump { to } => {
+                    way.joins[k] = to;
+                    cost_of(to)
+                }
+                Term::Branch { test, yes, no } => {
+                    let (x, y) = (cost_of(yes), cost_of(no));
+                    way.joins[k] = match (x < far, y < far) {
+                        (true, true) => {
+                            let (mut at, mut other) = (yes, no);
+                            while at.id != other.id {
+                                if rank(at) < rank(other) {
+                                    at = way.joins[at.id as usize];
+                                } else {
+                                    other = way.joins[other.id as usize];
+                                }
+                            }
+                            at
+                        }
+                        (true, false) => yes,
+                        _ => no,
+                    };
+                    let (x, y) = match test {
+                        Test::Int { cond: Cond::Eq, .. } => (x.saturating_add(16), y),
+                        Test::Int { cond: Cond::Ne, .. } => (x, y.saturating_add(16)),
+                        _ => (x, y),
+                    };
+                    way.takes_yes[k] = x <= y;
+                    x.min(y).saturating_add(3)
+                }
+                _ => far,
+            };
+            costs[k] = after.saturating_add(f.blocks[k].insts.len);
+        }
+        way
+    }
+}
+
+fn plan_short(by: Of, a: &Analyses, head: Label, list: &mut Regs, settles: bool) -> Option<Plan> {
+    let mut p = Plan::new(head);
+    p.is_short = true;
+    p.next = by.next as u32;
+    p.note_written(by, a, list);
+    for b in 0..by.f.nblocks {
+        let from = Label { id: b as u32 };
+        if a.loops.contains(&a.graph, head, from) && leads_to(by.f, from, head) {
+            p.latches.push(from);
+        }
+    }
+    p.walk(by, a, &Shortest::new(by.f, a, head), head, head, list, MAX_FORKS)?;
+    if p.ranges.is_empty() || p.nodes.is_empty() {
+        return None;
+    }
+    if !settles {
+        return Some(p);
+    }
+    p.settle(by, a)?;
+    if p.stores.is_empty() && p.sums.is_empty() { None } else { p.sized() }
 }
 
 /// Not one of two ways, but the only one, where a search keeps what it has.
@@ -1366,6 +1938,13 @@ fn plan_by(by: Of, a: &Analyses, head: Label, list: &mut Regs, settles: bool, on
         best: None,
         keeps: only == Some(KEEPS),
         finds: false,
+        is_short: false,
+        ranges: Vec::new(),
+        stills: Vec::new(),
+        made: Vec::new(),
+        next: 0,
+        rows: 0,
+        sure: Vec::new(),
     };
     let mut rows = 0;
     for blocks in [&path].into_iter().chain(&ways) {
@@ -1922,6 +2501,16 @@ impl Maker {
                 // Bits are the same of any width.
                 let is_each = matches!(op, LaneOp::Each { .. });
                 each(out, by, op, if is_each { Width::W64 } else { w }, &x, &y)
+            }
+            Node::Set { cond, w: own, a, b } if bits(own) <= bits(w) => {
+                let (mask, is_not) = self.mask(out, by, p, cond, own, a, b)?;
+                let mask = self.widened(out, by, mask, own, w, true)?;
+                let one = self.still(out, imm(1), w);
+                if is_not {
+                    each(out, by, vector(VectorOp::AndNot), Width::W64, &mask, &one)
+                } else {
+                    each(out, by, of_bin(BinOp::And), Width::W64, &mask, &one)
+                }
             }
             Node::Select { cond, w: own, a, b, yes, no } if bits(own) <= bits(w) => {
                 if let (Some(of), true) = (p.distance_of(by, node), own == w) {
@@ -2615,6 +3204,50 @@ impl Plan {
         all
     }
 
+    /// Writes what the shortest way needs before the blocks but what is loaded, and the tests that the next turns go it.
+    /// Gives the turns that are left to each range.
+    fn end_by_ranges(&self, out: &mut Func, block: Label, yes: Label, no: Label, wait: Label) -> Vec<Reg> {
+        let (mut block, mut all) = (block, Vec::new());
+        self.write_made(out, false);
+        let mut go_on = |out: &mut Func, test: Test, no: Label| {
+            let next = build::label(out);
+            build::end(out, block, Term::Branch { test, yes: next, no });
+            build::start(out, next);
+            block = next;
+        };
+        for t in &self.stills {
+            go_on(out, Test::Int { cond: negated(t.cond), w: t.w, lhs: t.a, rhs: t.b }, wait);
+        }
+        for r in &self.ranges {
+            let step = self.step(r.of);
+            let left = if step > 0 {
+                bin(out, BinOp::Sub, r.end, reg(r.of))
+            } else {
+                let from = bin(out, BinOp::Sub, reg(r.of), r.first);
+                bin(out, BinOp::Add, reg(from), imm(1))
+            };
+            go_on(out, test(Cond::Uge, left, step.unsigned_abs() * self.turns), no);
+            let len = bin(out, BinOp::Sub, r.end, r.first);
+            go_on(out, Test::Int { cond: Cond::Ule, w: Width::W64, lhs: reg(left), rhs: reg(len) }, wait);
+            all.push(left);
+        }
+        build::end(out, block, Term::Jump { to: yes });
+        all
+    }
+
+    fn write_made(&self, out: &mut Func, loads: bool) {
+        for m in &self.made {
+            let inst = match m.by {
+                Making::Bin { op, s, a, b } => Inst::Bin { op, s, dst: m.dst, lhs: a, rhs: b },
+                Making::Lea { at } => Inst::Lea { dst: m.dst, addr: at },
+                Making::Load { w, at } => Inst::Load { w, dst: m.dst, addr: at },
+            };
+            if matches!(m.by, Making::Load { .. }) == loads {
+                build::push(out, inst);
+            }
+        }
+    }
+
     /// Ends the block after the last one of lanes: by the first bound that its last turn has come to, or by the next try.
     fn end_by_exits(&self, out: &mut Func, block: Label, next: Label) {
         let mut block = block;
@@ -2657,6 +3290,16 @@ impl Plan {
     /// byte before is one that the turn before has loaded.
     fn paged(&self, out: &mut Func, loads: &[(Width, Addr)]) -> Reg {
         let mut least: Option<Reg> = None;
+        if self.is_short {
+            // What is loaded once has to keep apart from what these turns store.
+            let widest = self.stores.iter().map(|s| word::bytes(s.w) as u64).max();
+            let all = fresh(out);
+            build::push(out, Inst::Move { dst: all, src: imm(widest.map_or(1 << 32, |w| PAGE / w)) });
+            least = Some(all);
+            if self.asks.is_empty() {
+                return all;
+            }
+        }
         for (w, at) in loads {
             let next = fresh(out);
             build::push(out, Inst::Lea { dst: next, addr: *at });
@@ -2687,6 +3330,23 @@ impl Plan {
     /// Gives the block that goes on, or nothing if they are known to meet.
     fn part(&self, out: &mut Func, loads: &[(Width, Addr)], block: Label, no: Label) -> Option<Label> {
         let mut block = block;
+        for s in &self.stores {
+            for m in &self.made {
+                let Making::Load { w, at } = m.by else {
+                    continue;
+                };
+                let (to, by) = (fresh(out), fresh(out));
+                build::push(out, Inst::Lea { dst: to, addr: at });
+                build::push(out, Inst::Lea { dst: by, addr: s.at });
+                let gap = bin(out, BinOp::Sub, reg(to), reg(by));
+                let past = bin(out, BinOp::Sub, reg(gap), imm(PAGE));
+                let next = build::label(out);
+                let test = test(Cond::Ule, past, 0u64.wrapping_sub(PAGE + word::bytes(w) as u64));
+                build::end(out, block, Term::Branch { test, yes: next, no });
+                build::start(out, next);
+                block = next;
+            }
+        }
         for (k, s) in self.stores.iter().enumerate() {
             let others = self.stores[..k].iter().map(|t| (t.w, t.at, true));
             for (w, at, is_store) in loads.iter().map(|(w, at)| (*w, *at, false)).chain(others) {
@@ -2779,9 +3439,14 @@ impl Plan {
 
         build::start(out, near);
         let parted = build::label(out);
-        let ahead = self.end_by_bounds(out, near, parted, never);
+        let ahead = if self.is_short {
+            self.end_by_ranges(out, near, parted, never, wait)
+        } else {
+            self.end_by_bounds(out, near, parted, never)
+        };
         build::start(out, parted);
         let last = self.part(out, &before.loads, parted, never)?;
+        self.write_made(out, true);
         let paged = self.paged(out, &before.loads);
         let next = bin(out, BinOp::Add, reg(paged), imm(!self.loads_first as u64));
         set(out, left, reg(next));
@@ -2797,6 +3462,11 @@ impl Plan {
             }
             let whole = bin(out, BinOp::Sub, reg(*ahead), imm(!self.ends_whole(k) as u64));
             let own = bin(out, BinOp::Shr, reg(whole), imm(by_turns + step.trailing_zeros() as u64));
+            blocks = lesser(out, blocks, own);
+        }
+        for (r, ahead) in self.ranges.iter().zip(&ahead) {
+            let step = self.step(r.of).unsigned_abs();
+            let own = bin(out, BinOp::Shr, reg(*ahead), imm(by_turns + step.trailing_zeros() as u64));
             blocks = lesser(out, blocks, own);
         }
         let whole = blocks;
@@ -2856,7 +3526,7 @@ impl Plan {
         for s in &self.sums {
             added.push(m.lanes_of(out, by, self, s.by, s.w)?);
         }
-        if !m.is_worth_it() {
+        if !self.is_short && !m.is_worth_it() {
             return None;
         }
         let clear = m.all_clear(out, by)?.map(|words| any_of(out, &words));
@@ -3089,7 +3759,7 @@ impl Plan {
             m.ask(out, by, self, *ask)?;
         }
         m.ask_tops(out, by, self)?;
-        if !m.is_worth_it() {
+        if !self.is_short && !m.is_worth_it() {
             return None;
         }
         // Where the lines that add to registers begin and end.
@@ -3251,6 +3921,15 @@ impl Plan {
     }
 }
 
+/// Adds the registers that the plans have named.
+fn name_made(out: &mut Func, found: &[(Plan, Maker)], last: Option<&Plan>) {
+    for p in found.iter().map(|(p, _)| p).chain(last) {
+        for m in &p.made {
+            build::fresh(out, m.class);
+        }
+    }
+}
+
 /// Returns whether some loop got a wide loop. The function is then no longer in SSA form.
 pub fn widen(f: &mut Func, spare: &mut Func, s: &mut Scratch) -> bool {
     if s.stopped || lanes::is_empty(&s.walk.lanes) || f.ninsts > MAX_GROWN_INSTS / 2 || f.nregs > MAX_GROWN_REGS / 2 {
@@ -3263,7 +3942,7 @@ pub fn widen(f: &mut Func, spare: &mut Func, s: &mut Scratch) -> bool {
     for i in 0..s.analyses.graph.norder {
         let head = s.analyses.graph.order[i];
         if s.analyses.loops.is_head[head.id as usize] {
-            if plan(Of { f, rows: &rows, set: &set }, &s.analyses, head, &mut list, false).is_some() {
+            if plan(Of { f, rows: &rows, set: &set, next: f.nregs }, &s.analyses, head, &mut list, false).is_some() {
                 heads.push(head);
             }
         }
@@ -3273,7 +3952,7 @@ pub fn widen(f: &mut Func, spare: &mut Func, s: &mut Scratch) -> bool {
     }
     let Analyses { graph, live, .. } = &mut s.analyses;
     live.fill(graph, f);
-    let by = Of { f, rows: &rows, set: &set };
+    let mut by = Of { f, rows: &rows, set: &set, next: f.nregs };
     let mut found: Vec<(Plan, Maker)> = Vec::new();
     for head in heads {
         let Some(p) = plan(by, &s.analyses, head, &mut list, true) else {
@@ -3281,9 +3960,12 @@ pub fn widen(f: &mut Func, spare: &mut Func, s: &mut Scratch) -> bool {
         };
         // The first try finds what the loop needs before it, and is thrown away.
         edit::copy(f, spare);
+        name_made(spare, &found, Some(&p));
         if let Some(m) = p.write(spare, by, &s.analyses, &Maker::new(p.turns)) {
             edit::copy(f, spare);
+            name_made(spare, &found, Some(&p));
             if p.write(spare, by, &s.analyses, &m).is_some() {
+                by.next += p.made.len();
                 found.push((p, m));
             }
         }
@@ -3292,6 +3974,7 @@ pub fn widen(f: &mut Func, spare: &mut Func, s: &mut Scratch) -> bool {
         return false;
     }
     edit::copy(f, spare);
+    name_made(spare, &found, None);
     for (p, m) in &found {
         if p.write(spare, by, &s.analyses, m).is_none() {
             return false;

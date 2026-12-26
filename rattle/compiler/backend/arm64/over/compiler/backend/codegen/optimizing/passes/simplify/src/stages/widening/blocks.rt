@@ -2743,9 +2743,7 @@ impl Maker {
         let words = if limit != 0 {
             // The sum with a constant overflows for the numbers past this one.
             let end = if limit > 0 { signed(w, largest(w, true)) - limit } else { signed(w, largest(w, true) + 1) - limit };
-            let end = self.still(out, imm(word::low(w, end as u64)), w);
-            let (high, low) = if limit > 0 { (&x, &end) } else { (&end, &x) };
-            each(out, by, LaneOp::Test { cond: Cond::Sgt }, w, high, low)?
+            return self.ask_end(out, by, x, w, if limit > 0 { Cond::Sgt } else { Cond::Slt }, word::low(w, end as u64));
         } else {
             let y = self.lanes_of(out, by, p, b, w)?;
             match (is_signed, op) {
@@ -2766,6 +2764,25 @@ impl Maker {
         Some(())
     }
 
+    /// Notes that no lane is past `end`. The furthest lanes of the block say that for all of them.
+    fn ask_end(&mut self, out: &mut Func, by: Of, words: Vec<Reg>, w: Width, cond: Cond, end: u64) -> Option<()> {
+        let mut words = words;
+        let further = LaneOp::Choose { cond };
+        while words.len() > 2 && lanes::has(by.set, further, w) {
+            words = halved(out, by, further, w, &words)?;
+        }
+        let end = self.still(out, imm(end), w);
+        let end = &end[..words.len()];
+        let past = match cond {
+            Cond::Ugt => each(out, by, vector(VectorOp::SubClamped), w, &words, end)?,
+            Cond::Ult => each(out, by, vector(VectorOp::SubClamped), w, end, &words)?,
+            Cond::Sgt => each(out, by, LaneOp::Test { cond }, w, &words, end)?,
+            _ => each(out, by, LaneOp::Test { cond: Cond::Sgt }, w, end, &words)?,
+        };
+        self.clear.push(past);
+        Some(())
+    }
+
     fn ask_test(&mut self, out: &mut Func, by: Of, p: &Plan, cond: Cond, w: Width, a: Value, b: Value) -> Option<()> {
         // Only the lowest number has no negative.
         let is_lowest = cond == Cond::Slt && number(b).map(|x| word::low(w, x)) == Some(largest(w, true) + 2);
@@ -2779,6 +2796,10 @@ impl Maker {
             let most = self.most_of(out, by, p, a, w, true)?;
             self.signs.push(bin(out, BinOp::Sub, imm(largest(w, true)), most));
             return Some(());
+        }
+        if let (Cond::Ugt | Cond::Ult | Cond::Sgt | Cond::Slt, Some(end)) = (cond, number(b)) {
+            let x = self.lanes_of(out, by, p, a, w)?;
+            return self.ask_end(out, by, x, w, cond, word::low(w, end));
         }
         let words = match cond {
             Cond::Ugt | Cond::Ult | Cond::Ne => {
@@ -2833,9 +2854,7 @@ impl Maker {
             if is_signed {
                 words = self.distances(out, by, &words, w)?;
             }
-            let most = self.still(out, imm(limit / c), w);
-            self.clear.push(each(out, by, vector(VectorOp::SubClamped), w, &words, &most)?);
-            return Some(());
+            return self.ask_end(out, by, words, w, Cond::Ugt, limit / c);
         }
         let x = self.most_of(out, by, p, a, w, is_signed)?;
         let y = self.most_of(out, by, p, b, w, is_signed)?;
@@ -3654,15 +3673,10 @@ impl Maker {
                 None => (words, w),
             });
         }
-        let (mut words, w) = all?;
-        while words.len() > 2 {
-            words = halved(out, by, larger(Largest { w, is_signed: false }), w, &words)?;
-        }
+        let (words, w) = all?;
         // Upper bits say less than one more of what the lower ones have.
         let end = if is_coarse { (limit >> (32 - bits(w))) - 1 } else { limit };
-        let end = self.still(out, imm(end), w);
-        self.clear.push(each(out, by, vector(VectorOp::SubClamped), w, &words, &end[..words.len()])?);
-        Some(())
+        self.ask_end(out, by, words, w, Cond::Ugt, end)
     }
 
     /// Asks whether the results that stop at the outermost numbers stay off them, by their upper bits.
@@ -3682,8 +3696,7 @@ impl Maker {
         for (words, w, is_signed) in found {
             if self.all.is_none() && w != Width::W64 {
                 // This goes along with what else is to be 0.
-                let end = self.still(out, imm(largest(w, is_signed) - 1), w);
-                self.clear.push(each(out, by, vector(VectorOp::SubClamped), w, &words, &end[..words.len()])?);
+                self.ask_end(out, by, words, w, Cond::Ugt, largest(w, is_signed) - 1)?;
                 continue;
             }
             let most = self.largest(out, by, words, w)?;

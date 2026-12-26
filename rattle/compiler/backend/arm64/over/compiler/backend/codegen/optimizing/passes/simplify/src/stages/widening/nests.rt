@@ -1025,12 +1025,17 @@ impl Nest {
         });
         let widest = widest.max()?;
         let most = if !self.masks.is_empty() { MOST / 2 } else if sums <= 2 { MOST } else if sums <= 4 { MOST / 2 } else { MOST / 4 };
-        // The narrowest lanes have to fill a word, or a block would load none of them.
+        // The narrowest lanes have to fill a word, or a block would load or store none of them. What is stored may be
+        // narrower than the lanes that hold it.
         let narrowest = (0..f.nregs).filter_map(|id| match self.kinds[id] {
             Kind::Lanes { w } if self.needed[id] => Some(word::bytes(w) as u64),
             _ => None,
         });
-        let least = 8 / narrowest.min()?;
+        let stored = rows.iter().filter_map(|(row, _)| match f.insts[*row as usize] {
+            Inst::Store { w, .. } => Some(word::bytes(w) as u64),
+            _ => None,
+        });
+        let least = 8 / narrowest.chain(stored).min()?;
         self.turns.push((most / widest).max(least));
         self.turns.push((FEWEST / widest * if self.is_kept || self.is_back { 1 } else { 2 }).max(least));
         Some(())

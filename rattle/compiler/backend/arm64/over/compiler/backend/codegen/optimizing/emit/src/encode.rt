@@ -15,7 +15,7 @@ ghost { from RattleLemmas.Tests use IsTrue };
 ghost { from native.List use length as vec_len };
 ghost { from std.List use map };
 
-use crate::{flags, fold, fuse};
+use crate::{flags, fold, frame, fuse};
 use crate::line::Line;
 use crate::{Declined, is_ok};
 use ids::FnId;
@@ -87,6 +87,7 @@ fn load(code: &mut Code, laid_out: &Code, lines: &[Line], graph: &Graph) -> bool
     let named = fuse::named(&code.items[..lines.len()], labels.len());
     fold::fold(&mut code.items[..lines.len()], lines, graph, &needs, &named);
     fuse::fuse(&mut code.items[..lines.len()], &needs, &labels);
+    frame::pair(&mut code.items[..lines.len()], &named);
     code.nitems = lines.len();
     code.nlabels = laid_out.nlabels;
     code.frame = laid_out.frame;

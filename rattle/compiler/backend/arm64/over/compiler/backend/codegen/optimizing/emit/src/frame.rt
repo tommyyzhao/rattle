@@ -1,0 +1,188 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! The registers that a function keeps for its caller, two at a time. Pushed one by one, each waits for the stack
+//! pointer that the one before leaves, and so does all that the callee does with it. Here it moves once, along with the
+//! room that the frame takes, and on the way back once for all that is popped, the address to return to included. No
+//! proof covers this, as none covers `-O3` on arm64.
+
+use machine::{Reg, Size};
+use x64::{A64, Inst, Keeps, Mem, Op, RSP};
+use x64_asm::Item;
+
+const LINK: Reg = Reg { n: 30 };
+
+/// The farthest that a pair of registers may lie from the stack pointer, and that it may move by in one instruction.
+const FAR: i32 = 504;
+const MOST: i32 = 4095;
+
+/// What an item does to the stack.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Does {
+    Push(u32),
+    Pop(u32),
+    /// Moves the stack pointer up by so many bytes, or down.
+    Move(i32),
+    Return,
+    /// It has no words.
+    Nothing,
+    Else,
+}
+
+fn does(item: &Item, named: &[bool]) -> Does {
+    match item {
+        Item::Here { label } if !named[label.id as usize] => Does::Nothing,
+        Item::Inst { inst } => match *inst {
+            Inst::Vzeroupper => Does::Nothing,
+            Inst::Push { src } => Does::Push(src.n),
+            Inst::Pop { dst } => Does::Pop(dst.n),
+            Inst::Ret => Does::Return,
+            Inst::A64 {
+                form: A64::Coded { keeps: Keeps::Quiet, op: Op::Lea { s: Size::S64, dst, src: Mem::Base { base, disp } } },
+            } if dst.n == RSP.n && base.n == RSP.n && disp % 8 == 0 => Does::Move(disp),
+            _ => Does::Else,
+        },
+        _ => Does::Else,
+    }
+}
+
+fn words(first: u32, second: u32) -> Item {
+    Item::Inst { inst: Inst::A64 { form: A64::Joined { words: [first, second] } } }
+}
+
+fn moved(by: i32) -> u32 {
+    let (code, size) = if by < 0 { (0xD100_0000, -by) } else { (0x9100_0000, by) };
+    code | (size as u32) << 10 | RSP.n << 5 | RSP.n
+}
+
+/// Loads or stores the two registers, or the one, that begin so many bytes from the stack pointer.
+fn access(is_load: bool, regs: &[u32], at: i32) -> u32 {
+    let load = if is_load { 1 << 22 } else { 0 };
+    let far = at as u32 / 8;
+    match *regs {
+        [low, high] => 0xA900_0000 | load | far << 15 | high << 10 | RSP.n << 5 | low,
+        _ => 0xF900_0000 | load | far << 10 | RSP.n << 5 | regs[0],
+    }
+}
+
+/// The same of what lies at the stack pointer, which then moves up, or before that moves down.
+fn access_and_move(is_load: bool, regs: &[u32], by: i32) -> u32 {
+    let far = (by / 8) as u32 & 0x7F;
+    match *regs {
+        [low, high] => {
+            let code = if is_load { 0xA8C0_0000 } else { 0xA980_0000 };
+            code | far << 15 | high << 10 | RSP.n << 5 | low
+        }
+        _ => {
+            let code = if is_load { 0xF840_0400 } else { 0xF800_0C00 };
+            code | (by as u32 & 0x1FF) << 12 | RSP.n << 5 | regs[0]
+        }
+    }
+}
+
+/// What the registers at these places, from the lowest on, take, two by two. `at` is where the first lies.
+fn accesses(is_load: bool, regs: &[u32], at: i32, out: &mut Vec<u32>) {
+    let (mut k, mut at) = (0, at);
+    while k < regs.len() {
+        let len = (regs.len() - k).min(2);
+        out.push(access(is_load, &regs[k..k + len], at));
+        k += len;
+        at += 16;
+    }
+}
+
+/// The words for a run of pushes, after which the stack pointer moves down by `room`.
+fn entry(pushed: &[u32], room: i32) -> Vec<u32> {
+    let own = 8 * pushed.len() as i32;
+    let mut regs: Vec<u32> = pushed.iter().rev().copied().collect();
+    let mut out = Vec::new();
+    if room == 0 || room + own > FAR {
+        // The lowest go first, and bring the stack pointer to where the others are found from.
+        let len = regs.len().min(2);
+        out.push(access_and_move(false, &regs[..len], -own));
+        regs.drain(..len);
+        accesses(false, &regs, 8 * len as i32, &mut out);
+        if room != 0 {
+            out.push(moved(-room));
+        }
+    } else {
+        out.push(moved(-(room + own)));
+        accesses(false, &regs, room, &mut out);
+    }
+    out
+}
+
+/// The words for a move up by `room` and a run of pops after it.
+fn exit(popped: &[u32], room: i32) -> Vec<u32> {
+    let own = 8 * popped.len() as i32;
+    let mut out = Vec::new();
+    if room == 0 || room + own > FAR {
+        if room != 0 {
+            out.push(moved(room));
+        }
+        let len = popped.len().min(2);
+        accesses(true, &popped[len..], 8 * len as i32, &mut out);
+        out.push(access_and_move(true, &popped[..len], own));
+    } else {
+        accesses(true, popped, room, &mut out);
+        out.push(moved(room + own));
+    }
+    out
+}
+
+/// `named` says which labels something names.
+pub fn pair(items: &mut [Item], named: &[bool]) {
+    let mut k = 0;
+    while k < items.len() {
+        let from = k;
+        let mut regs: Vec<u32> = Vec::new();
+        let (mut room, mut is_push, mut returns, mut count) = (0, false, false, 0);
+        // The place after the last item that is taken.
+        let mut end = k;
+        while k < items.len() {
+            match does(&items[k], named) {
+                Does::Nothing => {
+                    k += 1;
+                    continue;
+                }
+                Does::Push(reg) if room == 0 && (is_push || count == 0) => {
+                    is_push = true;
+                    regs.push(reg);
+                }
+                Does::Pop(reg) if !is_push => regs.push(reg),
+                Does::Move(by) if is_push && room == 0 && -MOST <= by && by < 0 => room = -by,
+                Does::Move(by) if count == 0 && 0 < by && by <= MOST => room = by,
+                Does::Return if !is_push => {
+                    regs.push(LINK.n);
+                    returns = true;
+                }
+                _ => break,
+            }
+            count += 1;
+            k += 1;
+            end = k;
+            if returns {
+                break;
+            }
+        }
+        if count == 0 {
+            k = from + 1;
+            continue;
+        }
+        k = end;
+        if regs.is_empty() || count < 2 {
+            continue;
+        }
+        let mut all = if is_push { entry(&regs, room) } else { exit(&regs, room) };
+        if returns {
+            all.push(0xD65F_0000 | LINK.n << 5);
+        }
+        let places: Vec<usize> = (from..end).filter(|at| does(&items[*at], named) != Does::Nothing).collect();
+        for (nth, at) in places.iter().enumerate() {
+            // The last ones share a place if there are more words than items.
+            let word = |q: usize| all.get(q).copied().unwrap_or(0);
+            let is_last = nth + 1 == places.len();
+            items[*at] = words(word(nth), if is_last { word(nth + 1) } else { 0 });
+        }
+    }
+}

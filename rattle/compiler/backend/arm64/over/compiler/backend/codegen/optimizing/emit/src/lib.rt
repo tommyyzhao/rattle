@@ -23,6 +23,7 @@ mod delay;
 mod encode;
 mod flags;
 mod fold;
+mod frame;
 mod fuse;
 mod line;
 mod pieces;

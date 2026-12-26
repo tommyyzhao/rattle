@@ -1,5 +1,5 @@
 """prove.py STEP CRATE...   STEP: logic | iface | contracts | theorem | theorems"""
-import os,sys,subprocess,hashlib,struct,time
+import os,sys,subprocess,hashlib,struct,time,tempfile
 from concurrent.futures import ThreadPoolExecutor
 # Proves single crates of the arm64 backend, with a native compiler: RATTLE=... prove.py STEP CRATE...
 S=os.path.realpath(os.path.dirname(os.path.abspath(__file__))+'/../../../..'); P=S+'/port-macos'; R=os.environ.get('RATTLE',P+'/build/rattle-a64')
@@ -119,7 +119,23 @@ if step=='contracts':
         if run(n,'contracts',['--threads',threads,*ck,*L,*ifs(n),*cons(n),*antt('S',n,[('specs',''),('lemmas','Lemmas/')]),*antt('P-impls',n,[('proofs','')]),'--untracked',C[n][0]],f'{out}/{n}.contracts'): failed.append(n)
     sys.exit(1 if failed else 0)
 def theorem(n):
-    return run(n,'theorem',['--threads',threads,*ck,*L,*ifs(n),*cons(n),'--contracts',f'{out}/{n}.contracts',*unproved(n),*antt('T',n,[('proofs','')]),'--untracked',C[n][0]],f'{out}/{n}.theorem')
+    final=f'{out}/{n}.theorem'
+    if os.path.isfile(final): os.remove(final)
+    if not all(os.path.isfile(f'{out}/{d}.contracts') for d in closure(n)+[n]):
+        print(f'{n} theorem skipped: missing contracts',flush=True)
+        return 1
+    common=['--threads',threads,*ck,*L]
+    args=[*ifs(n),*cons(n),'--contracts',f'{out}/{n}.contracts',*unproved(n),*antt('T',n,[('proofs','')]),'--untracked',C[n][0]]
+    if os.path.basename(C[n][0]) not in ('lib.rt','lib.rs'):
+        return run(n,'theorem',[*common,*args],final)
+    # Like bazel/proofs.bzl, a library must type-check its statics before
+    # its theorem can be used. Never publish the intermediate as a theorem.
+    with tempfile.TemporaryDirectory(dir=out) as tmp:
+        pending=f'{tmp}/{n}.untyped'
+        result=run(n,'theorem',[*common,'--then-typing',*args],pending)
+        if os.path.isfile(pending+'.log'): os.replace(pending+'.log',final+'.log')
+        if result: return result
+        return run(n,'typing',[*common,*cons(n),pending],final)
 
 if step=='theorem':
     for n in names:

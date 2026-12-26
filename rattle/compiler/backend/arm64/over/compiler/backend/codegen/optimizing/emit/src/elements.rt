@@ -1,0 +1,218 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! x86 brings a word to every lane, or down from the upper half, before it works with it. arm64's products take one
+//! word of a register for all lanes, and a sum may take both words of one.
+
+use crate::fuse::{NOTHING, is_nothing};
+use x64::{A64, Inst};
+use x64_asm::Item;
+
+/// How far on the reader of such a word may be.
+const REACH: usize = 48;
+
+/// The most words that name one.
+const MOST: usize = 6;
+
+/// A register whose lanes all hold word `lane` of another.
+#[derive(Clone, Copy)]
+struct Spread {
+    to: u32,
+    from: u32,
+    lane: u32,
+    is_double: bool,
+}
+
+/// `faddp d, v.2d`.
+fn is_sum_of_both(word: u32) -> bool {
+    word & 0xFFFF_FC00 == 0x7E70_D800
+}
+
+/// A product with one word of the last register, on doubles or floats.
+fn is_by_element(word: u32) -> bool {
+    matches!(word & 0xFF80_F400, 0x4F80_9000 | 0x5F80_9000)
+}
+
+/// The register that the word writes and the two that it reads. `dup` has a number where others have a second.
+fn fields(word: u32) -> (u32, u32, u32) {
+    let first = word >> 5 & 31;
+    let is_one = word & 0xFFE0_FC00 == 0x4E00_0400 || is_sum_of_both(word);
+    (word & 31, first, if is_one { first } else { word >> 16 & 31 })
+}
+
+fn spread_of(word: u32) -> Option<Spread> {
+    let (to, from, other) = fields(word);
+    let (lane, is_double) = if word & 0xFFEF_FC00 == 0x4E08_0400 {
+        (word >> 20 & 1, true)
+    } else if word & 0xFFE7_FC00 == 0x4E04_0400 {
+        (word >> 19 & 3, false)
+    } else if word & 0xFFE0_FC00 == 0x4EC0_3800 && from == other {
+        (0, true)
+    } else if word & 0xFFE0_FC00 == 0x4EC0_7800 && from == other {
+        (1, true)
+    } else {
+        return None;
+    };
+    if to == from {
+        return None;
+    }
+    Some(Spread { to, from, lane, is_double })
+}
+
+/// A word that works on three registers, or two, and only writes the first.
+fn is_plain(word: u32) -> bool {
+    matches!(
+        word & 0xFFE0_FC00,
+        // `fadd`, `fsub`, `fmul` and `fdiv` on lanes of doubles and floats, and on one double.
+        0x4E60_D400 | 0x4EE0_D400 | 0x6E60_DC00 | 0x6E60_FC00
+            | 0x4E20_D400 | 0x4EA0_D400 | 0x6E20_DC00 | 0x6E20_FC00
+            | 0x1E60_2800 | 0x1E60_3800 | 0x1E60_0800 | 0x1E60_1800
+            // `zip1`, `zip2`, `uzp1` and `uzp2` of double words, `and`, `orr` and `eor`.
+            | 0x4EC0_3800 | 0x4EC0_7800 | 0x4EC0_1800 | 0x4EC0_5800
+            | 0x4E20_1C00 | 0x4EA0_1C00 | 0x6E20_1C00
+    ) || spread_of(word).is_some()
+        || is_sum_of_both(word)
+        || is_by_element(word)
+}
+
+/// Whether the word loads a vector register whole from a base, and names no other.
+fn loads(word: u32) -> bool {
+    matches!(word & 0xFFC0_0000, 0x3DC0_0000 | 0xFD40_0000)
+}
+
+/// Whether the word may name vector register `n`. It errs on that side.
+fn names(word: u32, n: u32) -> bool {
+    let is_vector = word >> 25 & 7 == 7 || word >> 25 & 5 == 4 && word >> 26 & 1 == 1;
+    let (d, a, b) = fields(word);
+    // An access at a base and a number.
+    if word & 0x3F00_0000 == 0x3D00_0000 || word & 0x3F20_0000 == 0x3C00_0000 {
+        return d == n;
+    }
+    if is_plain(word) {
+        return d == n || a == n || b == n;
+    }
+    is_vector && (d == n || a == n || b == n || word >> 10 & 31 == n)
+}
+
+fn may_write(word: u32, n: u32) -> bool {
+    names(word, n) && (word & 31 == n || !is_plain(word))
+}
+
+/// The word that does the same with the word of the other register.
+fn with_element(word: u32, s: Spread) -> Option<u32> {
+    let (d, a, b) = fields(word);
+    let form = word & 0xFFE0_FC00;
+    if (a == s.to) == (b == s.to) {
+        return None;
+    }
+    let other = if a == s.to { b } else { a };
+    let at = s.from << 16 | other << 5 | d;
+    if s.is_double {
+        return match form {
+            0x6E60_DC00 => Some(0x4FC0_9000 | s.lane << 11 | at),
+            0x1E60_0800 if s.lane == 1 => Some(0x5FC0_9000 | s.lane << 11 | at),
+            0x1E60_2800 if s.lane == 1 && other == s.from => Some(0x7E70_D800 | s.from << 5 | d),
+            0x1E60_0800 | 0x1E60_2800 | 0x1E60_3800 | 0x1E60_1800 if s.lane == 0 => {
+                let (a, b) = if a == s.to { (s.from, b) } else { (a, s.from) };
+                Some(form | b << 16 | a << 5 | d)
+            }
+            _ => None,
+        };
+    }
+    match form {
+        0x6E20_DC00 => Some(0x4F80_9000 | (s.lane & 1) << 21 | s.lane >> 1 << 11 | at),
+        _ => None,
+    }
+}
+
+fn words_at(items: &[Item], k: usize) -> Option<([u32; 2], usize)> {
+    let Item::Inst { inst } = items[k] else {
+        return None;
+    };
+    let Inst::A64 { form } = inst else {
+        return None;
+    };
+    if matches!(form, A64::Far { .. } | A64::Store { .. }) {
+        return None;
+    }
+    let words = x64_encode::words_of(&inst)?;
+    match words.len {
+        1 => Some(([words.words[0], 0], 1)),
+        2 => Some(([words.words[0], words.words[1]], 2)),
+        _ => None,
+    }
+}
+
+/// Lets those that read the word take it from where it is, if they all can before the register is written again.
+fn take(items: &mut [Item], k: usize, s: Spread, named: &[bool]) {
+    let mut new = [(0usize, [0u32; 2]); MOST];
+    let mut count = 0;
+    let mut is_there = true;
+    for at in k + 1..items.len() {
+        if at > k + REACH {
+            return;
+        }
+        if is_nothing(&items[at], named) {
+            continue;
+        }
+        let Some((mut words, len)) = words_at(items, at) else {
+            return;
+        };
+        let (mut is_new, mut is_over) = (false, false);
+        for j in 0..len {
+            let word = words[j];
+            let (d, a, b) = fields(word);
+            if names(word, s.to) && !is_over {
+                if (is_plain(word) || loads(word)) && d == s.to && (loads(word) || a != s.to && b != s.to) {
+                    is_over = true;
+                } else {
+                    if !is_there || !is_plain(word) {
+                        return;
+                    }
+                    let Some(taken) = with_element(word, s) else {
+                        return;
+                    };
+                    words[j] = taken;
+                    is_new = true;
+                    is_over = d == s.to;
+                }
+            }
+            if may_write(word, s.from) {
+                is_there = false;
+            }
+        }
+        if is_new {
+            if count == MOST {
+                return;
+            }
+            new[count] = (at, words);
+            count += 1;
+        }
+        if is_over {
+            break;
+        }
+        if at + 1 == items.len() {
+            return;
+        }
+    }
+    if count == 0 {
+        return;
+    }
+    for j in 0..count {
+        let (at, words) = new[j];
+        items[at] = Item::Inst {
+            inst: Inst::A64 { form: A64::Joined { words } },
+        };
+    }
+    items[k] = NOTHING;
+}
+
+pub fn take_elements(items: &mut [Item], named: &[bool]) {
+    for k in 0..items.len() {
+        if let Some(([word, _], 1)) = words_at(items, k) {
+            if let Some(s) = spread_of(word) {
+                take(items, k, s, named);
+            }
+        }
+    }
+}

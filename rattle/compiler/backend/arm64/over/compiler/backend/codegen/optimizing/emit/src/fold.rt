@@ -14,7 +14,9 @@ use machine::{Reg, Size, Vreg, Width};
 use o3_graph::{Graph, Target};
 use object::{Runtime, Symbol};
 use wide_low::Loc;
-use x64::{A64, AluOp, Inst, Keeps, LaneOp, Mem, Op, PackedOp, Rm, ShiftOp, Whole, Xm};
+use x64::{
+    A64, AluOp, Inst, Keeps, LaneOp, Mem, Op, PackedOp, RAX, RDX, Rm, ShiftOp, Whole, WideOp, Xm,
+};
 use x64_asm::Item;
 use x64_machine::X64;
 
@@ -525,6 +527,45 @@ impl Folding<'_> {
         }
     }
 
+    /// Whether the line readies rdx for a division: with 0, or, if the division is signed, with copies of rax's sign.
+    fn readies(&self, at: usize, is_signed: bool) -> bool {
+        match quiet_at(self.items, at) {
+            Some(Op::Cdq { .. }) => is_signed,
+            Some(Op::Const { value, .. }) => !is_signed && value == 0,
+            Some(Op::Alu { op: AluOp::Xor, dst, src: Rm::Reg { reg }, .. }) => !is_signed && dst.n == reg.n,
+            _ => false,
+        }
+    }
+
+    /// arm64 divides one register by another, and gives no remainder. So nothing is readied, and what isn't read
+    /// after isn't computed.
+    fn divided(&mut self, k: usize, is_signed: bool, s: Size, by: Reg) {
+        let Some(at) = self.writer(k, RDX) else {
+            return;
+        };
+        if !self.readies(at, is_signed) || by.n == RDX.n || by.n == RAX.n {
+            return;
+        }
+        let (has_quotient, has_rest) = (!self.is_last(k, RAX), !self.is_last(k, RDX));
+        if has_quotient && has_rest && !is_signed {
+            return;
+        }
+        self.take(at, k, if is_signed { bit(RAX) } else { 0 });
+        let from = self.copied(k, RAX);
+        let writes = if has_quotient { bit(RAX) } else { 0 } | if has_rest { bit(RDX) } else { 0 };
+        self.effects[k] = Effect { reads: bit(from) | bit(by), writes };
+        if has_quotient && has_rest && from.n == RAX.n {
+            // As the encoder writes it, which asks nothing of rdx.
+            return;
+        }
+        let divide = sf(s) | if is_signed { 0x1AC0_0C00 } else { 0x1AC0_0800 };
+        let d = if has_quotient { RAX.n } else { 16 };
+        let first = divide | by.n << 16 | from.n << 5 | d;
+        let rest = 0x1B00_8000 | sf(s) | by.n << 16 | from.n << 10 | d << 5 | RDX.n;
+        let words = [first, if has_rest { rest } else { 0 }];
+        self.items[k] = Item::Inst { inst: Inst::A64 { form: A64::Joined { words } } };
+    }
+
     /// `needs` says which flags are read after the line.
     fn step(&mut self, k: usize, needs: u8) {
         let Item::Inst { inst: Inst::A64 { form: A64::Coded { keeps, op } } } = self.items[k] else {
@@ -550,6 +591,8 @@ impl Folding<'_> {
                     self.chosen(k, dst, xmm, first);
                 }
             }
+            Op::Wide { op: WideOp::Idiv, s, src: Rm::Reg { reg } } if needs == 0 => self.divided(k, true, s, reg),
+            Op::Wide { op: WideOp::Div, s, src: Rm::Reg { reg } } if needs == 0 => self.divided(k, false, s, reg),
             // Only whether some bit is left is asked.
             Op::Shift { op: ShiftOp::Shr, s: Size::S64, dst: Rm::Reg { reg }, count }
                 if needs == ZERO && self.is_last(k, reg) && 0 < count && count < 64 =>

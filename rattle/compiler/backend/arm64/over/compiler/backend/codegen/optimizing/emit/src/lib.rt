@@ -24,6 +24,7 @@ mod encode;
 mod flags;
 mod fold;
 mod frame;
+mod elements;
 mod fuse;
 mod line;
 mod pieces;

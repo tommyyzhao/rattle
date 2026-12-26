@@ -1,0 +1,408 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Pairs of doubles that a loop carries, as the places and speeds of bodies, and the lines that make
+//! their next values: nothing here is loaded or stored, so no address says which words stand side
+//! by side. Two lines pair if they do the same to words that pair, all the way round the loop.
+
+use crate::sink::packs::search::{alike, operand};
+use crate::sink::packs::{LANES, NONE, PACKS, Tables, WINDOW};
+use machine::Float;
+use mid::{FloatOp, Func, INSTS, Inst, LaneSet, Operand, REGS};
+use mid_func::operand::{reg, same};
+use mid_func::regs::{Regs, reads};
+
+/// What pairs have to save, in lines, past what they cost.
+const MIN_GAIN: usize = 4;
+
+/// The fewest doubles that a loop has to carry. Fewer have registers enough.
+const FEWEST: usize = 6;
+
+/// How many times pairs are looked for.
+const ROUNDS: usize = 6;
+
+/// Added to the place of a line whose word comes from the turn before.
+const BEFORE: u16 = 1 << 10;
+
+/// How many readers of a word are tried with those of its mate.
+const READERS: usize = 4;
+
+/// How many carried doubles are looked at.
+const MOST: usize = 48;
+
+/// Pairs of lines that stand or fall together.
+#[derive(Drop)]
+struct Pairs {
+    /// The line that each line pairs with.
+    mate: [u16; WINDOW],
+    is_high: [bool; WINDOW],
+    low: [u16; PACKS],
+    len: usize,
+    cost: usize,
+}
+
+impl Pairs {
+    fn new() -> Pairs {
+        Pairs {
+            mate: [NONE; WINDOW],
+            is_high: [false; WINDOW],
+            low: [NONE; PACKS],
+            len: 0,
+            cost: 0,
+        }
+    }
+
+    fn has(&self, a: u16, b: u16) -> bool {
+        a != NONE && self.mate[a as usize % WINDOW] == b && !self.is_high[a as usize % WINDOW]
+    }
+
+    /// Whether the words are those of a pair, both of this turn or both of the one before.
+    fn joins(&self, x: u16, y: u16) -> bool {
+        if x == NONE || y == NONE || (x < BEFORE) != (y < BEFORE) {
+            return false;
+        }
+        self.has(x % BEFORE, y % BEFORE)
+    }
+
+    fn push(&mut self, a: u16, b: u16) -> bool {
+        if self.len >= PACKS {
+            return false;
+        }
+        self.mate[a as usize % WINDOW] = b;
+        self.mate[b as usize % WINDOW] = a;
+        self.is_high[b as usize % WINDOW] = true;
+        self.low[self.len % PACKS] = a;
+        self.len += 1;
+        true
+    }
+
+    fn gain(&self) -> usize {
+        self.len.saturating_sub(self.cost)
+    }
+}
+
+/// What the lines of a window wait for.
+#[derive(Drop)]
+struct Facts {
+    /// The most lines on a way to each line. Lines as deep as each other don't wait for each other,
+    /// and neither do pairs of them.
+    depth: [u16; WINDOW],
+    /// The lines that make the next values of the carried doubles.
+    next: [u16; MOST],
+    carried: usize,
+    /// The line that each operand comes from, in this turn or, past `BEFORE`, in the one before.
+    from: [[u16; 2]; WINDOW],
+    /// The first line that reads each line's word as its first operand, and the next such line.
+    reader: [u16; WINDOW],
+    also: [u16; WINDOW],
+}
+
+impl Tables {
+    /// The line that made the word in the turn before, if a move from `tail` on carries it here.
+    fn made_before(&self, f: &Func, tail: usize, a: Operand) -> u16 {
+        let Operand::Reg { reg } = a else {
+            return NONE;
+        };
+        let row = self.home[reg.id as usize % REGS] as usize;
+        if row >= f.ninsts {
+            return NONE;
+        }
+        let Inst::Move {
+            src: Operand::Reg { reg: phi },
+            ..
+        } = f.insts[row % INSTS]
+        else {
+            return NONE;
+        };
+        for at in tail..self.len {
+            if let Inst::Move { dst, src } = self.line(f, at) {
+                if dst.id == phi.id {
+                    return self.writer(src);
+                }
+            }
+        }
+        NONE
+    }
+
+    fn facts(&self, f: &Func, tail: usize) -> Facts {
+        let mut facts = Facts {
+            depth: [0; WINDOW],
+            next: [NONE; MOST],
+            carried: 0,
+            from: [[NONE; 2]; WINDOW],
+            reader: [NONE; WINDOW],
+            also: [NONE; WINDOW],
+        };
+        let mut list = Regs::new();
+        let (mut stored, mut touched) = (0u16, 0u16);
+        for at in 0..tail {
+            let inst = self.line(f, at);
+            let mut most = 0u16;
+            reads(f, &inst, &mut list);
+            for k in 0..list.len {
+                let from = self.writer(reg(list.regs[k]));
+                if from != NONE && (from as usize) < at {
+                    most = most.max(facts.depth[from as usize % WINDOW].saturating_add(1));
+                }
+            }
+            match inst {
+                Inst::Load { .. } => {
+                    most = most.max(stored);
+                    touched = touched.max(most.saturating_add(1));
+                }
+                Inst::Store { .. } => {
+                    most = most.max(touched);
+                    stored = most.saturating_add(1);
+                    touched = stored;
+                }
+                _ => {}
+            }
+            facts.depth[at % WINDOW] = most;
+            for nth in 0..2 {
+                facts.from[at % WINDOW][nth] = self.source(f, tail, operand(inst, nth));
+            }
+            let first = facts.from[at % WINDOW][0];
+            if self.is_double(f, at as u16) && first < BEFORE {
+                facts.also[at % WINDOW] = facts.reader[first as usize % WINDOW];
+                facts.reader[first as usize % WINDOW] = at as u16;
+            }
+        }
+        for at in tail..self.len {
+            if let Inst::Move { src, .. } = self.line(f, at) {
+                let from = self.writer(src);
+                if self.is_double(f, from) && facts.carried < MOST {
+                    facts.next[facts.carried % MOST] = from;
+                    facts.carried += 1;
+                }
+            }
+        }
+        facts
+    }
+
+    fn is_double(&self, f: &Func, at: u16) -> bool {
+        at != NONE && matches!(self.line(f, at as usize), Inst::FloatBin { f: Float::F64, .. })
+    }
+
+    fn may_pair(
+        &self,
+        f: &Func,
+        set: &LaneSet,
+        facts: &Facts,
+        pairs: &Pairs,
+        a: u16,
+        b: u16,
+    ) -> bool {
+        if a == b || !self.is_double(f, a) || !self.is_double(f, b) {
+            return false;
+        }
+        let (x, y) = (a as usize % WINDOW, b as usize % WINDOW);
+        self.pack_of[x] == NONE
+            && self.pack_of[y] == NONE
+            && pairs.mate[x] == NONE
+            && pairs.mate[y] == NONE
+            && facts.depth[x] == facts.depth[y]
+            && alike(f, set, self.line(f, x), self.line(f, y))
+    }
+
+    /// The line that the word comes from, in this turn or the one before.
+    fn source(&self, f: &Func, tail: usize, a: Operand) -> u16 {
+        let before = self.made_before(f, tail, a);
+        if before != NONE {
+            before + BEFORE
+        } else {
+            self.writer(a)
+        }
+    }
+
+    /// Whether operand `nth` of the two lines is one word, or the words of a pair.
+    fn is_joined(
+        &self,
+        f: &Func,
+        facts: &Facts,
+        pairs: &Pairs,
+        a: u16,
+        b: u16,
+        nth: usize,
+    ) -> bool {
+        let (x, y) = (facts.from[a as usize % WINDOW][nth], facts.from[b as usize % WINDOW][nth]);
+        pairs.joins(x, y)
+            || same(
+                operand(self.line(f, a as usize), nth),
+                operand(self.line(f, b as usize), nth),
+            )
+    }
+
+    /// Pairs the lines that do the same to the words of the pair, and to those of another.
+    fn go_on(
+        &self,
+        f: &Func,
+        set: &LaneSet,
+        facts: &Facts,
+        pairs: &mut Pairs,
+        low: u16,
+        high: u16,
+    ) {
+        let mut a = facts.reader[low as usize % WINDOW];
+        for i in 0..READERS {
+            if a == NONE {
+                return;
+            }
+            let mut b = facts.reader[high as usize % WINDOW];
+            for k in 0..READERS {
+                if b == NONE {
+                    break;
+                }
+                if self.may_pair(f, set, facts, pairs, a, b)
+                    && self.is_joined(f, facts, pairs, a, b, 1)
+                    && pairs.push(a, b)
+                {
+                    break;
+                }
+                b = facts.also[b as usize % WINDOW];
+            }
+            a = facts.also[a as usize % WINDOW];
+        }
+    }
+
+    /// The pairs that follow from pairing the two lines.
+    fn follow_round(
+        &self,
+        f: &Func,
+        set: &LaneSet,
+        tail: usize,
+        facts: &Facts,
+        a: u16,
+        b: u16,
+    ) -> Pairs {
+        let mut pairs = Pairs::new();
+        // The words that are read one at a time.
+        let mut apart = [false; WINDOW];
+        if !self.may_pair(f, set, facts, &pairs, a, b) || !pairs.push(a, b) {
+            return pairs;
+        }
+        for k in 0..PACKS {
+            if k >= pairs.len {
+                break;
+            }
+            let low = pairs.low[k % PACKS];
+            let high = pairs.mate[low as usize % WINDOW];
+            for nth in 0..2 {
+                let x = facts.from[low as usize % WINDOW][nth];
+                let y = facts.from[high as usize % WINDOW][nth];
+                if x != NONE
+                    && y != NONE
+                    && (x < BEFORE) == (y < BEFORE)
+                    && self.may_pair(f, set, facts, &pairs, x % BEFORE, y % BEFORE)
+                {
+                    pairs.push(x % BEFORE, y % BEFORE);
+                }
+            }
+            self.go_on(f, set, facts, &mut pairs, low, high);
+        }
+        for k in 0..pairs.len {
+            let low = pairs.low[k % PACKS];
+            let high = pairs.mate[low as usize % WINDOW];
+            let one = self.line(f, low as usize);
+            let scales = matches!(one, Inst::FloatBin { op: FloatOp::Mul, .. });
+            for nth in 0..2 {
+                let x = facts.from[low as usize % WINDOW][nth];
+                let y = facts.from[high as usize % WINDOW][nth];
+                if (x == NONE && y == NONE) || pairs.joins(x, y) {
+                    continue;
+                }
+                if x == y {
+                    // A product may take one word for both.
+                    pairs.cost += !scales as usize;
+                } else {
+                    // Words of registers that hold others too have to be brought out first.
+                    let is_packed = |a: u16| {
+                        let at = a as usize % BEFORE as usize % WINDOW;
+                        a != NONE && (self.pack_of[at] != NONE || pairs.mate[at] != NONE)
+                    };
+                    pairs.cost += 1 + (is_packed(x) || is_packed(y)) as usize;
+                }
+                for from in [x, y] {
+                    if from != NONE {
+                        apart[from as usize % BEFORE as usize % WINDOW] = true;
+                    }
+                }
+            }
+        }
+        let mut list = Regs::new();
+        for at in 0..tail {
+            let inst = self.line(f, at);
+            if pairs.mate[at % WINDOW] != NONE || matches!(inst, Inst::Move { .. }) {
+                continue;
+            }
+            let [x, y] = facts.from[at % WINDOW];
+            if matches!(inst, Inst::FloatBin { op: FloatOp::Add, f: Float::F64, .. })
+                && (pairs.joins(x, y) || pairs.joins(y, x))
+            {
+                // One line adds the two words of a register.
+                continue;
+            }
+            if self.is_double(f, at as u16) {
+                for from in [x, y] {
+                    if from != NONE {
+                        apart[from as usize % BEFORE as usize % WINDOW] = true;
+                    }
+                }
+                continue;
+            }
+            reads(f, &inst, &mut list);
+            for k in 0..list.len {
+                let from = self.source(f, tail, reg(list.regs[k]));
+                if from != NONE {
+                    apart[from as usize % BEFORE as usize % WINDOW] = true;
+                }
+            }
+        }
+        for at in 0..tail {
+            let is_taken = pairs.is_high[at % WINDOW] && apart[at % WINDOW];
+            pairs.cost += is_taken as usize;
+        }
+        pairs
+    }
+
+    /// Adds the pairs of doubles that go round the loop, and returns whether there are any.
+    pub fn find_rounds(&mut self, f: &Func, set: &LaneSet) -> bool {
+        let tail = self.last_moves(f);
+        if self.len - tail < FEWEST {
+            return false;
+        }
+        let facts = self.facts(f, tail);
+        if facts.carried < FEWEST {
+            return false;
+        }
+        let none = Pairs::new();
+        let mut any = false;
+        for round in 0..ROUNDS {
+            let mut best = Pairs::new();
+            for i in 0..facts.carried {
+                for k in 0..i {
+                    // The moves stand in the reverse order of what they carry.
+                    let (a, b) = (facts.next[i % MOST], facts.next[k % MOST]);
+                    if !self.may_pair(f, set, &facts, &none, a, b) {
+                        continue;
+                    }
+                    let pairs = self.follow_round(f, set, tail, &facts, a, b);
+                    if pairs.gain() > best.gain() {
+                        best = pairs;
+                    }
+                }
+            }
+            if best.gain() < MIN_GAIN.max(best.len / 3) {
+                break;
+            }
+            any = true;
+            for k in 0..best.len {
+                let low = best.low[k % PACKS];
+                let mut lines = [NONE; LANES];
+                lines[0] = low;
+                lines[1] = best.mate[low as usize % WINDOW];
+                self.add_pack(lines, 2);
+            }
+        }
+        any
+    }
+}

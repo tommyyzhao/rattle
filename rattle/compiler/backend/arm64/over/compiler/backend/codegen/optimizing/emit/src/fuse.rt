@@ -36,6 +36,7 @@ pub fn fuse(items: &mut [Item], after: &[u8], labels: &[u8]) {
     drop_compares(items, &named);
     know_masks(items, &named);
     keep_addresses(items, &named);
+    crate::elements::take_elements(items, &named);
     join(items, &named);
 }
 
@@ -57,7 +58,7 @@ fn lean(op: Op) -> Item {
     }
 }
 
-const NOTHING: Item = Item::Inst {
+pub const NOTHING: Item = Item::Inst {
     inst: Inst::Vzeroupper,
 };
 
@@ -495,7 +496,7 @@ pub fn named(items: &[Item], count: usize) -> Vec<bool> {
     named
 }
 
-fn is_nothing(item: &Item, named: &[bool]) -> bool {
+pub fn is_nothing(item: &Item, named: &[bool]) -> bool {
     match item {
         Item::Here { label } => !named[label.id as usize],
         Item::Inst { inst: Inst::Vzeroupper } => true,

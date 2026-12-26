@@ -205,6 +205,8 @@ struct Plan {
     sums: Vec<Sum>,
     /// Whether each way round comes through the block at hand.
     is_common: bool,
+    /// Whether also each turn that goes the rare way comes through it.
+    is_always: bool,
     /// Whether each turn that its bounds let through loads all that it may, before any check can leave the loop.
     loads_first: bool,
     /// For each bound, what the registers get where the wide loop ends by it.
@@ -348,6 +350,7 @@ impl Plan {
             steps: Vec::new(),
             sums: Vec::new(),
             is_common: true,
+            is_always: true,
             loads_first: true,
             exits: Vec::new(),
             rare: None,
@@ -753,7 +756,7 @@ impl Plan {
     fn kept(&mut self, dst: Reg) -> Value {
         // It isn't there before the first turn.
         self.loads_first &= !self.is_common;
-        if self.is_common { Value::Fixed { of: reg(dst) } } else { Value::Unknown }
+        if self.is_common && self.is_always { Value::Fixed { of: reg(dst) } } else { Value::Unknown }
     }
 
     /// Whether the register has the value from the first turn on, whichever way that turn went. A block comes after it.
@@ -1652,9 +1655,10 @@ impl Plan {
         }
         match (a, b) {
             (Value::Fixed { .. }, Value::Fixed { .. }) => {
-                // The turn before has passed it, if it came by here.
+                // The turn before has passed it, if it came by here and didn't go the rare way at this very test.
                 self.loads_first = false;
-                return if self.is_common { Some(()) } else { None };
+                let is_rare = !self.keeps && matches!(self.rare, Some(rare) if rare.id == out.id);
+                return if self.is_common && self.is_always && !is_rare { Some(()) } else { None };
             }
             _ if !self.is_common && self.rare.is_some() && is_one_step(a, b) => return None,
             (Value::Step { of, add, plus }, Value::Fixed { of: end }) if w == Width::W64 => {
@@ -2152,6 +2156,10 @@ impl Plan {
         for (k, block) in blocks.iter().enumerate() {
             let insts = f.blocks[block.id as usize].insts;
             self.is_common = self.latches.iter().all(|latch| a.dom.dominates(*block, *latch));
+            self.is_always = self.is_common
+                && (0..f.nblocks).map(|b| Label { id: b as u32 }).all(|b| {
+                    !a.loops.contains(&a.graph, self.head, b) || !leads_to(f, b, self.head) || a.dom.dominates(*block, b)
+                });
             for row in insts.first..insts.first + insts.len {
                 self.row(f, &f.insts[row as usize], list)?;
             }
@@ -2431,6 +2439,7 @@ fn plan_by(by: Of, a: &Analyses, head: Label, list: &mut Regs, settles: bool, on
         steps: Vec::new(),
         sums: Vec::new(),
         is_common: true,
+        is_always: true,
         loads_first: true,
         exits: Vec::new(),
         rare,

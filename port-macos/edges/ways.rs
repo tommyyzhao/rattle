@@ -1,0 +1,79 @@
+// Loops whose turns may go more than one way, by what no turn changes or by what they load: with loops inside that all
+// turns skip or none does, and with what only one way computes, where the first turns may go the other. The first argument
+// picks a type, then a loop, then the numbers.
+use std::hint::black_box;
+
+fn mix(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9e3779b97f4a7c15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d049bb133111eb);
+    x ^ (x >> 31)
+}
+
+const LOOPS: usize = 20;
+const PLACES: usize = 8;
+
+macro_rules! loops {
+    ($name:ident, $t:ty) => {
+        mod $name {
+            use super::*;
+
+            #[inline(never)] fn one(o: &mut [$t], a: &[$t], c: &[$t], p: &mut [[$t; 2]], k: $t, m: $t, n: usize, which: usize) -> $t {
+                let mut s = 0 as $t;
+                match which {
+                    0 => for i in 0..o.len() { let mut x = a[i] + 1; for t in 0..c.len() { x ^= c[t].wrapping_mul(i as $t); } o[i] = x; },
+                    1 => for i in 0..o.len() { let mut x = a[i] + 1; let mut j = n; while j > 0 { x = x / 3 + j as $t; j >>= 1; } o[i] = x; },
+                    2 => for i in 0..p.len() { let mut x = p[i][1]; for t in 0..c.len() { x = x.wrapping_add(a[i] ^ c[t]); } p[i][0] = x; },
+                    3 => for i in 0..o.len() { let x = a[i]; if x > k { let mut y = x; for t in c { y ^= *t; } o[i] = y; } else if m != 0 { o[i] = x + k / m; } else { o[i] = 1; } },
+                    4 => for i in 0..o.len() { let x = a[i]; if x == k { let mut y = x; for t in c { y = y.wrapping_mul(3) ^ *t; } o[i] = y; } else { o[i] = x + 2; if n > 2 { o[i] = x + 1; } } },
+                    5 => for x in a { let mut y = *x; for t in c { y ^= *t; } s = s.wrapping_add(y); },
+                    6 => for x in a { let mut y = *x + 1; for t in c { y = y.wrapping_mul(5) ^ *t; } s = s.max(y); },
+                    7 => for i in 0..o.len() { if n > 0 { o[i] = a[i] + 1; } else { o[i] = a[i] + 2; } },
+                    8 => for i in 0..o.len() { let mut x = a[i] + 1; if n > 1 { for t in 0..n { x ^= t as $t; } } else if n == 1 { x = x + 3; } o[i] = x; },
+                    9 => for i in 0..o.len() { let mut x = a[i] + 1; for t in 0..n { for q in 0..c.len() { x ^= c[q].wrapping_add(t as $t); } } o[i] = x; },
+                    10 => for i in 0..o.len() { if i < n { let mut y = 1 as $t; for t in c { y ^= *t; } o[i] = y; } else { o[i] = a[i] + k; } },
+                    11 => for i in 0..o.len() { let x = a[i]; if x > k { let mut y = x; for t in c { y ^= *t; } s = s.wrapping_add(y); } else { s = s.wrapping_add(x + if m != 0 { k / m } else { 7 }); } o[i] = s; },
+                    12 => for i in 0..o.len() { let x = a[i]; if x > k { for t in c { s ^= *t; } } else { s = s.wrapping_add(x); } },
+                    13 => for i in 0..o.len() { let x = a[i] + 1; if n > 3 && c.len() > n { return x; } o[i] = x; },
+                    14 => for i in 0..o.len() { let x = a[i]; if x > k { let mut y = x; for t in c { y ^= *t; } o[i] = y; } else { if m == 0 { return x; } o[i] = x + k / m; } },
+                    15 => for v in p.iter_mut() { if v[0] > k { for t in c { v[1] ^= *t; } } else { v[1] = v[0].wrapping_add(k); } },
+                    16 => for v in p.iter_mut() { let mut y = v[0]; for t in c { y = y.wrapping_mul(7) ^ *t; } v[0] = v[1]; v[1] = y; },
+                    17 => for i in 0..o.len() { let x = a[i]; if x > k { let mut y = x; for t in c { y ^= *t; } o[i] = y; } else { o[i] = c.get(n).copied().unwrap_or(9).wrapping_add(x); } },
+                    18 => for i in 0..o.len() { let mut x = a[i]; let mut j = 0; while j < c.len() && c[j] != k { x = x.wrapping_add(c[j]); j += 1; } o[i] = x; },
+                    _ => for x in a { let mut y = *x; for t in c { y = y.wrapping_sub(*t); } if y > k { s = s.wrapping_add(1); } },
+                }
+                s
+            }
+
+            pub fn run(which: usize, place: usize) {
+                let r = |i: u64| mix(i + (which * 64 + place) as u64 * 100_003);
+                for turn in 0..200u64 {
+                    let len = (r(turn * 9) % if turn % 4 == 0 { 300 } else { 90 }) as usize;
+                    let few = |k: u64, most: u64| if r(turn * 9 + k) % 2 == 0 { 0 } else { r(turn * 9 + k) / 2 % most };
+                    let k = (r(turn * 9 + 1) % 6) as $t;
+                    // The first turns, or all, may go another way than most.
+                    let first = [0, 1, 2, 7, 8, 9, 16, 40, len][(r(turn * 9 + 2) % 9) as usize];
+                    let others = r(turn * 9 + 3) % 3;
+                    let at = |i: usize| (match others { 0 => r(turn * 1000 + i as u64) % 9, 1 => r(turn * 1000 + i as u64) % (k as u64 + 1), _ => k as u64 + 1 }) as $t;
+                    let a: Vec<$t> = (0..len).map(|i| if i < first { k + (r(turn * 1000 + i as u64 + 500) % 2) as $t } else { at(i) }).collect();
+                    let c: Vec<$t> = (0..few(4, 9)).map(|i| (r(turn * 1000 + i + 700) % 8) as $t).collect();
+                    let mut p: Vec<[$t; 2]> = (0..len).map(|i| [a[i], at(i + 1000)]).collect();
+                    let mut o: Vec<$t> = (0..len).map(|i| (i % 7) as $t).collect();
+                    let (m, n) = (few(5, 4) as $t, few(6, 12) as usize);
+                    let s = one(black_box(&mut o), black_box(&a), black_box(&c), black_box(&mut p), k, black_box(m), black_box(n), which);
+                    let all = o.iter().chain(p.iter().flatten()).fold(7u64, |h, x| mix(h ^ *x as u64));
+                    println!("{turn} {len} {k} {m} {n} {} {s} {all:x}", c.len());
+                }
+            }
+        }
+    };
+}
+loops!(u8s, u8);
+loops!(i32s, i32);
+loops!(u32s, u32);
+loops!(i64s, i64);
+
+fn main() {
+    let case: usize = std::env::args().nth(1).map_or(0, |a| a.parse().unwrap());
+    [u8s::run, i32s::run, u32s::run, i64s::run][case / PLACES / LOOPS](case / PLACES % LOOPS, case % PLACES);
+}

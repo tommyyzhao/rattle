@@ -360,8 +360,9 @@ impl Folding<'_> {
         true
     }
 
-    /// Adds to lanes of `first` what a line above has multiplied or extended into `second`, which then goes.
-    fn added(&mut self, k: usize, w: Width, dst: Vreg, first: Vreg, second: Vreg) -> bool {
+    /// Adds to lanes of `first`, or takes from them, what a line above has multiplied or extended into `second`, which then
+    /// goes.
+    fn added(&mut self, k: usize, w: Width, dst: Vreg, first: Vreg, second: Vreg, is_less: bool) -> bool {
         let own = vector_bit(second);
         if first.n == second.n || (self.lives.after[k] & own != 0 && dst.n != second.n) {
             return false;
@@ -375,11 +376,19 @@ impl Folding<'_> {
         let (d, x, y, n) = (dst.n % 32, a.n % 32, b.n % 32, first.n % 32);
         let is_own = dst.n == first.n;
         let (word, reads) = match (by, w) {
+            // `mls`
+            (Whole::Lanes { op: LaneOp::Mul, w: Width::W16 }, Width::W16) if is_own && is_less => (0x6E60_9400 | y << 16 | x << 5 | d, true),
+            (Whole::Lanes { op: LaneOp::Mul, w: Width::W32 }, Width::W32) if is_own && is_less => (0x6EA0_9400 | y << 16 | x << 5 | d, true),
+            _ if is_less => return false,
             // `mla`, and the same of a whole product: `smlal` and `smlal2`.
             (Whole::Lanes { op: LaneOp::Mul, w: Width::W16 }, Width::W16) if is_own => (0x4E60_9400 | y << 16 | x << 5 | d, true),
             (Whole::Lanes { op: LaneOp::Mul, w: Width::W32 }, Width::W32) if is_own => (0x4EA0_9400 | y << 16 | x << 5 | d, true),
             (Whole::Align { skip: 80 }, Width::W64) if is_own => (0x0EA0_8000 | y << 16 | x << 5 | d, true),
             (Whole::Align { skip: 81 }, Width::W64) if is_own => (0x4EA0_8000 | y << 16 | x << 5 | d, true),
+            // `uadalp`, of lanes of 8, 16 and 32 bits.
+            (Whole::Align { skip: 120 }, Width::W16) if is_own => (0x6E20_6800 | y << 5 | d, false),
+            (Whole::Align { skip: 121 }, Width::W32) if is_own => (0x6E60_6800 | y << 5 | d, false),
+            (Whole::Align { skip: 122 }, Width::W64) if is_own => (0x6EA0_6800 | y << 5 | d, false),
             // `saddw` and `saddw2`.
             (Whole::Lanes { op: LaneOp::Extend, w: Width::W32 }, Width::W64) => (0x0EA0_1000 | y << 16 | n << 5 | d, false),
             (Whole::Align { skip: 66 }, Width::W64) => (0x4EA0_1000 | y << 16 | n << 5 | d, false),
@@ -422,9 +431,12 @@ impl Folding<'_> {
                 self.alu(k, keeps, op, Size::S64, dst, reg);
             }
             Op::Vector { by: Whole::Lanes { op: LaneOp::Add, w }, dst, first, src: Xm::Xmm { xmm } } => {
-                if !self.added(k, w, dst, first, xmm) {
-                    self.added(k, w, dst, xmm, first);
+                if !self.added(k, w, dst, first, xmm, false) {
+                    self.added(k, w, dst, xmm, first, false);
                 }
+            }
+            Op::Vector { by: Whole::Lanes { op: LaneOp::Sub, w }, dst, first, src: Xm::Xmm { xmm } } => {
+                self.added(k, w, dst, first, xmm, true);
             }
             // Only whether some bit is left is asked.
             Op::Shift { op: ShiftOp::Shr, s: Size::S64, dst: Rm::Reg { reg }, count }

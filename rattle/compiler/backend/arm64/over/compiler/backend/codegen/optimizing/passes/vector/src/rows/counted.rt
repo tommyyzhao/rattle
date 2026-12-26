@@ -61,6 +61,16 @@ fn by_number(e: &mut Emitter, op: LaneOp, at: Width, a: Group, bits: u64) -> Gro
     by_word(e, op, at, a, by)
 }
 
+/// The sums of each two neighbors, as lanes twice as wide, by the counts of bytes that `totals` has for them.
+fn added(e: &mut Emitter, a: Group, nth: u8) -> Group {
+    let n = e.words(a.w);
+    let made = e.fresh(a.w, 1);
+    for q in 0..n {
+        e.line(LaneOp::Slide { skip: 120 + nth }, Width::W64, made.word(q), a.word(q), a.word(q));
+    }
+    made
+}
+
 /// Selection for arm64 takes the integers of floats of 8 bits, which there are none of, for the count of each byte's bits.
 fn in_bytes(e: &mut Emitter, a: Group) -> Group {
     let made = e.fresh(a.w, 1);
@@ -84,7 +94,7 @@ fn in_pairs(e: &mut Emitter, a: Group) -> Group
     }
 {
     let bytes = in_bytes(e, a);
-    by_number(e, vector(VectorOp::MulAddBytes), Width::W8, bytes, 1)
+    added(e, bytes, 0)
 }
 
 fn in_quarters(e: &mut Emitter, a: Group) -> Group
@@ -96,7 +106,7 @@ fn in_quarters(e: &mut Emitter, a: Group) -> Group
     }
 {
     let pairs = in_pairs(e, a);
-    by_number(e, vector(VectorOp::MulAdd), Width::W16, pairs, 1)
+    added(e, pairs, 1)
 }
 
 fn in_words(e: &mut Emitter, a: Group) -> Group
@@ -107,8 +117,8 @@ fn in_words(e: &mut Emitter, a: Group) -> Group
         × Wrote e.old e.new (λ φ. Words (words_of e.old.turns a.w) (Counts Width.W64) result a)
     }
 {
-    let bytes = in_bytes(e, a);
-    by_number(e, vector(VectorOp::SumAbs), Width::W8, bytes, 0)
+    let quarters = in_quarters(e, a);
+    added(e, quarters, 2)
 }
 
 fn in_lanes(e: &mut Emitter, a: Group) -> Group

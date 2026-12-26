@@ -210,9 +210,10 @@ fn packed(w: &mut Words, op: PackedOp, d: u32, a: u32, b: u32) {
 
 /// The lanes of both, each cut to half with the nearest number.
 fn narrow(w: &mut Words, opcode: u32, d: u32, a: u32, b: u32) {
-    w.two(opcode, T, a);
-    w.two(opcode | 1 << 30, T, b);
-    copy(w, d, T);
+    let to = if d == b { T } else { d };
+    w.two(opcode, to, a);
+    w.two(opcode | 1 << 30, to, b);
+    copy(w, d, to);
 }
 
 /// Shifts by counts that are negative for a shift right.
@@ -295,6 +296,13 @@ fn align(w: &mut Words, skip: u32, d: u32, a: u32, b: u32) {
         104..=106 => return w.three(0x4E00_5800 | (skip - 104) << 22, d, a, b),
         108 => return w.three(0x4E80_1800, d, a, b),
         107 => return w.three(0x4EA0_8C00, d, a, b),
+        // Doubles to signed and unsigned numbers, those to doubles, floats to unsigned words, and those to floats.
+        110 => return w.two(0x4EE1_B800, d, b),
+        111 => return w.two(0x6EE1_B800, d, b),
+        112 => return w.two(0x4E61_D800, d, b),
+        113 => return w.two(0x6E61_D800, d, b),
+        114 => return w.two(0x6EA1_B800, d, b),
+        115 => return w.two(0x6E21_D800, d, b),
         103 => return w.three(0x6EA0_B400, d, a, b),
         82 | 83 => {
             let unsigned = if skip == 82 { 1 << 29 } else { 0 };

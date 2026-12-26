@@ -271,6 +271,7 @@ pub fn way_of(op: LaneOp, w: Width) -> Way
         LaneOp::Lookup { .. } => Way::Missing,
         // What arm64 does with each two words of two registers.
         LaneOp::Slide { skip } if w == Width::W64 && (matches!(skip, 104..=106 | 108)) => Way::Uppers { skip },
+        LaneOp::Slide { skip: skip @ 114..=115 } if w == Width::W32 => Way::Wordwise { by: Whole::Align { skip } },
         LaneOp::Slide { skip } if w == Width::W64 && skip >= 100 => Way::Wordwise { by: Whole::Align { skip } },
         LaneOp::Slide { skip } if w == Width::W64 && (skip < 8 || skip >= 85) => Way::Slide { skip },
         LaneOp::Slide { .. } => Way::Missing,

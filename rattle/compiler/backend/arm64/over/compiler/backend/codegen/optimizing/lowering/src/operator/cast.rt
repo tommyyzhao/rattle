@@ -25,7 +25,7 @@ use crate::scalar::{I64, Int, U8, bytes_in};
 use crate::vector;
 use ids::Class;
 use machine::{Float, Size, Width};
-use mid::{BinOp, FloatCond, FloatOp, Inst, LaneOp, VectorOp};
+use mid::{BinOp, FloatCond, FloatOp, Inst, LaneOp};
 use mir::Mode;
 
 fn is_u64(int: Int) -> bool
@@ -178,13 +178,11 @@ fn u64_to_float(out: &mut Builder, to: Float, value: Word) -> Word
 {
     match to {
         Float::F32 => by_half(out, to, value),
-        Float::F64 => by_parts(out, value),
+        Float::F64 => long_to_double(out, value),
     }
 }
 
-/// Each half of the number becomes the low digits of a float, the low one of 2^52 and the high one
-/// of 2^84. Taking both powers from the second is exact, so only the sum rounds.
-fn by_parts(out: &mut Builder, value: Word) -> Word
+fn long_to_double(out: &mut Builder, value: Word) -> Word
     requires { Has out.old value }
     ensures value {
         GivesIn out.old out.new result
@@ -193,32 +191,8 @@ fn by_parts(out: &mut Builder, value: Word) -> Word
     }
     ensures exists { Makes out.old out.new result }
 {
-    let tops = out.in_class(Class::Float, number(0x4530_0000_4330_0000));
-    let halves = out.in_class(Class::Float, value);
-    let low = zip(out, VectorOp::ZipLow, halves, tops);
-    let high = zip(out, VectorOp::ZipHigh, halves, tops);
-    let powers = number(0x4530_0000_0010_0000);
-    let lowered = float::float_arithmetic(out, FloatOp::Sub, Float::F64, high, powers);
-    float::float_arithmetic(out, FloatOp::Add, Float::F64, low, lowered)
-}
-
-fn zip(out: &mut Builder, op: VectorOp, left: Word, right: Word) -> Word
-    requires { Has out.old left × Has out.old right }
-    ensures value {
-        GivesIn out.old out.new result
-          (λ _ _. true)
-          λ world regs. Floats.zip (floats_of world) op (operand regs left) (operand regs right)
-    }
-    ensures exists { Makes out.old out.new result }
-{
-    vector::line(
-        out,
-        Class::Float,
-        LaneOp::Vector { op },
-        Width::W32,
-        left,
-        right,
-    )
+    let long = out.in_class(Class::Float, value);
+    vector::line(out, Class::Float, LaneOp::Slide { skip: U64_TO_DOUBLE }, Width::W64, long, long)
 }
 
 /// A large one is halved, keeping its lowest bit so that it rounds the same way, and doubled.
@@ -311,15 +285,8 @@ fn float_to_signed(out: &mut Builder, f: Float, s: Size, value: Word) -> Word
 /// The nearest number that the type has, and 0 for a NaN. arm64's own conversion to a signed integer gives that, and
 /// `FloatToInt` is that conversion here.
 pub(crate) fn saturate_float(out: &mut Builder, from: Float, to: Int, value: Word) -> Word {
-    if is_u64(to) {
-        let limit = number(power_of_two(from, 63));
-        let signed = float_to_signed(out, from, Size::S64, value);
-        let low = out.select(Class::Int, is_less(I64, signed, number(0)), number(0), signed);
-        let excess = float::float_arithmetic(out, FloatOp::Sub, from, value, limit);
-        let rest = float_to_signed(out, from, Size::S64, excess);
-        let high = out.whole(BinOp::Xor, rest, number(I64.smallest()));
-        let is_high = float::float_test(out, FloatCond::Le, from, limit, value);
-        return out.select(Class::Int, is_high, high, low);
+    if !to.signed && matches!(to.width, Width::W32 | Width::W64) {
+        return saturate_unsigned(out, from, to, value);
     }
 
     let s = conversion_size(to);
@@ -332,4 +299,25 @@ pub(crate) fn saturate_float(out: &mut Builder, from: Float, to: Int, value: Wor
         signed: true,
     };
     int_to_int(out, Mode::Saturating, middle, to, signed)
+}
+
+/// arm64's casts to unsigned numbers, by counts of bytes that no slide has: of doubles and of floats of 32 bits.
+const DOUBLE_TO_U64: u8 = 111;
+const U64_TO_DOUBLE: u8 = 113;
+const FLOAT_TO_U32: u8 = 114;
+
+/// `saturate_float` to a `u32` or a `u64`. arm64 does it in one.
+fn saturate_unsigned(out: &mut Builder, from: Float, to: Int, value: Word) -> Word {
+    if let (Float::F32, Width::W32) = (from, to.width) {
+        let floats = out.in_class(Class::Float, value);
+        let words = vector::line(out, Class::Float, LaneOp::Slide { skip: FLOAT_TO_U32 }, Width::W32, floats, floats);
+        let words = out.in_class(Class::Int, words);
+        return out.truncate(Width::W32, words);
+    }
+    let double = float_to_float(out, from, Float::F64, value);
+    let double = out.in_class(Class::Float, double);
+    let longs = vector::line(out, Class::Float, LaneOp::Slide { skip: DOUBLE_TO_U64 }, Width::W64, double, double);
+    let long = out.in_class(Class::Int, longs);
+    let middle = Int { width: Width::W64, signed: false };
+    int_to_int(out, Mode::Saturating, middle, to, long)
 }

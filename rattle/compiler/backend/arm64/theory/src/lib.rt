@@ -2,5 +2,5 @@
 
 //! An arm64 processor follows the assembler's instructions, by the model in `../model`.
 
-#![targets("x86_64-linux", "aarch64-macos")]
+#![targets("x86_64-linux", "x86_64-windows", "aarch64-macos")]
 #![total]

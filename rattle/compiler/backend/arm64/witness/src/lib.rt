@@ -2,5 +2,5 @@
 
 //! A program that meets all that `arm64_linking` assumes, so that its theorem isn't about nothing.
 
-#![targets("x86_64-linux", "aarch64-macos")]
+#![targets("x86_64-linux", "x86_64-windows", "aarch64-macos")]
 #![total]

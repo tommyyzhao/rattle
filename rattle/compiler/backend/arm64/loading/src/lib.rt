@@ -6,5 +6,5 @@
 //! do. Neither names an operating system. `lemmas/Linux.antt` gets the first from the model of Linux's
 //! loader that the linker's own contract uses. `lemmas/Theorem.antt` has the result.
 
-#![targets("x86_64-linux", "aarch64-macos")]
+#![targets("x86_64-linux", "x86_64-windows", "aarch64-macos")]
 #![total]

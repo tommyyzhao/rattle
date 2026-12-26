@@ -1,4 +1,4 @@
-"""prove.py STEP CRATE...   STEP: logic | iface | contracts | theorem | all"""
+"""prove.py STEP CRATE...   STEP: logic | iface | contracts | theorem | theorems"""
 import os,sys,subprocess,hashlib,struct,time
 from concurrent.futures import ThreadPoolExecutor
 # Proves single crates of the arm64 backend, with a native compiler: RATTLE=... prove.py STEP CRATE...
@@ -44,8 +44,9 @@ L=['--logic-hashes',out+'/hashes']+[w for n,p in libs for w in('--logic',f'{n}={
 def closure(n,s=None):
     s=[] if s is None else s
     for d in C[n][1:]:
-        closure(d,s)
-        if d not in s: s.append(d)
+        if d not in s:
+            closure(d,s)
+            s.append(d)
     return s
 lib='core,os,access,heap,global,alloc,std'
 import re
@@ -84,12 +85,13 @@ def run(name,st,args,o):
     if r.returncode or r.stderr: open(f'{o}.log','w').write(r.stdout+r.stderr); print((r.stdout+r.stderr)[:int(os.environ.get("SHOW","1500"))],flush=True)
     return r.returncode
 def ifs(n): return [w for d in C[n][1:] for w in('--interface',f'{out}/{d}.interface','--codegen-interface',f'{out}/{d}.codegen-interface')]
-J=os.environ.get('J','4')
+threads=os.environ.get('RATTLE_PROOF_THREADS','1' if 'RATTLE_JOBS' in os.environ else '12')
+if not threads.isdecimal() or int(threads)<1: sys.exit("RATTLE_PROOF_THREADS must be a positive integer")
 if step=='logic':
     old=open(out+'/hashes').read() if os.path.exists(out+'/hashes') else ''
     hashes()
     if old!=open(out+'/hashes').read(): subprocess.run(f'rm -rf {out}/logic {out}/*.contracts* {out}/*.theorem*',shell=True)
-    sys.exit(run('checked','logic',['--threads','12',*L],out+'/logic'))
+    sys.exit(run('checked','logic',['--threads',threads,*L],out+'/logic'))
 order=[]
 for n in names:
     for d in closure(n)+[n]:
@@ -114,8 +116,17 @@ if step=='contracts':
         if any(d in failed for d in closure(n)): failed.append(n); print(f'{n} contracts skipped',flush=True); continue
         if fresh(n): continue
         subprocess.run(f'rm -rf {out}/{n}.contracts* {out}/{n}.theorem*',shell=True)
-        if run(n,'contracts',['--threads','12',*ck,*L,*ifs(n),*cons(n),*antt('S',n,[('specs',''),('lemmas','Lemmas/')]),*antt('P-impls',n,[('proofs','')]),'--untracked',C[n][0]],f'{out}/{n}.contracts'): failed.append(n)
+        if run(n,'contracts',['--threads',threads,*ck,*L,*ifs(n),*cons(n),*antt('S',n,[('specs',''),('lemmas','Lemmas/')]),*antt('P-impls',n,[('proofs','')]),'--untracked',C[n][0]],f'{out}/{n}.contracts'): failed.append(n)
     sys.exit(1 if failed else 0)
+def theorem(n):
+    return run(n,'theorem',['--threads',threads,*ck,*L,*ifs(n),*cons(n),'--contracts',f'{out}/{n}.contracts',*unproved(n),*antt('T',n,[('proofs','')]),'--untracked',C[n][0]],f'{out}/{n}.theorem')
+
 if step=='theorem':
     for n in names:
-        if run(n,'theorem',['--threads','12',*ck,*L,*ifs(n),*cons(n),'--contracts',f'{out}/{n}.contracts',*unproved(n),*antt('T',n,[('proofs','')]),'--untracked',C[n][0]],f'{out}/{n}.theorem'): sys.exit(1)
+        if theorem(n): sys.exit(1)
+if step=='theorems':
+    # Share the source layout and crate graph across all proofs. Retrieve
+    # each result so a worker exception cannot be mistaken for success.
+    with ThreadPoolExecutor(int(os.environ.get('RATTLE_JOBS','4'))) as pool:
+        results = list(pool.map(theorem, names))
+    sys.exit(1 if any(results) else 0)

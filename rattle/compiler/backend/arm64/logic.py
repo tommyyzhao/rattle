@@ -40,8 +40,19 @@ def line(tree, name, folder):
     at = f"{tree}/{folder}"
     names = sorted((os.path.relpath(os.path.join(d, f), at) for d, _, ff in os.walk(at, followlinks=True)
                     for f in ff if f.endswith(".antt")), key=lambda s: s.encode())
-    data = b"".join(open(f"{at}/{f}", "rb").read() + b"\0" for f in names)
-    return f'{name} {hashlib.sha256(struct.pack("<Q", len(data)) + data).hexdigest()} {" ".join(names)}\n'
+    # The length prefix includes one zero byte per file. Stream the exact
+    # same framing without holding a second copy of the entire library.
+    size = sum(os.path.getsize(f"{at}/{f}") + 1 for f in names)
+    digest = hashlib.sha256(struct.pack("<Q", size))
+    for f in names:
+        with open(f"{at}/{f}", "rb") as source:
+            while chunk := source.read(65536):
+                digest.update(chunk)
+                size -= len(chunk)
+        digest.update(b"\0")
+        size -= 1
+    if size: raise RuntimeError(f"{name} changed size while hashing")
+    return f'{name} {digest.hexdigest()} {" ".join(names)}\n'
 
 def hashes(tree, more=(), target=TARGET):
     return "".join(line(tree, n, p) for n, p in libraries(target) + list(more))

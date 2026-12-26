@@ -5,5 +5,5 @@
 //! `specs/` says what the definitions have to hold and how they lie in memory. `lemmas/Theorem.antt`
 //! has the result.
 
-#![targets("x86_64-linux", "aarch64-macos")]
+#![targets("x86_64-linux", "x86_64-windows", "aarch64-macos")]
 #![total]

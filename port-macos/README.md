@@ -83,3 +83,25 @@ The seed came from the x86-64 bootstrap, which takes hours in Docker: `stage1.sh
 ## Changes outside this folder
 
 AnTT tells its builds apart by the executable's build id, which it read through `/proc`. On macOS it now reads the executable's `LC_UUID`, in `antt/crates/antt-process-sys` and `antt-elab`. Without that, one step couldn't read a proof that another wrote.
+
+## Building with less memory
+
+Set `RATTLE_JOBS=2` for `from-seed.sh` or `native.py` on a memory-constrained
+machine. This limits concurrent crate builds and gives the main crate a
+separate turn with at most two threads. The default still favors throughput.
+For a single program, `THREADS=2 ./compile.sh example.rt` limits compiler
+threads instead. Neither setting is a hard limit on resident memory.
+
+An unchanged native build checks the installed executable against the link
+key and skips the link if the inputs and output match. A changed library
+image, damaged executable or interrupted link forces a new link.
+Run `python3 test-native.py` for the cache regression tests.
+
+For proof work use a complete source tree, including AnTT's linked sources
+and the x86 model. In `rattle/compiler/backend/arm64`, run `python3 prove.py logic`
+before `bash prove-all.sh`. Exporting `RATTLE_JOBS=2` caps simultaneous theorem
+checks at two and defaults each prover to one thread. Use
+`RATTLE_PROOF_THREADS` to change the thread count per prover. A failed
+interface, contract or theorem now fails the runner. Inspect the per-crate
+logs in `port-macos/build/proved` before deleting proof caches. These
+checks do not establish correctness of the optimizing ARM64 generator.

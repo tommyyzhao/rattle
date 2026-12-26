@@ -35,6 +35,8 @@ use crate::steps::tidying::tidy_graph;
 use crate::steps::vectors::Saved;
 use crate::steps::{moving, numbering, reshaping, tidying};
 use crate::unroll::counted::Unrolling;
+use crate::unroll::limits;
+use crate::unroll::limits::Budget;
 use crate::unroll::unroll;
 use crate::values::ranges::Phis;
 use crate::walk::state::Stage;
@@ -236,9 +238,23 @@ pub fn prepare_loops(
     }
     flatten_map_loops(f, spare, s, eq, effort)?;
     split_and_hold(f, spare, s, eq, had_none)?;
-    limit_loops(f, spare, s, eq)?;
+    limit_loops(f, spare, s, eq, limits::UNROLLED)?;
     moving::lower_counts(f, spare, s);
     copy_at_once(f, spare, s, eq)
+}
+
+/// Loops that others were unrolled in test what they keep again and again.
+pub fn limit_unrolled(
+    f: &mut Func,
+    spare: &mut Func,
+    s: &mut Scratch,
+    eq: &mut Equations,
+) -> Result<(), Stopped> {
+    if !s.analyses.has_loop() {
+        return Ok(());
+    }
+    settle_loops(f, spare, s, eq)?;
+    limit_loops(f, spare, s, eq, limits::UNROLLED)
 }
 
 fn limit_loops(
@@ -246,6 +262,7 @@ fn limit_loops(
     spare: &mut Func,
     s: &mut Scratch,
     eq: &mut Equations,
+    budget: Budget,
 ) -> Result<(), Stopped>
     requires { Ready_ f.old spare.old s.old × StateOk eq.old.state × Analyzed s.old.analyses f.old }
     ensures {
@@ -255,7 +272,7 @@ fn limit_loops(
         × IfOk result (λ _. Analyzed s.new.analyses f.new)
     }
 {
-    if !reshaping::write_limits(f, spare, s) {
+    if !reshaping::write_limits(f, spare, s, budget) {
         return Ok(());
     }
     walk_with_preheaders(f, spare, s, eq)?;

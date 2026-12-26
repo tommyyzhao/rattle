@@ -2221,6 +2221,10 @@ impl Plan {
             while self.turns > 4 && self.turns as i64 > ROWS as i64 / bytes {
                 self.turns /= 2;
             }
+            // A search has a load for each turn. All of a longer block would take the registers of the loop round it.
+            if self.stores.is_empty() && self.sums.is_empty() && self.bests.is_empty() {
+                self.turns = self.turns.min(16);
+            }
             // The narrowest lanes have to fill two words.
             if self.turns * (self.narrowest() as u64) < 16 {
                 return false;

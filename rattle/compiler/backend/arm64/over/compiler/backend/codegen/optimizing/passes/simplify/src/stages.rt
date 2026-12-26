@@ -9,6 +9,7 @@ pub mod carrying;
 mod counts;
 mod early;
 mod halves;
+mod signs;
 mod holding;
 mod lookups;
 pub mod maps;
@@ -91,6 +92,7 @@ fn run_stages(
         sweep_last(f, s);
     }
     halves::name(f);
+    signs::name(f);
     moving::sink_lines(f, spare, s);
     share_words(f, spare, back, s, eq, effort.vectorizes);
     steps::vectors::line_up(f, spare, s);

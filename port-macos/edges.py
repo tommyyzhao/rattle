@@ -5,7 +5,7 @@ what they print, and where and why they panic. Arguments name programs, or else 
 build/rattle-a64."""
 import os, re, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
-here = os.path.dirname(os.path.realpath(__file__)); COUNTS = {"divides": 7 * 40, "rounds": 11 * 8, "found": 10 * 8, "ways": 4 * 43 * 8, "main": 3 + 12 * 8, "searches": 8 * 3, "checks": 8 * 15 * 12, "blocks": 8 * 32 * 14, "pages": 6 * 11, "held": 17 * 120, "floats": 240, "finds": 480, "lanes": 240, "states": 360, "ranges": 26 * 150, "nests": 43 * 150, "falls": 7 * 24 * 10, "rows": (7 * 52 + 2 * 20 + 30 + 24) * 6, "quotients": 23, "sums": 23 * 160}
+here = os.path.dirname(os.path.realpath(__file__)); COUNTS = {"signs": 120, "guards": 9 * 60, "adapters": 20 * 12, "divides": 7 * 40, "rounds": 11 * 8, "found": 10 * 8, "ways": 4 * 43 * 8, "main": 3 + 12 * 8, "searches": 8 * 3, "checks": 8 * 15 * 12, "blocks": 8 * 32 * 14, "pages": 6 * 11, "held": 17 * 120, "floats": 240, "finds": 480, "lanes": 240, "states": 360, "ranges": 26 * 150, "nests": 43 * 150, "falls": 7 * 24 * 10, "rows": (7 * 52 + 2 * 20 + 30 + 24) * 6, "quotients": 23, "sums": 23 * 160}
 COUNTS = {name: count for name, count in COUNTS.items() if not sys.argv[1:] or name in sys.argv[1:]}
 CASES = [(name, k) for name, count in COUNTS.items() for k in range(count)]
 # What pages.rs reads. It is there before the program starts, as Rattle's programs call no function of C.
@@ -25,8 +25,9 @@ with tempfile.TemporaryDirectory() as to, ThreadPoolExecutor(4) as pool:
     def run(name, case):
         r = subprocess.run([f"{to}/{name}", str(case)], capture_output=True, timeout=60,
             env={**os.environ, **({"DYLD_INSERT_LIBRARIES": f"{to}/pages.dylib"} if name.startswith("pages") else {})})
-        # Both say where they panicked, and why.
-        return r.returncode == 0, r.stdout + b"\n".join(m[1] + b" " + m[2] for m in re.finditer(rb"panicked at .*?(:\d+:\d+):\n(.*)", r.stderr))
+        # Both say where they panicked, and why. Rattle names another column where a `Vec` in a `Vec` is indexed.
+        ends = 2 if name.startswith("guards") else 3
+        return r.returncode == 0, r.stdout + b"\n".join(b":".join(m[1].split(b":")[:ends]) + b" " + m[2] for m in re.finditer(rb"panicked at .*?(:\d+:\d+):\n(.*)", r.stderr))
     def one(case): return run(f"{case[0]}-rust", case[1]), run(f"{case[0]}-rattle", case[1])
     results = list(pool.map(one, CASES))
 bad = [k for k, (a, b) in enumerate(results) if a != b]

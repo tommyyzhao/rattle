@@ -1,0 +1,78 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Floats whose sign is flipped or cleared. x86-64 has masks for that, which take a register each, or a load. arm64 has
+//! instructions.
+
+use ids::Class;
+use machine::{Float, Width};
+use mid::{BinOp, Func, Inst, LaneOp, Operand};
+use mid_func::regs::{Regs, writes};
+
+/// Of each double.
+const NEGATED: u8 = 150;
+const POSITIVE: u8 = 151;
+/// Of each float.
+const POSITIVE_SINGLES: u8 = 153;
+
+/// What the only line that writes a register says of it.
+#[derive(Clone, Copy)]
+enum Is {
+    Unwritten,
+    Number { bits: u64 },
+    /// A float, with nothing above it.
+    Single,
+    Other,
+}
+
+fn of_line(inst: &Inst) -> Is {
+    match *inst {
+        Inst::Move { src: Operand::Imm { bits }, .. } => Is::Number { bits },
+        Inst::Load { w: Width::W32, .. } | Inst::FloatBin { f: Float::F32, .. } | Inst::FloatNeg { f: Float::F32, .. } => Is::Single,
+        _ => Is::Other,
+    }
+}
+
+pub fn name(f: &mut Func) {
+    let mut found: Vec<Is> = (0..f.nregs).map(|_| Is::Unwritten).collect();
+    let mut list = Regs::new();
+    for row in 0..f.ninsts {
+        let is = of_line(&f.insts[row]);
+        writes(f, &f.insts[row], &mut list);
+        for k in 0..list.len {
+            let at = list.regs[k].id as usize;
+            found[at] = if let Is::Unwritten = found[at] { is } else { Is::Other };
+        }
+    }
+    for k in 0..f.params.len {
+        found[f.results[(f.params.first + k) as usize].id as usize] = Is::Other;
+    }
+    let of = |a: Operand| match a {
+        Operand::Reg { reg } => found[reg.id as usize],
+        Operand::Imm { bits } => Is::Number { bits },
+    };
+    for row in 0..f.ninsts {
+        let Inst::Lanes { op: LaneOp::Each { op }, w: Width::W64 | Width::W32, dst, lhs, rhs } = f.insts[row] else {
+            continue;
+        };
+        let (src, bits) = match (of(lhs), of(rhs), lhs, rhs) {
+            (_, Is::Number { bits }, Operand::Reg { reg }, _) | (Is::Number { bits }, _, _, Operand::Reg { reg }) => (reg, bits),
+            _ => continue,
+        };
+        let is_single = matches!(found[src.id as usize], Is::Single);
+        let slide = |skip: u8| Inst::Lanes {
+            op: LaneOp::Slide { skip },
+            w: Width::W64,
+            dst,
+            lhs: Operand::Reg { reg: src },
+            rhs: Operand::Reg { reg: src },
+        };
+        f.insts[row] = match (op, bits) {
+            (BinOp::Xor, 0x8000_0000_0000_0000) => slide(NEGATED),
+            (BinOp::And, 0x7FFF_FFFF_FFFF_FFFF) => slide(POSITIVE),
+            (BinOp::And, 0x7FFF_FFFF) if is_single => slide(POSITIVE_SINGLES),
+            (BinOp::Xor, 0x8000_0000) if is_single && f.classes[src.id as usize] == Class::Float => Inst::FloatNeg { f: Float::F32, dst, src },
+            _ => continue,
+        };
+    }
+}

@@ -320,6 +320,11 @@ fn align(w: &mut Words, skip: u32, d: u32, a: u32, b: u32) {
         107 => return w.three(0x4EA0_8C00, d, a, b),
         120..=122 => return w.two(0x6E20_2800 | (skip - 120) << 22, d, b),
         109 => return w.two(0x4E60_2800, d, b),
+        // `fneg` and `fabs` of doubles, `fneg` of the lowest float, and `fabs` of floats.
+        150 => return w.two(0x6EE0_F800, d, b),
+        151 => return w.two(0x4EE0_F800, d, b),
+        152 => return w.two(0x1E21_4000, d, b),
+        153 => return w.two(0x4EA0_F800, d, b),
         124 => return w.two(0x4EA0_2800, d, b),
         123 => return products(w, d, a, b),
         125 => return w.three(0x2E20_C000, d, a, b),

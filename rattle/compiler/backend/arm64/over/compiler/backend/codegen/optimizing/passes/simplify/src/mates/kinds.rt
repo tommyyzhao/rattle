@@ -27,8 +27,8 @@ pub fn packs(op: LaneOp) -> bool {
                 || op == VectorOp::Tops
         }
         LaneOp::Pick { .. } => true,
-        // The upper halves of the lanes of two words.
-        LaneOp::Slide { skip } => (104..107).contains(&skip),
+        // The upper or lower halves of the lanes of two words.
+        LaneOp::Slide { skip } => matches!(skip, 104..=106 | 108),
         _ => false,
     }
 }

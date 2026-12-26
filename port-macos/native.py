@@ -4,7 +4,7 @@ seed/crates.txt, or one given with --extra, with build/rattle-a64's own generato
 rattle/bootstrap/steps.sh does: an interface and an object for each crate, then a link. With --image, the program
 calls the functions of that library, which macOS's loader finds where its header says. The executable is
 FOLDER/MAIN. RATTLE names another compiler than build/rattle-a64, TARGET another target than aarch64-macos, and TREE other
-sources than build/arm64/rattle. A crate waits only for the interfaces of those
+sources than build/arm64/rattle. RATTLE_JOBS bounds concurrent compiler processes and the main crate's threads. A crate waits only for the interfaces of those
 that it depends on.
 
 Objects are built with --baseline, from source, unless -O3 is given: then each crate's bodies are optimized with
@@ -19,6 +19,11 @@ from concurrent.futures import ThreadPoolExecutor
 here = os.path.dirname(os.path.realpath(__file__))
 compiler, tree = os.path.realpath(os.environ.get("RATTLE", f"{here}/build/rattle-a64")), os.path.realpath(os.environ.get("TREE", f"{here}/build/arm64/rattle"))
 target = ["--target", os.environ.get("TARGET", "aarch64-macos")]
+try:
+    jobs = int(os.environ.get("RATTLE_JOBS", os.cpu_count() or 1))
+    if jobs < 1: raise ValueError
+except ValueError:
+    sys.exit("RATTLE_JOBS must be a positive integer")
 arguments = sys.argv[1:]
 image = extra = None; optimized = "-O3" in arguments
 if optimized: arguments.remove("-O3")
@@ -60,12 +65,16 @@ def run(name, step, *options, codegen=None):
     """With `codegen`, the step writes that file too."""
     to, root = f"{out}/{name}.{step}", crates[name][0]
     key, made = f"{to}.key", [to, *([codegen] if codegen else [])]
+    if step == "link":
+        # The linker writes a staging file. Validate the installed executable,
+        # never a leftover staging file from an interrupted link.
+        made = [f"{out}/{name}"]
     reads = [os.path.join(tree, os.path.dirname(o) if o == root else o) for o in options]
     words = [target, [o.replace(out, "") for o in options], bool(codegen)]
     def inputs(): return hashlib.sha256(repr([words, input_hash(compiler), [input_hash(p) for p in reads if os.path.exists(p)]]).encode()).hexdigest()
     def outputs(): return "".join("\n" + hash_of(f) for f in made)
     before = inputs()
-    if all(map(os.path.exists, [key, *made])) and open(key).read() == before + outputs(): return
+    if all(map(os.path.isfile, [key, *made])) and not any(os.path.islink(f) for f in made) and open(key).read() == before + outputs(): return
     # Without its key first, so that a run which stops here leaves nothing that the next one would keep.
     if os.path.exists(key): os.remove(key)
     ran.append(to)
@@ -76,6 +85,9 @@ def run(name, step, *options, codegen=None):
         print(f"{name} {step}: exit {result.returncode}\n{result.stderr[-2000:]}", flush=True)
     if result.returncode: failed.append((name, step)); return
     if codegen: os.replace(f"{out}/{name}.rtc", codegen)
+    if step == "link":
+        os.chmod(to, 0o755)
+        os.replace(to, made[0])
     if inputs() != before: return  # something was edited meanwhile, so the next run does this step again
     with open(key, "w") as file: file.write(before + outputs())
 
@@ -95,22 +107,30 @@ def after(name, steps):
             codegen=f"{out}/{name}.codegen-interface" if step == "interface" and writes_both else None)
 
 started = time.time()
-with ThreadPoolExecutor(os.cpu_count()) as pool:
+with ThreadPoolExecutor(jobs) as pool:
     objects = []
     for name in order:
         done[name] = [pool.submit(after, name, [step]) for step in ("interface", *([] if writes_both else ["codegen-interface"]))]
         objects.append(pool.submit(after, name, ["bodies" if optimized else "object"]))
     for f in objects: f.result()
+    for futures in done.values():
+        for f in futures: f.result()
 if optimized and not failed:
     def optimize(index):
         name = order[index]
-        threads = ["--threads", str(os.cpu_count())] if name == main else []
-        run(name, "object", "-O3", *generator, *threads, f"{out}/{name}.bodies", *[f"{out}/{d}.bodies" for d in order[:index] if d in closure(name, [])])
+        threads = ["--threads", str(jobs)] if name == main else []
+        needs = set(closure(name, []))
+        run(name, "object", "-O3", *generator, *threads, f"{out}/{name}.bodies", *[f"{out}/{d}.bodies" for d in order[:index] if d in needs])
     # The largest first, so that none is left to run alone at the end.
     by_size = sorted(range(len(order)), key=lambda index: (order[index] != main, -os.path.getsize(f"{out}/{order[index]}.bodies")))
-    with ThreadPoolExecutor(os.cpu_count()) as pool: list(pool.map(optimize, by_size))
+    # The main crate reads the entire dependency graph. When a budget is
+    # requested it can use all workers, so do not overlap it with other crates.
+    if "RATTLE_JOBS" in os.environ:
+        optimize(by_size.pop(0))
+    if not failed:
+        with ThreadPoolExecutor(jobs) as pool: list(pool.map(optimize, by_size))
 if failed: sys.exit(f"{len(failed)} steps failed")
 run(main, "link", "--unproved", *(["--image", image] if image else []), *[f"{out}/{n}.object" for n in order])
 if failed: sys.exit("the link failed")
-os.replace(f"{out}/{main}.link", f"{out}/{main}"); os.chmod(f"{out}/{main}", 0o755)
+if not os.access(f"{out}/{main}", os.X_OK): os.chmod(f"{out}/{main}", 0o755)
 print(f"{len(order)} crates, {len(ran)} steps, {time.time() - started:.1f} s", flush=True)

@@ -28,7 +28,30 @@ macro_rules! loops {
                 turns
             }
 
+            /// The same of sums over rows, of which only the last one's end is that of the memory.
+            #[inline(never)] unsafe fn rows(o: *mut $t, a: *const $t, by: usize, rows: usize, turns: usize) -> usize {
+                for i in 0..turns { let mut s = 1 as $t; for k in 0..rows { match s.checked_add(unsafe { *a.add(k * by + i) }) { Some(z) => s = z, None => return i } } unsafe { *o.add(i) = s } }
+                turns
+            }
+
+            fn run_rows(by: usize) {
+                let size = size_of::<$t>();
+                let mut o: Vec<$t> = (0..9000).map(|_| 0 as $t).collect();
+                for len in (1..100).chain([1000, 2047, 2048, 2049]) {
+                    for rows in [1, 2, 3] {
+                        let all = (rows - 1) * by + len;
+                        if all * size > 65536 { continue; }
+                        let at = (END - all * size) as *mut $t;
+                        for i in 0..all { unsafe { *at.add(i) = (i % 2) as $t; } }
+                        unsafe { *at.add(all - 1) = <$t>::MAX; }
+                        let first = unsafe { self::rows(o.as_mut_ptr(), at, by, rows, black_box(8000)) };
+                        println!("{len} {rows} {first} {}", o[..first].iter().fold(0u64, |h, &x| h.wrapping_mul(31).wrapping_add(x as u64)));
+                    }
+                }
+            }
+
             pub fn run(which: usize) {
+                if which >= 5 { return run_rows([1500, 5000][which - 5]); }
                 let size = size_of::<$t>();
                 let mut o: Vec<$t> = (0..9000).map(|_| 0 as $t).collect();
                 let other: Vec<$t> = (0..9000).map(|i| if which == 4 { 0 } else { (i % 2 * 2) as $t }).collect();
@@ -60,5 +83,5 @@ loops!(u64s, u64);
 
 fn main() {
     let case: usize = std::env::args().nth(1).map_or(0, |a| a.parse().unwrap());
-    [u8s::run, i16s::run, i32s::run, u32s::run, i64s::run, u64s::run][case / 5](case % 5);
+    [u8s::run, i16s::run, i32s::run, u32s::run, i64s::run, u64s::run][case / 7](case % 7);
 }

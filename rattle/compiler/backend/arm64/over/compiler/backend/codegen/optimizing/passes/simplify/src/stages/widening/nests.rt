@@ -20,6 +20,13 @@
 //! All of a block's loads may come before a store of a turn before them. So the ranges of bytes that are loaded and
 //! stored are asked to be apart, except where a turn stores to the very place that it has loaded.
 //!
+//! Sums of whole numbers that are checked for overflow go wide as well, where each turn loads from right after what the
+//! one before it does. The lanes then compute with no checks, and next to that the loops find the largest of the numbers
+//! that they load. Before a block stores anything, these and the number of turns bound all that is checked. If something
+//! might have overflowed, the old loop does all turns that are left. Such a block may load what the old loop would never
+//! have come to. So the old loop does the first turn, and a block starts only where its loads are on pages which hold
+//! something that the turn before it has loaded.
+//!
 //! The turns that are left after the last whole block are done by going back, so that they end a whole block with some
 //! that are done again. They store the same numbers. That needs loads from places that no turn stores to.
 
@@ -46,6 +53,9 @@ const MAX_ROWS: usize = 160;
 /// The most bytes of a block of turns in lanes of the widest kind, and the fewest.
 const MOST: u64 = 128;
 const FEWEST: u64 = 16;
+
+/// The size of a page on Apple's arm64, which is all that this is laid over the optimizer for.
+const PAGE: u64 = 1 << 14;
 
 /// The numbers of 31 bits, whose products lanes have.
 const SHORT: u64 = (1 << 31) - 1;
@@ -128,6 +138,29 @@ struct Total {
     by: Operand,
 }
 
+/// A test on the way that only finds whether this overflows.
+#[derive(Clone, Copy)]
+struct Check {
+    /// The part that it is.
+    at: usize,
+    op: BinOp,
+    lhs: Operand,
+    rhs: Operand,
+    w: Width,
+    is_signed: bool,
+    /// The product of 64 bits that has to fit in 32, if it is of that kind.
+    whole: Option<Reg>,
+}
+
+/// What the tests before the loops find for those whose sums are checked.
+#[derive(Drop)]
+struct Known {
+    /// For each place of the lanes, where the last turn loads last, less one.
+    lasts: Vec<Operand>,
+    /// At least how many turns the inner loop does.
+    count: Operand,
+}
+
 #[derive(Drop)]
 struct Nest {
     head: Label,
@@ -145,6 +178,11 @@ struct Nest {
     masks: Vec<Mask>,
     caught: Vec<bool>,
     totals: Vec<Total>,
+    checks: Vec<Check>,
+    /// The sums and products of 64 bits that are checked to have no more than 32.
+    cut: Vec<bool>,
+    /// The number of 32 bits that a register has the sign bits of.
+    halves: Vec<Option<Reg>>,
     /// What each turn adds to the registers that the loop keeps, the counter among them.
     steps: Vec<(Reg, i64)>,
     kinds: Vec<Kind>,
@@ -220,6 +258,9 @@ impl Nest {
             masks: Vec::new(),
             caught: vec![false; f.nregs],
             totals: Vec::new(),
+            checks: Vec::new(),
+            cut: vec![false; f.nregs],
+            halves: vec![None; f.nregs],
             steps: Vec::new(),
             kinds: vec![Kind::Unseen; f.nregs],
             writers: vec![0; f.nregs],
@@ -618,6 +659,7 @@ impl Nest {
             {
                 Inst::Move { dst, src: no }
             }
+            Inst::Bin { op, dst, lhs, rhs, .. } if self.cut[dst.id as usize] => Inst::Bin { op, s: Size::S32, dst, lhs, rhs },
             _ => *inst,
         }
     }
@@ -798,7 +840,13 @@ impl Nest {
         }
         (self.counter, self.end, self.by, self.is_exact) = (counter, end, by.unsigned_abs(), cond == Cond::Ne);
         self.is_up = by > 0;
+        for (row, _) in &rows {
+            if let Inst::Sext { from: Width::W32, dst, src, .. } = f.insts[*row as usize] && self.writers[dst.id as usize] == 1 {
+                self.halves[dst.id as usize] = Some(src);
+            }
+        }
         self.find_kinds(f, &rows, list);
+        self.find_checks(f, &rows, list)?;
 
         let mut roots: Vec<Reg> = Vec::new();
         for (row, _) in &rows {
@@ -890,8 +938,9 @@ impl Nest {
                 roots.push(reg);
             }
         }
-        for p in &self.path {
+        for (k, p) in self.path.iter().enumerate() {
             let test = match *p {
+                Part::Go { .. } if self.is_check(k) => continue,
                 Part::Go { test, .. } => test,
                 Part::Close { end, counter, .. } | Part::Head { end, counter, .. } => {
                     roots.push(counter);
@@ -951,6 +1000,10 @@ impl Nest {
             }
         }
 
+        if !self.checks.is_empty() && !self.is_checked_right(f, set, &rows, is_near) {
+            return None;
+        }
+
         let widest = (0..f.nregs).map(|id| match self.kinds[id] {
             Kind::Lanes { w } if self.needed[id] => word::bytes(w) as u64,
             _ => 1,
@@ -960,6 +1013,200 @@ impl Nest {
         self.turns.push(most / widest);
         self.turns.push(FEWEST / widest * if self.is_kept || self.is_back { 1 } else { 2 });
         Some(())
+    }
+
+    fn is_check(&self, part: usize) -> bool {
+        self.checks.iter().any(|c| c.at == part)
+    }
+
+    /// The one line that writes the operand, if there is no other.
+    fn written_by(&self, f: &Func, of: Operand) -> Option<Inst> {
+        match of {
+            Operand::Reg { reg: r } if self.writers[r.id as usize] == 1 => Some(f.insts[self.row[r.id as usize] as usize]),
+            _ => None,
+        }
+    }
+
+    /// What the test finds the overflow of, where the turn goes on if there is none.
+    fn overflow(&self, f: &Func, at: usize, test: Test, holds: bool) -> Option<Check> {
+        let Test::Int { cond, w, lhs, rhs } = test else {
+            return None;
+        };
+        let cond = if holds { negated(cond) } else { cond };
+        let is_low = |a: Operand, b: Operand, w: Width| match (a, b) {
+            (Operand::Imm { bits: x }, Operand::Imm { bits: y }) => word::low(w, x) == word::low(w, y),
+            _ => same(a, b),
+        };
+        match (cond, w) {
+            // The sum of `a` and `b`, by whether `a` is more than what `b` lacks to all ones.
+            (Cond::Ugt | Cond::Ult, Width::W32 | Width::W64) => {
+                let (a, rest) = if cond == Cond::Ugt { (lhs, rhs) } else { (rhs, lhs) };
+                let b = match (rest, self.written_by(f, rest)) {
+                    (_, Some(Inst::Un { op: UnOp::Not, s, src, .. })) if width(s) == w => reg(src),
+                    (Operand::Imm { bits }, _) => imm(word::low(w, !bits)),
+                    _ => return None,
+                };
+                Some(Check { at, op: BinOp::Add, lhs: a, rhs: b, w, is_signed: false, whole: None })
+            }
+            (Cond::Ne, Width::W64) => {
+                for (cut, whole) in [(lhs, rhs), (rhs, lhs)] {
+                    match self.written_by(f, cut) {
+                        Some(Inst::Zext { from: Width::W32, src, .. }) if same(reg(src), whole) => {
+                            let Some(Inst::Bin { op: BinOp::Mul, s: Size::S64, dst, lhs: a, rhs: b }) = self.written_by(f, whole) else {
+                                continue;
+                            };
+                            return Some(Check { at, op: BinOp::Mul, lhs: a, rhs: b, w: Width::W32, is_signed: false, whole: Some(dst) });
+                        }
+                        Some(Inst::Sext { from: Width::W32, src, .. }) => {
+                            let (Some(Inst::Bin { op, s: Size::S32, lhs: a, rhs: b, .. }), Some(Inst::Bin { op: own, s: Size::S64, lhs: x, rhs: y, .. })) =
+                                (self.written_by(f, reg(src)), self.written_by(f, whole))
+                            else {
+                                continue;
+                            };
+                            let is_whole = |x: Operand, a: Operand| match (x, a) {
+                                (Operand::Imm { bits: x }, Operand::Imm { bits: a }) => x == a as u32 as i32 as i64 as u64,
+                                _ => matches!(self.written_by(f, x), Some(Inst::Sext { from: Width::W32, src, .. }) if same(reg(src), a)),
+                            };
+                            let is_same = is_whole(x, a) && is_whole(y, b) || op != BinOp::Sub && is_whole(x, b) && is_whole(y, a);
+                            if op == own && is_same && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul) {
+                                return Some(Check { at, op, lhs: a, rhs: b, w: Width::W32, is_signed: true, whole: None });
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                None
+            }
+            // Of `a + b` or `a - b`, whether it is below `a` where `b` isn't below 0, or the other way round.
+            (Cond::Ne, Width::W8) => {
+                for (order, sign) in [(lhs, rhs), (rhs, lhs)] {
+                    let (Some(Inst::Set { test: Test::Int { cond: Cond::Slt, w: own, lhs: x, rhs: y }, .. }), Some(Inst::Set { test: Test::Int { cond: Cond::Slt, w: other, lhs: b, rhs: Operand::Imm { bits: 0 } }, .. })) =
+                        (self.written_by(f, order), self.written_by(f, sign))
+                    else {
+                        continue;
+                    };
+                    if own != other || !is_wide(own) {
+                        continue;
+                    }
+                    let is_own = |s: Size| width(s) == own;
+                    if let Some(Inst::Bin { op: BinOp::Add, s, lhs: a, rhs: c, .. }) = self.written_by(f, x) && is_own(s) {
+                        if is_low(a, y, own) && is_low(c, b, own) || is_low(c, y, own) && is_low(a, b, own) {
+                            return Some(Check { at, op: BinOp::Add, lhs: y, rhs: b, w: own, is_signed: true, whole: None });
+                        }
+                    }
+                    if let Some(Inst::Bin { op: BinOp::Sub, s, lhs: a, rhs: c, .. }) = self.written_by(f, y) && is_own(s) && is_low(a, x, own) && is_low(c, b, own) {
+                        return Some(Check { at, op: BinOp::Sub, lhs: x, rhs: b, w: own, is_signed: true, whole: None });
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    /// Finds the tests of what lanes compute. `None` if one is of something else than an overflow.
+    fn find_checks(&mut self, f: &Func, rows: &[(u32, u32)], list: &mut Regs) -> Option<()> {
+        let mut is_cut = false;
+        for k in 0..self.path.len() {
+            let Part::Go { test: test @ Test::Int { lhs, rhs, .. }, holds } = self.path[k] else {
+                continue;
+            };
+            let is_linear = |of: Operand| matches!(self.kind(of), Kind::Linear { .. });
+            let is_known = is_linear(lhs) && is_linear(rhs);
+            // What all turns load alike is looked at just as what lanes do. Of places and counters the tests are asked.
+            let c = match self.overflow(f, k, test, holds) {
+                Some(c) if !is_known || c.w == Width::W32 && (self.has_load(f, c.lhs, 8) || self.has_load(f, c.rhs, 8)) => c,
+                _ if is_known => continue,
+                _ => return None,
+            };
+            if let Some(whole) = c.whole {
+                self.cut[whole.id as usize] = true;
+                is_cut = true;
+            }
+            self.checks.push(c);
+        }
+        for c in &self.checks {
+            if c.op != BinOp::Add || c.is_signed || c.w != Width::W32 {
+                continue;
+            }
+            for (row, _) in rows {
+                if let Inst::Bin { op: BinOp::Add, s: Size::S64, dst, lhs, rhs } = f.insts[*row as usize] && self.writers[dst.id as usize] == 1 {
+                    if same(lhs, c.lhs) && same(rhs, c.rhs) || same(lhs, c.rhs) && same(rhs, c.lhs) {
+                        self.cut[dst.id as usize] = true;
+                        is_cut = true;
+                    }
+                }
+            }
+        }
+        if is_cut {
+            for id in 0..f.nregs {
+                self.kinds[id] = Kind::Unseen;
+            }
+            self.find_kinds(f, rows, list);
+        }
+        // What is cut is made of numbers that have no more bits either.
+        let is_short = |of: Operand| match (of, self.kind(of)) {
+            (Operand::Imm { bits: x }, _) => x <= word::mask(Width::W32),
+            (_, Kind::Lanes { w }) => bits(w) <= bits(Width::W32),
+            _ => matches!(self.written_by(f, of), Some(Inst::Load { w, .. } | Inst::Zext { from: w, .. }) if bits(w) <= bits(Width::W32)),
+        };
+        for (row, _) in rows {
+            if let Inst::Bin { dst, lhs, rhs, .. } = f.insts[*row as usize] && self.cut[dst.id as usize] && !(is_short(lhs) && is_short(rhs)) {
+                return None;
+            }
+        }
+        Some(())
+    }
+
+    /// Whether the operand is made of what an inner loop loads.
+    fn has_load(&self, f: &Func, of: Operand, depth: u32) -> bool {
+        if depth == 0 {
+            return true;
+        }
+        let is_so = |x: Operand| self.has_load(f, x, depth - 1);
+        match self.written_by(f, of) {
+            Some(Inst::Load { .. }) => true,
+            Some(Inst::Bin { lhs, rhs, .. }) => is_so(lhs) || is_so(rhs),
+            Some(Inst::Move { src, .. }) => is_so(src),
+            Some(Inst::Un { src, .. } | Inst::Zext { src, .. } | Inst::Sext { src, .. } | Inst::AssumeFits { src, .. }) => is_so(reg(src)),
+            Some(Inst::Set { test: Test::Int { lhs, rhs, .. }, .. }) => is_so(lhs) || is_so(rhs),
+            _ => false,
+        }
+    }
+
+    /// Whether what this asks for holds: one inner loop, loads of lanes that are next to each other, and stores after all
+    /// that is checked.
+    fn is_checked_right(&self, f: &Func, set: &LaneSet, rows: &[(u32, u32)], is_near: bool) -> bool {
+        let opened = self.path.iter().filter(|p| matches!(**p, Part::Open { .. })).count();
+        if !is_near || opened != 1 || !self.masks.is_empty() || !self.totals.is_empty() || self.is_first && self.is_kept {
+            return false;
+        }
+        let has_all = lanes::has(set, LaneOp::Test { cond: Cond::Sgt }, Width::W64)
+            && lanes::has(set, vector(VectorOp::Magnitude), Width::W32)
+            && lanes::has(set, LaneOp::Choose { cond: Cond::Ugt }, Width::W32);
+        let mut is_stored = false;
+        for (row, depth) in rows {
+            match f.insts[*row as usize] {
+                Inst::Store { .. } if *depth > 0 => return false,
+                Inst::Store { .. } => is_stored = true,
+                Inst::Load { w, dst, addr } if self.needed[dst.id as usize] || self.tested[dst.id as usize] => {
+                    let by = self.stride(addr);
+                    let is_next = by == Some(Stride::Known { by: word::bytes(w) as i64 });
+                    if is_stored || !is_next && by != Some(Stride::Known { by: 0 }) {
+                        return false;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let store = self.path.iter().position(|p| match *p {
+            Part::Rows { block } => {
+                let insts = f.blocks[block.id as usize].insts;
+                (insts.first..insts.first + insts.len).any(|row| matches!(f.insts[row as usize], Inst::Store { .. }))
+            }
+            _ => false,
+        });
+        has_all && matches!(store, Some(store) if self.checks.iter().all(|c| c.at < store))
     }
 
     fn find_kinds(&mut self, f: &Func, rows: &[(u32, u32)], list: &mut Regs) {
@@ -1199,6 +1446,14 @@ impl Nest {
         }
     }
 
+    /// What has the low half of a number that is no more than a signed one of 32 bits.
+    fn half(&self, of: Operand) -> Option<Operand> {
+        match of {
+            Operand::Reg { reg: r } => self.halves[r.id as usize].map(reg),
+            Operand::Imm { bits } => if bits as i32 as i64 as u64 == bits { Some(of) } else { None },
+        }
+    }
+
     /// What the line takes of which lanes hold fewer bits, and the most that it may be.
     fn short(&self, inst: &Inst) -> Vec<(Operand, u64)> {
         let Written::One { dst } = edit::written_by(inst) else {
@@ -1216,8 +1471,10 @@ impl Nest {
         let Kind::Lanes { .. } = self.kinds[dst.id as usize] else {
             return Vec::new();
         };
-        match *inst {
-            Inst::Bin { op: BinOp::Mul, s: Size::S64, lhs, rhs, .. } => vec![(lhs, SHORT), (rhs, SHORT)],
+        match self.line(inst) {
+            Inst::Bin { op: BinOp::Mul, s: Size::S64, lhs, rhs, .. } => {
+                [lhs, rhs].iter().filter(|of| self.half(**of).is_none()).map(|of| (*of, SHORT)).collect()
+            }
             Inst::IntToFloat { f: Float::F32, s: Size::S64, src, .. } => vec![(reg(src), SHORT)],
             _ => Vec::new(),
         }
@@ -1283,7 +1540,7 @@ impl Nest {
                     BinOp::Shr => has(vector(VectorOp::Shr), w),
                     BinOp::Sar => has(vector(VectorOp::Sar), w),
                     BinOp::Mul if w == Width::W64 => {
-                        let is_near = |of: Operand| self.has_low(of, Width::W32);
+                        let is_near = |of: Operand| self.has_low(self.half(of).unwrap_or(of), Width::W32);
                         has(vector(VectorOp::MulLongLow), Width::W32) && is_near(lhs) && is_near(rhs)
                     }
                     _ => has(LaneOp::Each { op }, w) && self.has_low(rhs, w),
@@ -1882,8 +2139,9 @@ impl Asker {
 
 impl Nest {
     /// Writes the tests for all turns, from `block` on. Gives the block that they end in.
-    fn write_tests(&self, f: &Func, out: &mut Func, a: &Analyses, block: Label, no: Label) -> Option<Label> {
+    fn write_tests(&self, f: &Func, out: &mut Func, a: &Analyses, block: Label, no: Label) -> Option<(Label, Known)> {
         let mut asker = Asker { block, no, spans: vec![None; f.nregs], asked: Vec::new(), opened: Vec::new(), open: Vec::new() };
+        let mut facts = Known { lasts: Vec::new(), count: imm(0) };
         let first = reg(self.counter);
         let (low, high) = if self.is_up { (first, self.end) } else { (self.end, first) };
         asker.ask(out, Cond::Ult, low, high)?;
@@ -1943,7 +2201,12 @@ impl Nest {
                         }
                     }
                 }
-                Part::Open { head } if !self.is_looped => self.open(f, out, a, &mut asker, k, head)?,
+                Part::Open { head } if !self.is_looped => {
+                    self.open(f, out, a, &mut asker, k, head)?;
+                    let (_, _, (low, high)) = *asker.opened.last()?;
+                    let more = asker.make(out, BinOp::Sub, high, low);
+                    facts.count = asker.make(out, BinOp::Add, more, imm(2));
+                }
                 Part::Open { head } => self.start(f, out, a, &mut asker, k, head)?,
                 Part::Close { counter, end, cond, .. } if self.is_looped => {
                     let after = build::label(out);
@@ -2008,6 +2271,7 @@ impl Nest {
                     }
                 }
                 Part::Round { .. } => {}
+                Part::Go { .. } if self.is_check(k) => {}
                 Part::Go { test, holds } => {
                     for t in &self.totals {
                         self.add_up(f, out, &mut asker, t, later)?;
@@ -2080,7 +2344,73 @@ impl Nest {
                 asker.block = next;
             }
         }
-        Some(asker.block)
+        if !self.checks.is_empty() {
+            asker.ask(out, Cond::Ule, facts.count, imm(1 << 32))?;
+            let inner = self.path.iter().position(|p| matches!(*p, Part::Open { .. }))?;
+            let (inner, _, _, _, _) = self.inner(f, inner)?;
+            for (k, p) in places.iter().enumerate() {
+                if p.is_store || self.stride(p.at) == Some(Stride::Known { by: 0 }) {
+                    continue;
+                }
+                // The last turn before a block has loaded from places that are at most a page apart. So what is between
+                // two of them is on their pages, and only what comes after the last may not be.
+                if p.depth > 0 {
+                    let far = self.along_place(f, out, &mut asker, &inner, p.at)?;
+                    asker.ask(out, Cond::Ule, far, imm(PAGE))?;
+                }
+                let (_, last) = ends[k]?;
+                facts.lasts.push(last);
+            }
+        }
+        Some((asker.block, facts))
+    }
+
+    /// By how much a turn of the inner loop brings the operand on.
+    fn along(&self, f: &Func, out: &mut Func, asker: &mut Asker, inner: &[(u32, u32)], of: Operand) -> Option<Operand> {
+        let Operand::Reg { reg: r } = of else {
+            return Some(imm(0));
+        };
+        if !self.inside[r.id as usize] {
+            return Some(imm(0));
+        }
+        if self.writers[r.id as usize] != 1 {
+            return self.step(f, inner, r).map(|by| imm(by as u64));
+        }
+        match f.insts[self.row[r.id as usize] as usize] {
+            Inst::Move { src, .. } => self.along(f, out, asker, inner, src),
+            Inst::AssumeFits { src, .. } => self.along(f, out, asker, inner, reg(src)),
+            Inst::Bin { op: op @ (BinOp::Add | BinOp::Sub), s: Size::S64, lhs, rhs, .. } => {
+                let (x, y) = (self.along(f, out, asker, inner, lhs)?, self.along(f, out, asker, inner, rhs)?);
+                Some(asker.make(out, op, x, y))
+            }
+            Inst::Bin { op: BinOp::Mul, s: Size::S64, lhs, rhs, .. } => {
+                let (x, y) = (self.along(f, out, asker, inner, lhs)?, self.along(f, out, asker, inner, rhs)?);
+                let (by, many) = if known(y) == Some(0) { (x, rhs) } else if known(x) == Some(0) { (y, lhs) } else { return None };
+                let (low, high) = asker.of(self, many)?;
+                if same(low, high) { Some(asker.make(out, BinOp::Mul, by, low)) } else { None }
+            }
+            Inst::Bin { op: BinOp::Shl, s: Size::S64, lhs, rhs: Operand::Imm { bits: bits @ 0..=62 }, .. } => {
+                let x = self.along(f, out, asker, inner, lhs)?;
+                Some(asker.make(out, BinOp::Mul, x, imm(1 << bits)))
+            }
+            Inst::Lea { addr, .. } => self.along_place(f, out, asker, inner, addr),
+            _ => None,
+        }
+    }
+
+    fn along_place(&self, f: &Func, out: &mut Func, asker: &mut Asker, inner: &[(u32, u32)], at: Addr) -> Option<Operand> {
+        let base = match at.base {
+            Base::Reg { reg: r } => self.along(f, out, asker, inner, reg(r))?,
+            Base::Area => imm(0),
+        };
+        let index = match at.index {
+            Index::None => imm(0),
+            Index::Scaled { reg: r, scale } => {
+                let by = self.along(f, out, asker, inner, reg(r))?;
+                asker.make(out, BinOp::Mul, by, imm(times(scale) as u64))
+            }
+        };
+        Some(asker.make(out, BinOp::Add, base, index))
     }
 
     /// The span of what a loop keeps that lanes leave one by one. A counter that it is left by goes no further than that.
@@ -2407,12 +2737,15 @@ fn stepped(asker: &mut Asker, out: &mut Func, of: (Operand, Operand), by: i64, l
 enum Wanted {
     Spread { of: Operand, w: Width },
     Count { by: i64, w: Width },
+    /// The largest number that a line of the turn has loaded, or the largest distance from 0.
+    Peak { of: Reg, is_signed: bool },
 }
 
 fn is_same_wanted(a: Wanted, b: Wanted) -> bool {
     match (a, b) {
         (Wanted::Spread { of: x, w }, Wanted::Spread { of: y, w: own }) => w == own && same(x, y),
         (Wanted::Count { by: x, w }, Wanted::Count { by: y, w: own }) => w == own && x == y,
+        (Wanted::Peak { of: x, is_signed }, Wanted::Peak { of: y, is_signed: own }) => is_signed == own && x.id == y.id,
         _ => false,
     }
 }
@@ -2697,9 +3030,52 @@ impl Writer {
                     })
                     .collect()
             }
+            Wanted::Peak { .. } => (0..2)
+                .map(|_| {
+                    let dst = build::fresh(out, Class::Float);
+                    build::push(out, Inst::Move { dst, src: imm(0) });
+                    dst
+                })
+                .collect(),
         };
         self.note(out, 0);
         words
+    }
+
+    /// Takes what was loaded into the largest numbers that are asked for.
+    fn raise(&mut self, out: &mut Func, n: &Nest, of: Reg, w: Width) -> Option<()> {
+        for k in 0..self.wanted.len() {
+            let (own, peak) = &self.wanted[k];
+            let (own, peak) = (*own, copied(peak));
+            let Wanted::Peak { of: r, is_signed } = own else {
+                continue;
+            };
+            if r.id != of.id {
+                continue;
+            }
+            let mut words = self.lanes(out, n, reg(of), w)?;
+            if n.kind(reg(of)) == SAME {
+                words = vec![words[0], words[0]];
+            }
+            if is_signed && w == Width::W32 {
+                words = self.each(out, vector(VectorOp::Magnitude), w, &words, &words);
+            } else if is_signed {
+                // One less than the distance where the number is below 0.
+                let zero = self.want(out, Wanted::Spread { of: imm(0), w: Width::W64 })[0];
+                let zeros: Vec<Reg> = words.iter().map(|_| zero).collect();
+                let below = self.each(out, LaneOp::Test { cond: Cond::Sgt }, w, &zeros, &words);
+                words = self.each(out, LaneOp::Each { op: BinOp::Xor }, Width::W64, &words, &below);
+            }
+            // All ones that some has make a number that is no less than each.
+            let op = if w == Width::W32 { LaneOp::Choose { cond: Cond::Ugt } } else { LaneOp::Each { op: BinOp::Or } };
+            while words.len() > 2 {
+                let (low, high) = words.split_at(words.len() / 2);
+                words = self.each(out, op, w, low, high);
+            }
+            let all = self.each(out, op, w, &words, &peak);
+            self.put(out, &peak, &all);
+        }
+        Some(())
     }
 
     fn named(&self, of: Operand) -> Operand {
@@ -2985,8 +3361,8 @@ impl Writer {
             Inst::AssumeFits { src, .. } => self.lanes(out, n, reg(src), w),
             Inst::Load { w: own, addr, .. } => self.load(out, n, own, addr),
             Inst::Bin { op: BinOp::Mul, s: Size::S64, lhs, rhs, .. } => {
-                let x = self.lanes(out, n, lhs, Width::W32)?;
-                let y = self.lanes(out, n, rhs, Width::W32)?;
+                let x = self.lanes(out, n, n.half(lhs).unwrap_or(lhs), Width::W32)?;
+                let y = self.lanes(out, n, n.half(rhs).unwrap_or(rhs), Width::W32)?;
                 Some(self.twice(out, VectorOp::MulLongLow, VectorOp::MulLongHigh, Width::W32, &x, &y))
             }
             Inst::Bin { op, lhs, rhs, .. } => {
@@ -3077,6 +3453,9 @@ impl Writer {
                 self.note(out, 0);
                 if is_one {
                     self.words[dst.id as usize] = words;
+                    if let Inst::Load { w, .. } = *inst {
+                        self.raise(out, n, dst, w)?;
+                    }
                     return Some(());
                 }
                 for (q, r) in words.iter().enumerate() {
@@ -3092,6 +3471,9 @@ impl Writer {
                 self.note(out, if is_one { 0 } else { LAST });
                 if is_one {
                     self.want_all_of(out, dst);
+                    if let Inst::Load { w, .. } = *inst {
+                        self.raise(out, n, dst, w)?;
+                    }
                 }
             }
         }
@@ -3146,7 +3528,288 @@ impl Writer {
     }
 }
 
+/// A number that is no less than all that some register of the turns at hand comes to, and what it is at most.
+#[derive(Clone, Copy)]
+struct Most {
+    of: Operand,
+    most: u64,
+}
+
+/// What bounds the results of a block of turns, once its loops are done.
+#[derive(Drop)]
+struct Bounder {
+    asker: Asker,
+    count: Operand,
+    found: Vec<(Reg, (Width, bool, bool), Most)>,
+    /// The registers at hand. What is made of itself in another way than a sum is not known.
+    open: Vec<Reg>,
+}
+
+/// The largest number of the width.
+fn limit(w: Width, is_signed: bool) -> u64 {
+    word::mask(w) >> is_signed as u32
+}
+
+impl Bounder {
+    fn sum(&mut self, out: &mut Func, a: Most, b: Most) -> Option<Most> {
+        let of = self.asker.make(out, BinOp::Add, a.of, b.of);
+        Some(match a.most.checked_add(b.most) {
+            Some(most) => Most { of, most },
+            None => {
+                self.asker.ask(out, Cond::Uge, of, b.of)?;
+                Most { of, most: u64::MAX }
+            }
+        })
+    }
+
+    fn product(&mut self, out: &mut Func, a: Most, b: Most) -> Option<Most> {
+        let of = self.asker.make(out, BinOp::Mul, a.of, b.of);
+        Some(match a.most.checked_mul(b.most) {
+            Some(most) => Most { of, most },
+            None => {
+                let over = self.asker.make(out, BinOp::MulHigh, a.of, b.of);
+                self.asker.ask(out, Cond::Eq, over, imm(0))?;
+                Most { of, most: u64::MAX }
+            }
+        })
+    }
+
+    /// Asks that it is no more than this.
+    fn within(&mut self, out: &mut Func, a: Most, most: u64) -> Option<Most> {
+        if a.most <= most {
+            return Some(a);
+        }
+        self.asker.ask(out, Cond::Ule, a.of, imm(most))?;
+        Some(Most { of: a.of, most })
+    }
+
+    /// The largest of the numbers that the lanes of these words found.
+    fn peak(&mut self, out: &mut Func, words: &[Reg], w: Width, is_signed: bool) -> Most {
+        let mut all: Vec<Operand> = Vec::new();
+        for r in words {
+            let whole = fresh(out);
+            build::push(out, Inst::Move { dst: whole, src: reg(*r) });
+            all.push(reg(whole));
+        }
+        if w == Width::W64 {
+            let of = self.asker.make(out, BinOp::Or, all[0], all[1]);
+            return if is_signed { Most { of: self.asker.make(out, BinOp::Add, of, imm(1)), most: 1 << 63 } } else { Most { of, most: u64::MAX } };
+        }
+        let mut top = imm(0);
+        for of in &all {
+            let low = fresh(out);
+            let Operand::Reg { reg: r } = *of else {
+                continue;
+            };
+            build::push(out, Inst::Zext { from: Width::W32, dst: low, src: r });
+            let high = bin(out, BinOp::Shr, *of, imm(32));
+            for own in [low, high] {
+                top = if known(top).is_some() { reg(own) } else { self.asker.outer(out, Cond::Ugt, top, reg(own)) };
+            }
+        }
+        Most { of: top, most: if is_signed { 1 << 31 } else { word::mask(Width::W32) } }
+    }
+
+    /// The largest distance from 0 of the operand at this width, or the largest number if that has no sign. Asks that
+    /// nothing on the way to it overflows. `is_tight` if what lanes load has to be looked at.
+    fn of(&mut self, f: &Func, out: &mut Func, n: &Nest, w: &mut Writer, of: Operand, at: Width, is_signed: bool, is_tight: bool) -> Option<Most> {
+        let r = match of {
+            Operand::Imm { bits: x } => {
+                let x = word::low(at, x);
+                let x = if is_signed && x > limit(at, true) { word::low(at, x.wrapping_neg()) } else { x };
+                return Some(Most { of: imm(x), most: x });
+            }
+            Operand::Reg { reg: r } => r,
+        };
+        let most = if is_signed { 1 << (bits(at) - 1) } else { limit(at, false) };
+        if let Some((_, _, found)) = self.found.iter().find(|(own, kind, _)| own.id == r.id && *kind == (at, is_signed, is_tight)) {
+            let found = *found;
+            return self.within(out, found, most);
+        }
+        if n.writers[r.id as usize] == 0 {
+            return self.held(out, r, at, is_signed);
+        }
+        if self.open.iter().any(|own| own.id == r.id) {
+            return None;
+        }
+        self.open.push(r);
+        let made = if n.writers[r.id as usize] > 1 {
+            self.total(f, out, n, w, r, at, is_signed, is_tight)?
+        } else {
+            self.line(f, out, n, w, r, at, is_signed, is_tight)?
+        };
+        self.open.pop();
+        self.found.push((r, (at, is_signed, is_tight), made));
+        self.within(out, made, most)
+    }
+
+    /// The same of a register that all turns read as it is.
+    fn held(&mut self, out: &mut Func, r: Reg, at: Width, is_signed: bool) -> Option<Most> {
+        let whole = fresh(out);
+        match (at, is_signed) {
+            (Width::W32, true) => build::push(out, Inst::Sext { from: at, to: Size::S64, dst: whole, src: r }),
+            (Width::W32, false) => build::push(out, Inst::Zext { from: at, dst: whole, src: r }),
+            (Width::W64, _) => build::push(out, Inst::Move { dst: whole, src: reg(r) }),
+            _ => return None,
+        }
+        if !is_signed {
+            return Some(Most { of: reg(whole), most: limit(at, false) });
+        }
+        let sign = bin(out, BinOp::Sar, reg(whole), imm(63));
+        let far = bin(out, BinOp::Xor, reg(whole), reg(sign));
+        Some(Most { of: reg(bin(out, BinOp::Add, reg(far), imm(1))), most: 1 << (bits(at) - 1) })
+    }
+
+    fn line(&mut self, f: &Func, out: &mut Func, n: &Nest, w: &mut Writer, r: Reg, at: Width, is_signed: bool, is_tight: bool) -> Option<Most> {
+        let inst = f.insts[n.row[r.id as usize] as usize];
+        match inst {
+            Inst::Move { src, .. } => self.of(f, out, n, w, src, at, is_signed, is_tight),
+            Inst::AssumeFits { src, .. } => self.of(f, out, n, w, reg(src), at, is_signed, is_tight),
+            Inst::Load { w: own @ (Width::W8 | Width::W16), .. } => Some(Most { of: imm(word::mask(own)), most: word::mask(own) }),
+            Inst::Load { w: own, .. } => {
+                // All 64 bits of a number of 32 have no sign.
+                let is_signed = is_signed && own == at;
+                if bits(own) > bits(at) {
+                    return None;
+                }
+                if !is_tight && own == Width::W32 && n.kind(reg(r)) != SAME {
+                    let most = if is_signed { 1 << (bits(own) - 1) } else { word::mask(own) };
+                    return Some(Most { of: imm(most), most });
+                }
+                let words = w.want(out, Wanted::Peak { of: r, is_signed });
+                Some(self.peak(out, &words, own, is_signed))
+            }
+            Inst::Zext { from, src, .. } => {
+                if bits(from) < bits(Width::W32) {
+                    return Some(Most { of: imm(word::mask(from)), most: word::mask(from) });
+                }
+                self.of(f, out, n, w, reg(src), from, false, is_tight)
+            }
+            Inst::Sext { from, src, .. } if is_signed => {
+                if bits(from) < bits(Width::W32) {
+                    let most = 1 << (bits(from) - 1);
+                    return Some(Most { of: imm(most), most });
+                }
+                self.of(f, out, n, w, reg(src), from, true, is_tight)
+            }
+            Inst::Bin { op: BinOp::And, rhs: Operand::Imm { bits: x }, .. } if x <= limit(Width::W32, true) => Some(Most { of: imm(x), most: x }),
+            Inst::Bin { op: BinOp::Sar, s, lhs, .. } if is_signed && width(s) == at => self.of(f, out, n, w, lhs, at, true, is_tight),
+            Inst::Bin { op, s, lhs, rhs, .. } => {
+                let own = width(s);
+                let is_signed = is_signed && (own == at || own == Width::W64);
+                self.made(f, out, n, w, op, lhs, rhs, own, is_signed, is_tight)
+            }
+            _ => None,
+        }
+    }
+
+    /// The same of what the operation gives, which then doesn't overflow.
+    fn made(&mut self, f: &Func, out: &mut Func, n: &Nest, w: &mut Writer, op: BinOp, lhs: Operand, rhs: Operand, at: Width, is_signed: bool, is_tight: bool) -> Option<Most> {
+        let is_lanes = |of: Operand| matches!(n.kind(of), Kind::Lanes { .. });
+        let is_tight = is_tight || at == Width::W32;
+        // Of two numbers of 32 bits, one is mostly small enough for their products to be added up in 64.
+        let is_first = is_tight || op == BinOp::Mul && is_lanes(lhs) && is_lanes(rhs);
+        let a = self.of(f, out, n, w, lhs, at, is_signed, is_first)?;
+        let b = self.of(f, out, n, w, rhs, at, is_signed, if same(lhs, rhs) { is_first } else { is_tight })?;
+        let most = match op {
+            BinOp::Add => self.sum(out, a, b)?,
+            BinOp::Sub if is_signed => self.sum(out, a, b)?,
+            BinOp::Mul => self.product(out, a, b)?,
+            _ => return None,
+        };
+        self.within(out, most, limit(at, is_signed))
+    }
+
+    /// Whether the operand is this register after some moves.
+    fn is_moved(&self, f: &Func, n: &Nest, of: Operand, r: Reg) -> bool {
+        let mut at = of;
+        for _step in 0..8 {
+            if same(at, reg(r)) {
+                return true;
+            }
+            match n.written_by(f, at) {
+                Some(Inst::Move { src, .. }) => at = src,
+                _ => return false,
+            }
+        }
+        false
+    }
+
+    /// The same of a register that more than one line writes: what each of them moves there, or a sum that a turn of the
+    /// inner loop adds to.
+    fn total(&mut self, f: &Func, out: &mut Func, n: &Nest, w: &mut Writer, r: Reg, at: Width, is_signed: bool, is_tight: bool) -> Option<Most> {
+        let (mut first, mut more): (Option<Most>, Option<Most>) = (None, None);
+        for (row, _) in n.rows(f) {
+            let inst = f.insts[row as usize];
+            if !matches!(edit::written_by(&inst), Written::One { dst } if dst.id == r.id) {
+                continue;
+            }
+            let Inst::Move { src, .. } = inst else {
+                return None;
+            };
+            let mut added: Vec<(BinOp, Operand, Width)> = Vec::new();
+            let mut from = src;
+            let mut is_own = false;
+            for _step in 0..16 {
+                if self.is_moved(f, n, from, r) {
+                    is_own = true;
+                    break;
+                }
+                match n.written_by(f, from) {
+                    Some(Inst::Move { src, .. }) => from = src,
+                    Some(Inst::Bin { op: op @ (BinOp::Add | BinOp::Sub), s, lhs, rhs, .. }) => {
+                        let (next, by) = if op == BinOp::Add && self.is_moved(f, n, rhs, r) { (rhs, lhs) } else { (lhs, rhs) };
+                        added.push((op, by, width(s)));
+                        from = next;
+                    }
+                    _ => break,
+                }
+            }
+            if is_own {
+                for (op, by, own) in &added {
+                    // The low bits of a sum are the sum of the low bits.
+                    if bits(*own) < bits(at) || *op == BinOp::Sub && !is_signed {
+                        return None;
+                    }
+                    let by = self.of(f, out, n, w, *by, at, is_signed, is_tight)?;
+                    more = Some(match more {
+                        Some(all) => self.sum(out, all, by)?,
+                        None => by,
+                    });
+                }
+            } else {
+                let own = self.of(f, out, n, w, src, at, is_signed, is_tight)?;
+                first = Some(match first {
+                    Some(all) => Most { of: self.asker.outer(out, Cond::Ugt, all.of, own.of), most: all.most.max(own.most) },
+                    None => own,
+                });
+            }
+        }
+        let first = first?;
+        let all = match more {
+            Some(more) => {
+                let all = self.product(out, Most { of: self.count, most: 1 << 32 }, more)?;
+                self.sum(out, first, all)?
+            }
+            None => first,
+        };
+        self.within(out, all, limit(at, is_signed))
+    }
+}
+
 impl Nest {
+    /// Asks that nothing has overflowed in a block of turns, before it stores. Gives the block that follows.
+    fn write_checks(&self, f: &Func, out: &mut Func, w: &mut Writer, block: Label, no: Label, count: Operand) -> Option<Label> {
+        let asker = Asker { block, no, spans: Vec::new(), asked: Vec::new(), opened: Vec::new(), open: Vec::new() };
+        let mut b = Bounder { asker, count, found: Vec::new(), open: Vec::new() };
+        for c in &self.checks {
+            let at = if c.whole.is_some() { Width::W64 } else { c.w };
+            let most = b.made(f, out, self, w, c.op, c.lhs, c.rhs, at, c.is_signed, c.w == Width::W32)?;
+            b.within(out, most, limit(c.w, c.is_signed))?;
+        }
+        Some(b.asker.block)
+    }
+
     /// The part that the block is.
     fn at(&self, block: Label) -> Option<usize> {
         self.path.iter().position(|p| matches!(*p, Part::Rows { block: own } if own.id == block.id))
@@ -3185,7 +3848,8 @@ impl Nest {
         kept: &[(Reg, Reg, i64)],
         totals: &[(Total, Reg)],
         before: &[Wanted],
-        (block, head, next): (Label, Label, Label),
+        facts: &Known,
+        (block, head, next, fails): (Label, Label, Label, Label),
     ) -> Option<Vec<Wanted>> {
         let mut w = Writer {
             turns,
@@ -3227,7 +3891,7 @@ impl Nest {
             let own = *own;
             let is_ready = match own {
                 Wanted::Spread { of, .. } => !self.is_written(of),
-                Wanted::Count { .. } => true,
+                Wanted::Count { .. } | Wanted::Peak { .. } => true,
             };
             if is_ready {
                 let words = w.made(out, own);
@@ -3280,6 +3944,28 @@ impl Nest {
 
         let (mut at, mut heads, mut ends) = (wide, Vec::new(), Vec::new());
         build::start(out, at);
+        if !facts.lasts.is_empty() {
+            let left = far(out, counter);
+            let mut apart = imm(0);
+            let places = self.rows(f);
+            let places = self.places(f, &places);
+            let near = places.iter().filter(|p| !p.is_store && self.stride(p.at) != Some(Stride::Known { by: 0 }));
+            for (p, last) in near.zip(&facts.lasts) {
+                let size = word::bytes(p.w) as u64;
+                let left = w.shifted(out, left, self.by);
+                let less = bin(out, BinOp::Shl, reg(left), imm(size.trailing_zeros() as u64));
+                // Where the turn before has loaded last, and the last byte of the block.
+                let from = bin(out, BinOp::Sub, *last, reg(less));
+                let to = bin(out, BinOp::Add, reg(from), imm((turns + 1) * size - 1));
+                let own = bin(out, BinOp::Xor, reg(from), reg(to));
+                apart = if known(apart).is_some() { reg(own) } else { reg(bin(out, BinOp::Or, apart, reg(own))) };
+            }
+            at = build::label(out);
+            let is_on = Test::Int { cond: Cond::Ult, w: Width::W64, lhs: apart, rhs: imm(PAGE) };
+            build::end(out, wide, Term::Branch { test: is_on, yes: at, no: next });
+            build::start(out, at);
+        }
+        let mut is_sure = self.checks.is_empty();
         w.begin(out);
         for (r, _, _) in kept {
             w.want_all_of(out, *r);
@@ -3373,6 +4059,12 @@ impl Nest {
                     let insts = f.blocks[block.id as usize].insts;
                     for row in insts.first..insts.first + insts.len {
                         let inst = self.line(&f.insts[row as usize]);
+                        if let Inst::Store { .. } = inst && !is_sure {
+                            w.arrange(out, list);
+                            at = self.write_checks(f, out, &mut w, at, fails, facts.count)?;
+                            w.begin(out);
+                            is_sure = true;
+                        }
                         if self.is_done(&inst) {
                             w.row(f, out, self, &inst)?;
                         }
@@ -3449,7 +4141,45 @@ impl Nest {
             }
         }
         build::start(out, first);
-        let last = self.write_tests(f, out, a, first, self.head)?;
+        let is_checked = !self.checks.is_empty();
+        // What the turns of the old loop find out once: whether the wide loops may go on after them, and what is known.
+        let ready = fresh(out);
+        let mut own = Known { lasts: Vec::new(), count: imm(0) };
+        if is_checked {
+            build::push(out, Inst::Move { dst: ready, src: imm(0) });
+            let rows = self.rows(f);
+            let places = self.places(f, &rows);
+            let count = places.iter().filter(|p| !p.is_store && self.stride(p.at) != Some(Stride::Known { by: 0 })).count();
+            own.lasts = (0..count).map(|_| reg(fresh(out))).collect();
+            own.count = reg(fresh(out));
+            for of in own.lasts.iter().chain(&[own.count]) {
+                if let Operand::Reg { reg: dst } = *of {
+                    build::push(out, Inst::Move { dst, src: imm(0) });
+                }
+            }
+        }
+        let (mut last, found) = self.write_tests(f, out, a, first, self.head)?;
+        if is_checked {
+            for (to, from) in own.lasts.iter().chain(&[own.count]).zip(found.lasts.iter().chain(&[found.count])) {
+                if let Operand::Reg { reg: dst } = *to {
+                    build::push(out, Inst::Move { dst, src: *from });
+                }
+            }
+            build::push(out, Inst::Move { dst: ready, src: imm(1) });
+            build::end(out, last, Term::Jump { to: self.head });
+            let (again, enter) = (build::label(out), build::label(out));
+            for b in 0..f.nblocks {
+                let from = Label { id: b as u32 };
+                if a.graph.reached[b] && a.loops.contains(&a.graph, self.head, from) {
+                    redirect(out, from, self.head, again);
+                }
+            }
+            build::start(out, again);
+            let test = Test::Int { cond: Cond::Ne, w: Width::W64, lhs: reg(ready), rhs: imm(0) };
+            build::end(out, again, Term::Branch { test, yes: enter, no: self.head });
+            build::start(out, enter);
+            last = enter;
+        }
         let kept: Vec<(Reg, Reg, i64)> = self.steps.iter().map(|(r, by)| (*r, fresh(out), *by)).collect();
         for (r, own, _) in &kept {
             build::push(out, Inst::Move { dst: *own, src: reg(*r) });
@@ -3461,9 +4191,10 @@ impl Nest {
         let mut block = build::label(out);
         build::end(out, last, Term::Jump { to: block });
         let mut asked = Vec::new();
+        let fails = if is_checked { build::label(out) } else { self.head };
         for (k, turns) in self.turns.iter().enumerate() {
             let (head, next) = (build::label(out), build::label(out));
-            asked.push(self.write_loop(f, out, list, *turns, &kept, &totals, &before[k], (block, head, next))?);
+            asked.push(self.write_loop(f, out, list, *turns, &kept, &totals, &before[k], &own, (block, head, next, fails))?);
             block = next;
         }
         build::start(out, block);
@@ -3505,6 +4236,11 @@ impl Nest {
             build::push(out, Inst::Move { dst: t.of, src: reg(*own) });
         }
         build::end(out, old, Term::Jump { to: self.head });
+        if is_checked {
+            build::start(out, fails);
+            build::push(out, Inst::Move { dst: ready, src: imm(0) });
+            build::end(out, fails, Term::Jump { to: old });
+        }
         Some(asked)
     }
 }
@@ -3537,6 +4273,9 @@ pub fn widen(f: &mut Func, spare: &mut Func, s: &mut Scratch) -> bool {
         let none: Vec<Vec<Wanted>> = n.turns.iter().map(|_| Vec::new()).collect();
         if let Some(asked) = n.write(f, spare, &s.analyses, &mut list, &none) {
             found.push((n, asked));
+            continue;
+        }
+        if !n.checks.is_empty() {
             continue;
         }
         n.is_looped = true;

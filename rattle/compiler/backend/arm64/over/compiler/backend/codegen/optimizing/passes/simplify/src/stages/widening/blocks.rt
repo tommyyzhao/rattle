@@ -405,8 +405,16 @@ impl Plan {
     }
 
     /// What each turn computes anew of the same.
-    fn kept(&self, dst: Reg) -> Value {
+    fn kept(&mut self, dst: Reg) -> Value {
+        // It isn't there before the first turn.
+        self.loads_first &= !self.is_common;
         if self.is_common { Value::Fixed { of: reg(dst) } } else { Value::Unknown }
+    }
+
+    /// Whether the register has the value from the first turn on, whichever way that turn went. A block comes after it.
+    fn is_set_once(&mut self, r: Reg, of: Operand) -> bool {
+        self.loads_first = false;
+        matches!(of, Operand::Reg { reg } if reg.id == r.id) || (self.latches.len() == 1 && self.rare.is_none() && self.best.is_none())
     }
 
     fn row(&mut self, f: &Func, inst: &Inst, list: &mut Regs) -> Option<()> {
@@ -1062,7 +1070,9 @@ impl Plan {
                 continue;
             }
             match self.value(reg(r)) {
-                Value::Fixed { .. } => {}
+                Value::Fixed { of } => if !self.is_set_once(r, of) {
+                    return None;
+                }
                 Value::Step { of, add, plus: None } if of.id == r.id => self.steps.push((r, add)),
                 v => match self.total(by, r, v) {
                     Some(sum) => self.sums.push(sum),
@@ -1603,7 +1613,9 @@ fn plan_case(by: Of, a: &Analyses, head: Label, list: &mut Regs, settles: bool, 
             continue;
         }
         match p.value(reg(r)) {
-            Value::Fixed { .. } => {}
+            Value::Fixed { of } => if !p.is_set_once(r, of) {
+                return None;
+            }
             Value::Step { of: own, add, plus: None } if own.id == r.id => p.steps.push((r, add)),
             _ => return None,
         }

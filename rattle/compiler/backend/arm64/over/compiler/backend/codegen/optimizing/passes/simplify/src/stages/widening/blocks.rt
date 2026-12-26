@@ -87,6 +87,18 @@ struct Bound {
     add: i64,
     plus: Option<Reg>,
     end: Operand,
+    /// Where the function goes on then, and how many values were known before.
+    out: Label,
+    known: usize,
+}
+
+/// What a register holds after a bound has ended the loop, once the wide loop has done all turns: an operand, or what
+/// another register holds, and a number.
+#[derive(Clone, Copy)]
+struct Left {
+    dst: Reg,
+    of: Operand,
+    add: i64,
 }
 
 #[derive(Clone, Copy)]
@@ -105,6 +117,8 @@ struct Sum {
     /// Whether the check of the sum is one of signed numbers. The register may be extended in another way.
     checks_signed: bool,
     by: Value,
+    /// What the register gets at the end of a turn.
+    last: Value,
 }
 
 #[derive(Drop)]
@@ -125,6 +139,8 @@ struct Plan {
     is_common: bool,
     /// Whether each turn that its bounds let through loads all that it may, before any check can leave the loop.
     loads_first: bool,
+    /// For each bound, what the registers get where the wide loop ends by it.
+    exits: Vec<Option<Vec<Left>>>,
 }
 
 /// The function and where each register is written.
@@ -740,28 +756,29 @@ impl Plan {
     }
 
     /// Notes a test after which the turn leaves the loop.
-    fn test(&mut self, by: Of, cond: Cond, w: Width, lhs: Operand, rhs: Operand, fails: bool) -> Option<()> {
+    fn test(&mut self, by: Of, cond: Cond, w: Width, lhs: Operand, rhs: Operand, out: Label) -> Option<()> {
         let (a, b) = (self.value(lhs), self.value(rhs));
+        let known = self.known.len();
         match (a, b) {
             (Value::Fixed { .. }, Value::Fixed { .. }) => return Some(()),
             (Value::Step { of, add, plus }, Value::Fixed { of: end }) if w == Width::W64 => {
-                self.bounds.push(Bound { cond, of, add, plus, end });
+                self.bounds.push(Bound { cond, of, add, plus, end, out, known });
                 return Some(());
             }
             (Value::Fixed { of: end }, Value::Step { of, add, plus }) if w == Width::W64 => {
-                self.bounds.push(Bound { cond: swapped(cond), of, add, plus, end });
+                self.bounds.push(Bound { cond: swapped(cond), of, add, plus, end, out, known });
                 return Some(());
             }
             // One of the two is to be a register that this way round leaves as it is. Another way may change it.
             (Value::Step { of, add, plus }, Value::Step { of: end, add: 0, plus: None }) if w == Width::W64 && cond == Cond::Eq => {
-                self.bounds.push(Bound { cond, of, add, plus, end: reg(end) });
+                self.bounds.push(Bound { cond, of, add, plus, end: reg(end), out, known });
                 return Some(());
             }
             _ => {}
         }
         let ask = self.ask_of(by, cond, w, a, b);
         // Other ways out of the loop are for `searches`.
-        if !fails && !matches!(ask, Ask::Over { .. }) {
+        if !ends_there(by.f, out) && !matches!(ask, Ask::Over { .. }) {
             return None;
         }
         self.asks.push(ask);
@@ -810,6 +827,7 @@ impl Plan {
     /// What each turn adds to the register, if the value is their sum.
     fn total(&self, by: Of, r: Reg, v: Value) -> Option<Sum> {
         let is_own = |x: Value, w: Width| matches!(self.core(by, x, w), Value::Step { of, add: 0, plus: None } if of.id == r.id);
+        let whole = v;
         let (mut v, mut is_signed, mut w) = (v, false, Width::W64);
         if let Node::Ext { from, is_signed: own, of } = self.node_of(v)? {
             (v, is_signed, w) = (of, own, from);
@@ -835,9 +853,9 @@ impl Plan {
             return None;
         }
         if is_own(a, w) {
-            Some(Sum { of: r, w, is_signed, checks_signed, by: b })
+            Some(Sum { of: r, w, is_signed, checks_signed, by: b, last: whole })
         } else if is_own(b, w) {
-            Some(Sum { of: r, w, is_signed, checks_signed, by: a })
+            Some(Sum { of: r, w, is_signed, checks_signed, by: a, last: whole })
         } else {
             None
         }
@@ -861,6 +879,45 @@ impl Plan {
             }
         }
         if self.bounds.iter().all(|b| self.suits(b)) { Some(()) } else { None }
+    }
+
+    /// Finds what the registers hold after each bound that the end of a turn tests, where all of that is known.
+    fn leave(&mut self, a: &Analyses) {
+        for k in 0..self.bounds.len() {
+            let left = self.left_after(a, self.bounds[k]);
+            self.exits.push(left);
+        }
+    }
+
+    fn left_after(&self, a: &Analyses, b: Bound) -> Option<Vec<Left>> {
+        let step = self.step(b.of);
+        if b.add != step || step == 0 || !matches!(b.cond, Cond::Eq | Cond::Uge | Cond::Sge) {
+            return None;
+        }
+        let mut all: Vec<Left> = Vec::new();
+        for r in &self.written {
+            if all.iter().any(|l| l.dst.id == r.id) || !a.live.at_entry(&a.graph, b.out, *r) {
+                continue;
+            }
+            let value = self.known[..b.known].iter().rev().find(|(own, _)| own.id == r.id).map(|(_, v)| *v);
+            let left = match value.unwrap_or(Value::Step { of: *r, add: 0, plus: None }) {
+                Value::Fixed { of } => Left { dst: *r, of, add: 0 },
+                // The wide loop has added the last step too.
+                Value::Step { of, add, plus: None } if !self.sums.iter().any(|s| s.of.id == of.id) => {
+                    Left { dst: *r, of: reg(of), add: add - self.step(of) }
+                }
+                v => Left { dst: *r, of: reg(self.sums.iter().find(|s| is_same(s.last, v))?.of), add: 0 },
+            };
+            all.push(left);
+        }
+        Some(all)
+    }
+
+    /// Whether the bound lets a block come up to its end: the wide loop then leaves by it, or the next turn does so
+    /// before anything else.
+    fn ends_whole(&self, k: usize) -> bool {
+        let b = &self.bounds[k];
+        matches!(self.exits.get(k), Some(Some(_))) || (b.add == 0 && matches!(b.cond, Cond::Eq | Cond::Uge | Cond::Sge))
     }
 
     /// Sets how many turns a block has. Gives whether that is enough.
@@ -917,7 +974,7 @@ impl Plan {
                     return None;
                 };
                 let (cond, out) = if yes.id == next.id { (negated(cond), no) } else { (cond, yes) };
-                self.test(by, cond, w, lhs, rhs, ends_there(f, out))?;
+                self.test(by, cond, w, lhs, rhs, out)?;
             }
         }
         Some(())
@@ -959,7 +1016,7 @@ impl Plan {
             }
             let (yes, no) = (x.map_or(none, |t| t.by), y.map_or(none, |t| t.by));
             let of = self.node(Node::Select { cond, w, a, b, yes, no });
-            self.sums.push(Sum { by: of, ..*s });
+            self.sums.push(Sum { by: of, last: Value::Unknown, ..*s });
         }
         for (way, asks) in [(&first, &first.asks), (&second, &second.asks)] {
             for ask in asks.iter().skip(common) {
@@ -1057,6 +1114,7 @@ fn plan(by: Of, a: &Analyses, head: Label, list: &mut Regs, settles: bool) -> Op
         sums: Vec::new(),
         is_common: true,
         loads_first: true,
+        exits: Vec::new(),
     };
     let mut rows = 0;
     for blocks in [&path].into_iter().chain(&ways) {
@@ -1084,6 +1142,7 @@ fn plan(by: Of, a: &Analyses, head: Label, list: &mut Regs, settles: bool) -> Op
         p.read(by, a, &path, Some(head), list)?;
         if settles {
             p.settle(by, a)?;
+            p.leave(a);
         }
         return if p.asks.is_empty() || (settles && !p.size()) { None } else { Some(p) };
     }
@@ -2052,7 +2111,8 @@ impl Plan {
             };
             all.push(left);
             let next = if k + 1 == self.bounds.len() { yes } else { build::label(out) };
-            let test = test(Cond::Ugt, left, step.unsigned_abs() * self.turns);
+            let cond = if self.ends_whole(k) { Cond::Uge } else { Cond::Ugt };
+            let test = test(cond, left, step.unsigned_abs() * self.turns);
             build::end(out, block, Term::Branch { test, yes: next, no });
             if next.id != yes.id {
                 build::start(out, next);
@@ -2060,6 +2120,44 @@ impl Plan {
             }
         }
         all
+    }
+
+    /// Ends the block after the last one of lanes: by the first bound that its last turn has come to, or by the next try.
+    fn end_by_exits(&self, out: &mut Func, block: Label, next: Label) {
+        let mut block = block;
+        for (b, left) in self.bounds.iter().zip(&self.exits) {
+            let Some(left) = left else {
+                continue;
+            };
+            let at = match b.plus {
+                Some(plus) => bin(out, BinOp::Add, reg(b.of), reg(plus)),
+                None => b.of,
+            };
+            let (leaves, stays) = (build::label(out), build::label(out));
+            let test = Test::Int { cond: Cond::Eq, w: Width::W64, lhs: reg(at), rhs: b.end };
+            build::end(out, block, Term::Branch { test, yes: leaves, no: stays });
+            build::start(out, leaves);
+            let found: Vec<Operand> = left
+                .iter()
+                .map(|l| if l.add == 0 { l.of } else { reg(bin(out, BinOp::Add, l.of, imm(l.add as u64))) })
+                .collect();
+            // Nothing is written before all is read.
+            let held: Vec<Reg> = found
+                .iter()
+                .map(|of| {
+                    let dst = fresh(out);
+                    build::push(out, Inst::Move { dst, src: *of });
+                    dst
+                })
+                .collect();
+            for (l, own) in left.iter().zip(&held) {
+                build::push(out, Inst::Move { dst: l.dst, src: reg(*own) });
+            }
+            build::end(out, leaves, Term::Jump { to: b.out });
+            build::start(out, stays);
+            block = stays;
+        }
+        build::end(out, block, Term::Jump { to: next });
     }
 
     /// The turns until some load gets to the end of its page. The turn at hand loads from there in any case, or else the
@@ -2199,12 +2297,12 @@ impl Plan {
         build::end(out, last, Term::Branch { test: test(Cond::Ne, blocks, 0), yes: ready, no: self.head });
 
         build::start(out, ready);
-        for (b, ahead) in self.bounds.iter().zip(&ahead) {
+        for (k, (b, ahead)) in self.bounds.iter().zip(&ahead).enumerate() {
             let step = self.step(b.of).unsigned_abs();
             if !step.is_power_of_two() {
                 return None;
             }
-            let whole = bin(out, BinOp::Sub, reg(*ahead), imm(1));
+            let whole = bin(out, BinOp::Sub, reg(*ahead), imm(!self.ends_whole(k) as u64));
             let own = bin(out, BinOp::Shr, reg(whole), imm(by_turns + step.trailing_zeros() as u64));
             blocks = lesser(out, blocks, own);
         }
@@ -2239,7 +2337,7 @@ impl Plan {
         if let Some(most) = most {
             build::end(out, ready, Term::Jump { to: on });
             self.hold(out, by, &mut m, Held { wide, on, done, wait, count, pause, most })?;
-            build::end(out, done, Term::Jump { to: gate });
+            self.end_by_exits(out, done, gate);
             return Some(m);
         }
         build::end(out, ready, Term::Jump { to: wide });
@@ -2288,7 +2386,7 @@ impl Plan {
         build::end(out, on, Term::Branch { test: test(Cond::Ne, fewer, 0), yes: wide, no: done });
         build::start(out, done);
         set(out, pause, imm(self.turns));
-        build::end(out, done, Term::Jump { to: gate });
+        self.end_by_exits(out, done, gate);
         Some(m)
     }
 }

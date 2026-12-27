@@ -15,5 +15,7 @@ allowances = [
   ("disk::Disk::impl-Clone::clone", no_more),
   ("disk::edited", calls_named [ "close", "fstat", "fstatat", "openat", "read" ]),
   ("disk::impl-Files-for-Disk::read", calls_named [ "close", "fstat", "openat", "read" ]),
+  ("disk::impl-Disk::prefix", calls_named [ "close", "openat", "read" ]),
+  ("disk::scan", calls_named [ "close", "openat", "read" ]),
   ("disk::is_stream", calls_named [ "fstatat" ]),
 ]

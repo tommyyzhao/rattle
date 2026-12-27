@@ -218,15 +218,31 @@ pub fn link_inputs(
     if let Some(path) = arguments.image {
         // Keep only the install name while decoding the objects.
         let library = {
-            let image = disk::read(path)?;
-            mac::library_path(&image).map(|name| String::from(name))
+            let image = files::Disk::prefix(path, 65536)
+                .map_err(|error| disk::cannot("read", path, &error))?;
+            match mac::library_path(&image) {
+                Some(name) => Some(String::from(name)),
+                None if image.len() == 65536 => {
+                    let whole = disk::read(path)?;
+                    mac::library_path(&whole).map(|name| String::from(name))
+                }
+                None => None,
+            }
         };
         if let Some(library) = library {
-            return link_beside(arguments, library.as_str(), stored::load_whole(inputs, pool)?, pool);
+            // Thread-end markers need no adapter here. Inspect even unreachable
+            // crossings before choosing the ordinary selective link.
+            let crossings = stored::load_crossings(&inputs, pool)?;
+            if adapters::called_back(&crossings).is_some() || adapters::needs_image(&crossings).is_some() {
+                drop(crossings);
+                return link_beside(arguments, library.as_str(), stored::load_whole(inputs, pool)?, pool);
+            }
+        } else {
+            return link_hosted(arguments, path, stored::load_whole(inputs, pool)?, pool);
         }
-        return link_hosted(arguments, path, stored::load_whole(inputs, pool)?, pool);
+    } else {
+        check_needs_no_image(&stored::load_crossings(&inputs, pool)?)?;
     }
-    check_needs_no_image(&stored::load_crossings(&inputs, pool)?)?;
 
     let main = ItemId::root(arguments.crate_name).child("main");
     let needed = stored::load_reached(&inputs, main, pool)?;
@@ -349,7 +365,8 @@ fn link_beside(arguments: &Arguments<'_>, library: &str, objects: Vec<Object>, p
         library,
         names: names.iter().map(|name| name.as_str()).collect(),
     };
-    let linked = mac::Linked { foreign: Some(&foreign), has_stubs };
+    // Indirect calls can need adapters without importing a named function.
+    let linked = mac::Linked { foreign: if names.is_empty() { None } else { Some(&foreign) }, has_stubs };
     disk::write_program(arguments.output, program, &linked)
 }
 

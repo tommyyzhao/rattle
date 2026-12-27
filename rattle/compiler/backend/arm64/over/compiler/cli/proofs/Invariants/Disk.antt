@@ -4,5 +4,8 @@ from RattleGenerated.Prelude use ThisTarget
 mod Disk {𝓁} ⦃this_target : ThisTarget⦄ where
 use Rattle.cli.crate.given {𝓁} as goal
 
-abbrev pub disk-write_executable_with : goal.disk-write_executable_with-given
-disk-write_executable_with = record { File-ghosts = record { allows = λ _ _. Unit } }
+abbrev pub disk-write_program : goal.disk-write_program-given
+disk-write_program = record { File-ghosts = record { allows = λ _ _. Unit } }
+
+abbrev pub disk-write_executable : goal.disk-write_executable-given
+disk-write_executable = record { File-ghosts = record { allows = λ _ _. Unit } }

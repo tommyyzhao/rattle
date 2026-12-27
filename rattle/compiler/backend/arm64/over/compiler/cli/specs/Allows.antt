@@ -56,7 +56,7 @@ allowances = [
   ("disk::write_executable",
       calls_named [ "close", "fstat", "fstatat", "openat", "pwrite", "read", "renameatx_np",
         "unlinkat", "write" ]),
-  ("disk::write_executable_with",
+  ("disk::write_program",
       calls_named [ "close", "fstat", "fstatat", "openat", "pwrite", "read", "renameatx_np",
         "unlinkat", "write" ]),
   ("disk::write_interface", calls_named [ "close", "openat", "write" ]),

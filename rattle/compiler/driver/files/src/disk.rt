@@ -4,7 +4,7 @@
 use crate::Files;
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{self, ErrorKind};
+use std::io::{self, ErrorKind, Read};
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::sync::Mutex;
 
@@ -38,12 +38,51 @@ impl Files for Disk {
 #[unconfined]
 fn sums(bytes: &[u8]) -> (u64, u64, usize) {
     // FNV-1a from two starting points: this catches an edit, and doesn't stand against a forger.
-    let (mut first, mut second) = (0xcbf2_9ce4_8422_2325_u64, 0x8422_2325_cbf2_9ce4_u64);
+    extend((0xcbf2_9ce4_8422_2325_u64, 0x8422_2325_cbf2_9ce4_u64, 0), bytes)
+}
+
+#[unconfined]
+fn extend(previous: (u64, u64, usize), bytes: &[u8]) -> (u64, u64, usize) {
+    let (mut first, mut second, len) = previous;
     for byte in bytes {
         first = (first ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3);
         second = (second ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3).rotate_left(5);
     }
-    (first, second, bytes.len())
+    (first, second, len.saturating_add(bytes.len()))
+}
+
+/// Keep at most the prefix, but include every byte in the edit check.
+#[partial]
+#[unconfined]
+fn scan(path: &str, keep: usize) -> io::Result<(Vec<u8>, (u64, u64, usize))> {
+    let mut file = fs::File::open(path)?;
+    let mut buffer = vec![0; 65536];
+    let mut prefix = Vec::new();
+    let mut sum = sums(&[]);
+    loop {
+        let n = match file.read(&mut buffer) {
+            Ok(0) => return Ok((prefix, sum)),
+            Ok(n) => n,
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        let Some(chunk) = buffer.get(..n) else { return Err(ErrorKind::InvalidData.into()); };
+        sum = extend(sum, chunk);
+        let take = keep.saturating_sub(prefix.len()).min(n);
+        if let Some(part) = chunk.get(..take) {
+            prefix.extend_from_slice(part);
+        }
+    }
+}
+
+impl Disk {
+    #[partial]
+    #[unconfined]
+    pub fn prefix(path: &str, keep: usize) -> io::Result<Vec<u8>> {
+        let (bytes, sum) = scan(path, keep).map_err(simplify)?;
+        remember(path, Some(sum));
+        Ok(bytes)
+    }
 }
 
 #[partial]
@@ -54,6 +93,12 @@ fn note(path: &str, outcome: &io::Result<Vec<u8>>) {
         Err(error) if error.kind() == ErrorKind::NotFound => None,
         Err(_) => return,
     };
+    remember(path, seen);
+}
+
+#[partial]
+#[unconfined]
+fn remember(path: &str, seen: Option<(u64, u64, usize)>) {
     let (mut all, mut changed) = (READ.lock(), CHANGED.lock());
     match all.get(path) {
         Some(earlier) if *earlier != seen => changed.push(String::from(path)),
@@ -92,9 +137,12 @@ pub fn edited() -> Option<String> {
                 return Some(format!("{path}, which is a pipe or a device now, may have"));
             }
         } else {
-            let now = fs::read(path.as_str()).map_err(simplify);
+            let now = match seen {
+                Some(sum) if sum.2 >= 65536 => scan(path.as_str(), 0).map(|pair| pair.1),
+                _ => fs::read(path.as_str()).map(|bytes| sums(&bytes)),
+            }.map_err(simplify);
             let same = match (&now, seen) {
-                (Ok(bytes), Some(sum)) => sums(bytes) == *sum,
+                (Ok(current), Some(sum)) => *current == *sum,
                 (Err(error), None) => error.kind() == ErrorKind::NotFound,
                 // A file that can't be read now, as a folder or by its mode, was another one then.
                 _ => false,

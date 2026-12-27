@@ -512,9 +512,9 @@ impl Parts {
             self.add_room(links, k, 0, top);
         }
         if links.signed {
-            for test in between(phi, top / 2) {
-                self.add_low(test);
-            }
+            let [upper, lower] = between(phi, top / 2);
+            self.add_low(upper);
+            self.add_low(lower);
         } else {
             self.add_low(is_low(phi, top));
         }

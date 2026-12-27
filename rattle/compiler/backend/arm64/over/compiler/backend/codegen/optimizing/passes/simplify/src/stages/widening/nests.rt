@@ -3914,11 +3914,26 @@ impl Nest {
     fn write_totals(&self, out: &mut Func, added: &[Vec<Reg>], totals: &[(Total, Reg)], next: Label) -> Label {
         let block = build::label(out);
         build::start(out, block);
-        for ((t, own), words) in totals.iter().zip(added) {
+        let mut words = Vec::new();
+        for ((t, own), lanes) in totals.iter().zip(added) {
             let w = width(t.s);
-            let mut words = copied(words);
+            words.clear();
+            words.extend_from_slice(lanes);
+            // Each pair is read before its result overwrites an earlier slot.
             while words.len() > 1 {
-                words = wordwise(out, LaneOp::Each { op: BinOp::Add }, w, words.len() / 2, |q| (reg(words[2 * q]), reg(words[2 * q + 1])));
+                let pairs = words.len() / 2;
+                for q in 0..pairs {
+                    let (lhs, rhs) = (reg(words[2 * q]), reg(words[2 * q + 1]));
+                    let dst = build::fresh(out, Class::Float);
+                    let op = LaneOp::Each { op: BinOp::Add };
+                    build::push(out, Inst::Lanes { op, w, dst, lhs, rhs });
+                    words[q] = dst;
+                }
+                let tail = words.len() % 2;
+                if tail != 0 {
+                    words[pairs] = words[2 * pairs];
+                }
+                words.truncate(pairs + tail);
             }
             let mut sum = fresh(out);
             build::push(out, Inst::Move { dst: sum, src: reg(words[0]) });

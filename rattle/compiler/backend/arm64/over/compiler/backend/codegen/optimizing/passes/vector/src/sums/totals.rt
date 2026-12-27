@@ -40,7 +40,8 @@ const MULTIPLIED_WORDS: u32 = 16;
 const ADDED_PAIRS: u8 = 120;
 
 /// The same for signed lanes of 16 bits and of 32.
-const ADDED_SIGNED_PAIRS: [u8; 2] = [109, 124];
+const SIGNED_HALF_PAIRS: u8 = 109;
+const SIGNED_WORD_PAIRS: u8 = 124;
 
 /// The words of a sum by the operation.
 pub fn words_by(op: BinOp) -> u32
@@ -165,12 +166,24 @@ fn pairs(e: &mut Emitter, a: Words) -> Words
 }
 
 /// Lanes of the width `to` with the sum of these signed ones, which are of 16 bits at least.
-pub fn widened_signed(e: &mut Emitter, a: Words, to: Width) -> Words {
-    let mut now = a;
-    while is_wider(to, now.of.w) {
-        let skip = ADDED_SIGNED_PAIRS[(now.of.w == Width::W32) as usize];
-        now = across(e, LaneOp::Slide { skip }, Width::W64, lanes::twice(now.of.w), now, now.of);
+pub fn widened_signed(e: &mut Emitter, a: Words, to: Width) -> Words
+    requires { IsReady e.old × InWords e.old a }
+    ensures {
+        IsReady e.new × InWords e.new result
+        × (result.len ≡ a.len)
+        × (e.new.ok ≡ true → result.of.w ≡ to)
     }
+{
+    let mut now = a;
+    if now.of.w == Width::W16 && is_wider(to, Width::W16) {
+        let op = LaneOp::Slide { skip: SIGNED_HALF_PAIRS };
+        now = across(e, op, Width::W64, Width::W32, now, now.of);
+    }
+    if now.of.w == Width::W32 && to == Width::W64 {
+        let op = LaneOp::Slide { skip: SIGNED_WORD_PAIRS };
+        now = across(e, op, Width::W64, Width::W64, now, now.of);
+    }
+    e.need(now.of.w == to);
     now
 }
 

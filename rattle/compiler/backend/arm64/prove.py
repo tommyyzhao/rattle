@@ -1,11 +1,18 @@
 """prove.py STEP CRATE...   STEP: logic | iface | contracts | theorem | theorems"""
-import os,sys,subprocess,hashlib,struct,time,tempfile
+import fcntl,os,sys,subprocess,hashlib,struct,time,tempfile,shutil
 from concurrent.futures import ThreadPoolExecutor
 # Proves single crates of the arm64 backend, with a native compiler: RATTLE=... prove.py STEP CRATE...
 S=os.path.realpath(os.path.dirname(os.path.abspath(__file__))+'/../../../..'); P=S+'/port-macos'; R=os.environ.get('RATTLE',P+'/build/rattle-a64')
 from layer import lay_out
 import logic
-step,*names=sys.argv[1:]; tree=lay_out(); out=os.environ.get('OUT',P+('/build/proved' if logic.TARGET=='aarch64-macos' else '/build/proved-x86')); os.makedirs(out,exist_ok=True)
+step,*names=sys.argv[1:]
+out=os.environ.get('OUT',P+('/build/proved' if logic.TARGET=='aarch64-macos' else '/build/proved-x86'))
+os.makedirs(out, exist_ok=True)
+# Two drivers can otherwise delete the same prerequisite cache while one
+# compiler is writing it. Workers of the same invocation still run together.
+cache_lock = open(os.path.join(out, '.proof.lock'), 'a')
+fcntl.flock(cache_lock, fcntl.LOCK_EX)
+tree = lay_out()
 ARM=logic.TARGET=='aarch64-macos' 
 C={l.split()[0]:l.split()[1:] for l in open(P+'/seed/crates.txt')}
 # The arm64 tree's own crates, and what it leaves out.
@@ -80,17 +87,28 @@ def antt(opt,n,which):
                     r+=['--antt',f'{key}={os.path.relpath(full,tree)}']
     return r
 def run(name,st,args,o):
-    t=time.time(); r=subprocess.run([R,st,'--target',logic.TARGET,'--library-crates',lib,'--crate-name',name,'--output',o,*args],cwd=tree,capture_output=True,text=True)
+    t=time.time(); r=subprocess.run([R,st,'--target',logic.TARGET,'--library-crates',lib,'--crate-name',name,'--output',o,*args],cwd=tree,capture_output=True,text=True,pass_fds=(cache_lock.fileno(),))
     print(f'{name} {st} exit {r.returncode} {time.time()-t:.0f}s',flush=True)
     if r.returncode or r.stderr: open(f'{o}.log','w').write(r.stdout+r.stderr); print((r.stdout+r.stderr)[:int(os.environ.get("SHOW","1500"))],flush=True)
     return r.returncode
 def ifs(n): return [w for d in C[n][1:] for w in('--interface',f'{out}/{d}.interface','--codegen-interface',f'{out}/{d}.codegen-interface')]
 threads=os.environ.get('RATTLE_PROOF_THREADS','1' if 'RATTLE_JOBS' in os.environ else '12')
 if not threads.isdecimal() or int(threads)<1: sys.exit("RATTLE_PROOF_THREADS must be a positive integer")
+def discard(prefixes):
+    # OUT may contain spaces. Only remove the named proof outputs and sidecars.
+    for entry in os.scandir(out):
+        if not any(entry.name == p or (p != 'logic' and entry.name.startswith(p + '.')) for p in prefixes):
+            continue
+        if entry.is_dir(follow_symlinks=False):
+            shutil.rmtree(entry.path)
+        else:
+            os.unlink(entry.path)
+
 if step=='logic':
     old=open(out+'/hashes').read() if os.path.exists(out+'/hashes') else ''
     hashes()
-    if old!=open(out+'/hashes').read(): subprocess.run(f'rm -rf {out}/logic {out}/*.contracts* {out}/*.theorem*',shell=True)
+    if old != open(out+'/hashes').read():
+        discard(['logic', *[f'{n}.{kind}' for n in C for kind in ('contracts', 'theorem')]])
     sys.exit(run('checked','logic',['--threads',threads,*L],out+'/logic'))
 order=[]
 for n in names:
@@ -115,8 +133,12 @@ if step=='contracts':
     for n in order:
         if any(d in failed for d in closure(n)): failed.append(n); print(f'{n} contracts skipped',flush=True); continue
         if fresh(n): continue
-        subprocess.run(f'rm -rf {out}/{n}.contracts* {out}/{n}.theorem*',shell=True)
-        if run(n,'contracts',['--threads',threads,*ck,*L,*ifs(n),*cons(n),*antt('S',n,[('specs',''),('lemmas','Lemmas/')]),*antt('P-impls',n,[('proofs','')]),'--untracked',C[n][0]],f'{out}/{n}.contracts'): failed.append(n)
+        discard([f'{n}.contracts', f'{n}.theorem'])
+        if run(n,'contracts',['--threads',threads,*ck,*L,*ifs(n),*cons(n),*antt('S',n,[('specs',''),('lemmas','Lemmas/')]),*antt('P-impls',n,[('proofs','')]),'--untracked',C[n][0]],f'{out}/{n}.contracts'):
+            failed.append(n)
+        # A fresh contract is consumed directly. Rebuilding it always starts
+        # from scratch, so its private elaboration cache cannot be reused.
+        discard([f'{n}.contracts.cache'])
     sys.exit(1 if failed else 0)
 def theorem(n):
     final=f'{out}/{n}.theorem'

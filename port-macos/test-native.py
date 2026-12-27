@@ -67,6 +67,21 @@ class Cache(unittest.TestCase):
         self.assertEqual(self.exe.read_text(), "second")
         self.build(0)
 
+    def test_two_workers_cover_odd_and_even_queues(self):
+        for count in (4, 5):
+            names = [f'part{i}' for i in range(count)]
+            args = [sys.executable, DRIVER, f"out{count}", "example", "-O3"]
+            for name in names:
+                args += ["--extra", f"{name}={self.src}"]
+            args += ["--extra", f"example={self.src}," + ",".join(names)]
+            for steps in (3 * (count + 1) + 1, 0):
+                result = subprocess.run(args, cwd=self.root, env={**self.env, "RATTLE_JOBS": "2"},
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn(f", {steps} steps,", result.stdout)
+                for name in names:
+                    self.assertTrue((self.root / f"out{count}/{name}.object").is_file())
+
     def test_invalid_budget(self):
         for jobs in ("0", "-1", "bad"):
             self.build(RATTLE_JOBS=jobs)

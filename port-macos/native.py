@@ -15,6 +15,7 @@ What a step wrote into FOLDER in an earlier run is kept if the compiler, the opt
 wrote are still the same bytes, wherever FOLDER and TREE are. NAME.STEP.key has their hashes. A step reads the files that
 its options name, and its crate's `src`."""
 import functools, hashlib, os, subprocess, sys, time
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 here = os.path.dirname(os.path.realpath(__file__))
 compiler, tree = os.path.realpath(os.environ.get("RATTLE", f"{here}/build/rattle-a64")), os.path.realpath(os.environ.get("TREE", f"{here}/build/arm64/rattle"))
@@ -127,7 +128,20 @@ if optimized and not failed:
     # requested it can use all workers, so do not overlap it with other crates.
     if "RATTLE_JOBS" in os.environ:
         optimize(by_size.pop(0))
-    if not failed:
+    if not failed and jobs == 2 and "RATTLE_JOBS" in os.environ:
+        # Pair the largest remaining crate with small ones. Fixed pairs
+        # would leave one worker idle until the larger job finished.
+        pending = deque(by_size)
+        def drain(take):
+            while not failed:
+                try:
+                    index = take()
+                except IndexError:
+                    return
+                optimize(index)
+        with ThreadPoolExecutor(jobs) as pool:
+            list(pool.map(drain, (pending.popleft, pending.pop)))
+    elif not failed:
         with ThreadPoolExecutor(jobs) as pool: list(pool.map(optimize, by_size))
 if failed: sys.exit(f"{len(failed)} steps failed")
 run(main, "link", "--unproved", *(["--image", image] if image else []), *[f"{out}/{n}.object" for n in order])

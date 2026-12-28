@@ -24,8 +24,10 @@ while the command runs. The length checks cannot detect same-size edits.
 
 For a single row, file mode reads the input vector at the end of the
 file first. It then scores groups of classes with at most 64 KiB of
-weights in memory at once. For two to four rows, it uses the same
-strategy when the weight bytes saved exceed the extra input bytes.
+weights in memory at once. For two to sixteen rows it uses the same
+strategy if the weights saved occupy more space than all input rows
+after the first. Larger batches use the streaming path to bound the
+number of separate output buffers and writes.
 Each group scores every row before the next group replaces it. The
 biases, input rows and output still need space.
 

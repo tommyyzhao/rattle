@@ -66,6 +66,14 @@ def fixtures():
         yield wide, [200000, 0, 0, 0, 200000, 0, 200001], rows[:count]
     # Only the last row overflows, in the final partial block.
     yield wide[:-1] + [[1] * 32768], [0] * 6 + [HIGH - 100000], rows[:4]
+    # At the file-mode cutoff, each group holds 16 classes. Class 32
+    # wins for small inputs and ties for first place must keep class 0.
+    blocks = [[1] * 4096] * 32 + [[0] * 4096]
+    varied = [bytes([i]) * 4096 for i in range(17)]
+    for count in (16, 17):
+        yield blocks, [0] * 32 + [8192], varied[:count]
+    # Only the last input overflows in the last group of a 16-row batch.
+    yield blocks[:-1] + [[1] * 4096], [0] * 32 + [HIGH - 14 * 4096], varied[:16]
     # 255 rows fit in 64 KiB. Vary every row and leave one in the final block.
     yield [[1] * 257, [-1] * 257], [-100, 200], [bytes([i]) * 257 for i in range(256)]
     # Exercise every signed/unsigned byte pair in both vector lanes and a tail.

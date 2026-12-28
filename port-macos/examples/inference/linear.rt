@@ -129,7 +129,7 @@ fn from_file(path: &str) -> Result<(), &'static str> {
     // For multiple rows, keep the streaming path if the model fits in
     // one block or the extra rows would cost more than the weights saved.
     let group = classes.min(65536 / width);
-    if rows > 4 || (rows > 1 && classes - group <= rows - 1) {
+    if rows > 16 || (rows > 1 && classes - group <= rows - 1) {
         return stream(&mut file, rows, width, classes);
     }
     let offset = 6 + classes * (4 + width);

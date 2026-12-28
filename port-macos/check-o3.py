@@ -5,11 +5,18 @@ which isn't, runs both, and compares their output and how they end. It needs bui
 import glob, os, re, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 here = os.path.dirname(os.path.realpath(__file__)); tests = os.path.realpath(f"{here}/../rattle/tests")
-want = next((a for a in sys.argv[1:] if not re.fullmatch(r"\d+/\d+", a)), "")
-shard, shards = map(int, next((a for a in sys.argv[1:] if re.fullmatch(r"\d+/\d+", a)), "0/1").split("/"))
+args = sys.argv[1:]
+allow_skipped = "--allow-skipped" in args
+pos = [a for a in args if a != "--allow-skipped"]
+want = next((a for a in pos if not re.fullmatch(r"\d+/\d+", a)), "")
+shard, shards = map(int, next((a for a in pos if re.fullmatch(r"\d+/\d+", a)), "0/1").split("/"))
+if shards < 1 or not (0 <= shard < shards):
+    sys.exit(f"invalid shard {shard}/{shards}")
 roots = sorted(f for kind in ("library", "language", "programs", "dialect", "panic", "main", "first_programs", "random")
     for f in glob.glob(f"{tests}/{kind}/**/*.r[ts]", recursive=True)
     if want in f and ".windows." not in f and re.search(r"^(pub )?(total )?fn main\(\)", open(f, errors="replace").read(), re.M))[shard::shards]
+if not roots:
+    sys.exit(f"no matching test programs (want={want!r}, shard={shard}/{shards})")
 # What differs from one run to the next, whatever the generator.
 VARIES = re.compile(rb"0x[0-9a-f]{6,}|\d+(\.\d+)?(ns|us|ms|s)\b")
 # Two threads of it print with no lock, so its bytes come in any order.
@@ -38,5 +45,8 @@ ENV = {**os.environ, "THREADS": "1", "IS_FRESH": "1"}
 with ThreadPoolExecutor(os.cpu_count()) as pool: results = list(pool.map(one, roots))
 for root, (kind, why) in zip(roots, results):
     if kind != "same": print(kind, os.path.relpath(root, tests), why[:400])
-print({k: sum(r[0] == k for r in results) for k in ("same", "DIFFERS", "skipped")})
-sys.exit(any(r[0] == "DIFFERS" for r in results))
+counts = {k: sum(r[0] == k for r in results) for k in ("same", "DIFFERS", "skipped")}
+print(counts)
+if counts["skipped"] and allow_skipped:
+    print("DIAGNOSTIC_ONLY: skipped programs present (--allow-skipped)", file=sys.stderr)
+sys.exit(bool(counts["DIFFERS"] or (counts["skipped"] and not allow_skipped)))

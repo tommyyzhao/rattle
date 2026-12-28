@@ -47,11 +47,13 @@ def fixtures():
     yield [[-128]], [LOW + margin - 1], [[255]]
     yield [[-128] * 65535, [127] * 65535], [0, 0], [[255] * 65535]
     # At maximum width, hit i32::MIN exactly and then cross it by one.
-    # The positive class also drives the shifted dot above i32::MAX.
     width = 65535
     lower = LOW + width * margin
     yield [[-128] * width, [127] * width], [lower, HIGH - width * margin], [[255] * width]
     yield [[-128] * width], [lower - 1], [[255] * width]
+    # Exercise every signed/unsigned byte pair in both vector lanes and a tail.
+    # Two products can overflow i16 even though each individual product fits.
+    yield [[w] * 33 for w in range(-128, 128)], [0] * 256, [[x] * 33 for x in range(256)]
     rng = random.Random(29)
     for width in (1, 7, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 257):
         weights = [[rng.randrange(-128, 128) for _ in range(width)] for _ in range(11)]

@@ -5,7 +5,11 @@ use std::io::{self, Write};
 
 #[unconfined]
 fn main() -> u8 {
-    let args: Vec<String> = std::env::args().collect();
+    let Ok(words) = std::env::try_args() else {
+        eprintln!("codec: expected UTF-8 arguments");
+        return 2;
+    };
+    let args = words.as_slice();
     if args.len() != 3 {
         eprintln!("usage: codec ingest|compress FILE");
         return 2;

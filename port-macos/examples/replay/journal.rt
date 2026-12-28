@@ -100,7 +100,11 @@ fn run(path: &str, append: Option<(u8, u8)>) -> Result<Workflow, &'static str> {
 
 #[unconfined]
 fn main() -> u8 {
-    let args: Vec<String> = std::env::args().collect();
+    let Ok(words) = std::env::try_args() else {
+        eprintln!("journal: expected UTF-8 arguments");
+        return 2;
+    };
+    let args = words.as_slice();
     if args.len() < 2 || args.len() > 3 || (args.len() == 3 && args[2].len() != 2) {
         eprintln!("usage: journal PATH [EVENT]");
         return 2;

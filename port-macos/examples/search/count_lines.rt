@@ -85,7 +85,11 @@ fn count(pattern: &[u8]) -> Result<u64, &'static str> {
 
 #[unconfined]
 fn main() -> u8 {
-    let args: Vec<String> = std::env::args().collect();
+    let Ok(words) = std::env::try_args() else {
+        eprintln!("count_lines: expected UTF-8 arguments");
+        return 2;
+    };
+    let args = words.as_slice();
     if args.len() != 2 {
         eprintln!("usage: count_lines PATTERN");
         return 2;

@@ -178,6 +178,8 @@ if __name__ == "__main__":
         with tempfile.TemporaryDirectory() as tmp:
             bins = Path(tmp)
             build(bins, baseline)
+            bad = subprocess.run([bins / "codec", "ingest", b"\xff"], capture_output=True, timeout=10)
+            assert bad.returncode == 2 and not bad.stdout and bad.stderr, bad
             cases = [(step, stop) for step in ("ingest", "aggregate", "compress")
                      for stop in ("staged", "published", "recorded")]
             for case in cases:

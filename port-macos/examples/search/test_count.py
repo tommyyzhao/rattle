@@ -16,6 +16,9 @@ def cases():
     yield "abc", b"ab\nc"
     yield "aaaab", b"a" * 200000 + b"b"
     yield "ababac", b"ababababac\nababab"
+    # Carry a long prefix over two reads, then reject it at LF. A later
+    # complete match spanning a read boundary must still count just once.
+    yield "a" * 4095 + "b", b"a" * 131072 + b"\nb\n" + b"a" * 65536 + b"b" + b"a" * 4095 + b"b"
     for pattern in ("needle", "日本語", "café"):
         raw = pattern.encode()
         for split in range(len(raw) + 1):
@@ -54,10 +57,10 @@ def check(exe):
                                    env={**os.environ, "LC_ALL": "C"}, capture_output=True, timeout=10)
                 assert (g.returncode, g.stdout, g.stderr) == want, (checked, g, want)
                 comparisons += 1
-    for args in ([], [""], ["a\nb"], ["a", "b"]):
+    for args in ([], [""], ["a\nb"], ["a", "b"], [b"\xff"]):
         p = subprocess.run([exe, *args], input=b"x", capture_output=True, timeout=10)
         assert p.returncode == 2 and not p.stdout and p.stderr, p
-    print(f"{checked} byte cases, {comparisons} grep comparisons and four usage errors passed")
+    print(f"{checked} byte cases, {comparisons} grep comparisons and five usage errors passed")
 
 
 if __name__ == "__main__":

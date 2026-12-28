@@ -30,6 +30,8 @@ def check(exe, path):
             assert p.stdout == (valid[want] + "\n").encode(), (p, want)
 
     call(want="")
+    bad = subprocess.run([exe, path, b"S\xff"], capture_output=True, timeout=10)
+    assert bad.returncode == 2 and not bad.stdout and bad.stderr and not path.exists(), bad
     call("S2")
     assert not path.exists()
     for history in valid:

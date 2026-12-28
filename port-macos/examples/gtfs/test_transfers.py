@@ -83,7 +83,9 @@ def check(exe, feeds):
         for flags in ([], ["--scan"], ["--index"]):
             result = subprocess.run([exe, *flags], input=bad, capture_output=True, timeout=10)
             assert result.returncode == 1 and not result.stdout, (bad, result)
-    assert subprocess.run([exe, "--bad"], capture_output=True, timeout=10).returncode == 2
+    for flag in ("--bad", b"\xff"):
+        result = subprocess.run([exe, flag], input=b"Q A\n", capture_output=True, timeout=10)
+        assert result.returncode == 2 and not result.stdout and result.stderr, result
     print(f"{len(cases)} batches, three layouts, automatic and forced plans, invalid inputs passed")
 
 

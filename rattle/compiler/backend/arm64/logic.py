@@ -60,8 +60,8 @@ def line(tree, name, folder, *, required=False):
     if size: raise RuntimeError(f"{name} changed size while hashing")
     return f'{name} {digest.hexdigest()} {" ".join(names)}\n'
 
-def hashes(tree, more=(), target=TARGET):
-    return "".join(line(tree, n, p) for n, p in libraries(target) + list(more))
+def hashes(tree, more=(), target=TARGET, *, required=False):
+    return "".join(line(tree, n, p, required=required) for n, p in libraries(target) + list(more))
 
 def built(tree, *, required=False):
     """The crate that the compiler keeps the stated logic's hashes in, as `logic-hashes/quote.sh` writes it: x86-64

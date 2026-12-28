@@ -46,7 +46,7 @@ libs+=[(n,p+'/src') for n,p in [('RattleBehavior',b+'refinement/behavior'),('Rat
 if ARM: libs+=[('Arm64Process',b+'arm64/process/src')]  # a macOS process; it names macOS's calls
 libs+=[('X86','../x86-model/x86/antt/X86'),('X86User','../x86-model/x86-user/antt/X86User')]+[('RattleX86'+n.capitalize(),b+'refinement/model/'+n+'/src') for n in('words','arithmetic','floats','decoding','execution','instructions','process')]
 libs+=[('RattleMirOptimizer','compiler/backend/passes/common/theory/src'),('RattleTameRoutines','compiler/backend/passes/common/routines/src'),('RattlePruning','compiler/backend/passes/prune/theory/src'),('RattlePlans','compiler/backend/passes/optimize/plans/src'),('RattleStaticReads','compiler/backend/passes/statics/theory/src'),('RattleOneThread','compiler/backend/passes/atomics/theory/src'),('RattleRecursion','compiler/backend/passes/recursion/theory/src'),('RattleSpecializer','compiler/backend/passes/quick-specialize/theory/src')]  # the optimizer's
-def hashes(): open(out+'/hashes','w').write(logic.hashes(tree)+''.join(logic.line(tree,n,p) for n,p in libs[len(logic.libraries()):]))
+def hashes(): open(out+'/hashes','w').write(logic.hashes(tree,required=True)+''.join(logic.line(tree,n,p,required=True) for n,p in libs[len(logic.libraries()):]))
 L=['--logic-hashes',out+'/hashes']+[w for n,p in libs for w in('--logic',f'{n}={p}')]
 def closure(n,s=None):
     s=[] if s is None else s

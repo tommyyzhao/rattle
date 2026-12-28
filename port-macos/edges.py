@@ -29,7 +29,9 @@ __attribute__((constructor)) static void start(void) {
 with tempfile.TemporaryDirectory() as to, ThreadPoolExecutor(4) as pool:
     def build(name):
         subprocess.run(["rustc", "--edition", "2024", "-O", "-C", "overflow-checks=on", "-o", f"{to}/{name}-rust", f"{here}/edges/{name}.rs"], check=True)
-        subprocess.run([f"{here}/compile.sh", f"{here}/edges/{name}.rs", f"{to}/{name}-rattle"], check=True, stderr=subprocess.DEVNULL)
+        r = subprocess.run([f"{here}/compile.sh", f"{here}/edges/{name}.rs", f"{to}/{name}-rattle"], capture_output=True, text=True)
+        if r.returncode:
+            sys.exit(f"compile.sh failed for {name} (exit {r.returncode}):\n{r.stderr[-2000:]}")
     list(pool.map(build, COUNTS))
     subprocess.run(["clang", "-dynamiclib", "-x", "c", "-", "-o", f"{to}/pages.dylib"], input=PAGES.encode(), check=True)
     def run(name, case):

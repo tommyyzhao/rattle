@@ -92,12 +92,15 @@ Rattle. It reads a fixture into memory and limits decompression to 1 MiB.
 Python coordinates the test and checks the results against its CSV and
 gzip libraries. Each worker writes a staging file. Before replacing the
 destination, the test checks the staged data and requires empty stderr.
-Two substitute workers exit successfully but add a byte to stdout or
-stderr. Both must leave the previous result intact and allow a retry.
+The codec successfully decodes two deliberately incorrect feeds. One
+is a byte short and the other has an extra byte in a second gzip member.
+The test rejects both, preserves the previous result and retries. A
+correct feed split across two members must pass. A substitute worker
+that emits the right bytes but writes to stderr must also fail.
 
 The test repeats a step after staging and after atomic replacement,
-before appending its success. After recording success it checks that repeating the event
-leaves the journal unchanged.
+before appending its success. After recording success it checks that
+repeating the event leaves the journal unchanged.
 
 A bad gzip checksum, a missing trailer and an unknown route must each
 leave an existing result intact. The test records failure, repairs the

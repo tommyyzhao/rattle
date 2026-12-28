@@ -97,31 +97,34 @@ def check(bins, folder, restart=None, fault=None):
 
     def retry_worker(step, history, attempt):
         substitute = None
-        if fault in ("wrong output", "unexpected stderr"):
-            # Simulate a worker that exits successfully but breaks its I/O contract.
+        target = trips if step == "ingest" else totals
+        if fault == "unexpected stderr":
             substitute = [sys.executable, "-c", """
 import gzip, sys
 with gzip.open(sys.argv[1]) as source:
     sys.stdout.buffer.write(source.read())
-stream = sys.stdout if sys.argv[2] == "wrong output" else sys.stderr
-stream.buffer.write(b"!")
-""", archive, fault]
-            target = trips
+sys.stderr.buffer.write(b"!")
+""", archive]
+        elif fault == "extra member":
+            # Both members are valid. The codec must succeed, but the decoded
+            # feed has one extra byte and must not replace the prior result.
+            archive.write_bytes(original + gzip.compress(b"!", mtime=0))
+        elif fault == "short feed":
+            archive.write_bytes(gzip.compress(feed[:-1], mtime=0))
         elif step == "ingest":
             damaged = bytearray(original)
             damaged[-8] ^= 1  # First byte of the gzip trailer CRC.
             archive.write_bytes(damaged if fault == "crc" else original[:-8])
-            target = trips
         else:
             trips.write_bytes(feed + b"unknown,WK\n")
-            target = totals
         target.write_bytes(b"previous result")
         try:
             work(step, substitute=substitute)
         except ValueError as error:
-            assert substitute and str(error) == fault, error
+            assert fault in ("extra member", "short feed", "unexpected stderr"), error
+            assert str(error) == ("unexpected stderr" if substitute else "wrong output"), error
         except subprocess.CalledProcessError as error:
-            assert not substitute and error.returncode == 1
+            assert fault in ("crc", "truncated", "route") and error.returncode == 1
             if fault == "route":
                 assert b"unknown route_id" in error.stderr
         else:
@@ -133,7 +136,11 @@ stream.buffer.write(b"!")
         assert state(history, "F" + attempt) == ["wait", following]
         history += "F" + attempt
         assert state(history) == ["wait", following]
-        if step == "ingest":
+        if fault == "extra member":
+            # The same feed split across members is a valid retry.
+            split = len(feed) // 2
+            archive.write_bytes(gzip.compress(feed[:split], mtime=0) + gzip.compress(feed[split:], mtime=0))
+        elif step == "ingest":
             archive.write_bytes(original)
         else:
             trips.write_bytes(feed)
@@ -160,7 +167,7 @@ stream.buffer.write(b"!")
 
     history = ""
     failed_step = {"crc": "ingest", "truncated": "ingest", "route": "aggregate",
-                   "wrong output": "ingest", "unexpected stderr": "ingest"}
+                   "extra member": "ingest", "short feed": "ingest", "unexpected stderr": "ingest"}
     for step in ("ingest", "aggregate", "compress"):
         action, name, attempt = state(history)
         assert (action, name) == ("run", step)
@@ -202,7 +209,7 @@ if __name__ == "__main__":
             for case in cases:
                 with tempfile.TemporaryDirectory() as folder:
                     check(bins, Path(folder), restart=case)
-            for fault in ("crc", "truncated", "route", "publish", "wrong output", "unexpected stderr"):
+            for fault in ("crc", "truncated", "route", "publish", "extra member", "short feed", "unexpected stderr"):
                 with tempfile.TemporaryDirectory() as folder:
                     check(bins, Path(folder), fault=fault)
-            print("baseline" if baseline else "optimized", "nine restarts and six failure cases passed")
+            print("baseline" if baseline else "optimized", "nine restarts and seven failure cases passed")

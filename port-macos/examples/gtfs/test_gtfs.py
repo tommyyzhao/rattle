@@ -71,6 +71,15 @@ def boundaries(exe, folder, routes):
         check(exe, folder, valid=False)
 
     row = header + b"A,WK,"
+    # Bare quotes are invalid even in a column the join does not use.
+    # Exercise both sides of a read boundary and a late failure after a
+    # buffer of valid rows. Python's csv.reader accepts these bare quotes.
+    for offset in (65535, 65536):
+        write(folder, routes, row + b"x" * (offset - len(row)) + b'"bad\n')
+        check(exe, folder, valid=False)
+    write(folder, routes, header + b"A,WK,ok\n" * 9000 + b'A,WK,b"ad')
+    check(exe, folder, valid=False)
+
     for suffix in [b"\r\nA,WK,next", b"\nA,WK,next\n", b"xx\nA,WK,last"]:
         write(folder, routes, row + b"x" * (65535 - len(row)) + suffix)
         check(exe, folder)

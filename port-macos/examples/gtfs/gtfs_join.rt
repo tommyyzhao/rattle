@@ -1,0 +1,208 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Count trips per route and service. One ordered index per route keeps
+//! the output deterministic even when the feed arrives in a different order.
+
+use std::collections::BTreeMap;
+use std::{env, fs, io};
+
+#[derive(Drop)]
+struct Route {
+    name: Vec<u8>,
+    services: BTreeMap<Vec<u8>, u64>,
+}
+
+#[derive(Drop)]
+struct Csv<'a> {
+    data: &'a [u8],
+    pos: usize,
+    // Reuse field storage between records. Only the first n fields belong
+    // to the record returned by read, even when the previous one was wider.
+    fields: Vec<Vec<u8>>,
+}
+
+impl<'a> Csv<'a> {
+    fn new(data: &'a [u8]) -> Result<Self, &'static str> {
+        if std::str::from_utf8(data).is_err() {
+            return Err("invalid UTF-8");
+        }
+        let pos = if data.starts_with(b"\xef\xbb\xbf") { 3 } else { 0 };
+        Ok(Csv { data, pos, fields: Vec::new() })
+    }
+
+    fn read(&mut self) -> Result<usize, &'static str> {
+        let bytes = self.data;
+        if self.pos == bytes.len() {
+            return Ok(0);
+        }
+        let mut n = 0;
+        loop {
+            if n == self.fields.len() {
+                self.fields.push(Vec::new());
+            }
+            let field = &mut self.fields[n];
+            field.clear();
+            n += 1;
+            if bytes.get(self.pos) == Some(&b'"') {
+                self.pos += 1;
+                loop {
+                    let Some(&byte) = bytes.get(self.pos) else { return Err("unterminated field") };
+                    self.pos += 1;
+                    if byte == b'"' {
+                        if bytes.get(self.pos) != Some(&b'"') {
+                            break;
+                        }
+                        self.pos += 1;
+                    }
+                    field.push(byte);
+                }
+            } else {
+                while let Some(&byte) = bytes.get(self.pos) {
+                    if matches!(byte, b',' | b'\r' | b'\n') {
+                        break;
+                    }
+                    if byte == b'"' {
+                        return Err("quote in unquoted field");
+                    }
+                    field.push(byte);
+                    self.pos += 1;
+                }
+            }
+            let Some(&sep) = bytes.get(self.pos) else { return Ok(n) };
+            self.pos += 1;
+            match sep {
+                b',' => {}
+                b'\n' => return Ok(n),
+                b'\r' => {
+                    if bytes.get(self.pos) != Some(&b'\n') {
+                        return Err("expected LF after CR");
+                    }
+                    self.pos += 1;
+                    return Ok(n);
+                }
+                _ => return Err("unexpected byte after closing quote"),
+            }
+        }
+    }
+
+    fn column(&self, name: &[u8]) -> Result<usize, &'static str> {
+        let mut found = None;
+        for (i, field) in self.fields.iter().enumerate() {
+            if field.as_slice() == name {
+                if found.is_some() {
+                    return Err("duplicate required column");
+                }
+                found = Some(i);
+            }
+        }
+        found.ok_or("missing required column")
+    }
+}
+
+fn routes(data: &[u8]) -> Result<BTreeMap<Vec<u8>, Route>, &'static str> {
+    let mut csv = Csv::new(data)?;
+    csv.read()?;
+    let id = csv.column(b"route_id")?;
+    let name = csv.column(b"route_short_name")?;
+    let mut index = BTreeMap::new();
+    loop {
+        let n = csv.read()?;
+        if n == 0 {
+            return Ok(index);
+        }
+        if id >= n || name >= n || csv.fields[id].is_empty() {
+            return Err("missing route field");
+        }
+        let route = Route { name: csv.fields[name].clone(), services: BTreeMap::new() };
+        if index.insert(csv.fields[id].clone(), route).is_some() {
+            return Err("duplicate route_id");
+        }
+    }
+}
+
+fn count(index: &mut BTreeMap<Vec<u8>, Route>, data: &[u8]) -> Result<(), &'static str> {
+    let mut csv = Csv::new(data)?;
+    csv.read()?;
+    let id = csv.column(b"route_id")?;
+    let service = csv.column(b"service_id")?;
+    loop {
+        let n = csv.read()?;
+        if n == 0 {
+            return Ok(());
+        }
+        if id >= n || service >= n || csv.fields[service].is_empty() {
+            return Err("missing trip field");
+        }
+        let route = index.get_mut(&csv.fields[id]).ok_or("unknown route_id")?;
+        let key = &csv.fields[service];
+        if let Some(total) = route.services.get_mut(key) {
+            *total += 1;
+        } else {
+            route.services.insert(key.clone(), 1);
+        }
+    }
+}
+
+fn field(out: &mut Vec<u8>, value: &[u8]) {
+    if value.iter().any(|b| matches!(*b, b',' | b'"' | b'\r' | b'\n')) {
+        out.push(b'"');
+        for &byte in value {
+            if byte == b'"' {
+                out.push(byte);
+            }
+            out.push(byte);
+        }
+        out.push(b'"');
+    } else {
+        out.extend_from_slice(value);
+    }
+    out.push(b',');
+}
+
+#[unconfined]
+fn write_all(mut bytes: &[u8]) -> Result<(), &'static str> {
+    while !bytes.is_empty() {
+        match io::write(1, bytes) {
+            Ok(0) | Err(_) => return Err("cannot write output"),
+            Ok(n) => bytes = &bytes[n..],
+        }
+    }
+    Ok(())
+}
+
+#[unconfined]
+fn join(routes_path: &str, trips_path: &str) -> Result<(), &'static str> {
+    let mut index = routes(&fs::read(routes_path).map_err(|_| "cannot read routes")?)?;
+    count(&mut index, &fs::read(trips_path).map_err(|_| "cannot read trips")?)?;
+    let mut out = b"route_id,service_id,route_short_name,count\r\n".to_vec();
+    for (id, route) in &index {
+        for (service, total) in &route.services {
+            field(&mut out, id);
+            field(&mut out, service);
+            field(&mut out, &route.name);
+            out.extend_from_slice(total.to_string().as_bytes());
+            out.extend_from_slice(b"\r\n");
+            if out.len() >= 16384 {
+                write_all(&out)?;
+                out.clear();
+            }
+        }
+    }
+    write_all(&out)
+}
+
+#[unconfined]
+fn main() -> u8 {
+    let args: Vec<String> = env::args().collect();
+    if args.len() != 3 {
+        eprintln!("usage: gtfs_join routes.txt trips.txt");
+        return 2;
+    }
+    match join(&args[1], &args[2]) {
+        Ok(()) => 0,
+        Err(msg) => {
+            eprintln!("gtfs_join: {}", msg);
+            1
+        }
+    }
+}

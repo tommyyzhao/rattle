@@ -16,14 +16,14 @@ enum State {
 }
 
 #[derive(Clone, Copy)]
-struct Workflow {
+pub(crate) struct Workflow {
     state: State,
     step: u8,
     id: u8,
     retries: u8,
 }
 
-fn start() -> Workflow {
+pub(crate) fn start() -> Workflow {
     Workflow { state: State::Run, step: 0, id: 1, retries: 0 }
 }
 
@@ -31,7 +31,7 @@ impl Workflow {
     /// Two retries per step. The attempt ID advances across steps so an old
     /// completion cannot satisfy a command issued after replay.
     fn apply(&mut self, event: u8, digit: u8) {
-        if !matches!(self.state, State::Run | State::Wait) || digit != b'0' + self.id {
+        if !matches!(self.state, State::Run | State::Wait) || digit != self.attempt() {
             self.state = State::Invalid;
         } else if event == b'C' {
             self.state = State::Cancelled;
@@ -58,8 +58,17 @@ impl Workflow {
         }
     }
 
+    pub(crate) fn attempt(&self) -> u8 {
+        b'0' + self.id
+    }
+
+    pub(crate) fn next(mut self, event: u8, digit: u8) -> Option<Self> {
+        self.apply(event, digit);
+        if matches!(self.state, State::Invalid) { None } else { Some(self) }
+    }
+
     #[unconfined]
-    fn emit(&self) {
+    pub(crate) fn emit(&self) {
         match self.state {
             State::Run => {
                 let name = match self.step {

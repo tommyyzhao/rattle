@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! One local workflow per file. Writers hold the file lock across replay,
+//! validation and sync. A reader never changes the recovered prefix.
+
+mod replay;
+
+use replay::{Workflow, start};
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+
+// Each of the three steps has at most two failure/timer pairs and one outcome.
+const EVENTS: usize = 3 * (2 * 2 + 1);
+const SIZE: usize = 9;
+
+fn record(index: usize, event: u8, digit: u8) -> [u8; SIZE] {
+    let mut bytes = [b'R', 1, index as u8, event, digit, 0, 0, 0, 0];
+    let mut crc = 0xffff_ffffu32;
+    for &byte in &bytes[..5] {
+        crc ^= byte as u32;
+        for _ in 0..8 {
+            crc = if crc & 1 == 0 { crc >> 1 } else { (crc >> 1) ^ 0xedb8_8320 };
+        }
+    }
+    bytes[5..].copy_from_slice(&(!crc).to_le_bytes());
+    bytes
+}
+
+// A torn record must be a strict prefix of a possible next record,
+// including every available checksum byte.
+fn recover(data: &[u8]) -> Option<Workflow> {
+    let mut state = start();
+    for (index, bytes) in data.chunks(SIZE).enumerate() {
+        let digit = state.attempt();
+        if bytes.len() < SIZE {
+            for &event in b"SFCT" {
+                if state.next(event, digit).is_some() && record(index, event, digit).starts_with(bytes) {
+                    return Some(state);
+                }
+            }
+            return None;
+        }
+        if bytes != &record(index, bytes[3], digit)[..] {
+            return None;
+        }
+        state = state.next(bytes[3], digit)?;
+    }
+    Some(state)
+}
+
+#[unconfined]
+fn run(path: &str, append: Option<(u8, u8)>) -> Result<Workflow, &'static str> {
+    let mut file = if let Some((event, digit)) = append {
+        // Only an event that can start a workflow may create its file.
+        let create = start().next(event, digit).is_some();
+        let f = OpenOptions::new().create(create).read(true).write(true).open(path)
+            .map_err(|_| "cannot open journal")?;
+        f.lock().map_err(|_| "cannot lock journal")?;
+        f
+    } else {
+        let f = match File::open(path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(start()),
+            Err(_) => return Err("cannot open journal"),
+        };
+        f.lock_shared().map_err(|_| "cannot lock journal")?;
+        f
+    };
+    // Read one extra byte to detect an oversized input without reading it all.
+    let mut buf = [0u8; EVENTS * SIZE + 1];
+    let mut n = 0;
+    while n < buf.len() {
+        match file.read(&mut buf[n..]) {
+            Ok(0) => break,
+            Ok(count) => n += count,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return Err("cannot read journal"),
+        }
+    }
+    if n == buf.len() {
+        return Err("oversized journal");
+    }
+    let state = recover(&buf[..n]).ok_or("corrupt journal")?;
+    let Some((event, digit)) = append else { return Ok(state) };
+    let next = state.next(event, digit).ok_or("invalid transition")?;
+    let count = n / SIZE;
+    if count >= EVENTS {
+        return Err("journal full");
+    }
+    let end = (count * SIZE) as u64;
+    if n % SIZE != 0 {
+        file.set_len(end).map_err(|_| "cannot remove torn record")?;
+        file.sync_all().map_err(|_| "cannot sync repaired journal")?;
+    }
+    file.seek(SeekFrom::Start(end)).map_err(|_| "cannot seek")?;
+    file.write_all(&record(count, event, digit)).map_err(|_| "cannot append")?;
+    file.sync_all().map_err(|_| "cannot sync event")?;
+    Ok(next)
+}
+
+#[unconfined]
+fn main() -> u8 {
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() < 2 || args.len() > 3 || (args.len() == 3 && args[2].len() != 2) {
+        eprintln!("usage: journal PATH [EVENT]");
+        return 2;
+    }
+    let append = if args.len() == 3 {
+        let bytes = args[2].as_bytes();
+        Some((bytes[0], bytes[1]))
+    } else {
+        None
+    };
+    match run(&args[1], append) {
+        Ok(state) => { state.emit(); 0 }
+        Err(msg) => { eprintln!("journal: {}", msg); 1 }
+    }
+}

@@ -32,6 +32,8 @@ fn main() {
     let same = by_ref(&b, &a);
     let both = a == b && b == c;
     let either = a == b || b == c;
+    // Inequality must invoke eq once and negate its result.
+    let different = c != a;
     let owned = by_value(a, b);
-    println!("results {same} {both} {either} {owned}");
+    println!("results {same} {both} {either} {different} {owned}");
 }

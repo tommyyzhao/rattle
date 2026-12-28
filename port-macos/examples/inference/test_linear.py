@@ -58,6 +58,14 @@ def fixtures():
     yield weights, [0] * 5, [[1] * 32768]
     yield weights, [0] * 4 + [40000], [[1] * 32768]
     yield weights, [0] * 4 + [HIGH], [[1] * 32768]
+    # Score two classes per block. Later blocks repeat the first two
+    # classes. The winner depends on the row and may be in the last block.
+    wide = [[w] * 32768 for w in (-1, 2, 0, 2, -1, 1, 0)]
+    rows = [bytes([v]) * 32768 for v in (0, 1, 3, 255, 2)]
+    for count in (2, 3, 4, 5):
+        yield wide, [200000, 0, 0, 0, 200000, 0, 200001], rows[:count]
+    # Only the last row overflows, in the final partial block.
+    yield wide[:-1] + [[1] * 32768], [0] * 6 + [HIGH - 100000], rows[:4]
     # 255 rows fit in 64 KiB. Vary every row and leave one in the final block.
     yield [[1] * 257, [-1] * 257], [-100, 200], [bytes([i]) * 257 for i in range(256)]
     # Exercise every signed/unsigned byte pair in both vector lanes and a tail.
@@ -91,6 +99,11 @@ def check(exe, path):
     run(valid + b"x", None)
     # The first product overflows, but a late length error takes priority.
     overflow = batch([[1] * 257], [HIGH], [bytes([1]) * 257] * 256)
+    run(overflow, None, b"score overflow")
+    run(overflow[:-1], None, b"wrong batch length")
+    run(overflow + b"x", None, b"wrong batch length")
+    # A late error in a multi-row file must not publish earlier rows.
+    overflow = batch([[1] * 32768] * 7, [0] * 6 + [HIGH], [bytes(32768)] * 3 + [bytes([1]) * 32768])
     run(overflow, None, b"score overflow")
     run(overflow[:-1], None, b"wrong batch length")
     run(overflow + b"x", None, b"wrong batch length")

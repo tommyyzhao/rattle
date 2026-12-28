@@ -24,11 +24,13 @@ while the command runs. The length checks cannot detect same-size edits.
 
 For a single row, file mode reads the input vector at the end of the
 file first. It then scores groups of classes with at most 64 KiB of
-weights in memory at once. The biases, input vector and output still
-need space. This helps most when the model is large.
+weights in memory at once. For two to four rows, it uses the same
+strategy when the weight bytes saved exceed the extra input bytes.
+Each group scores every row before the next group replaces it. The
+biases, input rows and output still need space.
 
-Stdin and multi-row files keep the model in memory and read whole input
-rows into a reusable buffer of at most 64 KiB. Use stdin for pipes.
+Stdin and all other files keep the model in memory and read whole
+input rows into a reusable buffer of at most 64 KiB. Use stdin for pipes.
 
 ## Binary format
 

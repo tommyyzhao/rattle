@@ -113,8 +113,8 @@ fn stream<R: Read>(input: &mut R, rows: usize, width: usize, classes: usize) -> 
     io::stdout().write_all(&output).map_err(|_| "cannot write scores")
 }
 
-// With one row in a regular file, fetch it first without moving the
-// cursor. We can then discard each group of weights as soon as it scores.
+// Read a small batch of rows without moving the file cursor. Score each
+// group of weights against every row before discarding those weights.
 #[unconfined]
 fn from_file(path: &str) -> Result<(), &'static str> {
     if !fs::metadata(path).map_err(|_| "cannot open batch")?.is_file() {
@@ -126,23 +126,27 @@ fn from_file(path: &str) -> Result<(), &'static str> {
         return Err("expected regular file");
     }
     let (rows, width, classes) = dimensions(&mut file)?;
-    if rows != 1 {
+    // For multiple rows, keep the streaming path if the model fits in
+    // one block or the extra rows would cost more than the weights saved.
+    let group = classes.min(65536 / width);
+    if rows > 4 || (rows > 1 && classes - group <= rows - 1) {
         return stream(&mut file, rows, width, classes);
     }
     let offset = 6 + classes * (4 + width);
-    let end = (offset + width) as u64;
+    let end = (offset + rows * width) as u64;
     if meta.len() != end {
         return Err("wrong batch length");
     }
-    let mut row = vec![0u8; width];
-    file.read_exact_at(&mut row, offset as u64).map_err(batch_error)?;
+    let mut inputs = vec![0u8; rows * width];
+    file.read_exact_at(&mut inputs, offset as u64).map_err(batch_error)?;
     let mut biases = vec![0u8; classes * 4];
     file.read_exact(&mut biases).map_err(batch_error)?;
-    let group = classes.min(65536 / width);
     let mut weights = vec![0u8; group * width];
-    let mut output = Vec::with_capacity(4 * classes + 2);
-    let mut best = 0;
-    let mut high = i32::MIN;
+    // Keep scores in row order even though weights arrive in class order.
+    let mut results = Vec::with_capacity(rows);
+    for _ in 0..rows {
+        results.push((Vec::with_capacity(4 * classes + 2), 0usize, i32::MIN));
+    }
     let mut first = 0;
     let mut overflow = false;
     while first < classes {
@@ -150,14 +154,20 @@ fn from_file(path: &str) -> Result<(), &'static str> {
         let block = &mut weights[..n * width];
         file.read_exact(block).map_err(batch_error)?;
         if !overflow {
-            match score_classes(block, &biases[first * 4..], &row, &mut output) {
-                Some((index, score)) => {
-                    if score > high {
-                        best = first + index;
-                        high = score;
+            for (r, row) in inputs.chunks(width).enumerate() {
+                let (output, best, high) = &mut results[r];
+                match score_classes(block, &biases[first * 4..], row, output) {
+                    Some((index, score)) => {
+                        if score > *high {
+                            *best = first + index;
+                            *high = score;
+                        }
+                    }
+                    None => {
+                        overflow = true;
+                        break;
                     }
                 }
-                None => overflow = true,
             }
         }
         first += n;
@@ -168,8 +178,12 @@ fn from_file(path: &str) -> Result<(), &'static str> {
     if overflow {
         return Err("score overflow");
     }
-    output.extend_from_slice(&(best as u16).to_le_bytes());
-    io::stdout().write_all(&output).map_err(|_| "cannot write scores")
+    let mut stdout = io::stdout();
+    for (mut output, best, _) in results {
+        output.extend_from_slice(&(best as u16).to_le_bytes());
+        stdout.write_all(&output).map_err(|_| "cannot write scores")?;
+    }
+    Ok(())
 }
 
 #[unconfined]

@@ -39,15 +39,27 @@ def build(dest, baseline):
         subprocess.run(["codesign", "-v", dest / name], check=True)
 
 
-def check(bins, folder, restart=None, fault=None):
+def read_feed(source):
+    with (source / "trips.txt").open("rb") as trips:
+        data = trips.read(1024 * 1024 + 1)
+    if len(data) > 1024 * 1024:
+        raise ValueError(f"{source}/trips.txt exceeds the codec's 1 MiB limit")
+    return (source / "routes.txt").read_bytes(), data
+
+
+def check(bins, folder, restart=None, fault=None, inputs=None):
     log = folder / "events"
     archive = folder / "trips.txt.gz"
     trips = folder / "trips.txt"
     routes = folder / "routes.txt"
     totals = folder / "totals.csv"
     packed = folder / "totals.csv.gz"
-    routes.write_bytes('route_id,route_short_name\r\nA,"East, 1"\r\nB,東\r\n'.encode())
-    feed = b'route_id,service_id\n' + b'B,WK\nA,"S,A"\nA,WK\n' * 5000
+    if inputs is None:
+        routes.write_bytes('route_id,route_short_name\r\nA,"East, 1"\r\nB,東\r\n'.encode())
+        feed = b'route_id,service_id\n' + b'B,WK\nA,"S,A"\nA,WK\n' * 5000
+    else:
+        route_data, feed = inputs
+        routes.write_bytes(route_data)
     original = gzip.compress(feed, mtime=0)
     archive.write_bytes(original)
 
@@ -212,4 +224,11 @@ if __name__ == "__main__":
             for fault in ("crc", "truncated", "route", "publish", "extra member", "short feed", "unexpected stderr"):
                 with tempfile.TemporaryDirectory() as folder:
                     check(bins, Path(folder), fault=fault)
-            print("baseline" if baseline else "optimized", "nine restarts and seven failure cases passed")
+            mode = "baseline" if baseline else "optimized"
+            print(mode, "nine restarts and seven failure cases passed")
+            for source in map(Path, sys.argv[1:]):
+                inputs = read_feed(source)
+                for case in [None, *cases]:
+                    with tempfile.TemporaryDirectory() as folder:
+                        check(bins, Path(folder), restart=case, inputs=inputs)
+                print(mode, source, "clean run and nine restarts passed")

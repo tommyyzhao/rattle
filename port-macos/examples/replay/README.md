@@ -92,6 +92,12 @@ From `port-macos`, run `THREADS=2 python3 examples/replay/test_pipeline.py`
 with a built native compiler and the full checkout. This builds the
 workers in a temporary directory with each code generator.
 
+To repeat the clean run and all nine restart cases on a small GTFS
+schedule, append one or more directories containing `routes.txt` and
+`trips.txt`. The test copies the input into temporary directories and
+leaves the supplied files alone. Each uncompressed `trips.txt` must fit
+in 1 MiB. The failure cases still use the built-in fixture.
+
 The test unpacks a trips feed, joins it with route names using
 `gtfs_join`, then compresses the totals. The small `codec.rt` worker
 uses the repository's Rust-dialect `stack/compress` library compiled by

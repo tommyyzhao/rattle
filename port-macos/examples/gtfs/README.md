@@ -31,8 +31,9 @@ and the [Compagnie des Autobus de Monaco schedule](https://www.data.gouv.fr/data
 - The output header is `route_id,service_id,route_short_name,count`. Output uses
   CRLF. Exit status 2 indicates incorrect usage and 1 indicates a data or I/O error.
 
-The implementation reads one file at a time into memory, reuses field buffers
-and counts services inside an ordered map of routes. It validates all inputs
-before emitting results. Peak memory includes the larger input file, retained
-field buffers and the grouped counts. This is an execution-tested example.
-There is no formal proof or full GTFS validation.
+The program loads the routes, then reads trips through a 64 KiB buffer. If a
+record crosses a buffer boundary, it retries the record before counting it.
+The buffer grows to accommodate unusually long records. Memory also depends
+on the route index, distinct route and service pairs, and reused field buffers.
+All input is checked before results are emitted. This is an execution-tested
+example. There is no formal proof or full GTFS validation.

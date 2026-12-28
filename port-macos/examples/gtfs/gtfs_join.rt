@@ -4,6 +4,7 @@
 //! the output deterministic even when the feed arrives in a different order.
 
 use std::collections::BTreeMap;
+use std::io::Read;
 use std::{env, fs, io};
 
 #[derive(Drop)]
@@ -22,12 +23,9 @@ struct Csv<'a> {
 }
 
 impl<'a> Csv<'a> {
-    fn new(data: &'a [u8]) -> Result<Self, &'static str> {
-        if std::str::from_utf8(data).is_err() {
-            return Err("invalid UTF-8");
-        }
-        let pos = if data.starts_with(b"\xef\xbb\xbf") { 3 } else { 0 };
-        Ok(Csv { data, pos, fields: Vec::new() })
+    fn new(data: &'a [u8], first: bool) -> Self {
+        let pos = if first && data.starts_with(b"\xef\xbb\xbf") { 3 } else { 0 };
+        Csv { data, pos, fields: Vec::new() }
     }
 
     fn read(&mut self) -> Result<usize, &'static str> {
@@ -57,6 +55,7 @@ impl<'a> Csv<'a> {
                     field.push(byte);
                 }
             } else {
+                let start = self.pos;
                 while let Some(&byte) = bytes.get(self.pos) {
                     if matches!(byte, b',' | b'\r' | b'\n') {
                         break;
@@ -64,9 +63,9 @@ impl<'a> Csv<'a> {
                     if byte == b'"' {
                         return Err("quote in unquoted field");
                     }
-                    field.push(byte);
                     self.pos += 1;
                 }
+                field.extend_from_slice(&bytes[start..self.pos]);
             }
             let Some(&sep) = bytes.get(self.pos) else { return Ok(n) };
             self.pos += 1;
@@ -100,7 +99,8 @@ impl<'a> Csv<'a> {
 }
 
 fn routes(data: &[u8]) -> Result<BTreeMap<Vec<u8>, Route>, &'static str> {
-    let mut csv = Csv::new(data)?;
+    std::str::from_utf8(data).map_err(|_| "invalid UTF-8")?;
+    let mut csv = Csv::new(data, true);
     csv.read()?;
     let id = csv.column(b"route_id")?;
     let name = csv.column(b"route_short_name")?;
@@ -120,25 +120,61 @@ fn routes(data: &[u8]) -> Result<BTreeMap<Vec<u8>, Route>, &'static str> {
     }
 }
 
-fn count(index: &mut BTreeMap<Vec<u8>, Route>, data: &[u8]) -> Result<(), &'static str> {
-    let mut csv = Csv::new(data)?;
-    csv.read()?;
-    let id = csv.column(b"route_id")?;
-    let service = csv.column(b"service_id")?;
+#[unconfined]
+fn count(index: &mut BTreeMap<Vec<u8>, Route>, path: &str) -> Result<(), &'static str> {
+    let mut file = fs::File::open(path).map_err(|_| "cannot read trips")?;
+    let mut data = vec![0u8; 65536];
+    let mut used = 0;
+    let mut columns = None;
     loop {
-        let n = csv.read()?;
-        if n == 0 {
+        while used < data.len() {
+            match file.read(&mut data[used..]) {
+                Ok(0) => break,
+                Ok(n) => used += n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => return Err("cannot read trips"),
+            }
+        }
+        let eof = used < data.len();
+        let mut csv = Csv::new(&data[..used], columns.is_none());
+        let mut end = 0;
+        while csv.pos < used {
+            let result = csv.read();
+            // Even a successful parse at the buffer end can be a partial
+            // field. Retry that record with more input before counting it.
+            if csv.pos == used && !eof {
+                break;
+            }
+            let n = result?;
+            end = csv.pos;
+            let Some((id, service)) = columns else {
+                columns = Some((csv.column(b"route_id")?, csv.column(b"service_id")?));
+                continue;
+            };
+            if id >= n || service >= n || csv.fields[service].is_empty() {
+                return Err("missing trip field");
+            }
+            let route = index.get_mut(&csv.fields[id]).ok_or("unknown route_id")?;
+            let key = &csv.fields[service];
+            if let Some(total) = route.services.get_mut(key) {
+                *total += 1;
+            } else {
+                route.services.insert(key.clone(), 1);
+            }
+        }
+        // A record boundary cannot split a valid UTF-8 sequence.
+        std::str::from_utf8(&data[..end]).map_err(|_| "invalid UTF-8")?;
+        if eof {
+            if columns.is_none() {
+                return Err("missing required column");
+            }
             return Ok(());
         }
-        if id >= n || service >= n || csv.fields[service].is_empty() {
-            return Err("missing trip field");
-        }
-        let route = index.get_mut(&csv.fields[id]).ok_or("unknown route_id")?;
-        let key = &csv.fields[service];
-        if let Some(total) = route.services.get_mut(key) {
-            *total += 1;
+        if end == 0 {
+            data.resize(used * 2, 0);
         } else {
-            route.services.insert(key.clone(), 1);
+            data.copy_within(end..used, 0);
+            used -= end;
         }
     }
 }
@@ -173,7 +209,7 @@ fn write_all(mut bytes: &[u8]) -> Result<(), &'static str> {
 #[unconfined]
 fn join(routes_path: &str, trips_path: &str) -> Result<(), &'static str> {
     let mut index = routes(&fs::read(routes_path).map_err(|_| "cannot read routes")?)?;
-    count(&mut index, &fs::read(trips_path).map_err(|_| "cannot read trips")?)?;
+    count(&mut index, trips_path)?;
     let mut out = b"route_id,service_id,route_short_name,count\r\n".to_vec();
     for (id, route) in &index {
         for (service, total) in &route.services {

@@ -58,6 +58,34 @@ def generate(folder, n, size):
     write(folder, encode(routes), encode(trips))
 
 
+def boundaries(exe, folder, routes):
+    # Put the first byte of each sequence at the end of the first read.
+    header = b"route_id,service_id,extra\r\n"
+    start = header + b'A,WK,"'
+    prefix = start + b"x" * (65535 - len(start))
+    for tail in [b'""y"\r\n', b'\r\ny"\n', b'\xf0\x9f\x9a\x8c"', b'"']:
+        write(folder, routes, prefix + tail)
+        check(exe, folder)
+    for tail in [b'\xc0\x80"', b'\xed\xa0\x80"', b'\xf0\x9f', b'"x', b'""']:
+        write(folder, routes, prefix + tail)
+        check(exe, folder, valid=False)
+
+    row = header + b"A,WK,"
+    for suffix in [b"\r\nA,WK,next", b"\nA,WK,next\n", b"xx\nA,WK,last"]:
+        write(folder, routes, row + b"x" * (65535 - len(row)) + suffix)
+        check(exe, folder)
+    # A header spanning multiple reads and an ID that starts with a literal BOM.
+    wide = b"\xef\xbb\xbfroute_id," + b"x" * 75000 + b",service_id\n"
+    write(folder, routes, wide + b"A,,WK\nA,,\xef\xbb\xbfWK\n")
+    check(exe, folder)
+    # A BOM at the start of a retried row is data, even at byte zero of the buffer.
+    write(folder, routes, row + b"x" * (65532 - len(row)) + b"\n\xef\xbb\xbfA,WK,last")
+    check(exe, folder, valid=False)
+    for tail in [b"\r", b"\nA", b"\nA,,X", b"\nA,WK,\xff"]:
+        write(folder, routes, row + b"x" * (65535 - len(row)) + tail)
+        check(exe, folder, valid=False)
+
+
 def main(exe, feeds):
     assert subprocess.run([exe], capture_output=True).returncode == 2
     with tempfile.TemporaryDirectory() as tmp:
@@ -73,6 +101,7 @@ def main(exe, feeds):
         ]:
             write(folder, r, t)
             check(exe, folder)
+        boundaries(exe, folder, routes)
         generate(folder, 350, 25000)
         check(exe, folder)
         for r, t in [

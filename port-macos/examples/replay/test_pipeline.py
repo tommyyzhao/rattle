@@ -39,7 +39,7 @@ def build(dest, baseline):
         subprocess.run(["codesign", "-v", dest / name], check=True)
 
 
-def check(bins, folder, restart, retry=False):
+def check(bins, folder, restart=None, fault=None):
     log = folder / "events"
     archive = folder / "trips.txt.gz"
     trips = folder / "trips.txt"
@@ -48,7 +48,8 @@ def check(bins, folder, restart, retry=False):
     packed = folder / "totals.csv.gz"
     routes.write_bytes('route_id,route_short_name\r\nA,"East, 1"\r\nB,東\r\n'.encode())
     feed = b'route_id,service_id\n' + b'B,WK\nA,"S,A"\nA,WK\n' * 5000
-    archive.write_bytes(gzip.compress(feed, mtime=0))
+    original = gzip.compress(feed, mtime=0)
+    archive.write_bytes(original)
 
     def state(history, event=None):
         # A fresh process recovers the command from disk. Cross-check both
@@ -65,27 +66,24 @@ def check(bins, folder, restart, retry=False):
         assert (log.read_bytes() if log.exists() else b"") == encode(history)
         return result.decode().split()
 
-    def work(step, stop=None, fail=False):
+    def work(step, stop=None):
         target, command = {
             "ingest": (trips, [bins / "codec", "ingest", archive]),
             "aggregate": (totals, [bins / "gtfs_join", routes, trips]),
             "compress": (packed, [bins / "codec", "compress", totals]),
         }[step]
         stage = target.with_suffix(target.suffix + ".pending")
-        with stage.open("wb") as out:
-            p = subprocess.run(command, stdout=out, stderr=subprocess.PIPE, timeout=10)
-            if not fail:
-                p.check_returncode()
+        try:
+            with stage.open("wb") as out:
+                subprocess.run(command, stdout=out, stderr=subprocess.PIPE, timeout=10, check=True)
                 os.fsync(out.fileno())
-        if fail:
-            assert p.returncode == 1 and b"unknown route_id" in p.stderr, p
-            stage.unlink()
-            assert not target.exists()
-            return
-        if stop == "staged":
-            assert not target.exists()
-            return
-        stage.replace(target)
+            if stop == "staged":
+                assert not target.exists()
+                return
+            stage.replace(target)
+        except (subprocess.SubprocessError, OSError):
+            stage.unlink(missing_ok=True)
+            raise
         if step == "ingest":
             assert trips.read_bytes() == feed
         elif step == "aggregate":
@@ -94,20 +92,65 @@ def check(bins, folder, restart, retry=False):
             assert gzip.decompress(packed.read_bytes()) == oracle(folder)
         return target.read_bytes()
 
+    def retry_worker(step, history, attempt):
+        if step == "ingest":
+            damaged = bytearray(original)
+            damaged[-8] ^= 1  # First byte of the gzip trailer CRC.
+            archive.write_bytes(damaged if fault == "crc" else original[:-8])
+            target = trips
+        else:
+            trips.write_bytes(feed + b"unknown,WK\n")
+            target = totals
+        target.write_bytes(b"previous result")
+        try:
+            work(step)
+        except subprocess.CalledProcessError as error:
+            assert error.returncode == 1
+            if fault == "route":
+                assert b"unknown route_id" in error.stderr
+        else:
+            raise AssertionError(f"worker accepted {fault}")
+        assert target.read_bytes() == b"previous result"
+        assert not list(folder.glob("*.pending"))
+        assert state(history) == ["run", step, attempt]
+        following = str(int(attempt) + 1)
+        assert state(history, "F" + attempt) == ["wait", following]
+        history += "F" + attempt
+        assert state(history) == ["wait", following]
+        if step == "ingest":
+            archive.write_bytes(original)
+        else:
+            trips.write_bytes(feed)
+        assert state(history, "T" + following) == ["run", step, following]
+        history += "T" + following
+        return history, following
+
+    def retry_publish(history, attempt):
+        # The worker succeeds, but the coordinator cannot publish its file.
+        totals.mkdir()
+        marker = totals / "keep"
+        marker.write_bytes(b"untouched")
+        try:
+            work("aggregate")
+        except IsADirectoryError as error:
+            assert Path(error.filename2) == totals
+        else:
+            raise AssertionError("replaced a directory with a file")
+        assert marker.read_bytes() == b"untouched"
+        assert not list(folder.glob("*.pending"))
+        assert state(history) == ["run", "aggregate", attempt]
+        marker.unlink()
+        totals.rmdir()
+
     history = ""
+    failed_step = {"crc": "ingest", "truncated": "ingest", "route": "aggregate"}
     for step in ("ingest", "aggregate", "compress"):
         action, name, attempt = state(history)
         assert (action, name) == ("run", step)
-        if retry and step == "aggregate":
-            trips.write_bytes(feed + b"unknown,WK\n")
-            work(step, fail=True)
-            assert state(history, "F2") == ["wait", "3"]
-            history += "F2"
-            assert state(history) == ["wait", "3"]
-            trips.write_bytes(feed)  # External repair before the recorded timer.
-            assert state(history, "T3") == ["run", step, "3"]
-            history += "T3"
-            attempt = "3"
+        if failed_step.get(fault) == step:
+            history, attempt = retry_worker(step, history, attempt)
+        if step == "aggregate" and fault == "publish":
+            retry_publish(history, attempt)
         previous = None
         if restart and step == restart[0] and restart[1] != "recorded":
             previous = work(step, stop=restart[1])
@@ -124,7 +167,8 @@ def check(bins, folder, restart, retry=False):
             assert duplicate.returncode == 1 and b"invalid transition" in duplicate.stderr
             assert log.read_bytes() == encode(history)
             state(history)
-    assert history == ("S1F2T3S3S4" if retry else "S1S2S3")
+    expected = {"crc": "F1T2S2S3S4", "truncated": "F1T2S2S3S4", "route": "S1F2T3S3S4"}
+    assert history == expected.get(fault, "S1S2S3")
     assert state(history) == ["completed"]
     assert not list(folder.glob("*.pending"))
 
@@ -136,7 +180,10 @@ if __name__ == "__main__":
             build(bins, baseline)
             cases = [(step, stop) for step in ("ingest", "aggregate", "compress")
                      for stop in ("staged", "published", "recorded")]
-            for case in cases + [None]:
+            for case in cases:
                 with tempfile.TemporaryDirectory() as folder:
-                    check(bins, Path(folder), case, retry=case is None)
-            print("baseline" if baseline else "optimized", "nine restarts and one retry passed")
+                    check(bins, Path(folder), restart=case)
+            for fault in ("crc", "truncated", "route", "publish"):
+                with tempfile.TemporaryDirectory() as folder:
+                    check(bins, Path(folder), fault=fault)
+            print("baseline" if baseline else "optimized", "nine restarts and four failure cases passed")

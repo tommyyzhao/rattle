@@ -93,8 +93,15 @@ Python coordinates the test and checks the results against its CSV and
 gzip libraries. Each worker writes a staging file. The test repeats a
 step after staging and after atomic replacement, before appending its
 success. After recording success it checks that repeating the event
-leaves the journal unchanged. It also supplies a bad trip, checks the wait, repairs
-the input and records the timer event before retrying. Each read of the
-journal and each replay starts a new process. This tests interruptions
+leaves the journal unchanged.
+
+A bad gzip checksum, a missing trailer and an unknown route must each
+leave an existing result intact. The test records failure, repairs the
+input and records a timer event before retrying. If a directory blocks
+publication after the worker succeeds, the journal must still request
+the same attempt. The test removes the obstruction and retries without
+advancing the attempt number.
+
+Each read of the journal and each replay starts a new process. This tests interruptions
 between operations with one coordinator. It does not simulate power loss
 or competing workers publishing the same file.

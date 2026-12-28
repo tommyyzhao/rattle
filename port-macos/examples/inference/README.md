@@ -51,8 +51,11 @@ If any intermediate result exceeds the signed 32-bit range, the whole
 batch fails even if later terms would cancel the overflow. When the bias
 leaves room for the largest possible prefix, the code can add it at the
 end. Both paths read the weight bytes directly from the input buffer.
-Validation and scoring complete before stdout is written. Errors return
-status 1 with a diagnostic on stderr.
+The program holds the model in memory and reads whole input rows into
+a reusable buffer of at most 64 KiB. It buffers all scores until EOF.
+After an overflow it still checks the remaining input, so a read error
+or wrong batch length takes precedence. Invalid batches produce no
+stdout. Errors return status 1 with a diagnostic on stderr.
 
 ## Checking the arithmetic
 

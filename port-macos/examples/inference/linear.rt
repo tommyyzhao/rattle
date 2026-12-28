@@ -29,6 +29,29 @@ fn score(weights: &[u8], row: &[u8], bias: i32) -> Option<i32> {
     }
 }
 
+fn score_rows(weights: &[u8], bias_bytes: &[u8], inputs: &[u8], width: usize, output: &mut Vec<u8>) -> Option<()> {
+    for row in inputs.chunks(width) {
+        let mut best = 0u16;
+        let mut high = i32::MIN;
+        for (class, w) in weights.chunks(width).enumerate() {
+            let i = class * 4;
+            let bias = i32::from_le_bytes([bias_bytes[i], bias_bytes[i+1], bias_bytes[i+2], bias_bytes[i+3]]);
+            let value = score(w, row, bias)?;
+            output.extend_from_slice(&value.to_le_bytes());
+            if value > high {
+                best = class as u16;
+                high = value;
+            }
+        }
+        output.extend_from_slice(&best.to_le_bytes());
+    }
+    Some(())
+}
+
+fn batch_error(e: io::Error) -> &'static str {
+    if e.kind() == io::ErrorKind::UnexpectedEof { "wrong batch length" } else { "cannot read batch" }
+}
+
 #[unconfined]
 fn run() -> Result<(), &'static str> {
     let mut input = io::stdin();
@@ -45,28 +68,34 @@ fn run() -> Result<(), &'static str> {
     if size > 1 << 24 || rows * classes > 1 << 20 {
         return Err("batch too large");
     }
-    let mut data = Vec::with_capacity(size + 1);
-    input.take((size + 1) as u64).read_to_end(&mut data).map_err(|_| "cannot read batch")?;
-    if data.len() != size {
-        return Err("wrong batch length");
-    }
-    let (bias_bytes, rest) = data.split_at(classes * 4);
-    let (weights, inputs) = rest.split_at(classes * width);
+    let mut model = vec![0u8; classes * (4 + width)];
+    input.read_exact(&mut model).map_err(batch_error)?;
+    let (bias_bytes, weights) = model.split_at(classes * 4);
     let mut output = Vec::with_capacity(rows * (4 * classes + 2));
-    for row in inputs.chunks(width) {
-        let mut best = 0u16;
-        let mut high = i32::MIN;
-        for (class, w) in weights.chunks(width).enumerate() {
-            let i = class * 4;
-            let bias = i32::from_le_bytes([bias_bytes[i], bias_bytes[i+1], bias_bytes[i+2], bias_bytes[i+3]]);
-            let value = score(w, row, bias).ok_or("score overflow")?;
-            output.extend_from_slice(&value.to_le_bytes());
-            if value > high {
-                best = class as u16;
-                high = value;
-            }
+
+    // Read whole rows in blocks. Width is at most 65535, so at least one fits.
+    let block_rows = rows.min(65536 / width);
+    let mut block = vec![0u8; block_rows * width];
+    let mut left = rows;
+    let mut overflow = false;
+    while left > 0 {
+        let n = left.min(block_rows);
+        let inputs = &mut block[..n * width];
+        input.read_exact(inputs).map_err(batch_error)?;
+        // Finish checking the input even after overflow. Read and length
+        // errors take priority, and no scores are published before EOF.
+        if !overflow {
+            overflow = score_rows(weights, bias_bytes, inputs, width, &mut output).is_none();
         }
-        output.extend_from_slice(&best.to_le_bytes());
+        left -= n;
+    }
+    match input.read_exact(&mut [0u8; 1]) {
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {}
+        Err(_) => return Err("cannot read batch"),
+        Ok(()) => return Err("wrong batch length"),
+    }
+    if overflow {
+        return Err("score overflow");
     }
     io::stdout().write_all(&output).map_err(|_| "cannot write scores")
 }

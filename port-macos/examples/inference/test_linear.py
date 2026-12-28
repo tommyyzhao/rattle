@@ -51,6 +51,8 @@ def fixtures():
     lower = LOW + width * margin
     yield [[-128] * width, [127] * width], [lower, HIGH - width * margin], [[255] * width]
     yield [[-128] * width], [lower - 1], [[255] * width]
+    # 255 rows fit in 64 KiB. Vary every row and leave one in the final block.
+    yield [[1] * 257, [-1] * 257], [-100, 200], [bytes([i]) * 257 for i in range(256)]
     # Exercise every signed/unsigned byte pair in both vector lanes and a tail.
     # Two products can overflow i16 even though each individual product fits.
     yield [[w] * 33 for w in range(-128, 128)], [0] * 256, [[x] * 33 for x in range(256)]
@@ -77,6 +79,11 @@ def check(exe):
     for end in range(len(valid)):
         run(valid[:end], None)
     run(valid + b"x", None)
+    # The first product overflows, but a late length error takes priority.
+    overflow = batch([[1] * 257], [HIGH], [bytes([1]) * 257] * 256)
+    run(overflow, None, b"score overflow")
+    run(overflow[:-1], None, b"wrong batch length")
+    run(overflow + b"x", None, b"wrong batch length")
     for shape in [(0, 1, 1), (1, 0, 1), (1, 1, 0), (65535, 65535, 65535)]:
         run(struct.pack("<HHH", *shape), None, b"dimensions")
     for shape in [(65535, 512, 1), (2048, 1, 1024)]:

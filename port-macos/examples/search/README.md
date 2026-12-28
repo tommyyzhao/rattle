@@ -17,3 +17,8 @@ The Knuth–Morris–Pratt prefix table uses one index per pattern byte. A 64 Ki
 input buffer and the match length carry the search across reads. Even a line
 longer than memory needs no extra storage. This example has no regex or
 file traversal support.
+
+On longer reads the program samples 128 bytes. If fewer than one in
+eight bytes can start a match, it uses Rattle's byte search to skip to
+a possible start or past an already counted line. Otherwise it checks
+one byte at a time. Both loops share the same match state.

@@ -23,6 +23,12 @@ def cases():
             yield pattern, pad + raw + pad + raw + b"\n" + raw
             if 0 < split < len(raw):
                 yield pattern, pad + raw[:split] + b"\n" + raw[split:]
+    # Change first-byte density at the buffer boundary, with a partial
+    # match or an already counted line carried in either direction.
+    for left, right in [(b"a", b"."), (b".", b"a")]:
+        yield "ab", left * 65535 + b"ab" + right * 256 + b"ab"
+        yield "ab", b"ab" + left * 65534 + right * 256 + b"ab"
+        yield "ab", left * 65535 + b"a\n" + right * 256 + b"b"
     rng = random.Random(11)
     for _ in range(40):
         yield "".join(rng.choices("ab", k=rng.randrange(1, 12))), bytes(rng.choices(b"ab\n", k=2048))

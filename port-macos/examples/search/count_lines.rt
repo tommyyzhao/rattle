@@ -34,12 +34,47 @@ fn count(pattern: &[u8]) -> Result<u64, &'static str> {
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(_) => return Err("cannot read stdin"),
         };
-        for &byte in &buf[..used] {
-            if byte == b'\n' {
+        // A byte search for every few bytes costs more than the scalar loop.
+        // Sample the start of each read to choose a loop, never to skip input.
+        let mut hits = 0;
+        for &byte in &buf[..used.min(128)] {
+            if byte == pattern[0] {
+                hits += 1;
+            }
+        }
+        if used < 128 || hits >= 16 {
+            for &byte in &buf[..used] {
+                if byte == b'\n' {
+                    matched = 0;
+                } else if matched < pattern.len() {
+                    matched = advance(pattern, &prefix, matched, byte);
+                    // Leave a complete match in place until LF, even across reads.
+                    if matched == pattern.len() {
+                        lines += 1;
+                    }
+                }
+            }
+            continue;
+        }
+
+        // A newline cannot start or continue a match. At zero, skip to the
+        // first possible start. After a hit, skip to the next line.
+        let mut rest = &buf[..used];
+        while !rest.is_empty() {
+            if matched == pattern.len() {
+                let Some(end) = core::slice::words::find_byte(b'\n', rest) else { break };
+                rest = &rest[end + 1..];
                 matched = 0;
-            } else if matched < pattern.len() {
-                matched = advance(pattern, &prefix, matched, byte);
-                // Leave a complete match in place until LF, even across reads.
+            } else if matched == 0 {
+                let Some(start) = core::slice::words::find_byte(pattern[0], rest) else { break };
+                rest = &rest[start + 1..];
+                matched = 1;
+                if matched == pattern.len() {
+                    lines += 1;
+                }
+            } else {
+                matched = advance(pattern, &prefix, matched, rest[0]);
+                rest = &rest[1..];
                 if matched == pattern.len() {
                     lines += 1;
                 }

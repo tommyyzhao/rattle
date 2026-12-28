@@ -153,6 +153,41 @@ def run(folder, flags, name, source, changes, dependencies=()):
             raise
 
 
+def check_single_thread(folder):
+    """A resident compiler cannot leave every link's scratch for process exit."""
+    src = folder / "replay.rt"
+    exe = folder / "replay"
+    src.write_text(original)
+    command = [compiler, "build", "--unproved", "--target", "aarch64-macos",
+               "--baseline", "--incremental", "--threads", "1", "--library-crates", crates,
+               "--crate-name", "replay", "--output", exe,
+               *(f"{lib}={std}/{lib}.rti" for lib in crates.split(",")), f"replay={src},{crates}"]
+    with tempfile.TemporaryFile() as errors, subprocess.Popen(
+        command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors,
+    ) as daemon:
+        try:
+            sizes = []
+            for i in range(51):
+                if i:
+                    daemon.stdin.write(b"\n")
+                    daemon.stdin.flush()
+                assert select.select([daemon.stdout], [], [], 30)[0], "rebuild timed out"
+                assert daemon.stdout.readline() == b"ok\n"
+                if i in (10, 50):
+                    # Sample the same idle process after warmup. Allow allocator
+                    # slack well below the former ~80 MiB growth in 40 links.
+                    sizes.append(int(subprocess.check_output(
+                        ["/bin/ps", "-p", str(daemon.pid), "-o", "rss="], timeout=10)))
+                    assert subprocess.check_output([exe], input=b"S1S2S3\n", timeout=10) == b"completed\n"
+            daemon.stdin.close()
+            assert daemon.wait(timeout=10) == 0
+            assert sizes[1] - sizes[0] < 32 * 1024, f"single-thread RSS grew from {sizes[0]} to {sizes[1]} KiB"
+        finally:
+            if daemon.poll() is None:
+                daemon.kill()
+                daemon.wait()
+
+
 if __name__ == "__main__":
     for flags in (["--baseline"], []):
         with tempfile.TemporaryDirectory() as tmp:
@@ -161,3 +196,6 @@ if __name__ == "__main__":
             memo = here / "build/arm64/rattle/compiler/base/memo/src/lib.rt"
             run(Path(tmp), flags, "choices", memo_client, memo_edits, [("memo", memo)])
         print(f"{flags or 'default'} incremental replay, module and memo edits passed")
+    with tempfile.TemporaryDirectory() as tmp:
+        check_single_thread(Path(tmp))
+    print("single-thread incremental residency passed")

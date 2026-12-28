@@ -39,6 +39,7 @@ use workers::Workers;
 pub struct Pool {
     workers: Workers,
     is_brief: AtomicBool,
+    is_persistent: bool,
 }
 
 /// Dismisses the workers.
@@ -82,6 +83,7 @@ impl Pool {
         Pool {
             workers: Workers::start(threads.saturating_sub(1), &mut *started.threads.lock()),
             is_brief: AtomicBool::new(false),
+            is_persistent: false,
         }
     }
 
@@ -102,9 +104,15 @@ impl Pool {
         self.is_brief.store(is_brief, Relaxed);
     }
 
-    /// Whether it pays to give memory back before the process's exit, which does it on one thread.
+    /// Each build must release its temporary data when the process stays
+    /// alive for another request, even if the caller is the only worker.
+    pub fn keep_running(&mut self) {
+        self.is_persistent = true;
+    }
+
+    /// Whether to release temporary data before the process exits.
     pub fn frees_sooner(&self) -> bool {
-        self.threads() > 1 && !self.is_brief.load(Relaxed)
+        self.is_persistent || (self.threads() > 1 && !self.is_brief.load(Relaxed))
     }
 
     /// Lets the workers exit, and doesn't wait for them. A later `map` stays on its caller's thread.
@@ -138,6 +146,7 @@ impl Pool {
     pub fn alone(&self) -> Pool {
         Pool {
             workers: Workers::none(),
+            is_persistent: self.is_persistent,
             is_brief: AtomicBool::new(false),
         }
     }

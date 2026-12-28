@@ -97,7 +97,10 @@ fn run() -> Result<(), String>
         most
     };
     let started = Started::new();
-    let pool = Pool::noting(first, &started);
+    let mut pool = Pool::noting(first, &started);
+    if arguments.is_incremental {
+        pool.keep_running();
+    }
 
     let outcome = match arguments.step {
         Step::Expand => expand::run(&arguments, &pool),

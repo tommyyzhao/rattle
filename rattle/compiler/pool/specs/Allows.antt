@@ -19,6 +19,7 @@ allowances = [
   ("impl-Pool::alone", no_more),
   ("impl-Pool::dismiss_workers", allocations),
   ("impl-Pool::frees_sooner", no_more),
+  ("impl-Pool::keep_running", no_more),
   ("impl-Pool::set_brief", no_more),
   ("impl-Pool::threads", no_more),
   ("impl-Started::new", no_more),

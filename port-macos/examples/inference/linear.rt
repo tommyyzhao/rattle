@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Score a batch of byte vectors with one integer linear layer.
 
+use std::fs::{self, File};
 use std::io::{self, Read, Write};
+use std::os::unix::fs::FileExt;
 
 fn score(weights: &[u8], row: &[u8], bias: i32) -> Option<i32> {
     assert_eq!(weights.len(), row.len());
@@ -29,21 +31,28 @@ fn score(weights: &[u8], row: &[u8], bias: i32) -> Option<i32> {
     }
 }
 
-fn score_rows(weights: &[u8], bias_bytes: &[u8], inputs: &[u8], width: usize, output: &mut Vec<u8>) -> Option<()> {
-    for row in inputs.chunks(width) {
-        let mut best = 0u16;
-        let mut high = i32::MIN;
-        for (class, w) in weights.chunks(width).enumerate() {
-            let i = class * 4;
-            let bias = i32::from_le_bytes([bias_bytes[i], bias_bytes[i+1], bias_bytes[i+2], bias_bytes[i+3]]);
-            let value = score(w, row, bias)?;
-            output.extend_from_slice(&value.to_le_bytes());
-            if value > high {
-                best = class as u16;
-                high = value;
-            }
+// Append the scores for a contiguous group of classes and return its winner.
+#[inline]
+fn score_classes(weights: &[u8], biases: &[u8], row: &[u8], output: &mut Vec<u8>) -> Option<(usize, i32)> {
+    let mut best = 0;
+    let mut high = i32::MIN;
+    for (class, w) in weights.chunks(row.len()).enumerate() {
+        let i = class * 4;
+        let bias = i32::from_le_bytes([biases[i], biases[i+1], biases[i+2], biases[i+3]]);
+        let value = score(w, row, bias)?;
+        output.extend_from_slice(&value.to_le_bytes());
+        if value > high {
+            best = class;
+            high = value;
         }
-        output.extend_from_slice(&best.to_le_bytes());
+    }
+    Some((best, high))
+}
+
+fn score_rows(weights: &[u8], biases: &[u8], inputs: &[u8], width: usize, output: &mut Vec<u8>) -> Option<()> {
+    for row in inputs.chunks(width) {
+        let (best, _) = score_classes(weights, biases, row, output)?;
+        output.extend_from_slice(&(best as u16).to_le_bytes());
     }
     Some(())
 }
@@ -53,8 +62,7 @@ fn batch_error(e: io::Error) -> &'static str {
 }
 
 #[unconfined]
-fn run() -> Result<(), &'static str> {
-    let mut input = io::stdin();
+fn dimensions<R: Read>(input: &mut R) -> Result<(usize, usize, usize), &'static str> {
     let mut header = [0u8; 6];
     input.read_exact(&mut header).map_err(|_| "missing dimensions")?;
     let rows = u16::from_le_bytes([header[0], header[1]]) as usize;
@@ -68,6 +76,11 @@ fn run() -> Result<(), &'static str> {
     if size > 1 << 24 || rows * classes > 1 << 20 {
         return Err("batch too large");
     }
+    Ok((rows, width, classes))
+}
+
+#[unconfined]
+fn stream<R: Read>(input: &mut R, rows: usize, width: usize, classes: usize) -> Result<(), &'static str> {
     let mut model = vec![0u8; classes * (4 + width)];
     input.read_exact(&mut model).map_err(batch_error)?;
     let (bias_bytes, weights) = model.split_at(classes * 4);
@@ -100,9 +113,88 @@ fn run() -> Result<(), &'static str> {
     io::stdout().write_all(&output).map_err(|_| "cannot write scores")
 }
 
+// With one row in a regular file, fetch it first without moving the
+// cursor. We can then discard each group of weights as soon as it scores.
+#[unconfined]
+fn from_file(path: &str) -> Result<(), &'static str> {
+    if !fs::metadata(path).map_err(|_| "cannot open batch")?.is_file() {
+        return Err("expected regular file");
+    }
+    let mut file = File::open(path).map_err(|_| "cannot open batch")?;
+    let meta = file.metadata().map_err(|_| "cannot read batch")?;
+    if !meta.is_file() {
+        return Err("expected regular file");
+    }
+    let (rows, width, classes) = dimensions(&mut file)?;
+    if rows != 1 {
+        return stream(&mut file, rows, width, classes);
+    }
+    let offset = 6 + classes * (4 + width);
+    let end = (offset + width) as u64;
+    if meta.len() != end {
+        return Err("wrong batch length");
+    }
+    let mut row = vec![0u8; width];
+    file.read_exact_at(&mut row, offset as u64).map_err(batch_error)?;
+    let mut biases = vec![0u8; classes * 4];
+    file.read_exact(&mut biases).map_err(batch_error)?;
+    let group = classes.min(65536 / width);
+    let mut weights = vec![0u8; group * width];
+    let mut output = Vec::with_capacity(4 * classes + 2);
+    let mut best = 0;
+    let mut high = i32::MIN;
+    let mut first = 0;
+    let mut overflow = false;
+    while first < classes {
+        let n = group.min(classes - first);
+        let block = &mut weights[..n * width];
+        file.read_exact(block).map_err(batch_error)?;
+        if !overflow {
+            match score_classes(block, &biases[first * 4..], &row, &mut output) {
+                Some((index, score)) => {
+                    if score > high {
+                        best = first + index;
+                        high = score;
+                    }
+                }
+                None => overflow = true,
+            }
+        }
+        first += n;
+    }
+    if file.metadata().map_err(|_| "cannot read batch")?.len() != end {
+        return Err("wrong batch length");
+    }
+    if overflow {
+        return Err("score overflow");
+    }
+    output.extend_from_slice(&(best as u16).to_le_bytes());
+    io::stdout().write_all(&output).map_err(|_| "cannot write scores")
+}
+
+#[unconfined]
+fn run() -> Result<(), &'static str> {
+    let mut input = io::stdin();
+    let (rows, width, classes) = dimensions(&mut input)?;
+    stream(&mut input, rows, width, classes)
+}
+
 #[unconfined]
 fn main() -> u8 {
-    match run() {
+    let Ok(words) = std::env::try_args() else {
+        eprintln!("linear: expected UTF-8 arguments");
+        return 2;
+    };
+    let args = words.as_slice();
+    let result = if args.len() == 1 {
+        run()
+    } else if args.len() == 3 && args[1] == "--file" {
+        from_file(&args[2])
+    } else {
+        eprintln!("usage: linear [--file PATH]");
+        return 2;
+    };
+    match result {
         Ok(()) => 0,
         Err(message) => { eprintln!("linear: {}", message); 1 }
     }

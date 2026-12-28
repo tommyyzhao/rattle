@@ -5,6 +5,7 @@ import random
 import struct
 import subprocess
 import sys
+import tempfile
 
 LOW = -(1 << 31)
 HIGH = (1 << 31) - 1
@@ -51,6 +52,12 @@ def fixtures():
     lower = LOW + width * margin
     yield [[-128] * width, [127] * width], [lower, HIGH - width * margin], [[255] * width]
     yield [[-128] * width], [lower - 1], [[255] * width]
+    # Two classes per weight block and one class left over. Check both a
+    # tie across blocks and a winner in the final partial block.
+    weights = [[w] * 32768 for w in (-1, 2, 0, 2, 1)]
+    yield weights, [0] * 5, [[1] * 32768]
+    yield weights, [0] * 4 + [40000], [[1] * 32768]
+    yield weights, [0] * 4 + [HIGH], [[1] * 32768]
     # 255 rows fit in 64 KiB. Vary every row and leave one in the final block.
     yield [[1] * 257, [-1] * 257], [-100, 200], [bytes([i]) * 257 for i in range(256)]
     # Exercise every signed/unsigned byte pair in both vector lanes and a tail.
@@ -63,9 +70,12 @@ def fixtures():
         yield weights, biases, [rng.randbytes(width) for _ in range(13)]
 
 
-def check(exe):
+def check(exe, path):
     def run(data, want, error=None):
         p = subprocess.run([exe], input=data, capture_output=True, timeout=10)
+        path.write_bytes(data)
+        f = subprocess.run([exe, "--file", path], stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+        assert (f.returncode, f.stdout, f.stderr) == (p.returncode, p.stdout, p.stderr), f
         if want is None:
             assert p.returncode == 1 and not p.stdout and p.stderr, p
             if error:
@@ -88,11 +98,16 @@ def check(exe):
         run(struct.pack("<HHH", *shape), None, b"dimensions")
     for shape in [(65535, 512, 1), (2048, 1, 1024)]:
         run(struct.pack("<HHH", *shape), None, b"too large")
-    print(f"{exe.name}: {n} score and overflow cases, truncated, trailing and invalid shapes passed")
+    for args, status in [(["--file"], 2), (["--file", path.parent], 1),
+                         (["--file", path.with_name("missing")], 1)]:
+        result = subprocess.run([exe, *args], stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+        assert result.returncode == status and result.stderr and not result.stdout, result
+    print(f"{exe.name}: stdin and file passed {n} score and overflow cases plus input checks")
 
 
 if __name__ == "__main__":
     if len(sys.argv) < 2:
         sys.exit("usage: test_linear.py EXE ...")
-    for arg in sys.argv[1:]:
-        check(Path(arg).resolve())
+    with tempfile.TemporaryDirectory() as tmp:
+        for arg in sys.argv[1:]:
+            check(Path(arg).resolve(), Path(tmp) / "input batch")

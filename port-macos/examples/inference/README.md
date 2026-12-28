@@ -13,12 +13,26 @@ From `port-macos` with the native compiler built, run
 python3 examples/inference/test_linear.py build/linear build/linear-base
 ```
 
-The test compares each output byte with a Python integer reference. Both
-builds are execution tests. Neither checks a proof of the classifier.
+The test checks stdin and file input against a Python integer reference.
+Both builds are execution tests. Neither checks a proof of the classifier.
+
+## Choosing an input
+
+Pipe a batch to `build/linear`, or use `build/linear --file batch.bin`
+with a regular file. Both accept the same bytes. Keep the file unchanged
+while the command runs. The length checks cannot detect same-size edits.
+
+For a single row, file mode reads the input vector at the end of the
+file first. It then scores groups of classes with at most 64 KiB of
+weights in memory at once. The biases, input vector and output still
+need space. This helps most when the model is large.
+
+Stdin and multi-row files keep the model in memory and read whole input
+rows into a reusable buffer of at most 64 KiB. Use stdin for pipes.
 
 ## Binary format
 
-Send one batch to stdin and close the stream. All multi-byte integers are
+Supply one batch and close the stream. All multi-byte integers are
 little-endian. There is no padding.
 
 | Input field | Encoding |
@@ -51,11 +65,11 @@ If any intermediate result exceeds the signed 32-bit range, the whole
 batch fails even if later terms would cancel the overflow. When the bias
 leaves room for the largest possible prefix, the code can add it at the
 end. Both paths read the weight bytes directly from the input buffer.
-The program holds the model in memory and reads whole input rows into
-a reusable buffer of at most 64 KiB. It buffers all scores until EOF.
+The program buffers all scores until it has checked the entire batch.
 After an overflow it still checks the remaining input, so a read error
 or wrong batch length takes precedence. Invalid batches produce no
-stdout. Errors return status 1 with a diagnostic on stderr.
+stdout. Batch errors return status 1 and usage errors return status 2,
+with a diagnostic on stderr.
 
 ## Checking the arithmetic
 

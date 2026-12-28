@@ -1,10 +1,13 @@
 //! The DEFLATE decoder (RFC 1951): stored, fixed and dynamic blocks, with a
-//! limit on the output. Canonical codes are decoded a bit at a time from
-//! their counts per length, as in Mark Adler's `puff`.
+//! limit on the output. Decode fixed codes by range and short dynamic codes
+//! by lookup. For longer codes, walk counts as in Mark Adler's puff.
 
 use crate::{DIST_BASE, DIST_EXTRA, Error, LENGTH_BASE, LENGTH_EXTRA};
 
 const MAX_BITS: usize = 15;
+const FAST_BITS: u32 = 9;
+const FAST_SIZE: usize = 1 << FAST_BITS;
+const FAST_MASK: u64 = (FAST_SIZE as u64) - 1;
 
 struct Input<'a> {
     data: &'a [u8],
@@ -14,23 +17,62 @@ struct Input<'a> {
 }
 
 impl Input<'_> {
+    #[inline]
+    fn refill(&mut self) {
+        if self.count <= 56 && self.pos + 8 <= self.data.len() {
+            let mut b = [0u8; 8];
+            b.copy_from_slice(&self.data[self.pos..self.pos + 8]);
+            // Only count whole bytes that fit. Any high bits of the next
+            // byte are read again unchanged when we refill.
+            self.buf |= u64::from_le_bytes(b) << self.count;
+            let take = ((64 - self.count) / 8) as usize;
+            self.pos += take;
+            self.count += (take as u32) * 8;
+        } else {
+            while self.count <= 56 && self.pos < self.data.len() {
+                self.buf |= (self.data[self.pos] as u64) << self.count;
+                self.pos += 1;
+                self.count += 8;
+            }
+        }
+    }
+
+    #[inline]
     fn bits(&mut self, need: u32) -> Result<u32, Error> {
-        while self.count < need {
-            let byte = *self.data.get(self.pos).ok_or(Error::Truncated)?;
-            self.buf |= (byte as u64) << self.count;
-            self.pos += 1;
-            self.count += 8;
+        if need == 0 {
+            return Ok(0);
+        }
+        if self.count < need {
+            self.refill();
+            if self.count < need {
+                return Err(Error::Truncated);
+            }
         }
         let value = (self.buf & ((1u64 << need) - 1)) as u32;
         self.buf >>= need;
         self.count -= need;
         Ok(value)
     }
+
+    // Read-ahead may include bytes of a stored block or a gzip trailer.
+    #[inline]
+    fn consumed_pos(&self) -> usize {
+        self.pos - (self.count / 8) as usize
+    }
+
+    #[inline]
+    fn align_byte(&mut self) {
+        self.pos = self.consumed_pos();
+        self.buf = 0;
+        self.count = 0;
+    }
 }
 
-/// A canonical Huffman code: how many codes of each length, and the
-/// symbols in code order.
+/// A canonical Huffman code: a direct lookup table for codes up to `FAST_BITS`
+/// bits (packing `(len << 16) | symbol`), plus counts per length and symbols
+/// in code order for codes longer than `FAST_BITS`.
 struct Huffman {
+    fast: [u32; FAST_SIZE],
     count: [u16; MAX_BITS + 1],
     symbol: Vec<u16>,
 }
@@ -51,20 +93,59 @@ impl Huffman {
             }
         }
         let mut offset = [0u16; MAX_BITS + 2];
+        let mut next_code = [0u32; MAX_BITS + 1];
+        let mut code: u32 = 0;
         for len in 1..=MAX_BITS {
             offset[len + 1] = offset[len] + count[len];
+            if len > 1 {
+                code = (code + count[len - 1] as u32) << 1;
+            }
+            next_code[len] = code;
         }
+        let mut fast = [0u32; FAST_SIZE];
         let mut symbol = vec![0u16; lengths.len()];
         for (s, &len) in lengths.iter().enumerate() {
             if len != 0 {
-                symbol[offset[len as usize] as usize] = s as u16;
-                offset[len as usize] += 1;
+                let l = len as usize;
+                symbol[offset[l] as usize] = s as u16;
+                offset[l] += 1;
+                if l as u32 <= FAST_BITS {
+                    let c = next_code[l];
+                    next_code[l] += 1;
+                    // Reverse the `l` code bits to match LSB-first stream order.
+                    let rev = (c.reverse_bits() >> (32 - l)) as usize;
+                    let step = 1usize << l;
+                    let entry = ((l as u32) << 16) | (s as u32);
+                    let mut idx = rev;
+                    while idx < FAST_SIZE {
+                        fast[idx] = entry;
+                        idx += step;
+                    }
+                }
             }
         }
-        Ok(Huffman { count, symbol })
+        Ok(Huffman { fast, count, symbol })
     }
 
+    #[inline]
     fn decode(&self, input: &mut Input) -> Result<u16, Error> {
+        if input.count < FAST_BITS {
+            input.refill();
+        }
+        let entry = self.fast[(input.buf & FAST_MASK) as usize];
+        if entry != 0 {
+            let len = entry >> 16;
+            if len > input.count {
+                return Err(Error::Truncated);
+            }
+            input.buf >>= len;
+            input.count -= len;
+            return Ok((entry & 0xFFFF) as u16);
+        }
+        self.decode_slow(input)
+    }
+
+    fn decode_slow(&self, input: &mut Input) -> Result<u16, Error> {
         let (mut code, mut first, mut index) = (0i32, 0i32, 0i32);
         for len in 1..=MAX_BITS {
             code |= input.bits(1)? as i32;
@@ -80,15 +161,49 @@ impl Huffman {
     }
 }
 
-fn fixed() -> (Huffman, Huffman) {
-    let mut lengths = [0u8; 288];
-    lengths[..144].fill(8);
-    lengths[144..256].fill(9);
-    lengths[256..280].fill(7);
-    lengths[280..].fill(8);
-    let lit = Huffman::new(&lengths).expect("the fixed code is complete");
-    let dist = Huffman::new(&[5u8; 30]).expect("the fixed code fits");
-    (lit, dist)
+// Fixed blocks use the same code on every call. Decode the four canonical
+// intervals directly instead of allocating and filling two lookup tables.
+enum Codes<'a> {
+    Literals,
+    Distances,
+    Dynamic(&'a Huffman),
+}
+
+impl Codes<'_> {
+    fn decode(&self, input: &mut Input) -> Result<u16, Error> {
+        match self {
+            Codes::Dynamic(table) => table.decode(input),
+            Codes::Distances => {
+                let d = input.bits(5)?.reverse_bits() >> 27;
+                if d >= 30 {
+                    // The original incomplete code rejects this only after
+                    // reading MAX_BITS. Preserve Truncated on shorter input.
+                    input.bits(10)?;
+                    return Err(Error::Invalid);
+                }
+                Ok(d as u16)
+            }
+            Codes::Literals => {
+                if input.count < 9 {
+                    input.refill();
+                }
+                // RFC 1951 section 3.2.6, with codes left-aligned to nine bits.
+                // The final symbol may occupy only seven of the nine bits.
+                let top = (input.buf as u32).reverse_bits() >> 23;
+                let (symbol, bits) = if top < 96 {
+                    (256 + (top >> 2), 7)
+                } else if top < 384 {
+                    ((top >> 1) - 48, 8)
+                } else if top < 400 {
+                    (280 + (top >> 1) - 192, 8)
+                } else {
+                    (144 + top - 400, 9)
+                };
+                input.bits(bits)?;
+                Ok(symbol as u16)
+            }
+        }
+    }
 }
 
 /// The order code length codes are sent in (RFC 1951 section 3.2.7).
@@ -130,7 +245,29 @@ fn dynamic(input: &mut Input) -> Result<(Huffman, Huffman), Error> {
     Ok((Huffman::new(&lengths[..nlen])?, Huffman::new(&lengths[nlen..])?))
 }
 
-fn codes(input: &mut Input, out: &mut Vec<u8>, max: usize, lit: &Huffman, dist: &Huffman) -> Result<(), Error> {
+#[inline]
+fn copy_match(out: &mut Vec<u8>, distance: usize, len: usize) {
+    let from = out.len() - distance;
+    if distance >= len {
+        out.extend_from_within(from..from + len);
+    } else if distance == 1 {
+        let byte = out[from];
+        out.resize(out.len() + len, byte);
+    } else {
+        // Seed the repeat with one full period. Each subsequent copy
+        // reads an already materialized prefix and at most doubles it.
+        out.reserve(len);
+        out.extend_from_within(from..from + distance);
+        let mut copied = distance;
+        while copied < len {
+            let chunk = copied.min(len - copied);
+            out.extend_from_within(from..from + chunk);
+            copied += chunk;
+        }
+    }
+}
+
+fn codes(input: &mut Input, out: &mut Vec<u8>, max: usize, lit: Codes<'_>, dist: Codes<'_>) -> Result<(), Error> {
     loop {
         let symbol = lit.decode(input)? as usize;
         if symbol < 256 {
@@ -157,10 +294,7 @@ fn codes(input: &mut Input, out: &mut Vec<u8>, max: usize, lit: &Huffman, dist: 
             if len > max - out.len() {
                 return Err(Error::TooLarge);
             }
-            let from = out.len() - distance;
-            for k in 0..len {
-                out.push(out[from + k]);
-            }
+            copy_match(out, distance, len);
         }
     }
 }
@@ -175,8 +309,7 @@ pub(crate) fn inflate_prefix(data: &[u8], max: usize) -> Result<(Vec<u8>, usize)
         match input.bits(2)? {
             0 => {
                 // The rest of the current byte is padding.
-                input.buf = 0;
-                input.count = 0;
+                input.align_byte();
                 let head = data.get(input.pos..input.pos + 4).ok_or(Error::Truncated)?;
                 let len = u16::from_le_bytes([head[0], head[1]]);
                 let nlen = u16::from_le_bytes([head[2], head[3]]);
@@ -192,17 +325,16 @@ pub(crate) fn inflate_prefix(data: &[u8], max: usize) -> Result<(Vec<u8>, usize)
                 input.pos += len as usize;
             }
             1 => {
-                let (lit, dist) = fixed();
-                codes(&mut input, &mut out, max, &lit, &dist)?;
+                codes(&mut input, &mut out, max, Codes::Literals, Codes::Distances)?;
             }
             2 => {
                 let (lit, dist) = dynamic(&mut input)?;
-                codes(&mut input, &mut out, max, &lit, &dist)?;
+                codes(&mut input, &mut out, max, Codes::Dynamic(&lit), Codes::Dynamic(&dist))?;
             }
             _ => return Err(Error::Invalid),
         }
         if last {
-            return Ok((out, input.pos));
+            return Ok((out, input.consumed_pos()));
         }
     }
 }

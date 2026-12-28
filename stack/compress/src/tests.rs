@@ -287,3 +287,26 @@ fn compressed_block_can_replay_more_than_one_window_of_tokens() {
     assert!(packed.len() < input.len());
     assert_eq!(inflate(&packed, input.len()).unwrap(), input);
 }
+
+#[test]
+fn lookahead_stops_at_a_stored_block_and_the_end_of_a_stream() {
+    // zlib with Z_FIXED and a Z_SYNC_FLUSH between the two pieces.
+    let mut stream = hex("4a4c4a4e042300000000ffffaba8ac822000");
+    let end = stream.len();
+    let expected = b"abcabcabcxyzxyzxyz".to_vec();
+    for cut in 0..end {
+        assert_eq!(inflate(&stream[..cut], 18), Err(Error::Truncated));
+    }
+    stream.extend_from_slice(b"next member");
+    assert_eq!(crate::inflate::inflate_prefix(&stream, 18), Ok((expected, end)));
+    assert_eq!(inflate(&stream, 18), Err(Error::Trailing));
+}
+
+#[test]
+fn fixed_codes_copy_overlapping_matches_up_to_the_limit() {
+    for (encoded, expected) in [("4b4c1cf10000", vec![b'a'; 259]), ("aba8acaa18f10800", b"xyz".repeat(87))] {
+        let data = hex(encoded);
+        assert_eq!(inflate(&data, expected.len() - 1), Err(Error::TooLarge));
+        assert_eq!(inflate(&data, expected.len()), Ok(expected));
+    }
+}

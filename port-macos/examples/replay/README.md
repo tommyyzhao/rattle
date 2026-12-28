@@ -73,5 +73,7 @@ directory on creation or guarantee survival of a power loss.
 
 The test compares the binary format with Python's CRC-32, reconstructs
 every valid history, cuts a longest history at every byte and checks
-recovery and repair. It also tests corrupt records and two concurrent
-writers presenting the same event.
+recovery and repair. It flips every bit at every cut of a second record.
+Changing an S to a C before any checksum byte arrives can leave a valid
+partial record. The test also rejects trailing bytes after each terminal
+outcome and checks two concurrent writers presenting the same event.

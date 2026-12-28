@@ -50,10 +50,11 @@ def check(exe, path):
         call(longest[pos:pos+2], want=longest[:pos+2])
         assert path.read_bytes() == whole[:cut // 9 * 9 + 9]
 
-    def reject(damaged):
+    def reject(damaged, event="S1"):
         path.write_bytes(damaged)
         call()
-        call("S1")
+        assert path.read_bytes() == damaged
+        call(event)
         assert path.read_bytes() == damaged
 
     for i in range(len(whole)):
@@ -63,6 +64,37 @@ def check(exe, path):
     for damaged in [whole + b"R", whole * 2, encode("S2"), encode("T1"),
                     encode("S1S1"), encode("C1") + b"R", encode("S1") * 2]:
         reject(damaged)
+
+    # At each cut, flip every available bit of the next record. Before
+    # the checksum, a changed event can still be a legal torn prefix.
+    prefix = "S1"
+    base = encode(prefix)
+    record = encode(prefix + "S2")[len(base):]
+    possible = [encode(h)[len(base):] for h in valid
+                if h.startswith(prefix) and len(h) == len(prefix) + 2]
+    accepted = []
+    for size in range(1, len(record) + 1):
+        for bit in range(8 * size):
+            tail = bytearray(record[:size])
+            tail[bit // 8] ^= 1 << (bit % 8)
+            data = base + tail
+            if size < len(record) and any(r.startswith(tail) for r in possible):
+                accepted.append((size, bit))
+                path.write_bytes(data)
+                call(want=prefix)
+                assert path.read_bytes() == data
+                call("S2", want=prefix + "S2")
+                assert path.read_bytes() == base + record
+            else:
+                reject(data, "S2")
+    assert accepted == [(4, 28), (5, 28)]  # S becomes C before the first CRC byte.
+
+    # No prefix of another record is legal after a terminal state.
+    for done in ["S1S2S3", "C1", "F1T2F2T3F3"]:
+        finished = encode(done)
+        extra = encode(done + "S4")[len(finished):]
+        for size in range(1, len(extra) + 1):
+            reject(finished + extra[:size])
 
     # An invalid append must leave a recoverable partial record intact.
     torn = encode("S1F2")[:-1]
@@ -81,7 +113,8 @@ def check(exe, path):
     assert sorted(w.returncode for w in writers) == [0, 1]
     assert path.read_bytes() == encode("S1")
     call(want="S1")
-    print(f"{len(valid)} histories, {len(whole)} cuts and byte flips, invalid tails and writers passed")
+    print(f"{len(valid)} histories, {len(whole)} cuts and byte flips, "
+          "360 final-record mutations, terminal tails and writers passed")
 
 
 if __name__ == "__main__":

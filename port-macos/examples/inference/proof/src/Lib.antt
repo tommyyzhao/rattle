@@ -1,0 +1,59 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Mathematical bounds for the signed weight and unsigned input in linear.rt.
+from native.Int use linear, mul-le-mul_right, neg, of_nat, ℤ, ≤_trans, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+
+pub product_lower :
+    (w x : ℤ) → neg (of_nat 128) ≤ w → 𝟘 ≤ x → x ≤ of_nat 255 → neg (of_nat 32640) ≤ w * x
+product_lower w x hw hx limit = ≤_trans (omega linear) (mul-le-mul_right hw hx)
+
+pub product_upper : (w x : ℤ) → w ≤ of_nat 127 → 𝟘 ≤ x → x ≤ of_nat 255 → w * x ≤ of_nat 32385
+product_upper w x hw hx limit = ≤_trans (mul-le-mul_right hw hx) (omega linear)
+
+pub product_fits : (w x : ℤ)
+    → neg (of_nat 128) ≤ w
+    → w ≤ of_nat 127
+    → 𝟘 ≤ x
+    → x ≤ of_nat 255
+    → (neg (of_nat 32768) ≤ w * x) × (w * x ≤ of_nat 32767)
+product_fits w x wl wh xl xh = (≤_trans (omega linear) (product_lower w x wl xl xh),
+    ≤_trans (product_upper w x wh xl xh) (omega linear))
+
+-- The empty prefix has sum zero. Each step adds one widened product.
+pub prefix_zero : (neg (of_nat 32640) * 𝟘 ≤ 𝟘) × (𝟘 ≤ of_nat 32385 * 𝟘)
+prefix_zero = (omega linear, omega linear)
+
+pub prefix_step : (n s p : ℤ)
+    → neg (of_nat 32640) * n ≤ s
+    → s ≤ of_nat 32385 * n
+    → neg (of_nat 32640) ≤ p
+    → p ≤ of_nat 32385
+    → (neg (of_nat 32640) * (n + 𝟙) ≤ s + p) × (s + p ≤ of_nat 32385 * (n + 𝟙))
+prefix_step n s p lo hi pl ph = (omega linear, omega linear)
+
+pub prefix_fits : (n s width : ℤ)
+    → 𝟘 ≤ n
+    → n ≤ width
+    → width ≤ of_nat 65535
+    → neg (of_nat 32640) * n ≤ s
+    → s ≤ of_nat 32385 * n
+    → (neg (of_nat 2147483648) ≤ s) × (s ≤ of_nat 2147483647)
+prefix_fits n s width start stop limit lo hi = (omega linear, omega linear)
+
+-- Computing the margin and the guard thresholds is itself safe in i32.
+pub margin_fits : (width : ℤ)
+    → 𝟘 ≤ width
+    → width ≤ of_nat 65535
+    → (𝟘 ≤ of_nat 32640 * width) × (of_nat 32640 * width ≤ of_nat 2147483647)
+margin_fits width start limit = (omega linear, omega linear)
+
+-- The fast path uses the larger magnitude for both sides of the guard.
+pub biased_prefix_fits : (n s width bias : ℤ)
+    → 𝟘 ≤ n
+    → n ≤ width
+    → width ≤ of_nat 65535
+    → neg (of_nat 32640) * n ≤ s
+    → s ≤ of_nat 32385 * n
+    → neg (of_nat 2147483648) + of_nat 32640 * width ≤ bias
+    → bias ≤ of_nat 2147483647 - of_nat 32640 * width
+    → (neg (of_nat 2147483648) ≤ s + bias) × (s + bias ≤ of_nat 2147483647)
+biased_prefix_fits n s width bias start stop limit lo hi bl bh = (omega linear, omega linear)

@@ -53,3 +53,24 @@ leaves room for the largest possible prefix, the code can add it at the
 end. Both paths read the weight bytes directly from the input buffer.
 Validation and scoring complete before stdout is written. Errors return
 status 1 with a diagnostic on stderr.
+
+## Checking the arithmetic
+
+With this checkout’s AnTT on your PATH, run from the repository root
+
+```sh
+antt check --no-cache port-macos/examples/inference/proof/src/Lib.antt
+```
+
+The [integer lemmas](proof/src/Lib.antt) bound a signed byte times an
+unsigned byte between −32,640 and 32,385. One product fits in a signed
+16-bit lane. Two minimum products sum to −65,280, so the code widens
+each product before adding it.
+
+The base case and step bound the sum of the first `n` products. For a
+width up to 65,535 the sum and the guard margin fit in a signed 32-bit
+integer. When the bias passes the guard, every prefix also fits after
+adding the bias. Outside the guard, `score` checks each addition in order.
+
+These lemmas reason about mathematical integers. They do not verify the
+casts, wrapping instructions, loop implementation or generated code.

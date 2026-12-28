@@ -19,8 +19,15 @@ if step == "link":
     if os.getenv("BREAK_LINK"): sys.exit(1)
     to.write_bytes(Path(args[-1]).read_bytes())
 elif step == "interface":
-    to.write_bytes(Path(args[args.index("--codegen-output") - 1]).read_bytes())
+    source = Path(args[args.index("--codegen-output") - 1])
+    to.write_bytes(source.read_bytes())
     Path(args[args.index("--codegen-output") + 1]).write_bytes(b"interface")
+    if os.getenv("EDIT_SOURCE"):
+        old = source.stat()
+        replacement = source.with_suffix(".new")
+        replacement.write_bytes(b"other")
+        os.utime(replacement, ns=(old.st_atime_ns, old.st_mtime_ns))
+        replacement.replace(source)
 else:
     source = Path(args[-1])
     to.write_bytes(source.read_bytes())
@@ -94,6 +101,17 @@ class Cache(unittest.TestCase):
         self.assertFalse((self.root / "out/example.object.key").exists())
         self.build(2)
         self.assertEqual(self.exe.read_text(), "first")
+        self.build(0)
+
+    def test_source_replaced_between_steps(self):
+        # With one worker, interface reads "first" and bodies reads "other".
+        # The replacement has the same length and modification time.
+        self.build(4, EDIT_SOURCE="yes")
+        self.assertFalse((self.root / "out/example.interface.key").exists())
+        self.assertEqual((self.root / "out/example.interface").read_text(), "first")
+        self.assertEqual(self.exe.read_text(), "other")
+        self.build(1)
+        self.assertEqual((self.root / "out/example.interface").read_text(), "other")
         self.build(0)
 
     def test_restored_body(self):

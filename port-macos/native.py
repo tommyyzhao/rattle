@@ -17,6 +17,7 @@ its options name, and its crate's `src`."""
 import hashlib, os, stat, subprocess, sys, time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+from threading import Lock
 here = os.path.dirname(os.path.realpath(__file__))
 compiler, tree = os.path.realpath(os.environ.get("RATTLE", f"{here}/build/rattle-a64")), os.path.realpath(os.environ.get("TREE", f"{here}/build/arm64/rattle"))
 target = ["--target", os.environ.get("TARGET", "aarch64-macos")]
@@ -47,33 +48,48 @@ def closure(name, seen):
 order = closure(main, [])
 failed, done, ran = [], {}, []
 
-def hash_of(path):
-    """Of a file, or of all the files in a folder and their names."""
-    if os.path.isdir(path):
-        files = sorted(os.path.join(at, f) for at, _, names in os.walk(path) for f in names)
-        return hashlib.sha256(repr([(os.path.relpath(f, path), hash_of(f)) for f in files]).encode()).hexdigest()
+def file_hash(path):
     with open(path, "rb") as file: return hashlib.file_digest(file, "sha256").hexdigest()
+
+def stamp(it):
+    return (it.st_dev, it.st_ino, it.st_size, it.st_mtime_ns, it.st_ctime_ns)
+
+class Sources:
+    """Share only the initial scans of one crate's parallel steps."""
+    def __init__(self):
+        self.lock = Lock()
+        self.snapshot = None
+
+    def digest(self, path):
+        with self.lock:
+            files = sorted(os.path.join(at, f) for at, _, names in os.walk(path) for f in names)
+            snapshot = [(f, stamp(os.stat(f))) for f in files]
+            if snapshot != self.snapshot:
+                rows = [(os.path.relpath(f, path), file_hash(f)) for f in files]
+                self.value = hashlib.sha256(repr(rows).encode()).hexdigest()
+                self.snapshot = snapshot
+            return self.value
 
 # Only this invocation shares digests. In particular, an output verified by
 # its producer is usually an input to several later steps.
 digests = {}
 
-def input_hash(path, *, optional=False, refresh=False):
+def input_hash(path, *, optional=False, refresh=False, sources=None):
     try:
         it = os.stat(path)
     except (OSError, ValueError):
         if optional: return None
         raise
-    if stat.S_ISDIR(it.st_mode): return hash_of(path)
-    stamp = (it.st_dev, it.st_ino, it.st_size, it.st_mtime_ns, it.st_ctime_ns)
+    if stat.S_ISDIR(it.st_mode): return (sources or Sources()).digest(path)
+    key = stamp(it)
     if not refresh:
         cached = digests.get(path)
-        if cached and cached[0] == stamp: return cached[1]
-    digest = hash_of(path)
-    digests[path] = stamp, digest
+        if cached and cached[0] == key: return cached[1]
+    digest = file_hash(path)
+    digests[path] = key, digest
     return digest
 
-def run(name, step, *options, codegen=None):
+def run(name, step, *options, codegen=None, sources=None):
     """With `codegen`, the step writes that file too."""
     to, root = f"{out}/{name}.{step}", crates[name][0]
     key, made = f"{to}.key", [to, *([codegen] if codegen else [])]
@@ -83,11 +99,11 @@ def run(name, step, *options, codegen=None):
         made = [f"{out}/{name}"]
     reads = [os.path.join(tree, os.path.dirname(o) if o == root else o) for o in options]
     words = [target, [o.replace(out, "") for o in options], bool(codegen)]
-    def inputs():
-        files = [digest for p in reads if (digest := input_hash(p, optional=True)) is not None]
+    def inputs(scan=None):
+        files = [digest for p in reads if (digest := input_hash(p, optional=True, sources=scan)) is not None]
         return hashlib.sha256(repr([words, input_hash(compiler), files]).encode()).hexdigest()
     def outputs(): return "".join("\n" + input_hash(f, refresh=True) for f in made)
-    before = inputs()
+    before = inputs(sources)
     if all(map(os.path.isfile, [key, *made])) and not any(os.path.islink(f) for f in made) and open(key).read() == before + outputs(): return
     # Without its key first, so that a run which stops here leaves nothing that the next one would keep.
     if os.path.exists(key): os.remove(key)
@@ -102,7 +118,8 @@ def run(name, step, *options, codegen=None):
     if step == "link":
         os.chmod(to, 0o755)
         os.replace(to, made[0])
-    if inputs() != before: return  # something was edited meanwhile, so the next run does this step again
+    # Always read source bytes afresh after compiling, even if the initial scan was shared.
+    if inputs() != before: return
     with open(key, "w") as file: file.write(before + outputs())
 
 def interfaces(name):
@@ -112,20 +129,22 @@ def interfaces(name):
 usage = subprocess.run([compiler, "--help"], capture_output=True, text=True)
 writes_both = "--codegen-output" in usage.stdout + usage.stderr
 
-def after(name, steps):
+def after(name, steps, sources):
     for d in crates[name][1:]:
         for f in done[d]: f.result()
     if failed: return
     for step in steps:
         run(name, step, *interfaces(name), *(["--baseline"] if step == "object" else []), crates[name][0],
-            codegen=f"{out}/{name}.codegen-interface" if step == "interface" and writes_both else None)
+            sources=sources, codegen=f"{out}/{name}.codegen-interface" if step == "interface" and writes_both else None)
 
 started = time.time()
+input_hash(compiler)  # Avoid racing to hash the same compiler on the first two workers.
 with ThreadPoolExecutor(jobs) as pool:
     objects = []
     for name in order:
-        done[name] = [pool.submit(after, name, [step]) for step in ("interface", *([] if writes_both else ["codegen-interface"]))]
-        objects.append(pool.submit(after, name, ["bodies" if optimized else "object"]))
+        sources = Sources()
+        done[name] = [pool.submit(after, name, [step], sources) for step in ("interface", *([] if writes_both else ["codegen-interface"]))]
+        objects.append(pool.submit(after, name, ["bodies" if optimized else "object"], sources))
     for f in objects: f.result()
     for futures in done.values():
         for f in futures: f.result()

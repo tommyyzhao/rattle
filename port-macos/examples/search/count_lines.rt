@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Count LF-delimited lines containing a nonempty literal. No line buffering.
+
+use std::io::{self, Read, Write};
+
+// After a mismatch, the longest proper prefix that is also a suffix
+// is the next candidate. Each fallback strictly shortens the match.
+fn advance(pattern: &[u8], prefix: &[usize], mut n: usize, byte: u8) -> usize {
+    while n > 0 && pattern[n] != byte {
+        n = prefix[n - 1];
+    }
+    if pattern[n] == byte { n + 1 } else { n }
+}
+
+#[unconfined]
+fn count(pattern: &[u8]) -> Result<u64, &'static str> {
+    if pattern.is_empty() || pattern.contains(&b'\n') {
+        return Err("expected a nonempty pattern without LF");
+    }
+    let mut prefix = vec![0usize; pattern.len()];
+    for i in 1..pattern.len() {
+        let n = advance(pattern, &prefix, prefix[i - 1], pattern[i]);
+        prefix[i] = n;
+    }
+
+    let mut input = io::stdin();
+    let mut buf = vec![0u8; 65536];
+    let mut lines = 0u64;
+    let mut matched = 0;
+    loop {
+        let used = match input.read(&mut buf) {
+            Ok(0) => return Ok(lines),
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return Err("cannot read stdin"),
+        };
+        for &byte in &buf[..used] {
+            if byte == b'\n' {
+                matched = 0;
+            } else if matched < pattern.len() {
+                matched = advance(pattern, &prefix, matched, byte);
+                // Leave a complete match in place until LF, even across reads.
+                if matched == pattern.len() {
+                    lines += 1;
+                }
+            }
+        }
+    }
+}
+
+#[unconfined]
+fn main() -> u8 {
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() != 2 {
+        eprintln!("usage: count_lines PATTERN");
+        return 2;
+    }
+    match count(args[1].as_bytes()) {
+        Ok(lines) => {
+            if io::stdout().write_all(format!("{}\n", lines).as_bytes()).is_err() {
+                return 2;
+            }
+            if lines == 0 { 1 } else { 0 }
+        }
+        Err(message) => { eprintln!("count_lines: {}", message); 2 }
+    }
+}

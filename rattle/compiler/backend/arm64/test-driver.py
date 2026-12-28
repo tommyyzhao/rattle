@@ -95,6 +95,32 @@ runpy.run_path("prove.py", run_name="__main__")
             invoke("theorem")
             self.assertEqual((out / "core.theorem").read_bytes(), b"complete")
 
+    def test_required_logic(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "lib"
+            def required():
+                return logic.line(tmp, "example", "lib", required=True)
+
+            # Partial layouts for application builds still accept missing logic.
+            missing = logic.line(tmp, "example", "lib")
+            with self.assertRaises(FileNotFoundError):
+                required()
+            folder.symlink_to("missing")
+            with self.assertRaises(FileNotFoundError):
+                required()
+            folder.unlink()
+            folder.mkdir()
+            (folder / "README").touch()
+            self.assertEqual(logic.line(tmp, "example", "lib"), missing)
+            with self.assertRaisesRegex(ValueError, "no .antt files for example"):
+                required()
+            source = folder / "Lib.antt"
+            source.write_bytes(b"first")
+            before = required()
+            self.assertEqual(before, logic.line(tmp, "example", "lib"))
+            source.write_bytes(b"second")
+            self.assertNotEqual(required(), before)
+
     def test_streamed_hash(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp) / "lib"

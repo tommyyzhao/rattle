@@ -29,7 +29,7 @@ stage() {
   cp "$library" "$3/"
 }
 
-python3 ../rattle/compiler/backend/arm64/layer.py > /dev/null
+python3 ../rattle/compiler/backend/arm64/layer.py --for-compiler > /dev/null
 [ -e "$library" ] || dylib
 
 old=build/seed-tree; rm -rf "$old"; cp -R -P build/arm64 "$old"

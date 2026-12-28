@@ -35,11 +35,17 @@ def libraries(target=TARGET):
 def stated(target=TARGET):
     return seed()[1] + len(STATED[target])
 
-def line(tree, name, folder):
+def walk_error(error):
+    raise error
+
+def line(tree, name, folder, *, required=False):
     """A library's line, as Rattle's own build writes it: a hash of its `.antt` files, and their names."""
     at = f"{tree}/{folder}"
-    names = sorted((os.path.relpath(os.path.join(d, f), at) for d, _, ff in os.walk(at, followlinks=True)
+    files = os.walk(at, followlinks=True, onerror=walk_error if required else None)
+    names = sorted((os.path.relpath(os.path.join(d, f), at) for d, _, ff in files
                     for f in ff if f.endswith(".antt")), key=lambda s: s.encode())
+    if required and not names:
+        raise ValueError(f"no .antt files for {name} in {at}")
     # The length prefix includes one zero byte per file. Stream the exact
     # same framing without holding a second copy of the entire library.
     size = sum(os.path.getsize(f"{at}/{f}") + 1 for f in names)
@@ -57,10 +63,10 @@ def line(tree, name, folder):
 def hashes(tree, more=(), target=TARGET):
     return "".join(line(tree, n, p) for n, p in libraries(target) + list(more))
 
-def built(tree):
+def built(tree, *, required=False):
     """The crate that the compiler keeps the stated logic's hashes in, as `logic-hashes/quote.sh` writes it: x86-64
     Linux's, and arm64 macOS's."""
     def lines(target):
-        return "".join(line(tree, n, p) for n, p in libraries(target)[:stated(target)])
+        return "".join(line(tree, n, p, required=required) for n, p in libraries(target)[:stated(target)])
     return (f'#![dialect(Rust)]\npub const HASHES: &str = "{lines("x86_64-linux")}";\n'
             f'pub const MACOS_HASHES: &str = "{lines("aarch64-macos")}";\n')

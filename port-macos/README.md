@@ -36,6 +36,13 @@ This fork joins [rattle-foundation/rattle](https://github.com/rattle-foundation/
 | `compile.sh` | Compiles one program. It keeps the compiled standard library in `build/std`. |
 | `crates.sh` | Writes `seed/crates.txt` anew, after a change to the BUILD files. |
 
+Both `from-seed.sh` and `build-arm64.sh` check that every logic library
+the compiler embeds has readable AnTT sources. If you prepare the tree
+yourself for a compiler build with `native.py`, first run
+`python3 ../rattle/compiler/backend/arm64/layer.py --for-compiler`
+from this directory. Without that flag a partial tree is allowed for
+building applications with an existing compiler.
+
 What to know before you use it:
 
 - **No proof covers the code that `-O3` makes for arm64**, nor a compiler that is built with it. `check-o3.py`, `edges.py` and the self-build test it.

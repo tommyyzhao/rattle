@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""layer.py [FOLDER]: lays the compiler's sources out as links, for the target that TARGET names: by default arm64
+"""layer.py [--for-compiler] [FOLDER]: lays the compiler's sources out as links, for the target that TARGET names: by default arm64
 macOS, in port-macos/build/arm64, or x86-64 Linux, in port-macos/build/x86.
 
 For arm64, a file under `over/` stands in for the one at the same path in `rattle/`, or beside it, and `over/absent`
@@ -12,12 +12,12 @@ here = os.path.dirname(os.path.realpath(__file__))
 repo = os.path.realpath(f"{here}/../../../..")
 over = f"{here}/over"
 
-def files(folder, skipping=()):
-    for at, folders, names in os.walk(folder):
+def files(folder, skipping=(), *, required=False):
+    for at, folders, names in os.walk(folder, onerror=logic.walk_error if required else None):
         folders[:] = [f for f in folders if os.path.join(at, f) not in skipping]
         for name in names: yield os.path.relpath(os.path.join(at, name), folder)
 
-def wanted(target):
+def wanted(target, *, for_compiler=False):
     overlays = target == "aarch64-macos"
     absent = set(open(f"{over}/absent").read().split()) if overlays else set()
     links = {f"rattle/compiler/{f}": f"{repo}/rattle/compiler/{f}" for f in files(f"{repo}/rattle/compiler", (over,))}
@@ -28,7 +28,8 @@ def wanted(target):
     for name in ("library", "logic", "tests"):
         if name == "tests" and not (overlays and os.path.isdir(f"{over}/{name}")):
             links[f"rattle/{name}"] = f"{repo}/rattle/{name}"; continue
-        for f in files(f"{repo}/rattle/{name}"): links.setdefault(f"rattle/{name}/{f}", f"{repo}/rattle/{name}/{f}")
+        for f in files(f"{repo}/rattle/{name}", required=for_compiler and name == "logic"):
+            links.setdefault(f"rattle/{name}/{f}", f"{repo}/rattle/{name}/{f}")
     for f in absent:  # upstream's own, or this fails
         assert links[f"rattle/{f}"].startswith(f"{repo}/rattle/"), f; del links[f"rattle/{f}"]
     links["rattle/compiler/cli/src/launcher.hex"] = make_launcher()
@@ -53,10 +54,10 @@ def make_launcher():
 
 FOLDERS = {"aarch64-macos": "arm64", "x86_64-linux": "x86"}
 
-def lay_out(to=None, target=logic.TARGET):
+def lay_out(to=None, target=logic.TARGET, *, for_compiler=False):
     """Changes only the links that differ, so that whoever goes by a file's time sees what is new."""
     to = to or f"{repo}/port-macos/build/{FOLDERS[target]}"
-    links = wanted(target)
+    links = wanted(target, for_compiler=for_compiler)
     for at, folders, names in os.walk(to, topdown=False):
         for name in folders + names:
             path = os.path.join(at, name); rel = os.path.relpath(path, to)
@@ -69,8 +70,18 @@ def lay_out(to=None, target=logic.TARGET):
     for rel, target in links.items():
         os.makedirs(os.path.dirname(f"{to}/{rel}"), exist_ok=True); os.symlink(target, f"{to}/{rel}")
     # Written only when it differs, as the links are.
-    hashes = logic.built(f"{to}/rattle"); at = os.path.realpath(f"{to}/rattle/{HASHES}")
+    hashes = logic.built(f"{to}/rattle", required=for_compiler); at = os.path.realpath(f"{to}/rattle/{HASHES}")
     if not os.path.exists(at) or open(at).read() != hashes: open(at, "w").write(hashes)
     return f"{to}/rattle"
 
-if __name__ == "__main__": print(lay_out(*map(os.path.abspath, sys.argv[1:2])))
+if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--for-compiler", action="store_true",
+                        help="require the logic libraries whose hashes the compiler embeds")
+    parser.add_argument("folder", nargs="?", type=os.path.abspath)
+    args = parser.parse_args()
+    try:
+        print(lay_out(args.folder, for_compiler=args.for_compiler))
+    except (OSError, ValueError) as error:
+        sys.exit(f"layer.py: {error}")

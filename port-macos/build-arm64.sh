@@ -6,7 +6,7 @@ cd "$(dirname "$0")"
 # RATTLE and BACKEND name build.sh's compiler and its LLVM backend, if they were built in another checkout.
 rattle=${RATTLE:-dist/bin/rattle}; export BACKEND=${BACKEND:-rattle-arm64/target/release/rattle-arm64}
 for tool in "$rattle" "$BACKEND"; do [ -x "$tool" ] || { echo "no $tool: run build.sh, or set RATTLE and BACKEND" >&2; exit 1; }; done
-python3 ../rattle/compiler/backend/arm64/layer.py > /dev/null
+python3 ../rattle/compiler/backend/arm64/layer.py --for-compiler > /dev/null
 # Its std makes macOS's own calls, which runtime-macos.c passes on. Their list has to be the table's.
 python3 rattle-arm64/macos-calls.py "$(command -v antt)" --check
 # That compiler predates `aarch64-macos`. So it builds this one from roots that list only x86-64 Linux: a copy of the

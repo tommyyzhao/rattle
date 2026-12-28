@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Gzip worker for the small transit replay fixture, using stack/compress.
+
+use std::io::{self, Write};
+
+#[unconfined]
+fn main() -> u8 {
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() != 3 {
+        eprintln!("usage: codec ingest|compress FILE");
+        return 2;
+    }
+    let Ok(input) = std::fs::read(&args[2]) else { return 1 };
+    let bytes = match args[1].as_str() {
+        "ingest" => match compress::gunzip(&input, 1024 * 1024) {
+            Ok(data) => data,
+            Err(_) => return 1,
+        },
+        "compress" => compress::gzip(&input),
+        _ => return 2,
+    };
+    if io::stdout().write_all(&bytes).is_err() { 1 } else { 0 }
+}

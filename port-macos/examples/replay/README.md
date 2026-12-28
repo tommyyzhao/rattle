@@ -77,3 +77,24 @@ recovery and repair. It flips every bit at every cut of a second record.
 Changing an S to a C before any checksum byte arrives can leave a valid
 partial record. The test also rejects trailing bytes after each terminal
 outcome and checks two concurrent writers presenting the same event.
+
+## Restart the transit pipeline
+
+From `port-macos`, run `THREADS=2 python3 examples/replay/test_pipeline.py`
+with a built native compiler and the full checkout. This builds the
+workers in a temporary directory with each code generator.
+
+The test unpacks a trips feed, joins it with route names using
+`gtfs_join`, then compresses the totals. The small `codec.rt` worker
+uses the repository's Rust-dialect `stack/compress` library compiled by
+Rattle. It reads a fixture into memory and limits decompression to 1 MiB.
+
+Python coordinates the test and checks the results against its CSV and
+gzip libraries. Each worker writes a staging file. The test repeats a
+step after staging and after atomic replacement, before appending its
+success. After recording success it checks that repeating the event
+leaves the journal unchanged. It also supplies a bad trip, checks the wait, repairs
+the input and records the timer event before retrying. Each read of the
+journal and each replay starts a new process. This tests interruptions
+between operations with one coordinator. It does not simulate power loss
+or competing workers publishing the same file.

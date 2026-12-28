@@ -498,10 +498,10 @@ fn id_of_images(own: &[u8], program: Option<&[u8]>) -> Option<String> {
     Some(id)
 }
 
-/// The UUID of an `LC_UUID` command among the 64-bit Mach-O load commands `commands`, in hex;
-/// `None` when there is none, when it is all zeros, or when the commands do not hold together.
+/// The UUID of the sole `LC_UUID` command among the 64-bit Mach-O load commands `commands`, in hex;
+/// `None` when absent, repeated, all zeros, or when the commands do not hold together.
 /// Each command begins with its kind and its size, four little-endian bytes each; the size counts
-/// those eight bytes, and `LC_UUID`'s sixteen bytes follow them.
+/// those eight bytes and must be a multiple of eight. An `LC_UUID` holds exactly sixteen more bytes.
 #[cfg(any(target_os = "macos", test))]
 fn uuid_among(commands: &[u8]) -> Option<String> {
     const LC_UUID: u32 = 0x1b;
@@ -510,22 +510,26 @@ fn uuid_among(commands: &[u8]) -> Option<String> {
             commands.get(at..at.checked_add(4)?)?.try_into().ok()?,
         ))
     };
+    let mut found = None;
     let mut p = 0;
     while p < commands.len() {
         let (kind, size) = (u32_at(p)?, usize::try_from(u32_at(p + 4)?).ok()?);
         let end = p
             .checked_add(size)
-            .filter(|end| size >= 8 && *end <= commands.len())?;
+            .filter(|end| size >= 8 && size.is_multiple_of(8) && *end <= commands.len())?;
         if kind == LC_UUID {
-            let uuid = commands.get(p + 8..p + 24).filter(|_| size >= 24)?;
+            if size != 24 || found.is_some() {
+                return None;
+            }
+            let uuid = &commands[p + 8..end];
             if uuid.iter().all(|b| *b == 0) {
                 return None;
             }
-            return Some(uuid.iter().map(|b| format!("{b:02x}")).collect());
+            found = Some(uuid);
         }
         p = end;
     }
-    None
+    found.map(|uuid| uuid.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// The build id on Windows, in hex, of the module that holds this code, followed by the main program's where that is another
@@ -6647,6 +6651,8 @@ mod header_tests {
         let mut after = command(0x19, &[0; 64]);
         after.extend(&lc_uuid);
         assert_eq!(uuid_among(&after).as_deref(), Some(hex));
+        let before = [lc_uuid.as_slice(), &command(0x19, &[0; 64])].concat();
+        assert_eq!(uuid_among(&before).as_deref(), Some(hex));
         // no commands, none of that kind, an all-zero UUID, one cut short
         assert_eq!(uuid_among(&[]), None);
         assert_eq!(uuid_among(&command(0x19, &[0; 16])), None);
@@ -6673,6 +6679,12 @@ mod header_tests {
             &long,
             &lc_uuid[..20],
             &command(0x1b, &[0; 16]),
+            &command(0x1b, &[1; 24]),
+            &[lc_uuid.as_slice(), &other].concat(),
+            &[lc_uuid.as_slice(), &lc_uuid].concat(),
+            &[lc_uuid.as_slice(), &lc_uuid[..7]].concat(),
+            &[lc_uuid.as_slice(), &zero].concat(),
+            &[lc_uuid.as_slice(), &command(0x19, &[0; 4])].concat(),
         ] {
             assert_eq!(id_of_images(bad, None), None);
             assert_eq!(id_of_images(bad, Some(&other)), None);

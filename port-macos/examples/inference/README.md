@@ -1,0 +1,55 @@
+# Integer linear classifier
+
+This example runs one fully connected layer on a batch of unsigned byte
+vectors. Each class has signed byte weights and a signed 32-bit bias.
+The program writes all scores and the zero-based index of the highest
+score for each row. The first class wins a tie.
+
+From `port-macos` with the native compiler built, run
+
+```sh
+./compile.sh examples/inference/linear.rt build/linear
+./compile.sh --proved examples/inference/linear.rt build/linear-base
+python3 examples/inference/test_linear.py build/linear build/linear-base
+```
+
+The test compares each output byte with a Python integer reference. Both
+builds are execution tests. Neither checks a proof of the classifier.
+
+## Binary format
+
+Send one batch to stdin and close the stream. All multi-byte integers are
+little-endian. There is no padding.
+
+| Input field | Encoding |
+|---|---|
+| Rows, width, classes | Three unsigned 16-bit integers |
+| Biases | One signed 32-bit integer per class |
+| Weights | One row of width signed bytes per class, in two's complement |
+| Inputs | One row of width unsigned bytes per sample |
+
+Each output row contains one signed 32-bit score per class followed by
+one unsigned 16-bit winning index. To try a two-class model with one input
+row, run
+
+```sh
+python3 - <<'PY'
+import struct, subprocess
+data = struct.pack("<3H2i4b2B", 1, 2, 2, 0, 1, -1, 2, 2, -1, 3, 5)
+out = subprocess.check_output(["build/linear"], input=data)
+print(struct.unpack("<2iH", out))  # (7, 2, 0)
+PY
+```
+
+The dimensions must be positive. The example limits the input after the
+header to 16 MiB, the score count to 2²⁰ and the product of all three
+dimensions to 2²⁶. Missing or extra input and out-of-range dimensions
+are errors.
+
+A score starts at its bias and accumulates products in input order.
+If any intermediate result exceeds the signed 32-bit range, the whole
+batch fails even if later terms would cancel the overflow. When the bias
+leaves room for the largest possible prefix, the code can add it at the
+end. Both paths read the weight bytes directly from the input buffer.
+Validation and scoring complete before stdout is written. Errors return
+status 1 with a diagnostic on stderr.

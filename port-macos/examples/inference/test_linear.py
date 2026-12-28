@@ -1,0 +1,83 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Compare all scores and winning classes against unbounded Python integer arithmetic."""
+from pathlib import Path
+import random
+import struct
+import subprocess
+import sys
+
+LOW = -(1 << 31)
+HIGH = (1 << 31) - 1
+
+
+def batch(weights, biases, rows):
+    width = len(rows[0])
+    assert all(len(row) == width for row in weights + rows)
+    assert len(weights) == len(biases)
+    header = struct.pack("<HHH", len(rows), width, len(weights))
+    coefficients = b"".join(struct.pack("<i", b) for b in biases)
+    coefficients += bytes(w & 255 for row in weights for w in row)
+    return header + coefficients + b"".join(bytes(row) for row in rows)
+
+
+def oracle(weights, biases, rows):
+    out = bytearray()
+    for row in rows:
+        scores = []
+        for w, value in zip(weights, biases):
+            for x, y in zip(w, row):
+                value += x * y
+                if not LOW <= value <= HIGH:
+                    return None
+            scores.append(value)
+            out.extend(struct.pack("<i", value))
+        out.extend(struct.pack("<H", scores.index(max(scores))))
+    return bytes(out)
+
+
+def fixtures():
+    yield [[0], [0]], [LOW, LOW], [[255]]
+    yield [[-1], [2], [1]], [0, -1, 0], [[1], [0], [255]]
+    yield [[1, -1]], [HIGH], [[0, 0], [1, 1]]
+    yield [[-1, 1]], [LOW], [[1, 1]]
+    yield [[1, -1], [-1, 1]], [HIGH - 1, LOW + 1], [[1, 1], [0, 1]]
+    # Exercise both sides of the bias margin with the largest negative product.
+    margin = 128 * 255
+    yield [[-128], [127]], [LOW + margin, HIGH - margin], [[255]]
+    yield [[-128]], [LOW + margin - 1], [[255]]
+    yield [[-128] * 65535, [127] * 65535], [0, 0], [[255] * 65535]
+    rng = random.Random(29)
+    for width in (1, 7, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 257):
+        weights = [[rng.randrange(-128, 128) for _ in range(width)] for _ in range(11)]
+        biases = [rng.randrange(-10000, 10001) for _ in weights]
+        yield weights, biases, [rng.randbytes(width) for _ in range(13)]
+
+
+def check(exe):
+    def run(data, want, error=None):
+        p = subprocess.run([exe], input=data, capture_output=True, timeout=10)
+        if want is None:
+            assert p.returncode == 1 and not p.stdout and p.stderr, p
+            if error:
+                assert error in p.stderr, p
+        else:
+            assert (p.returncode, p.stdout, p.stderr) == (0, want, b""), p
+
+    for n, args in enumerate(fixtures(), 1):
+        run(batch(*args), oracle(*args), b"score overflow")
+    valid = batch([[1, 2]], [0], [[3, 4]])
+    for end in range(len(valid)):
+        run(valid[:end], None)
+    run(valid + b"x", None)
+    for shape in [(0, 1, 1), (1, 0, 1), (1, 1, 0), (65535, 65535, 65535)]:
+        run(struct.pack("<HHH", *shape), None, b"dimensions")
+    for shape in [(65535, 512, 1), (2048, 1, 1024)]:
+        run(struct.pack("<HHH", *shape), None, b"too large")
+    print(f"{exe.name}: {n} score and overflow cases, truncated, trailing and invalid shapes passed")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2:
+        sys.exit("usage: test_linear.py EXE ...")
+    for arg in sys.argv[1:]:
+        check(Path(arg).resolve())

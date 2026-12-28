@@ -2,11 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """Regression tests for proof orchestration, independent of a built compiler."""
 import hashlib, os, struct, subprocess, sys, tempfile, unittest
+from contextlib import contextmanager
 from pathlib import Path
 import logic
 
 class Driver(unittest.TestCase):
-    def test_partial_proof_outputs(self):
+    @contextmanager
+    def fixture(self):
         # Use the real driver and crate graph, but no compiler or generated tree.
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -18,7 +20,9 @@ class Driver(unittest.TestCase):
 import os, sys
 from pathlib import Path
 out = Path(sys.argv[sys.argv.index("--output") + 1])
-if sys.argv[1] == os.environ["FAIL"]:
+if os.environ["FAIL"] == "edit":
+    Path("library/core/src/lib.rt").write_bytes(b"updated")
+elif sys.argv[1] == os.environ["FAIL"]:
     out.write_bytes(b"partial")
     sys.exit(1)
 out.write_bytes(b"complete")
@@ -36,9 +40,49 @@ runpy.run_path("prove.py", run_name="__main__")
                 result = subprocess.run([sys.executable, "-c", script, step, "core"],
                                         cwd=Path(__file__).parent, env=env, capture_output=True)
                 self.assertEqual(result.returncode, int(bool(fail)), result)
-                if fail:
+                if fail == "edit":
+                    self.assertIn(b"inputs changed during compilation", result.stdout)
+                elif fail:
                     self.assertIn(f"core {fail} exit 1".encode(), result.stdout)
 
+                return result.stdout
+            yield core, out, invoke
+
+    def test_contract_input_changes(self):
+        with self.fixture() as (core, out, invoke):
+            files = [core / name for name in ("src/lib.rt", "specs/A.antt", "lemmas/B.antt",
+                                               "proofs/Impls/C.antt", "proofs/Other.antt")]
+            for path in files:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"a")
+                os.utime(path, (1, 1))
+            rebuilt = b"core contracts exit 0"
+            self.assertIn(rebuilt, invoke("contracts"))
+            self.assertEqual(invoke("contracts"), b"")
+            for path in files:
+                with self.subTest(file=path.relative_to(core)):
+                    (out / "core.theorem").touch()
+                    path.write_bytes(b"b")
+                    os.utime(path, (1, 1))
+                    self.assertIn(rebuilt, invoke("contracts"))
+                    self.assertFalse((out / "core.theorem").exists())
+                    self.assertEqual(invoke("contracts"), b"")
+            files[1].unlink()
+            self.assertIn(rebuilt, invoke("contracts"))
+            (out / "core.contracts.inputs").unlink()
+            self.assertIn(rebuilt, invoke("contracts"))
+
+    def test_edit_during_contracts(self):
+        with self.fixture() as (core, out, invoke):
+            (core / "src").mkdir()
+            (core / "src/lib.rt").write_bytes(b"initial")
+            invoke("contracts", "edit")
+            self.assertFalse((out / "core.contracts").exists())
+            self.assertFalse((out / "core.contracts.inputs").exists())
+            self.assertIn(b"core contracts exit 0", invoke("contracts"))
+
+    def test_partial_proof_outputs(self):
+        with self.fixture() as (_, out, invoke):
             with self.subTest(step="contracts"):
                 invoke("contracts", "contracts")
                 invoke("contracts")

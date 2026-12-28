@@ -129,22 +129,68 @@ if step=='iface':
             if run(n,k,[*ifs(n),C[n][0]],f'{out}/{n}.{k}'): sys.exit(1)
 ck=['--checked-logic',out+'/logic']
 def cons(n): return [w for d in closure(n) for w in('--contracts',f'{out}/{d}.contracts')]
-def newest(n):
-    base=f'{tree}/{folder(n)}'
-    return max([os.path.getmtime(os.path.join(d,f)) for k in('src','specs','lemmas','proofs') for d,_,ff in os.walk(f'{base}/{k}') for f in ff]+[0])
-def fresh(n):
-    f=f'{out}/{n}.contracts'
-    # A build of the compiler has its own antt, which can't read what another wrote.
-    return os.path.exists(f) and os.path.getmtime(f)>max([newest(n),os.path.getmtime(R)]+[os.path.getmtime(f'{out}/{d}.contracts') for d in closure(n)])
+def file_digest(path):
+    h = hashlib.sha256()
+    with open(path, 'rb') as source:
+        for block in iter(lambda: source.read(65536), b''):
+            h.update(block)
+    return h.digest()
+
+def contract_inputs(n, compiler, keys):
+    # Timestamps alone miss deletions and edits restored by a checkout.
+    # Keep theorem-only files here too: rebuilding invalidates the theorem.
+    base = folder(n)
+    roots = [f'{base}/{d}' for d in ('src', 'specs', 'lemmas', 'proofs')]
+    if C[n][0].startswith('build/'):
+        roots.append(os.path.dirname(C[n][0]))
+    h = hashlib.sha256(compiler)
+    h.update(repr((logic.TARGET, C[n], [keys[d] for d in C[n][1:]])).encode())
+    build = os.path.join(tree, base, 'BUILD.bazel')
+    if os.path.isfile(build):
+        h.update(file_digest(build))
+    newest = 0
+    def walk_error(error):
+        if not isinstance(error, FileNotFoundError) or error.filename != root:
+            raise error
+    for directory in roots:
+        root = os.path.join(tree, directory)
+        for path, dirs, files in os.walk(root, onerror=walk_error):
+            dirs.sort()
+            for name in sorted(files):
+                full = os.path.join(path, name)
+                newest = max(newest, os.path.getmtime(full))
+                h.update(os.fsencode(os.path.relpath(full, tree)) + b'\0')
+                h.update(file_digest(full))
+    return h.digest(), newest
+
+def fresh(n, key, newest):
+    f = f'{out}/{n}.contracts'
+    if not os.path.isfile(f) or not os.path.isfile(f + '.inputs'):
+        return False
+    with open(f + '.inputs', 'rb') as stamp:
+        if stamp.read() != key:
+            return False
+    return os.path.getmtime(f) > max([newest, os.path.getmtime(R)] +
+                                     [os.path.getmtime(f'{out}/{d}.contracts') for d in closure(n)])
 if step=='contracts':
     # A crate that rests on one that failed is skipped; the others go on, and the step fails at the end.
     failed=[]
+    compiler = file_digest(R)
+    keys = {}
     for n in order:
         if any(d in failed for d in closure(n)): failed.append(n); print(f'{n} contracts skipped',flush=True); continue
-        if fresh(n): continue
+        keys[n], newest = contract_inputs(n, compiler, keys)
+        if fresh(n, keys[n], newest): continue
         discard([f'{n}.contracts', f'{n}.theorem'])
         if run(n,'contracts',['--threads',threads,*ck,*L,*ifs(n),*cons(n),*antt('S',n,[('specs',''),('lemmas','Lemmas/')]),*antt('P-impls',n,[('proofs','')]),'--untracked',C[n][0]],f'{out}/{n}.contracts'):
             failed.append(n)
+        elif contract_inputs(n, compiler, keys)[0] != keys[n]:
+            discard([f'{n}.contracts'])
+            print(f'{n} contracts inputs changed during compilation', flush=True)
+            failed.append(n)
+        else:
+            with open(f'{out}/{n}.contracts.inputs', 'wb') as stamp:
+                stamp.write(keys[n])
         # A fresh contract is consumed directly. Rebuilding it always starts
         # from scratch, so its private elaboration cache cannot be reused.
         discard([f'{n}.contracts.cache'])

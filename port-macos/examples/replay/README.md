@@ -90,9 +90,13 @@ uses the repository's Rust-dialect `stack/compress` library compiled by
 Rattle. It reads a fixture into memory and limits decompression to 1 MiB.
 
 Python coordinates the test and checks the results against its CSV and
-gzip libraries. Each worker writes a staging file. The test repeats a
-step after staging and after atomic replacement, before appending its
-success. After recording success it checks that repeating the event
+gzip libraries. Each worker writes a staging file. Before replacing the
+destination, the test checks the staged data and requires empty stderr.
+Two substitute workers exit successfully but add a byte to stdout or
+stderr. Both must leave the previous result intact and allow a retry.
+
+The test repeats a step after staging and after atomic replacement,
+before appending its success. After recording success it checks that repeating the event
 leaves the journal unchanged.
 
 A bad gzip checksum, a missing trailer and an unknown route must each

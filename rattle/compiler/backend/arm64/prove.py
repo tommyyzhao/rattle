@@ -87,7 +87,16 @@ def antt(opt,n,which):
                     r+=['--antt',f'{key}={os.path.relpath(full,tree)}']
     return r
 def run(name,st,args,o):
-    t=time.time(); r=subprocess.run([R,st,'--target',logic.TARGET,'--library-crates',lib,'--crate-name',name,'--output',o,*args],cwd=tree,capture_output=True,text=True,pass_fds=(cache_lock.fileno(),))
+    # The compiler writes the file in pieces. A partial contract has a new
+    # timestamp, and a partial theorem looks present to the verdict driver.
+    t=time.time()
+    succeeded=False
+    try:
+        r=subprocess.run([R,st,'--target',logic.TARGET,'--library-crates',lib,'--crate-name',name,'--output',o,*args],cwd=tree,capture_output=True,text=True,pass_fds=(cache_lock.fileno(),))
+        succeeded=r.returncode == 0
+    finally:
+        if not succeeded and st in ('contracts','theorem','typing') and os.path.isfile(o):
+            os.remove(o)
     print(f'{name} {st} exit {r.returncode} {time.time()-t:.0f}s',flush=True)
     if r.returncode or r.stderr: open(f'{o}.log','w').write(r.stdout+r.stderr); print((r.stdout+r.stderr)[:int(os.environ.get("SHOW","1500"))],flush=True)
     return r.returncode

@@ -1,11 +1,56 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 """Regression tests for proof orchestration, independent of a built compiler."""
-import hashlib, os, struct, subprocess, tempfile, unittest
+import hashlib, os, struct, subprocess, sys, tempfile, unittest
 from pathlib import Path
 import logic
 
 class Driver(unittest.TestCase):
+    def test_partial_proof_outputs(self):
+        # Use the real driver and crate graph, but no compiler or generated tree.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            core = root / "library/core"
+            core.mkdir(parents=True)
+            (core / "BUILD.bazel").touch()
+            compiler = root / "compiler"
+            compiler.write_text("""#!/usr/bin/env python3
+import os, sys
+from pathlib import Path
+out = Path(sys.argv[sys.argv.index("--output") + 1])
+if sys.argv[1] == os.environ["FAIL"]:
+    out.write_bytes(b"partial")
+    sys.exit(1)
+out.write_bytes(b"complete")
+""")
+            compiler.chmod(0o755)
+            os.utime(compiler, (1, 1))
+            out = root / "proof outputs"
+            script = """import layer, os, runpy
+layer.lay_out = lambda: os.environ["TREE"]
+runpy.run_path("prove.py", run_name="__main__")
+"""
+            def invoke(step, fail=""):
+                env = dict(os.environ, RATTLE=str(compiler), TREE=tmp, OUT=str(out),
+                           TARGET="aarch64-macos", FAIL=fail, RATTLE_JOBS="1")
+                result = subprocess.run([sys.executable, "-c", script, step, "core"],
+                                        cwd=Path(__file__).parent, env=env, capture_output=True)
+                self.assertEqual(result.returncode, int(bool(fail)), result)
+                if fail:
+                    self.assertIn(f"core {fail} exit 1".encode(), result.stdout)
+
+            with self.subTest(step="contracts"):
+                invoke("contracts", "contracts")
+                invoke("contracts")
+                self.assertEqual((out / "core.contracts").read_bytes(), b"complete")
+            for fail in ("theorem", "typing"):
+                with self.subTest(step=fail):
+                    (out / "core.theorem").write_bytes(b"old")
+                    invoke("theorem", fail)
+                    self.assertFalse((out / "core.theorem").exists())
+            invoke("theorem")
+            self.assertEqual((out / "core.theorem").read_bytes(), b"complete")
+
     def test_streamed_hash(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp) / "lib"

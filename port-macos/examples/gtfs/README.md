@@ -63,8 +63,11 @@ Malformed records fail before any output. The program reads the entire
 batch into memory.
 
 The program looks at the last few records to choose a plan. For up to
-eight queries it stores route-stop pairs and scans them. Larger batches
-group numeric stop IDs by route while parsing, so the index needs no
+eight queries it stores route-stop pairs and scans them. For inputs
+smaller than 4 GiB, each pair uses four 32-bit byte offsets into the
+input. Larger inputs use full string slices so offsets cannot wrap.
+Batches with more than eight queries group numeric stop IDs by route
+while parsing, so the index needs no
 separate copy of the edge list. Sorting routes before building the reverse
 index gives them numbers in output order.
 The cutoff is a heuristic. Force either plan with `--scan` or `--index`

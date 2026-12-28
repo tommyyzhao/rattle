@@ -83,6 +83,38 @@ fn scan<'a>(edges: &[(&'a str, &'a str)], start: &str) -> BTreeSet<&'a str> {
     found
 }
 
+// Each field is a slice of the same immutable input. Store its byte
+// boundaries only when every offset in that input fits in a u32.
+fn span(input: &str, field: &str) -> (u32, u32) {
+    let begin = field.as_ptr().addr() - input.as_ptr().addr();
+    (begin as u32, (begin + field.len()) as u32)
+}
+
+fn scan_spans<'a>(input: &'a str, edges: &[((u32, u32), (u32, u32))], start: &str) -> BTreeSet<&'a str> {
+    let bytes = input.as_bytes();
+    let mut stops = HashSet::new();
+    let mut matched = 0;
+    for &((a, b), (c, d)) in edges {
+        if (b - a) as usize == start.len() && &bytes[a as usize..b as usize] == start.as_bytes() {
+            stops.insert(&bytes[c as usize..d as usize]);
+            matched += 1;
+        }
+    }
+    let mut found = BTreeSet::new();
+    // A transfer needs at least one edge on each side.
+    if matched > 0 && matched < edges.len() {
+        for &((a, b), (c, d)) in edges {
+            if stops.contains(&bytes[c as usize..d as usize]) {
+                let route = &input[a as usize..b as usize];
+                if route != start {
+                    found.insert(route);
+                }
+            }
+        }
+    }
+    found
+}
+
 // Queries come last. Look only at the tail to choose a plan before
 // allocating edge storage. The forward pass still validates every record.
 fn small_batch(input: &str) -> bool {
@@ -118,6 +150,8 @@ fn main() -> u8 {
     let scanning = if args.len() == 2 { args[1] == "--scan" } else { small_batch(&input) };
     let mut groups: HashMap<&str, Vec<usize>> = HashMap::new();
     let mut stations = HashMap::new();
+    let compact = scanning && input.len() <= u32::MAX as usize;
+    let mut spans = Vec::new();
     let mut edges = Vec::new();
     let mut queries = Vec::new();
     for line in input.lines() {
@@ -125,7 +159,9 @@ fn main() -> u8 {
         let Some(tag) = fields.next() else { continue };
         match (tag, fields.next(), fields.next(), fields.next()) {
             ("E", Some(route), Some(stop), None) if queries.is_empty() => {
-                if scanning {
+                if compact {
+                    spans.push((span(&input, route), span(&input, stop)));
+                } else if scanning {
                     edges.push((route, stop));
                 } else {
                     let next = stations.len();
@@ -149,7 +185,8 @@ fn main() -> u8 {
         if let Some(graph) = &mut index {
             graph.query(start, &mut row);
         } else {
-            for route in scan(&edges, start) {
+            let found = if compact { scan_spans(&input, &spans, start) } else { scan(&edges, start) };
+            for route in found {
                 append(&mut row, route);
             }
         }

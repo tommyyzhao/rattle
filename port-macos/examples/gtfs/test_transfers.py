@@ -63,7 +63,10 @@ def synthetic(seed):
 def check(exe, feeds):
     edges = [("A", "東"), ("A", "東"), ("B", "東"), ("Z", "南"), ("C,1", "東"),
              ("métro", "東"), ("métro", "駅"), ("A", "駅"), ("終", "東")]
-    cases = [([], []), ([], ["missing"]), (edges, ["A", "Z", "missing", "métro", "A"]),
+    long_id = "駅" * 24000
+    cases = [([], []), ([], ["missing"]), (edges, ["終"]), (edges, ["C,1"]),
+             ([(long_id, "東"), ("A", "東"), ("A", long_id), ("B", long_id)], ["A"]),
+             (edges, ["A", "Z", "missing", "métro", "A"]),
              ([(f"R{i}", "hub") for i in range(100)], ["R5", "R0"]), synthetic(2026016), *feeds]
     # Exercise both sides of the plan cutoff with duplicate edges and
     # repeated queries that must not inherit marks from an earlier result.
@@ -75,18 +78,19 @@ def check(exe, feeds):
         data = batch(pairs, queries)
         for flags in ([], ["--scan"], ["--index"]):
             for raw in (data, b"\n" + data.rstrip(b"\n").replace(b" ", b"\t").replace(b"\n", b"\r\n"),
+                        data.replace(b" ", b"\f"),
                         data.replace(b"\n", b"\n \t\n")):
                 result = subprocess.run([exe, *flags], input=raw, capture_output=True, timeout=20, check=True)
                 assert result.stdout == expected and not result.stderr, (flags, result.stdout[:100])
     for bad in (b"E A", b"Q", b"Q A B", b"X A", b"Q A\nE A S", b"Q A\nQ \xff", b"E A S extra",
-                b"E bad\n" + b"Q A\n" * 9, b"Q A\n" * 9 + b"E B C\n"):
+                b"E A S\nE B S\nQ A\nQ B extra", b"E bad\n" + b"Q A\n" * 9, b"Q A\n" * 9 + b"E B C\n"):
         for flags in ([], ["--scan"], ["--index"]):
             result = subprocess.run([exe, *flags], input=bad, capture_output=True, timeout=10)
             assert result.returncode == 1 and not result.stdout, (bad, result)
-    for flag in ("--bad", b"\xff"):
-        result = subprocess.run([exe, flag], input=b"Q A\n", capture_output=True, timeout=10)
+    for flags in (["--bad"], [b"\xff"], ["--scan", "--index"]):
+        result = subprocess.run([exe, *flags], input=b"Q A\n", capture_output=True, timeout=10)
         assert result.returncode == 2 and not result.stdout and result.stderr, result
-    print(f"{len(cases)} batches, three layouts, automatic and forced plans, invalid inputs passed")
+    print(f"{len(cases)} batches, four layouts, automatic and forced plans, invalid inputs passed")
 
 
 if __name__ == "__main__":

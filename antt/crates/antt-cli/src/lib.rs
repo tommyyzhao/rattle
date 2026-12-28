@@ -1790,12 +1790,20 @@ type Only = (usize, Option<std::path::PathBuf>);
 /// What `antt check DIR` checks: the project file, and which of its libraries (`None`: all). A folder that holds a project file means
 /// the whole project. The source root of a library of the project file that governs it (`Project::locate`) means that library, and a folder below it the modules there. Any other folder is refused,
 /// with the folders that can be given: exit 2.
-fn of_a_folder(dir: &std::path::Path) -> Result<(std::path::PathBuf, Option<Only>), ExitCode> {
+fn of_a_folder(
+    dir: &std::path::Path,
+) -> Result<(antt_elab::project::Project, Option<Only>), ExitCode> {
     use antt_elab::project::{PROJECT_FILE, Project};
     let own = dir.join(PROJECT_FILE);
-    // (whatever bears the name: one that cannot be read is the check's to report)
+    // (whatever bears the name: one that cannot be read is reported here once, so a later swap cannot redirect `Only`)
     if own.symlink_metadata().is_ok() {
-        return Ok((own, None));
+        return match Project::read(&own) {
+            Ok(project) => Ok((project, None)),
+            Err(why) => {
+                say(format_args!("antt: {why}"));
+                Err(ExitCode::from(CALLED_INCORRECTLY))
+            }
+        };
     }
     let shown = dir.display();
     let project = match Project::locate(dir) {
@@ -1818,12 +1826,12 @@ fn of_a_folder(dir: &std::path::Path) -> Result<(std::path::PathBuf, Option<Only
         (project.libraries.iter()).position(|l| l.src().and_then(real).as_ref() == Some(&at))
     };
     if let Some(lib) = library_at(&project, dir) {
-        return Ok((project.file, Some((lib, None))));
+        return Ok((project, Some((lib, None))));
     }
     // (the innermost source root, where one lies in another)
     let at = real(dir).unwrap_or_default();
     if let Some(lib) = at.ancestors().find_map(|above| library_at(&project, above)) {
-        return Ok((project.file, Some((lib, Some(at)))));
+        return Ok((project, Some((lib, Some(at)))));
     }
     let cwd = std::env::current_dir().ok();
     let rel = |p: &std::path::Path| {
@@ -1860,13 +1868,22 @@ fn of_a_folder(dir: &std::path::Path) -> Result<(std::path::PathBuf, Option<Only
 /// means all its libraries. `None`: it is a file to be checked by itself.
 fn project_named(
     path: &std::path::Path,
-) -> Result<Option<(std::path::PathBuf, Option<Only>)>, ExitCode> {
+) -> Result<Option<(antt_elab::project::Project, Option<Only>)>, ExitCode> {
     if path.is_dir() {
         return of_a_folder(path).map(Some);
     }
     let is_a_project_file =
         path.file_name().and_then(|n| n.to_str()) == Some(antt_elab::project::PROJECT_FILE);
-    Ok(is_a_project_file.then(|| (path.to_path_buf(), None)))
+    if !is_a_project_file {
+        return Ok(None);
+    }
+    match antt_elab::project::Project::read(path) {
+        Ok(project) => Ok(Some((project, None))),
+        Err(why) => {
+            say(format_args!("antt: {why}"));
+            Err(ExitCode::from(CALLED_INCORRECTLY))
+        }
+    }
 }
 
 /// How a check's lines show a path: from the working directory, where it lies below that.
@@ -1920,19 +1937,13 @@ fn not_there(here: &Here, pf: &std::path::Path, project: &antt_elab::project::Pr
 /// checked. Why is said on standard error, and this is the exit status: 2 if the project file cannot be read. Where the session
 /// cannot be opened (its term arena refused): 3, or 2 if a library that stands before the first one with a source root has none.
 fn run_project(
-    pf: &std::path::Path,
+    project: antt_elab::project::Project,
     only: &Option<Only>,
     opts: CheckOptions,
     jobs: &Jobs,
     here: &Here,
 ) -> Result<ProjectRun, ExitCode> {
-    let project = match antt_elab::project::Project::read(pf) {
-        Ok(p) => p,
-        Err(e) => {
-            say(format_args!("antt: {e}"));
-            return Err(ExitCode::from(2));
-        }
-    };
+    let pf = project.file.clone();
     let outside_before = project.outside_dependencies();
     say_unread_keys(&project);
     // (first remove temporaries left in the cache by interrupted checks)
@@ -2001,7 +2012,7 @@ fn run_project(
             let missing: Vec<usize> = (order.iter().copied())
                 .take_while(|&lib| !is_present[lib])
                 .collect();
-            (missing.iter()).for_each(|&lib| not_there(here, pf, &project, lib));
+            (missing.iter()).for_each(|&lib| not_there(here, &pf, &project, lib));
             say(format_args!("antt: {refused}"));
             Err(match missing.is_empty() {
                 true => session_refused(&refused),
@@ -2093,18 +2104,18 @@ fn interface(dir: &str, to: &str, opts: CheckOptions, jobs: &Jobs) -> ExitCode {
         say(format_args!("antt: {why}"));
         return ExitCode::from(CALLED_INCORRECTLY);
     }
-    let (pf, only) = match of_a_folder(std::path::Path::new(dir)) {
+    let (project, only) = match of_a_folder(std::path::Path::new(dir)) {
         Ok(it) => it,
         Err(code) => return code,
     };
     // (a project's folder means its own library)
     let (library, folder) = only.unwrap_or((0, None));
-    let root = antt_elab::project::Project::read(&pf).and_then(|project| {
+    let root = {
         let at = (folder.as_deref()).unwrap_or_else(|| src_of(&project, library));
         let root = project.module_of(&at.join("Lib.antt"));
         let root = root.map(|it| project.name_of(&it));
         root.ok_or_else(|| format!("{dir} is the folder of no module"))
-    });
+    };
     let root = match root {
         Ok(root) => root,
         Err(why) => {
@@ -2119,7 +2130,7 @@ fn interface(dir: &str, to: &str, opts: CheckOptions, jobs: &Jobs) -> ExitCode {
         ..Default::default()
     });
     let (opts, only) = (CheckOptions { carry, ..opts }, Some((library, folder)));
-    let run = match run_project(&pf, &only, opts, jobs, &Here::now()) {
+    let run = match run_project(project, &only, opts, jobs, &Here::now()) {
         Ok(run) => run,
         Err(code) => return code,
     };
@@ -2497,7 +2508,7 @@ fn tally(run: &ProjectRun) -> Tally<'_> {
 /// that failed says only "has errors"), and summed up in one count, apart from this library's
 /// totals. One that is not admitted in full fails the run here as in its own library's turn.
 fn check_project(
-    pf: &std::path::Path,
+    project: antt_elab::project::Project,
     only: Option<Only>,
     opts: CheckOptions,
     jobs: &Jobs,
@@ -2510,10 +2521,11 @@ fn check_project(
     };
     let here = Here::now();
     let rel = |p: &std::path::Path| here.rel(p);
-    let run = match run_project(pf, &only, opts, jobs, &here) {
+    let run = match run_project(project, &only, opts, jobs, &here) {
         Ok(run) => kept_till_exit(run),
         Err(code) => return code,
     };
+    let pf = run.project.file.as_path();
     let (only, folder) = only.unzip();
     let folder = folder.flatten().map(|it| format!(", folder {}", rel(&it)));
     let folder = folder.unwrap_or_default();
@@ -4550,7 +4562,7 @@ fn declared_in(
 /// read has one entry, which is an entry of a file's report ([`module_json`]) with the numbers of the module's own line. Where no check
 /// could begin there is no document: why is said on standard error, as `antt check DIR` says it.
 fn report_project(
-    pf: &std::path::Path,
+    project: antt_elab::project::Project,
     only: Option<Only>,
     opts: CheckOptions,
     (jobs, declared): (&Jobs, bool),
@@ -4559,12 +4571,13 @@ fn report_project(
     // (the limits are those that the run was given: a run that finds no module opens no session that has them)
     let (flagged, limits, allow_holes) = (opts.natives, opts.limits, opts.allow_holes);
     let shown = opts.shows_goals;
-    let run = match run_project(pf, &only, opts, jobs, &Here::now()) {
+    let run = match run_project(project, &only, opts, jobs, &Here::now()) {
         Ok(run) => kept_till_exit(run),
         Err(code) => return code,
     };
     let (only, folder) = only.unzip();
     let (project, session) = (&run.project, &run.checked.session);
+    let pf = project.file.as_path();
     let tally = tally(&run);
     // (a path is given as the session has it, as in a module's `"file"`)
     let path = |p: &std::path::Path| p.display().to_string();
@@ -6385,10 +6398,10 @@ fn command(kernel: Option<kernel::Given>) -> ExitCode {
                 }
                 // `antt report DIR`: what `antt check DIR` checks, in the same way
                 match project_named(std::path::Path::new(&file)) {
-                    Ok(Some((pf, only))) => {
+                    Ok(Some((project, only))) => {
                         return on_kernel_stack_holding(move |stack, _| {
                             report_project(
-                                &pf,
+                                project,
                                 only,
                                 CheckOptions {
                                     shows_goals,
@@ -6481,7 +6494,7 @@ fn command(kernel: Option<kernel::Given>) -> ExitCode {
             Ok(named) => named,
             Err(code) => return code,
         };
-        if let Some((pf, only)) = project_file {
+        if let Some((project, only)) = project_file {
             if timings {
                 say(format_args!(
                     "antt: `check --timings` is not available for a project"
@@ -6490,7 +6503,7 @@ fn command(kernel: Option<kernel::Given>) -> ExitCode {
             }
             return printing_on_kernel_stack(out, move |stack, _, out| {
                 check_project(
-                    &pf,
+                    project,
                     only,
                     CheckOptions {
                         shows_goals,

@@ -77,10 +77,18 @@ fn build_listed<'a>(
     started: &'a Started,
     most_threads: usize,
 ) -> Result<(), String> {
+    // The arm64 dev build uses the optimizer. Load its library bodies (.rtb)
+    // instead of looking for objects from the quick generator (.rts).
+    let generator = config::of(arguments).generator();
+    let level = match (arguments.level(), generator) {
+        (Level::Dev, Generator::Quick(_)) => Level::Dev,
+        (Level::Dev, _) => Level::O3,
+        (level, _) => level,
+    };
     let schedule = Schedule::new(
         arguments.limits,
         arguments.effort(),
-        arguments.level(),
+        level,
         arguments.has_debug_info,
     );
     let mut build = Build::new();
@@ -91,7 +99,7 @@ fn build_listed<'a>(
     }
     steps::check_versions(&build.versions)?;
 
-    match (arguments.level(), config::of(arguments).generator()) {
+    match (level, generator) {
         (Level::Baseline, _) => link(arguments, joined(&build.own), build, pool)?,
         (_, Generator::Quick(policy)) => {
             let own = specialize(arguments, &build, policy, pool)?;

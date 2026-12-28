@@ -1,11 +1,16 @@
 #!/bin/bash
-# compile.sh [--proved] FILE.rt [OUTPUT]: compiles a program to a macOS executable with Rattle's own generator and linker.
+# compile.sh [--proved|--incremental] FILE.rt [OUTPUT]: compiles a program to a macOS executable with Rattle's own generator and linker.
 # With --proved it takes the generator whose code is proved, which is slower. FILE may start with `#![dialect(Rust)]`.
 # It needs build/rattle-a64, which build-arm64.sh or from-seed.sh makes. The standard library is compiled once, into
 # build/std, and again when the compiler or the library's sources change. THREADS is how many threads the compiler may
 # use, by default one for each processor. With IS_FRESH=1, build/std is taken as it is, without that look at the sources.
+# --incremental uses the baseline generator and rebuilds on each line of standard input until EOF.
 set -euo pipefail
-level=-O3; [ "${1:-}" != --proved ] || { level=--baseline; shift; }
+case "${1:-}" in
+  --proved) level=(--baseline); shift ;;
+  --incremental) level=(--baseline --incremental); shift ;;
+  *) level=(-O3) ;;
+esac
 [ $# -ge 1 ] || { sed -n 2,3p "$0"; exit 2; }
 file=$(realpath "$1"); name=$(basename "$1"); name=${name%.*}; name=${name//[^a-zA-Z0-9_]/_}
 out=${2:-${1%.*}}; out=$(realpath "$(dirname "$out")")/$(basename "$out"); cd "$(dirname "$0")"
@@ -34,5 +39,5 @@ if is_stale; then
   exec 9>&-
 fi
 library=(); for crate in core os access global alloc heap std; do library+=("$crate=$std/$crate.rti"); done
-exec "$rattle" build --unproved "${common[@]}" $level ${THREADS:+--threads "$THREADS"} --crate-name "$name" --output "$out" \
+exec "$rattle" build --unproved "${common[@]}" "${level[@]}" ${THREADS:+--threads "$THREADS"} --crate-name "$name" --output "$out" \
   "${library[@]}" "$name=$file,core,std,alloc,os,access,heap,global"

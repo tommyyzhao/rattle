@@ -97,6 +97,21 @@ key and skips the link if the inputs and output match. A changed library
 image, damaged executable or interrupted link forces a new link.
 Run `python3 test-native.py` for the cache regression tests.
 
+Run `./compile.sh --incremental example.rt build/example` to build once and
+keep the compiler running. Save an edit and press Return to rebuild. Each
+build prints `ok` or `failed`. Run the executable from another terminal after
+`ok`. A failed build removes the previous output from its public path.
+Send EOF (Ctrl-D on an empty line) to finish.
+
+After running `compile.sh` once to populate `build/std`, run
+`python3 test-incremental.py` to check the native compiler's `build --incremental`
+mode. The test compares signed executables with clean builds after an edit,
+a failed build, repair and revert. The compiler keeps compiled batches between
+edits and relinks the full Mach-O file on each successful build. Use
+`--baseline` for a clean comparison with the same generator. The default
+clean build uses the optimizer on arm64. Explicit `-O3` is incompatible with
+`--incremental` and `--watch`.
+
 For proof work use a complete source tree, including AnTT's linked sources
 and the x86 model. In `rattle/compiler/backend/arm64`, run `python3 prove.py logic`
 before `bash prove-all.sh`. Exporting `RATTLE_JOBS=2` caps simultaneous theorem

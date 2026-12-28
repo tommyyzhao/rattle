@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Exercise selective linking against a real dylib and a late Mach-O install name."""
+"""Exercise selective linking, Mach-O install names and calls through dylib adapters."""
 import os
 from pathlib import Path
 import struct
@@ -15,9 +15,9 @@ hello = here.parent / 'rattle/tests/programs/hello'
 
 with tempfile.TemporaryDirectory() as tmp:
     dst = Path(tmp)
-    def build(*options):
-        return subprocess.run([sys.executable, here / 'native.py', dst, 'hello', '-O3',
-            '--extra', f'hello={hello}/src/main.rt,core,std', *options], cwd=here,
+    def build(*options, name='hello', source=hello / 'src/main.rt'):
+        return subprocess.run([sys.executable, here / 'native.py', dst, name, '-O3',
+            '--extra', f'{name}={source},core,std', *options], cwd=here,
             env={**os.environ, 'RATTLE': str(compiler)}, capture_output=True, text=True)
 
     plain = build()
@@ -43,3 +43,45 @@ with tempfile.TemporaryDirectory() as tmp:
     assert failed.returncode and 'valid ELF' in failed.stdout + failed.stderr
     assert exe.read_bytes() == expected and not list(dst.glob('*.partial'))
     print('Selective link, late install name and malformed image passed')
+
+    # Unlike hello, this needs adapters. Even a declaration with no calls
+    # occupies a slot before the function we invoke through a pointer.
+    library = dst / 'libslots.dylib'
+    subprocess.run(['clang', '-dynamiclib', '-x', 'c', '-', '-o', library,
+                    '-install_name', library], check=True, input=b"""
+        int slot_unused(int x) { return x - 1; }
+        int slot_called(int x) { return x + 1; }
+    """)
+    source = dst / 'src/main.rt'
+    source.parent.mkdir()
+    source.write_text("""#![dialect(Rust)]
+unsafe extern "C" {
+    fn slot_unused(x: i32) -> i32;
+    fn slot_called(x: i32) -> i32;
+}
+fn main() {
+    let f: unsafe extern "C" fn(i32) -> i32 = slot_called;
+    println!("{}", unsafe { f(41) });
+}
+""")
+    linked = build('--image', library, name='slots', source=source)
+    if linked.returncode:
+        sys.exit(linked.stdout + linked.stderr)
+    exe = dst / 'slots'
+    subprocess.run(['codesign', '-v', exe], check=True)
+    imports = subprocess.check_output(['xcrun', 'dyld_info', '-imports', exe], text=True)
+    slots = [word for word in imports.split() if word.startswith('_slot_')]
+    assert slots == ['_slot_unused', '_slot_called'], slots
+    assert subprocess.check_output([exe]) == b'42\n'
+
+    # Even a callback unreachable from main must be diagnosed before pruning.
+    expected = exe.read_bytes()
+    with source.open('a') as f:
+        f.write("""
+#[unsafe(no_mangle)]
+pub extern "C" fn unused_callback(x: i32) -> i32 { x }
+""")
+    failed = build('--image', library, name='slots', source=source)
+    assert failed.returncode and 'C may call `unused_callback`' in failed.stdout + failed.stderr, failed
+    assert exe.read_bytes() == expected and not list(dst.glob('*.partial'))
+    print('Dylib import order, function pointer and unused callback diagnostic passed')

@@ -21,6 +21,20 @@ def edits(src):
     """Change files between rebuilds and yield the expected first line, or None on failure."""
     yield b"completed"
     yield b"completed"  # No edit.
+
+    # A successful rebuild must also restore a lost or replaced executable.
+    exe = src.with_suffix("")
+    exe.unlink()
+    yield b"completed"
+    old = exe.stat()
+    exe.write_bytes(b"x" * old.st_size)
+    os.utime(exe, ns=(old.st_atime_ns, old.st_mtime_ns))
+    current = exe.stat()
+    assert (current.st_ino, current.st_size, current.st_mtime_ns) == (old.st_ino, old.st_size, old.st_mtime_ns)
+    yield b"completed"
+    exe.chmod(0o600)
+    yield b"completed"
+
     for source, expected in [(changed, b"done"), (broken, None), (changed, b"done"), (original, b"completed")]:
         src.write_text(source)
         yield expected

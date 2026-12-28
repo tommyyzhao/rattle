@@ -72,5 +72,8 @@ width up to 65,535 the sum and the guard margin fit in a signed 32-bit
 integer. When the bias passes the guard, every prefix also fits after
 adding the bias. Outside the guard, `score` checks each addition in order.
 
-These lemmas reason about mathematical integers. They do not verify the
-casts, wrapping instructions, loop implementation or generated code.
+The signed decoding lemma models the low 16 bits as the remainder modulo
+65,536. It subtracts 65,536 when the high bit is set. The proof shows
+that this recovers every signed 16-bit integer, including each product
+in the layer. This is an arithmetic model. It does not verify the casts,
+wrapping instructions, loop implementation or generated code.

@@ -1,6 +1,10 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- Mathematical bounds for the signed weight and unsigned input in linear.rt.
-from native.Int use linear, mul-le-mul_right, neg, of_nat, ℤ, ≤_trans, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from native.Int use
+    add-mul-mod_self_left, dec_le, linear, ltb, ltb-eq-false_iff, ltb-eq-true_iff, mod-eq_of_<,
+    mul-le-mul_right, neg, of_nat, ℤ, ≤_trans, 𝟘, 𝟙, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from std.Bool use cond, false, true
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
 
 pub product_lower :
     (w x : ℤ) → neg (of_nat 128) ≤ w → 𝟘 ≤ x → x ≤ of_nat 255 → neg (of_nat 32640) ≤ w * x
@@ -57,3 +61,41 @@ pub biased_prefix_fits : (n s width bias : ℤ)
     → bias ≤ of_nat 2147483647 - of_nat 32640 * width
     → (neg (of_nat 2147483648) ≤ s + bias) × (s + bias ≤ of_nat 2147483647)
 biased_prefix_fits n s width bias start stop limit lo hi bl bh = (omega linear, omega linear)
+
+-- Model truncation by Euclidean remainder and signed interpretation by
+-- subtracting the modulus when the high bit is set.
+abbrev pub low16 : ℤ → ℤ
+low16 p = p % of_nat 65536
+
+abbrev pub decode_i16 : ℤ → ℤ
+decode_i16 u = cond (ltb u (of_nat 32768)) u (u - of_nat 65536)
+
+pub decode_i16_low16 :
+    (p : ℤ) → neg (of_nat 32768) ≤ p → p ≤ of_nat 32767 → decode_i16 (low16 p) ≡ p
+decode_i16_low16 p lo hi = elim (dec_le 𝟘 p) [
+  | yes nonneg ↦
+      let m : low16 p ≡ p = mod-eq_of_< nonneg (omega linear) in
+      let flag : ltb p (of_nat 32768) ≡ true =
+        (ltb-eq-true_iff p (of_nat 32768)).1 (omega linear) in
+      ap decode_i16 m ∙ ap (λ b. cond b p (p - of_nat 65536)) flag
+  | no negative ↦
+      let shifted : p + of_nat 65536 * 𝟙 ≡ p + of_nat 65536 = omega linear in
+      let m : low16 p ≡ p + of_nat 65536 =
+        sym (add-mul-mod_self_left p (of_nat 65536) 𝟙)
+        ∙ ap (λ x. x % of_nat 65536) shifted
+        ∙ mod-eq_of_< (omega linear) (omega linear) in
+      let flag : ltb (p + of_nat 65536) (of_nat 32768) ≡ false =
+        (ltb-eq-false_iff (p + of_nat 65536) (of_nat 32768)).1 (omega linear) in
+      ap decode_i16 m
+      ∙ ap (λ b. cond b (p + of_nat 65536) ((p + of_nat 65536) - of_nat 65536)) flag
+      ∙ (omega linear)
+]
+
+pub product_decode_i16 : (w x : ℤ)
+    → neg (of_nat 128) ≤ w
+    → w ≤ of_nat 127
+    → 𝟘 ≤ x
+    → x ≤ of_nat 255
+    → decode_i16 (low16 (w * x)) ≡ w * x
+product_decode_i16 w x wl wh xl xh =
+    let bounds = product_fits w x wl wh xl xh in decode_i16_low16 (w * x) bounds.0 bounds.1

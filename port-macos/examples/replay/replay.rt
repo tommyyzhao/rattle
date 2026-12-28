@@ -67,29 +67,42 @@ impl Workflow {
         if matches!(self.state, State::Invalid) { None } else { Some(self) }
     }
 
-    #[unconfined]
-    pub(crate) fn emit(&self) {
+    fn append_command(&self, out: &mut String) {
         match self.state {
             State::Run => {
-                let name = match self.step {
-                    0 => "ingest",
-                    1 => "aggregate",
-                    _ => "compress",
-                };
-                println!("run {} {}", name, self.id);
+                out.push_str(match self.step {
+                    0 => "run ingest ",
+                    1 => "run aggregate ",
+                    _ => "run compress ",
+                });
+                out.push(self.attempt() as char);
             }
-            State::Wait => println!("wait {}", self.id),
-            State::Completed => println!("completed"),
-            State::Failed => println!("failed"),
-            State::Cancelled => println!("cancelled"),
-            State::Invalid => println!("invalid"),
+            State::Wait => {
+                out.push_str("wait ");
+                out.push(self.attempt() as char);
+            }
+            State::Completed => out.push_str("completed"),
+            State::Failed => out.push_str("failed"),
+            State::Cancelled => out.push_str("cancelled"),
+            State::Invalid => out.push_str("invalid"),
         }
+        out.push('\n');
+    }
+
+    #[unconfined]
+    pub(crate) fn emit(&self) {
+        let mut line = String::new();
+        self.append_command(&mut line);
+        print!("{}", line);
     }
 }
 
 #[unconfined]
 fn main() -> u8 {
     let mut bytes = [0u8; 4096];
+    // Allow one complete command past the flush threshold. The longest is
+    // "run aggregate 9" followed by LF.
+    let mut output = String::with_capacity(4096 + 16);
     let mut workflow = start();
     let mut pending = None;
     let mut dirty = false;
@@ -109,7 +122,11 @@ fn main() -> u8 {
                 if pending.is_some() {
                     workflow.state = State::Invalid;
                 }
-                workflow.emit();
+                workflow.append_command(&mut output);
+                if output.len() >= 4096 {
+                    print!("{}", output);
+                    output.clear();
+                }
                 workflow = start();
                 pending = None;
                 dirty = false;
@@ -121,6 +138,11 @@ fn main() -> u8 {
                     pending = Some(byte);
                 }
             }
+        }
+        // A caller may be waiting for our reply before sending another line.
+        if !output.is_empty() {
+            print!("{}", output);
+            output.clear();
         }
     }
 }

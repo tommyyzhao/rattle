@@ -31,7 +31,15 @@ Each input line is one independent history. An empty line starts a workflow. Eac
 
 IDs start at 1 and increase across the workflow, including retries. A timer and the run it releases share an ID. Three steps with three attempts each use IDs 1 through 9. A malformed event, stale ID, duplicate completion or event after a terminal outcome invalidates the history. Replaying the same valid prefix always gives the same command. The caller must keep effects idempotent, using a workflow identifier together with the attempt ID.
 
-The Python test generates all valid prefixes from the grammar and checks extensions, truncated events and input across read boundaries. This is an execution test for the native port. There is no checked theorem, task executor or Temporal protocol support here.
+Replay batches complete replies up to a 4 KiB threshold and writes any
+remaining replies before reading more input. A caller can send a line and
+wait for its reply while keeping stdin open. An unfinished line waits for
+LF or EOF.
+
+The Python test generates all valid prefixes from the grammar and checks
+extensions, truncated events, input across read boundaries and replies on
+an open pipe. This is an execution test for the native port. There is no
+checked theorem, task executor or Temporal protocol support here.
 
 ## Restart from a local journal
 

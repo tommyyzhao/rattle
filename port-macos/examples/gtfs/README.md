@@ -37,3 +37,43 @@ The buffer grows to accommodate unusually long records. Memory also depends
 on the route index, distinct route and service pairs, and reused field buffers.
 All input is checked before results are emitted. This is an execution-tested
 example. There is no formal proof or full GTFS validation.
+
+## Routes sharing a stop
+
+`transfers.rt` answers a batch of two-hop graph queries. It lists every
+other route that shares at least one stop with the requested route.
+This is a connectivity query. It ignores dates, direction, walking
+transfers, departure times and pickup restrictions.
+
+From `port-macos`, use a native compiler to build and check the program.
+
+```sh
+./compile.sh examples/gtfs/transfers.rt build/transfers
+printf 'E A park\nE B park\nE C park\nQ B\nQ missing\n' | build/transfers
+python3 examples/gtfs/test_transfers.py build/transfers
+```
+
+The first query prints `A C`. The second prints a blank line. Use one
+UTF-8 record per line, all `E route stop` records before any `Q route`
+records. Separate fields with spaces or tabs. Blank lines are ignored.
+Identifiers are case-sensitive tokens without whitespace. Each result
+contains space-separated route IDs in UTF-8 byte order without duplicates.
+Unknown routes and routes without neighbors produce empty lines.
+Malformed records fail before any output. The program reads the entire
+batch into memory.
+
+For up to eight queries the program scans the edges. Larger batches use
+an index in both directions, with route numbers assigned in sorted order.
+The cutoff is a heuristic. Force either plan with `--scan` or `--index`
+to compare their costs on the same input.
+
+The test compares both plans with Python set intersections and an
+in-memory SQLite join. To check an extracted GTFS schedule, append its
+directory to the test command. The test joins `trips.txt` to
+`stop_times.txt`, drops duplicate route-stop pairs and queries each
+route served. To run just the graph query on this projection, use
+
+```sh
+python3 examples/gtfs/test_transfers.py --emit /path/to/feed > build/routes.graph
+build/transfers < build/routes.graph
+```

@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Given route-stop edges, list other routes that share a stop with each query.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::io::{self, Read, Write};
+
+// Use dense numbers for traversal. Assign route numbers in output order.
+#[derive(Drop)]
+struct Index<'a> {
+    names: Vec<&'a str>,
+    stops: Vec<Vec<usize>>,
+    routes: Vec<Vec<usize>>,
+    marked: Vec<bool>,
+    found: Vec<usize>,
+}
+
+impl<'a> Index<'a> {
+    fn new(edges: &[(&'a str, &'a str)]) -> Self {
+        let mut ids = HashMap::new();
+        let mut names = Vec::new();
+        for &(route, _) in edges {
+            if ids.insert(route, 0usize).is_none() {
+                names.push(route);
+            }
+        }
+        names.sort_unstable();
+        let mut stops = Vec::new();
+        for (id, &name) in names.iter().enumerate() {
+            ids.insert(name, id);
+            stops.push(Vec::new());
+        }
+        let mut station = HashMap::new();
+        for &(route, stop) in edges {
+            let next = station.len();
+            let id = *station.entry(stop).or_insert(next);
+            stops[ids[route]].push(id);
+        }
+        let count = station.len();
+        drop(station);
+        drop(ids);
+        let mut routes: Vec<Vec<usize>> = (0..count).map(|_| Vec::new()).collect();
+        for (route, list) in stops.iter_mut().enumerate() {
+            list.sort_unstable();
+            list.dedup();
+            for &stop in list.iter() {
+                routes[stop].push(route);
+            }
+        }
+        let marked = vec![false; names.len()];
+        Index { names, stops, routes, marked, found: Vec::new() }
+    }
+
+    fn query(&mut self, start: &str, row: &mut String) {
+        let Ok(id) = self.names.binary_search(&start) else { return };
+        self.marked[id] = true;
+        for &stop in &self.stops[id] {
+            for &route in &self.routes[stop] {
+                if !self.marked[route] {
+                    self.marked[route] = true;
+                    self.found.push(route);
+                }
+            }
+        }
+        self.found.sort_unstable();
+        for &route in &self.found {
+            append(row, self.names[route]);
+            self.marked[route] = false;
+        }
+        self.found.clear();
+        self.marked[id] = false;
+    }
+}
+
+fn append(row: &mut String, route: &str) {
+    if !row.is_empty() {
+        row.push(' ');
+    }
+    row.push_str(route);
+}
+
+fn scan<'a>(edges: &[(&'a str, &'a str)], start: &str) -> BTreeSet<&'a str> {
+    let mut stops = HashSet::new();
+    for &(route, stop) in edges {
+        if route == start {
+            stops.insert(stop);
+        }
+    }
+    let mut found = BTreeSet::new();
+    for &(route, stop) in edges {
+        if route != start && stops.contains(stop) {
+            found.insert(route);
+        }
+    }
+    found
+}
+
+#[unconfined]
+fn main() -> u8 {
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() > 2 || (args.len() == 2 && args[1] != "--scan" && args[1] != "--index") {
+        eprintln!("usage: transfers [--scan|--index]");
+        return 2;
+    }
+    let mut input = String::new();
+    if io::stdin().read_to_string(&mut input).is_err() {
+        return 1;
+    }
+    // Borrow every identifier from the input. Validate the whole batch first.
+    let mut edges = Vec::new();
+    let mut queries = Vec::new();
+    for line in input.lines() {
+        let mut fields = line.split_ascii_whitespace();
+        let Some(tag) = fields.next() else { continue };
+        match (tag, fields.next(), fields.next(), fields.next()) {
+            ("E", Some(route), Some(stop), None) if queries.is_empty() => edges.push((route, stop)),
+            ("Q", Some(route), None, None) => queries.push(route),
+            _ => {
+                eprintln!("expected E ROUTE STOP records followed by Q ROUTE records");
+                return 1;
+            }
+        }
+    }
+    // For a handful of queries a pair of linear scans costs less than building both maps.
+    let scanning = if args.len() == 2 { args[1] == "--scan" } else { queries.len() <= 8 };
+    let mut index = if scanning { None } else { Some(Index::new(&edges)) };
+    let mut row = String::new();
+    for start in queries {
+        row.clear();
+        if let Some(graph) = &mut index {
+            graph.query(start, &mut row);
+        } else {
+            for route in scan(&edges, start) {
+                append(&mut row, route);
+            }
+        }
+        row.push('\n');
+        if io::stdout().write_all(row.as_bytes()).is_err() {
+            return 1;
+        }
+    }
+    0
+}

@@ -64,24 +64,68 @@ def edits(src):
     yield b"55"
 
 
-def run(folder, flags):
-    src = folder / "replay.rt"
-    exe = folder / "replay"
+# Inspired by DeeStiz/rattle-macos 380ea295e. Two values suit the same
+# key. Sequential fills should both return the first installed value.
+memo_client = """
+use memo::{Memo, Suits};
+
+#[derive(Drop)]
+struct Choice {
+    number: u32,
+}
+
+impl Suits<u32> for Choice {
+    ghost suits = { λ limit it. it.number ≤ limit };
+}
+
+#[unconfined]
+fn main() {
+    let cell = Memo::new(&100u32);
+    assert!(cell.get().is_none());
+    let a = cell.fill(Choice { number: 23 });
+    let offer = 71u32;
+    let b = cell.fill(Choice { number: offer });
+    println!("{} {} {} {}", offer, a.number, b.number, cell.get().unwrap().number);
+}
+"""
+
+
+def memo_edits(src):
+    yield b"71 23 23 23"
+    yield b"71 23 23 23"
+    # Print the rejected offer too, so a stale executable cannot pass.
+    changed_offer = memo_client.replace("71u32", "99u32")
+    src.write_text(changed_offer)
+    yield b"99 23 23 23"
+    src.write_text(changed_offer.replace("number: 23", "number: 89"))
+    yield b"99 89 89 89"
+    src.write_text(memo_client.replace("Choice { number: offer }", "offer"))
+    yield None
+    src.write_text(memo_client)
+    yield b"71 23 23 23"
+
+
+def run(folder, flags, name, source, changes, dependencies=()):
+    src = folder / f"{name}.rt"
+    exe = folder / name
     clean = folder / "clean"
     args = [compiler, "build", "--unproved", "--target", "aarch64-macos", *flags,
-            "--threads", "2", "--library-crates", crates, "--crate-name", "replay"]
-    inputs = [f"{name}={std}/{name}.rti" for name in crates.split(",")]
-    inputs.append(f"replay={src},{crates}")
+            "--threads", "2", "--library-crates", crates, "--crate-name", name]
+    inputs = [f"{lib}={std}/{lib}.rti" for lib in crates.split(",")]
+    for lib, path in dependencies:
+        inputs.append(f"{lib}={path},{crates}")
+    needs = ",".join([crates] + [lib for lib, _ in dependencies])
+    inputs.append(f"{name}={src},{needs}")
     command = [*args, "--incremental", "--output", exe, *inputs]
-    if flags == ["--baseline"] and "RATTLE" not in os.environ:
+    if not dependencies and flags == ["--baseline"] and "RATTLE" not in os.environ:
         command = [here / "compile.sh", "--incremental", src, exe]
-    src.write_text(original)
+    src.write_text(source)
     with tempfile.TemporaryFile() as errors, subprocess.Popen(
         command,
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors,
     ) as daemon:
         try:
-            for i, first in enumerate(edits(src)):
+            for i, first in enumerate(changes(src)):
                 if i:
                     daemon.stdin.write(b"\n")
                     daemon.stdin.flush()
@@ -112,5 +156,8 @@ def run(folder, flags):
 if __name__ == "__main__":
     for flags in (["--baseline"], []):
         with tempfile.TemporaryDirectory() as tmp:
-            run(Path(tmp), flags)
-        print(f"{flags or 'default'} incremental replay and module edits passed")
+            run(Path(tmp), flags, "replay", original, edits)
+        with tempfile.TemporaryDirectory() as tmp:
+            memo = here / "build/arm64/rattle/compiler/base/memo/src/lib.rt"
+            run(Path(tmp), flags, "choices", memo_client, memo_edits, [("memo", memo)])
+        print(f"{flags or 'default'} incremental replay, module and memo edits passed")

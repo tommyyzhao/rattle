@@ -106,8 +106,11 @@ Send EOF (Ctrl-D on an empty line) to finish.
 After running `compile.sh` once to populate `build/std`, run
 `python3 test-incremental.py` to check the native compiler's `build --incremental`
 mode. The test compares signed executables with clean builds after an edit,
-a failed build, repair and revert. The compiler keeps compiled batches between
-edits and relinks the full Mach-O file on each successful build. Use
+a failed build, repair and revert. It also builds the compiler's `memo` crate
+with a client that offers two different values for one key. Both sequential
+fills and a final read must return the first value. The compiler keeps
+compiled batches between edits and relinks the full Mach-O file on each
+successful build. Use
 `--baseline` for a clean comparison with the same generator. The default
 clean build uses the optimizer on arm64. Explicit `-O3` is incompatible with
 `--incremental` and `--watch`.

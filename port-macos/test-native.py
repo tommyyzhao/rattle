@@ -22,7 +22,12 @@ elif step == "interface":
     to.write_bytes(Path(args[args.index("--codegen-output") - 1]).read_bytes())
     Path(args[args.index("--codegen-output") + 1]).write_bytes(b"interface")
 else:
-    to.write_bytes(Path(args[-1]).read_bytes())
+    source = Path(args[-1])
+    to.write_bytes(source.read_bytes())
+    if step == "object" and os.getenv("EDIT_BODY"):
+        old = source.stat()
+        source.write_bytes(b"other")
+        os.utime(source, ns=(old.st_atime_ns, old.st_mtime_ns))
 '''
 
 class Cache(unittest.TestCase):
@@ -81,6 +86,38 @@ class Cache(unittest.TestCase):
                 self.assertIn(f", {steps} steps,", result.stdout)
                 for name in names:
                     self.assertTrue((self.root / f"out{count}/{name}.object").is_file())
+
+    def test_body_changed_during_object(self):
+        # The object saw the original bytes. A concurrent same-size edit
+        # with restored mtime must still prevent publication of its key.
+        self.build(4, EDIT_BODY="yes")
+        self.assertFalse((self.root / "out/example.object.key").exists())
+        self.build(2)
+        self.assertEqual(self.exe.read_text(), "first")
+        self.build(0)
+
+    def test_restored_body(self):
+        self.build(4)
+        body = self.root / "out/example.bodies"
+        old = body.stat()
+        body.write_bytes(b"other")
+        os.utime(body, ns=(old.st_atime_ns, old.st_mtime_ns))
+        self.build(1)
+        self.assertEqual(body.read_text(), "first")
+        self.build(0)
+        body.unlink()
+        self.build(1)
+        self.build(0)
+
+    def test_link_does_not_keep_symlink(self):
+        self.build(4)
+        saved = self.root / "saved"
+        self.exe.rename(saved)
+        self.exe.symlink_to(saved)
+        self.build(1)
+        self.assertFalse(self.exe.is_symlink())
+        self.assertEqual(self.exe.read_bytes(), saved.read_bytes())
+        self.build(0)
 
     def test_invalid_budget(self):
         for jobs in ("0", "-1", "bad"):

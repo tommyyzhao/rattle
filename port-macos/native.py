@@ -14,7 +14,7 @@ proved generator's, which is several times as large and slow.
 What a step wrote into FOLDER in an earlier run is kept if the compiler, the options, all that the step reads and what it
 wrote are still the same bytes, wherever FOLDER and TREE are. NAME.STEP.key has their hashes. A step reads the files that
 its options name, and its crate's `src`."""
-import functools, hashlib, os, subprocess, sys, time
+import hashlib, os, stat, subprocess, sys, time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 here = os.path.dirname(os.path.realpath(__file__))
@@ -54,13 +54,24 @@ def hash_of(path):
         return hashlib.sha256(repr([(os.path.relpath(f, path), hash_of(f)) for f in files]).encode()).hexdigest()
     with open(path, "rb") as file: return hashlib.file_digest(file, "sha256").hexdigest()
 
-@functools.cache
-def hash_at(path, inode, size, changed): return hash_of(path)
+# Only this invocation shares digests. In particular, an output verified by
+# its producer is usually an input to several later steps.
+digests = {}
 
-def input_hash(path):
-    """The same, without reading a file twice while it stays as it is."""
-    if os.path.isdir(path): return hash_of(path)
-    it = os.stat(path); return hash_at(path, it.st_ino, it.st_size, it.st_mtime_ns)
+def input_hash(path, *, optional=False, refresh=False):
+    try:
+        it = os.stat(path)
+    except (OSError, ValueError):
+        if optional: return None
+        raise
+    if stat.S_ISDIR(it.st_mode): return hash_of(path)
+    stamp = (it.st_dev, it.st_ino, it.st_size, it.st_mtime_ns, it.st_ctime_ns)
+    if not refresh:
+        cached = digests.get(path)
+        if cached and cached[0] == stamp: return cached[1]
+    digest = hash_of(path)
+    digests[path] = stamp, digest
+    return digest
 
 def run(name, step, *options, codegen=None):
     """With `codegen`, the step writes that file too."""
@@ -72,8 +83,10 @@ def run(name, step, *options, codegen=None):
         made = [f"{out}/{name}"]
     reads = [os.path.join(tree, os.path.dirname(o) if o == root else o) for o in options]
     words = [target, [o.replace(out, "") for o in options], bool(codegen)]
-    def inputs(): return hashlib.sha256(repr([words, input_hash(compiler), [input_hash(p) for p in reads if os.path.exists(p)]]).encode()).hexdigest()
-    def outputs(): return "".join("\n" + hash_of(f) for f in made)
+    def inputs():
+        files = [digest for p in reads if (digest := input_hash(p, optional=True)) is not None]
+        return hashlib.sha256(repr([words, input_hash(compiler), files]).encode()).hexdigest()
+    def outputs(): return "".join("\n" + input_hash(f, refresh=True) for f in made)
     before = inputs()
     if all(map(os.path.isfile, [key, *made])) and not any(os.path.islink(f) for f in made) and open(key).read() == before + outputs(): return
     # Without its key first, so that a run which stops here leaves nothing that the next one would keep.

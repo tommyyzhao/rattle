@@ -95,6 +95,9 @@ threads instead. Neither setting is a hard limit on resident memory.
 An unchanged native build checks the installed executable against the link
 key and skips the link if the inputs and output match. A changed library
 image, damaged executable or interrupted link forces a new link.
+Each invocation hashes the outputs it validates or writes. Later steps can
+reuse those digests while the file identity, size, modification time and
+change time match. The next invocation validates the bytes again.
 Run `python3 test-native.py` for the cache regression tests.
 
 Run `./compile.sh --incremental example.rt build/example` to build once and

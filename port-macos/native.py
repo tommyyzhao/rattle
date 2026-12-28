@@ -14,7 +14,7 @@ proved generator's, which is several times as large and slow.
 What a step wrote into FOLDER in an earlier run is kept if the compiler, the options, all that the step reads and what it
 wrote are still the same bytes, wherever FOLDER and TREE are. NAME.STEP.key has their hashes. A step reads the files that
 its options name, and its crate's `src`."""
-import hashlib, os, stat, subprocess, sys, time
+import hashlib, os, stat, subprocess, sys, tempfile, time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from threading import Lock
@@ -108,13 +108,23 @@ def run(name, step, *options, codegen=None, sources=None):
     # Without its key first, so that a run which stops here leaves nothing that the next one would keep.
     if os.path.exists(key): os.remove(key)
     ran.append(to)
-    if codegen: options = (*options, "--codegen-output", f"{out}/{name}.rtc")  # it takes no other ending
-    result = subprocess.run([compiler, step, "--library-crates", "core,os,access,heap,global,alloc,std",
-        "--crate-name", name, "--output", to, *target, *options], cwd=tree, capture_output=True, text=True)
+    def compile_step(output, *extra):
+        return subprocess.run([compiler, step, "--library-crates", "core,os,access,heap,global,alloc,std",
+            "--crate-name", name, "--output", output, *target, *options, *extra], cwd=tree, capture_output=True, text=True)
+    if codegen:
+        # A compiler failure must leave both installed interfaces intact.
+        # If interrupted between renames, the missing key forces a retry.
+        with tempfile.TemporaryDirectory(dir=out) as stage:
+            interface, rtc = f"{stage}/{name}.interface", f"{stage}/{name}.rtc"
+            result = compile_step(interface, "--codegen-output", rtc)
+            if not result.returncode:
+                os.replace(interface, to)
+                os.replace(rtc, codegen)
+    else:
+        result = compile_step(to)
     if result.returncode or result.stderr.strip():
         print(f"{name} {step}: exit {result.returncode}\n{result.stderr[-2000:]}", flush=True)
     if result.returncode: failed.append((name, step)); return
-    if codegen: os.replace(f"{out}/{name}.rtc", codegen)
     if step == "link":
         os.chmod(to, 0o755)
         os.replace(to, made[0])

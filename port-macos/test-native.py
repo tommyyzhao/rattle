@@ -21,7 +21,11 @@ if step == "link":
 elif step == "interface":
     source = Path(args[args.index("--codegen-output") - 1])
     to.write_bytes(source.read_bytes())
-    Path(args[args.index("--codegen-output") + 1]).write_bytes(b"interface")
+    codegen = Path(args[args.index("--codegen-output") + 1])
+    if os.getenv("BREAK_INTERFACE"):
+        codegen.write_bytes(b"partial")
+        sys.exit(1)
+    codegen.write_bytes(b"cg:" + source.read_bytes())
     if os.getenv("EDIT_SOURCE"):
         old = source.stat()
         replacement = source.with_suffix(".new")
@@ -60,6 +64,21 @@ class Cache(unittest.TestCase):
         else:
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn(f", {steps} steps,", result.stdout)
+
+    def test_failed_second_interface_write(self):
+        self.build(4)
+        out = self.exe.parent
+        before = set(out.iterdir())
+        self.src.write_text("second")
+        self.build(BREAK_INTERFACE="yes")
+        key = out / "example.interface.key"
+        self.assertEqual(set(out.iterdir()), before - {key})
+        self.assertEqual((out / "example.interface").read_bytes(), b"first")
+        self.assertEqual((out / "example.codegen-interface").read_bytes(), b"cg:first")
+        self.build(4)
+        self.assertEqual((out / "example.interface").read_bytes(), b"second")
+        self.assertEqual((out / "example.codegen-interface").read_bytes(), b"cg:second")
+        self.build(0)
 
     def test_installed_image(self):
         self.build(4)

@@ -62,8 +62,11 @@ Unknown routes and routes without neighbors produce empty lines.
 Malformed records fail before any output. The program reads the entire
 batch into memory.
 
-For up to eight queries the program scans the edges. Larger batches use
-an index in both directions, with route numbers assigned in sorted order.
+The program looks at the last few records to choose a plan. For up to
+eight queries it stores route-stop pairs and scans them. Larger batches
+group numeric stop IDs by route while parsing, so the index needs no
+separate copy of the edge list. Sorting routes before building the reverse
+index gives them numbers in output order.
 The cutoff is a heuristic. Force either plan with `--scan` or `--index`
 to compare their costs on the same input.
 

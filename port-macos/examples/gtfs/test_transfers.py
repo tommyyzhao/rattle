@@ -65,20 +65,26 @@ def check(exe, feeds):
              ("métro", "東"), ("métro", "駅"), ("A", "駅"), ("終", "東")]
     cases = [([], []), ([], ["missing"]), (edges, ["A", "Z", "missing", "métro", "A"]),
              ([(f"R{i}", "hub") for i in range(100)], ["R5", "R0"]), synthetic(2026016), *feeds]
+    # Exercise both sides of the plan cutoff with duplicate edges and
+    # repeated queries that must not inherit marks from an earlier result.
+    for n in (8, 9):
+        cases.append((edges * 64, (["A", "missing", "métro"] * 3)[:n]))
     for pairs, queries in cases:
         expected = oracle(pairs, queries)
         assert expected == sql(pairs, queries)
         data = batch(pairs, queries)
         for flags in ([], ["--scan"], ["--index"]):
-            for raw in (data, b"\n" + data.rstrip(b"\n").replace(b" ", b"\t").replace(b"\n", b"\r\n")):
+            for raw in (data, b"\n" + data.rstrip(b"\n").replace(b" ", b"\t").replace(b"\n", b"\r\n"),
+                        data.replace(b"\n", b"\n \t\n")):
                 result = subprocess.run([exe, *flags], input=raw, capture_output=True, timeout=20, check=True)
                 assert result.stdout == expected and not result.stderr, (flags, result.stdout[:100])
-    for bad in (b"E A", b"Q", b"Q A B", b"X A", b"Q A\nE A S", b"Q A\nQ \xff", b"E A S extra"):
+    for bad in (b"E A", b"Q", b"Q A B", b"X A", b"Q A\nE A S", b"Q A\nQ \xff", b"E A S extra",
+                b"E bad\n" + b"Q A\n" * 9, b"Q A\n" * 9 + b"E B C\n"):
         for flags in ([], ["--scan"], ["--index"]):
             result = subprocess.run([exe, *flags], input=bad, capture_output=True, timeout=10)
             assert result.returncode == 1 and not result.stdout, (bad, result)
     assert subprocess.run([exe, "--bad"], capture_output=True, timeout=10).returncode == 2
-    print(f"{len(cases)} batches, two encodings, automatic and forced plans, invalid inputs passed")
+    print(f"{len(cases)} batches, three layouts, automatic and forced plans, invalid inputs passed")
 
 
 if __name__ == "__main__":

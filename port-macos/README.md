@@ -41,8 +41,10 @@ Both `from-seed.sh` and `build-arm64.sh` check that every logic library
 the compiler embeds has readable AnTT sources. If you prepare the tree
 yourself for a compiler build with `native.py`, first run
 `python3 ../rattle/compiler/backend/arm64/layer.py --for-compiler`
-from this directory. Without that flag a partial tree is allowed for
-building applications with an existing compiler.
+from this directory. This regenerates the embedded launcher with the current
+call table even if source timestamps were restored. It replaces `build/launcher.hex`
+only after a successful build with different bytes. Without that flag a
+partial tree is allowed for building applications with an existing compiler.
 
 The native compiler in `build/rattle-a64` builds and links arm64 Mach-O
 executables. These two steps default to `aarch64-macos` and reject other
@@ -145,6 +147,8 @@ neither proof status nor equality of final theorem statements.
 
 ## Tests
 
+- On Apple Silicon, `python3 test-launcher.py` checks a call table edit with
+  a restored timestamp, unchanged output, stale output and a failed rebuild.
 - `python3 test-build-antt.py` uses a small offline Cargo project on
   macOS to check dependency edits, redirected output, Clang timestamps,
   independent checkout paths and a missing lockfile.

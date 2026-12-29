@@ -6,7 +6,8 @@ macOS, in port-macos/build/arm64, or x86-64 Linux, in port-macos/build/x86.
 For arm64, a file under `over/` stands in for the one at the same path in `rattle/`, or beside it, and `over/absent`
 names those that it doesn't have. x86-64 Linux has `rattle/` as it is. FOLDER/rattle is then a whole tree of sources,
 with what else a build or a proof reads beside it."""
-import os, subprocess, sys
+import os, subprocess, sys, tempfile
+from pathlib import Path
 import logic
 here = os.path.dirname(os.path.realpath(__file__))
 repo = os.path.realpath(f"{here}/../../../..")
@@ -19,7 +20,7 @@ def files(folder, skipping=(), *, required=False):
 
 def wanted(target, *, for_compiler=False):
     overlays = target == "aarch64-macos"
-    absent = set(open(f"{over}/absent").read().split()) if overlays else set()
+    absent = set(Path(over, "absent").read_text().split()) if overlays else set()
     links = {f"rattle/compiler/{f}": f"{repo}/rattle/compiler/{f}" for f in files(f"{repo}/rattle/compiler", (over,))}
     for f in files(over) if overlays else ():
         if f != "absent": links[f"rattle/{f}"] = f"{over}/{f}"
@@ -32,7 +33,7 @@ def wanted(target, *, for_compiler=False):
             links.setdefault(f"rattle/{name}/{f}", f"{repo}/rattle/{name}/{f}")
     for f in absent:  # upstream's own, or this fails
         assert links[f"rattle/{f}"].startswith(f"{repo}/rattle/"), f; del links[f"rattle/{f}"]
-    links["rattle/compiler/cli/src/launcher.hex"] = make_launcher()
+    links["rattle/compiler/cli/src/launcher.hex"] = make_launcher(for_compiler=for_compiler)
     # What Rattle's own build generates, but for the hashes of the logic, which are of this tree's.
     for f in files(f"{repo}/port-macos/seed/generated/build"):
         links[f"rattle/build/{f}"] = f"{repo}/port-macos/seed/generated/build/{f}"
@@ -43,14 +44,28 @@ def wanted(target, *, for_compiler=False):
 
 HASHES = "build/compiler/proving/logic-hashes/src/lib.rt"
 
-def make_launcher():
-    """The compiler puts this in each executable. Making it takes a C compiler, so a compiler that is built has it."""
-    to = f"{repo}/port-macos/build/launcher.hex"
-    sources = [f"{here}/gate/{f}" for f in ("gate.c", "make_calls.py", "build.sh")] + [f"{repo}/port-macos/rattle-arm64/src/runtime.c"]
-    if not os.path.exists(to) or any(os.path.getmtime(f) > os.path.getmtime(to) for f in sources):
-        os.makedirs(os.path.dirname(to), exist_ok=True)
-        subprocess.run([f"{here}/gate/build.sh", "--launcher", to], check=True)
-    return to
+def make_launcher(*, for_compiler=False):
+    """A new compiler embeds the launcher. An existing compiler already has its own copy."""
+    to = Path(repo, "port-macos/build/launcher.hex")
+    gate = Path(here, "gate")
+    if not for_compiler and to.is_file():
+        sources = [gate / f for f in ("gate.c", "make_calls.py", "build.sh")]
+        sources.append(Path(repo, "port-macos/rattle-arm64/src/runtime.c"))
+        calls = Path(here).parent / "runtime/src/calls.rt"
+        if calls.exists():  # A partial tree for applications may omit the compiler's call table.
+            sources.append(calls)
+        installed = to.stat().st_mtime_ns
+        if all(src.stat().st_mtime_ns <= installed for src in sources):
+            return str(to)
+    # Compiler builds must also see edits with restored timestamps. Keep the installed
+    # file untouched if generation fails or produces the same bytes.
+    to.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=to.parent) as work:
+        candidate = Path(work, "launcher.hex")
+        subprocess.run([gate / "build.sh", "--launcher", candidate], check=True)
+        if to.is_symlink() or not to.exists() or candidate.read_bytes() != to.read_bytes():
+            os.replace(candidate, to)
+    return str(to)
 
 FOLDERS = {"aarch64-macos": "arm64", "x86_64-linux": "x86"}
 

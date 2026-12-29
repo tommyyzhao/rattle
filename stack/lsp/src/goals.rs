@@ -63,6 +63,8 @@ pub struct Goal {
     pub facts: Vec<(String, String)>,
     pub notes: Vec<String>,
     pub paste: Vec<Paste>,
+    // Read-only Markdown, never a source for an answer edit.
+    unfolding: Option<String>,
 }
 
 /// An error or warning of a step that is not about a goal.
@@ -122,6 +124,7 @@ impl Report {
 /// protocol version leaves no reliable verdict, even if a footer follows.
 pub fn read(report: &str) -> Report {
     let mut read = Report::default();
+    let mut previews = Previews::default();
     for line in report.lines().filter(|line| !line.trim().is_empty()) {
         if read.end.is_some() {
             read.problem = Some("more output followed the final proof verdict");
@@ -137,7 +140,17 @@ pub fn read(report: &str) -> Report {
             read.problem = Some("the proof report has an unsupported version");
             continue;
         }
-        match line.get("reason").and_then(Value::as_str) {
+        let reason = line.get("reason").and_then(Value::as_str);
+        if matches!(reason, Some("goal" | "error")) {
+            previews.diagnostic(&line, reason == Some("goal"), read.goals.len());
+        }
+        match reason {
+            Some("unfold-suggestion") => {
+                if previews.broken || previews.attach(&line, &mut read.goals).is_none() {
+                    previews.broken = true;
+                    read.skipped += 1;
+                }
+            }
             Some("goal") => match goal(&line) {
                 Some(goal) => read.goals.push(goal),
                 None => {
@@ -173,7 +186,91 @@ pub fn read(report: &str) -> Report {
             }
         }
     }
+    // A later duplicate can make a previously accepted link ambiguous.
+    if previews.broken {
+        for goal in &mut read.goals {
+            goal.unfolding = None;
+        }
+    }
     read
+}
+
+/// IDs count goals and diagnostics together, from zero. Each theorem step
+/// emits its goals first, followed by its ordered series of unfolding probes.
+#[derive(Default)]
+struct Previews {
+    by_id: Vec<Option<(usize, String)>>,
+    first: usize,
+    prior: Vec<usize>,
+    broken: bool,
+}
+
+impl Previews {
+    fn diagnostic(&mut self, line: &Value, is_goal: bool, index: usize) {
+        if !self.prior.is_empty() {
+            self.first = self.by_id.len();
+            self.prior.clear();
+        }
+        if line.get("id").and_then(Value::as_f64) != Some(self.by_id.len() as f64) {
+            self.broken = true;
+        }
+        self.by_id.push(if is_goal { text(line, "crate").map(|name| (index, name)) } else { None });
+    }
+
+    fn attach(&mut self, line: &Value, goals: &mut [Goal]) -> Option<()> {
+        let n = line.get("goal_id")?.as_f64()?;
+        if n < self.first as f64 || n.fract() != 0.0 {
+            return None;
+        }
+        let id = n as usize;
+        let (index, crate_name) = self.by_id.get(id)?.as_ref()?;
+        let goal = goals.get_mut(*index)?;
+        if goal.unfolding.is_some() || crate_name.is_empty() || line.get("crate")?.as_str()? != crate_name
+            || line.get("declaration")?.as_str()? != goal.declaration || line.get("name")?.as_str()? != goal.name
+            || line.get("file")?.as_str()? != "proofs/Lib.antt"
+        {
+            return None;
+        }
+        let context = match line.get("requires_goal_ids") {
+            None => "Prerequisites unknown.".to_owned(),
+            Some(Value::Array(ids)) => {
+                if ids.len() != self.prior.len() {
+                    return None;
+                }
+                for (given, &expected) in ids.iter().zip(&self.prior) {
+                    if given.as_f64()? != expected as f64 || &self.by_id[expected].as_ref()?.1 != crate_name {
+                        return None;
+                    }
+                }
+                if ids.is_empty() {
+                    "No earlier blocks required.".to_owned()
+                } else {
+                    let names = self.prior.iter().map(usize::to_string).collect::<Vec<_>>().join(", ");
+                    format!("Requires goal IDs in order: {names}.")
+                }
+            }
+            _ => return None,
+        };
+        let probe = match line.get("provenance").and_then(|p| p.get("probe")).and_then(Value::as_str) {
+            Some("exit_zero") => "Probe exit_zero.",
+            Some("remaining_goals_text") => "Probe remaining_goals_text (inferred from diagnostics).",
+            _ => "Probe unknown.",
+        };
+        let module = line.get("module")?.as_str()?;
+        let spec = line.get("spec")?.as_str()?;
+        let block = line.get("text")?.as_str()?;
+        if module.trim().is_empty() || spec.trim().is_empty() || block.trim().is_empty() {
+            return None;
+        }
+        let (module, spec) = (one_line(module), one_line(spec));
+        let fence = "`".repeat(3.max(longest_run(block) + 1));
+        goal.unfolding = Some(format!(
+            "Unfolding preview for goal ID {id} in {}. Spec {spec} from {module}. {probe} {context}\n\n{fence}\n{block}\n{fence}",
+            one_line(crate_name)
+        ));
+        self.prior.push(id);
+        Some(())
+    }
 }
 
 fn text(line: &Value, name: &str) -> Option<String> {
@@ -215,6 +312,7 @@ fn goal(line: &Value) -> Option<Goal> {
         facts,
         notes,
         paste,
+        unfolding: None,
     })
 }
 
@@ -238,6 +336,10 @@ pub fn hover(goal: &Goal) -> String {
     }
     if !goal.notes.is_empty() {
         text.push_str(&format!("\n\n{}", goal.notes.join("\n\n")));
+    }
+    if let Some(preview) = &goal.unfolding {
+        text.push_str("\n\n");
+        text.push_str(preview);
     }
     text
 }

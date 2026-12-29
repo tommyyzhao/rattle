@@ -1361,6 +1361,70 @@ fn a_command_that_fails_after_reporting_success_cannot_claim_a_proof() {
 }
 
 #[test]
+fn unfolding_previews_follow_goal_ids_and_keep_edits_separate() {
+    let first = goal_line("a.rt", 1, 1, "open", "g", false);
+    let second = first.replace(r#""id":0"#, r#""id":2"#).replace("a.rt", "b.rt");
+    let warning = r#"{"version":1,"reason":"error","severity":"warning","id":1,"message":"note"}"#;
+    let block = r#"{"reason":"unfold-suggestion","version":1,"goal_id":0,"crate":"c","declaration":"f","name":"g","spec":"foo","module":"M","file":"proofs/Lib.antt","text":"first ``` block\n","requires_goal_ids":[],"provenance":{"probe":"remaining_goals_text"}}"#;
+    let next = block.replace("first", "second").replace("remaining_goals_text", "exit_zero")
+        .replace(r#""goal_id":0"#, r#""goal_id":2"#).replace("[]", "[0]");
+    let end = finished("refused").replace(r#""goals":1,"errors":0"#, r#""goals":2,"errors":1"#);
+    let stream = format!("{first}\n{warning}\n{second}\n{block}\n{next}\n{end}");
+    let report = read(&stream);
+    assert_eq!(report.verdict(Some(101)), Ok(Verdict::Refused));
+    assert_eq!(report.skipped, 0);
+    assert!(report.goals.iter().all(|g| g.paste.is_empty()));
+    let a = hover(&report.goals[0]);
+    let b = hover(&report.goals[1]);
+    assert!(a.contains("remaining_goals_text") && a.contains("````\nfirst") && !a.contains("second"), "{a}");
+    assert!(b.contains("exit_zero") && b.contains("second") && b.contains("Requires goal IDs in order: 0"), "{b}");
+    for bad in [
+        next.replace("[0]", "[1]"), next.replace("[0]", "[0,0]"), next.replace("[0]", "[]"),
+        next.replace("[0]", "[2]"), next.replace("[0]", "[0.5]"), next.replace("[0]", "[99]"),
+        next.replace(r#""goal_id":2"#, r#""goal_id":0"#), next.replace(r#""goal_id":2"#, r#""goal_id":1"#),
+        next.replace("Lib.antt", "Else.antt"), next.replace(r#""crate":"c""#, r#""crate":"d""#),
+        next.replace("foo", " "), next.replace(r#""module":"M""#, r#""module":"""#),
+        next.replace(r#""name":"g""#, r#""name":"h""#), next.replace(r#""declaration":"f""#, r#""declaration":"e""#),
+    ] {
+        let report = read(&stream.replace(&next, &bad));
+        assert_eq!(report.verdict(Some(101)), Ok(Verdict::Refused));
+        assert!(report.goals.iter().all(|g| !hover(g).contains("second")), "{bad}");
+    }
+    let legacy = block.split(r#","requires_goal_ids""#).next().unwrap();
+    let report = read(&format!("{first}\n{legacy}}}"));
+    let old = hover(&report.goals[0]);
+    assert!(old.contains("Prerequisites unknown") && old.contains("Probe unknown"), "{old}");
+
+    let third = second.replace(r#""id":2"#, r#""id":3"#).replace("b.rt", "c.rt");
+    let last = next.replace(r#""goal_id":2"#, r#""goal_id":3"#).replace("[0]", "[0,2]");
+    let ordered = format!("{first}\n{warning}\n{second}\n{third}\n{block}\n{next}\n{last}");
+    assert!(hover(&read(&ordered).goals[2]).contains("Requires goal IDs in order: 0, 2"));
+    let reversed = read(&ordered.replace("[0,2]", "[2,0]"));
+    assert!(reversed.goals.iter().all(|g| !hover(g).contains("Unfolding preview")));
+
+    // A later step reuses both names, but not the goal ID or prior imports.
+    let in_d = |s: &str| s.replace(r#""crate":"c""#, r#""crate":"d""#);
+    let other = in_d(&second);
+    let independent = in_d(&next).replace("[0]", "[]");
+    let separate = format!("{first}\n{block}\n{warning}\n{other}\n{independent}\n{end}");
+    let report = read(&separate);
+    assert_eq!(report.skipped, 0);
+    assert!(hover(&report.goals[0]).contains("first"));
+    assert!(hover(&report.goals[1]).contains("second"));
+    for malformed in [
+        separate.replace(&independent, &in_d(&next)),
+        separate.replace(&other, &other.replace(r#""id":2"#, r#""id":0"#)),
+        separate.replace(&block, &format!("{block}\n{block}")),
+        separate.replace(&first, &format!("{block}\n{first}")),
+        format!("{first}\n{warning}\n{other}\n{block}\n{}\n{end}", in_d(&next)),
+    ] {
+        let report = read(&malformed);
+        assert_eq!(report.verdict(Some(101)), Ok(Verdict::Refused));
+        assert!(report.goals.iter().all(|g| !hover(g).contains("Unfolding preview")), "{malformed}");
+    }
+}
+
+#[test]
 fn a_report_counts_repeated_goal_names_and_keeps_distinct_answers() {
     let first = goal_line("a.rt", 2, 3, "open", "g", true).replace("a < 255", "∀x:ℕ. x ≥ 0");
     let second = goal_line("b.rt", 2, 3, "open", "g", false).replace(r#""id":0"#, r#""id":1"#);

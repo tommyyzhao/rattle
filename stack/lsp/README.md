@@ -104,6 +104,16 @@ lsp --goals cargo rattle prove --message-format json -- rattle mir ...
   "Add the answer of goal ... to proofs/Lib.antt" puts the answer that the compiler printed into that file of
   the crate that the line is in: the imports after its `mod` line, the rest at its end, or the whole text in a
   new file if the editor can make one. Only the first goal of a function has its answer printed.
+- When the driver reports an unfolding suggestion, hover shows the proposed
+  block, its probe result and any earlier goal IDs it requires, in order.
+  A probe based on remaining diagnostics is labelled as an inference. Older
+  reports can leave the probe or prerequisites unknown. The preview is
+  read-only and the original goal stays open. Only the separate compiler
+  answer described above can supply an edit.
+  The server checks the run's diagnostic numbering, crate, declaration,
+  goal name and ordered prerequisites before showing previews. Ambiguous
+  or inconsistent links suppress previews for that run without hiding the
+  underlying diagnostics.
 - Like the check, the command comes from your editor's settings alone, and it writes to the workspace
   (`target/`).
 

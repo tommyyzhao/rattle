@@ -40,7 +40,7 @@ mod scratch;
 mod session;
 mod testing;
 
-pub use bodies::{Edited, KeptBodies, add_crossings};
+pub use bodies::{BodyEnvironment, Edited, KeptBodies, add_crossings};
 pub use codegen_interface::without_signatures;
 pub use error::{Diagnostic, Error, LackingField, Rule, Stop};
 pub use expansion::{Configuration, Platform};

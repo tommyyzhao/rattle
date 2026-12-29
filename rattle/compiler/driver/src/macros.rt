@@ -31,6 +31,10 @@ pub struct ExpandedBody {
 }
 
 impl ExpandedBody {
+    pub fn environment(&self) -> &[(String, bool, bool)] {
+        self.origins.environment()
+    }
+
     pub fn new(function: &Member, origins: Origins) -> Arc<Self> {
         let file = function.file().clone();
         Arc::new(ExpandedBody { file, origins })

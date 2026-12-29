@@ -134,6 +134,7 @@ pub fn lower_batches(
 ) -> Vec<Arc<checked::Checked>>
     ensures { length batches.now ≤ length result }
 {
+    scratch.environment = crate::bodies::BodyEnvironment::new();
     let mut group = Group {
         records_reads,
         ended: Vec::with_capacity(batches.len()),
@@ -255,7 +256,8 @@ fn end_batch(
         add_files(scope, scratch, id, &mut out);
     }
     let printed = replace(&mut scratch.printed, Vec::new());
-    let checked = out.finish(scratch.claims.clone(), printed);
+    let environment = replace(&mut scratch.environment, crate::bodies::BodyEnvironment::new());
+    let checked = out.finish(scratch.claims.clone(), printed, environment);
     scope.definitions.note_reads(&checked.reads);
     scratch.forget();
     checked

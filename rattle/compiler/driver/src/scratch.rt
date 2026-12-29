@@ -3,6 +3,7 @@
 
 //! The passes' buffers, which a thread reuses from one item to the next.
 
+use crate::bodies::BodyEnvironment;
 use crate::passes::Claim;
 use crate::passes::locations::Printed;
 use base::ItemId;
@@ -36,6 +37,7 @@ pub struct Scratch {
     pub(crate) claims: Vec<Claim>,
     /// Likewise, the locations that have been put in code.
     pub(crate) printed: Vec<Printed>,
+    pub(crate) environment: BodyEnvironment,
     /// The constant that each item's body was seen to wait for, so that its next user needn't check it.
     pub(crate) awaited: HashMap<ItemId, ItemId>,
 }
@@ -74,6 +76,7 @@ impl Scratch {
             claims: Vec::new(),
             awaited: HashMap::new(),
             printed: Vec::new(),
+            environment: BodyEnvironment::new(),
         })
     }
 
@@ -131,6 +134,7 @@ impl Scratch {
         self.claims.clear();
         self.awaited.clear();
         self.printed.clear();
+        self.environment = BodyEnvironment::new();
         self.borrowck.forget_items();
     }
 

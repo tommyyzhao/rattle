@@ -4,6 +4,7 @@
 //! The steps that write a crate's bodies, and an optimized object from those. Only `link` takes such an
 //! object, so it gets no verdict.
 
+use crate::contract_list::json::Object as Json;
 use crate::proved::worded;
 use crate::{config, notes};
 use base::ItemId;
@@ -13,6 +14,7 @@ use cli::header::Kind;
 use cli::steps::{add_own_versions, check_layouts, check_versions, open_for_linking};
 use cli::{disk, messages, render};
 use codegen::BuildError;
+use driver::{BodyEnvironment, Session};
 use limits::CompilationConfig;
 use link_versions::Versions;
 use mir_library::{Bodies, LoadError, Visible};
@@ -32,11 +34,19 @@ const BYTES_PER_WORKER: usize = 65536;
 #[never_panics]
 #[unconfined]
 pub fn bodies(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String> {
+    let mut environment = BodyEnvironment::new();
+    if arguments.body_env_json {
+        disk::remove_old(&format!("{}.env.json", arguments.output))?;
+    }
     if let Some(path) = arguments.export_output {
         disk::remove_old(path)?;
     }
     let (mut session, mut versions) = open_for_linking(arguments, pool)?;
-    let outcome = session.bodies_and_interfaces(pool);
+    let outcome = if arguments.body_env_json {
+        session.bodies_with_environment(pool, Some(&mut environment))
+    } else {
+        session.bodies_and_interfaces(pool)
+    };
     check_layouts(arguments, &session)?;
     let (bodies, interface, layouts) = match outcome {
         Ok(all) => all,
@@ -52,10 +62,51 @@ pub fn bodies(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String> {
         write_export(path, &versions, exported, arguments.limits)?;
     }
 
+    let mut outcome = exports::write(arguments.output, versions, arguments.limits, parts);
+    if arguments.body_env_json && outcome.is_ok() {
+        let report = body_environment(arguments, &session, &environment);
+        outcome = disk::write(&format!("{}.env.json", arguments.output), report.as_bytes());
+    }
     // The process is about to exit, so freeing these would only waste time.
-    let outcome = exports::write(arguments.output, versions, arguments.limits, parts);
     std::mem::forget((session, bodies));
     outcome
+}
+
+#[never_panics]
+fn body_environment(arguments: &Arguments<'_>, session: &Session, environment: &BodyEnvironment) -> String {
+    let (mut frames, mut count, mut missing) = (Vec::new(), 0usize, false);
+    for (batch, owner, reads) in &environment.frames {
+        let item = session.items().find(*owner);
+        missing = missing || item.is_none();
+        let mut lookups = Vec::new();
+        for (name, optional, present) in reads {
+            lookups.push(Json::new().text("name", name).flag("optional", *optional).flag("present", *present).end());
+            count = count.saturating_add(1);
+        }
+        frames.push(
+            Json::new()
+                .number("batch", *batch)
+                .text_or_null("crate", item.map(|it| it.krate()))
+                .text_or_null("path", item.map(|it| it.path().as_str()))
+                .list("lookups", &lookups)
+                .end(),
+        );
+    }
+    // Some calls written inside a body already expanded while loading headers.
+    let headers = crate::contract_list::header_environment(session);
+    Json::new()
+        .number("version", 1)
+        .text("scope", "retained-headers-and-completed-mir-expansions")
+        .text("crate", arguments.crate_name)
+        .text("target", arguments.target.name())
+        .flag("tests", !matches!(arguments.tests, driver::Tests::Erased))
+        .flag("truncated", environment.truncated)
+        .flag("unresolved_owner", missing)
+        .flag("whole_program", false)
+        .number("count", count.saturating_add(headers.len()))
+        .list("header_env_lookups", &headers)
+        .list("frames", &frames)
+        .end()
 }
 
 #[never_panics]

@@ -22,6 +22,41 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use types::{Implementation, Inline, Item, ItemKind, Items, Tested};
 
+/// Environment reads of completed expansion frames during MIR lowering.
+/// Keep repeats and absent optional reads. Never retain the variable's value.
+#[derive(Drop, PartialEq, Eq)]
+pub struct BodyEnvironment {
+    pub frames: Vec<(usize, ItemId, Vec<(String, bool, bool)>)>,
+    pub truncated: bool,
+    count: usize,
+    bytes: usize,
+}
+
+impl BodyEnvironment {
+    pub fn new() -> Self {
+        BodyEnvironment { frames: Vec::new(), truncated: false, count: 0, bytes: 0 }
+    }
+
+    /// Bound both the per-batch history and the combined report. Keep whole frames only.
+    pub(crate) fn note(&mut self, batch: usize, owner: ItemId, reads: &[(String, bool, bool)]) {
+        if self.truncated || reads.is_empty() {
+            return;
+        }
+        let count = self.count.saturating_add(reads.len());
+        let mut bytes = self.bytes;
+        for (name, _, _) in reads {
+            bytes = bytes.saturating_add(name.len());
+        }
+        if count > 4096 || bytes > 1048576 {
+            self.truncated = true;
+            return;
+        }
+        self.count = count;
+        self.bytes = bytes;
+        self.frames.push((batch, owner, reads.to_vec()));
+    }
+}
+
 impl Session {
     pub fn bodies(&mut self, pool: &Pool) -> Result<Bodies, Vec<Diagnostic>> {
         Ok(self.bodies_and_interfaces(pool)?.0)
@@ -32,7 +67,26 @@ impl Session {
         &mut self,
         pool: &Pool,
     ) -> Result<(Bodies, Interface, Arc<Unit>), Vec<Diagnostic>> {
+        self.bodies_with_environment(pool, None)
+    }
+
+    pub fn bodies_with_environment(
+        &mut self,
+        pool: &Pool,
+        environment: Option<&mut BodyEnvironment>,
+    ) -> Result<(Bodies, Interface, Arc<Unit>), Vec<Diagnostic>> {
         let batches = self.check_layouts(pool)?;
+        if let Some(report) = environment {
+            *report = BodyEnvironment::new();
+            for (index, batch) in batches.iter().enumerate() {
+                for (_, owner, reads) in &batch.environment.frames {
+                    report.note(index, *owner, reads);
+                }
+                if batch.environment.truncated {
+                    report.truncated = true;
+                }
+            }
+        }
         let (functions, declarations) = self.items_of_all(&batches, pool);
         let interface = self.interface_items(pool)?;
         let (mut roots, layouts) = self.named_roots(&interface, pool)?;

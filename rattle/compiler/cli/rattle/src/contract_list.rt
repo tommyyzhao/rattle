@@ -164,6 +164,21 @@ fn crate_line(arguments: &Arguments<'_>, session: &Session, texts: &Texts<'_>) -
             }
         }
     }
+    Object::line("crate")
+        .text("crate", arguments.crate_name)
+        .text("target", arguments.target.name())
+        .flag("tests", !matches!(arguments.tests, Tests::Erased))
+        .texts("marks", &marks)
+        .flag("unconfined", session.definitions().is_unconfined())
+        .list("files", &files)
+        .texts("included_files", &included)
+        .list("built_in_reads", &reads::list(texts))
+        .list("header_env_lookups", &header_environment(session))
+        .end()
+}
+
+#[never_panics]
+pub fn header_environment(session: &Session) -> Vec<String> {
     let mut environment = Vec::new();
     for expansion in session.expansions() {
         for (name, optional, present) in expansion.origins.environment() {
@@ -176,15 +191,5 @@ fn crate_line(arguments: &Arguments<'_>, session: &Session, texts: &Texts<'_>) -
             );
         }
     }
-    Object::line("crate")
-        .text("crate", arguments.crate_name)
-        .text("target", arguments.target.name())
-        .flag("tests", !matches!(arguments.tests, Tests::Erased))
-        .texts("marks", &marks)
-        .flag("unconfined", session.definitions().is_unconfined())
-        .list("files", &files)
-        .texts("included_files", &included)
-        .list("built_in_reads", &reads::list(texts))
-        .list("header_env_lookups", &environment)
-        .end()
+    environment
 }

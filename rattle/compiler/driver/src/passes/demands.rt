@@ -152,7 +152,11 @@ impl<'a> Machine<Task> for Demands<'a, '_, '_> {
             Frame::ArgumentInItem(found, out, arguments, needed) => {
                 return self.resume_item(found, out, arguments, needed, value);
             }
-            Frame::ExpandedItem(body, id, first) => return end_expansion(body, id, first, value),
+            Frame::ExpandedItem(body, id, first) => {
+                // The nested output may be discarded when computing a constant.
+                self.scratch.environment.note(0, id, body.environment());
+                return end_expansion(body, id, first, value);
+            }
             Frame::PromotedItem(outer) => return self.end_promotion(outer, value),
             Frame::ArgumentInNumber(file, number, out, arguments, needed) => {
                 return self.resume_number(file, number, out, arguments, needed, value);

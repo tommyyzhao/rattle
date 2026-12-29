@@ -42,6 +42,7 @@ pub struct Checked {
     pub(crate) promises: Vec<Promise>,
     /// The locations that its panics print. A one-shot build records none.
     pub(crate) printed: Vec<Printed>,
+    pub(crate) environment: crate::bodies::BodyEnvironment,
     ghost has_functions: { All (λ it. it.functions.end ≤ length unit.functions) parts },
     ghost has_declarations: {
         All (λ it. it.declarations.end ≤ length unit.declarations) parts
@@ -160,6 +161,7 @@ impl Checked {
                 .zip(other.holders.iter())
                 .all(|(a, b)| a.is_same(b))
             && self.printed == other.printed
+            && self.environment == other.environment
             && self.headers.len() == other.headers.len()
             && self
                 .headers
@@ -308,7 +310,12 @@ impl Gathering {
         lowered
     }
 
-    pub fn finish(self: Box<Self>, claims: Vec<Claim>, printed: Vec<Printed>) -> Checked {
+    pub fn finish(
+        self: Box<Self>,
+        claims: Vec<Claim>,
+        printed: Vec<Printed>,
+        environment: crate::bodies::BodyEnvironment,
+    ) -> Checked {
         let Gathering {
             lowered,
             failures,
@@ -346,6 +353,7 @@ impl Gathering {
             holders,
             promises,
             printed,
+            environment,
         }
     }
 }

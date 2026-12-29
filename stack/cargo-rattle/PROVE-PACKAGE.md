@@ -22,6 +22,12 @@ and no verdict record. An edit reverted between observations can go undetected.
 It says `Proved` only after every step has run and passed. A wrong body, a loop invariant that is too weak
 and a hole each give the compiler's message, no `Proved`, and exit status 101.
 
+By default, parallel proof steps use the smaller of the available CPU count and the tightest visible CPU
+quota rounded up to a whole thread. The driver checks the process affinity where available and walks from
+the current group to the root under `/sys/fs/cgroup` for v2 or its `cpu` and `cpu,cpuacct` directories for v1.
+Missing or malformed quotas are skipped. Use `-j N` to set the parallel thread count explicitly. Interface
+and body generation each use one thread.
+
 ## What a yes rests on
 
 - This compiler (`rattle`), which links AnTT. Neither is itself verified.

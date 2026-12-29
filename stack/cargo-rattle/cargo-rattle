@@ -8814,10 +8814,12 @@ def _cpu_limit(root="/sys/fs/cgroup", own="/proc/self/cgroup"):
         if len(parts) != 3:
             continue
         _, controllers, path = parts
-        names = controllers.split(",")
-        if controllers == "":  # cgroup 2: the folder of the group and each one above it
-            walk = [p for p in path.strip("/").split("/") if p]
-            for depth in range(len(walk), -1, -1):
+        if controllers and "cpu" not in controllers.split(","):
+            continue
+        # Both versions inherit limits. An unlimited leaf can have a capped parent.
+        walk = [p for p in path.strip("/").split("/") if p]
+        for depth in range(len(walk), -1, -1):
+            if controllers == "":  # cgroup 2
                 try:
                     with open(os.path.join(root, *walk[:depth], "cpu.max"), encoding="utf-8") as f:
                         words = f.read().split()
@@ -8825,10 +8827,9 @@ def _cpu_limit(root="/sys/fs/cgroup", own="/proc/self/cgroup"):
                         take(int(words[0]), int(words[1]))
                 except (OSError, ValueError):
                     pass
-        elif "cpu" in names:  # cgroup 1
-            walk = [p for p in path.strip("/").split("/") if p]
-            for depth in (len(walk), 0):
-                for base in {os.path.join(root, "cpu", *walk[:depth]), os.path.join(root, "cpu,cpuacct", *walk[:depth])}:
+            else:  # cgroup 1
+                for mount in ("cpu", "cpu,cpuacct"):
+                    base = os.path.join(root, mount, *walk[:depth])
                     try:
                         with open(os.path.join(base, "cpu.cfs_quota_us"), encoding="utf-8") as f:
                             quota = int(f.read())

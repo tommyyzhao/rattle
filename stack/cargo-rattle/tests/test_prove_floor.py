@@ -382,6 +382,27 @@ class Threads(unittest.TestCase):
                                 "4:cpu,cpuacct:/\n")
         self.assertIsNone(cargo_rattle._cpu_limit(root, own))
 
+    def test_cgroup_1_inherits_the_tightest_intermediate_quota(self):
+        for mount in ("cpu", "cpu,cpuacct"):
+            with self.subTest(mount=mount):
+                files = {}
+                for group, quota, period in [("", -1, 100000), ("/a", 75000, 50000),
+                                             ("/a/b", 400000, 100000), ("/a/b/c", -1, 100000)]:
+                    files[f"{mount}{group}/cpu.cfs_quota_us"] = str(quota)
+                    files[f"{mount}{group}/cpu.cfs_period_us"] = str(period)
+                root, own = self.cgroup(files, "3:cpu,cpuacct:/a/b/c\n")
+                self.assertEqual(cargo_rattle._cpu_limit(root, own), 2)
+
+    def test_cgroup_1_skips_unreadable_levels_and_combines_with_cgroup_2(self):
+        root, own = self.cgroup({
+            "cpu/a/b/cpu.cfs_quota_us": "bad",
+            "cpu/a/b/cpu.cfs_period_us": "100000",
+            "cpu/a/cpu.cfs_quota_us": "25000",
+            "cpu/a/cpu.cfs_period_us": "100000",
+            "cpu.max": "300000 100000",
+        }, "3:cpu:/a/b/c\n0::/\n")
+        self.assertEqual(cargo_rattle._cpu_limit(root, own), 1)
+
     def test_the_default_is_never_above_the_quota_or_the_processors_or_below_one(self):
         with mock.patch.object(cargo_rattle, "_cpu_limit", lambda: 2):
             self.assertLessEqual(cargo_rattle._default_threads(), 2)

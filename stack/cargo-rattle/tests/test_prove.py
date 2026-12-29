@@ -153,6 +153,20 @@ class ProveBase(Base):
 
 
 class Steps(ProveBase):
+    def test_proof_threads_follow_affinity_and_quota_unless_jobs_is_given(self):
+        pkg = self.package(self.work / "p", {"app": ("bin", ["std"], {})})
+        for cpus, flags, expected in [(16, [], "2"), (1, [], "1"), (16, ["-j", "6"], "6")]:
+            with self.subTest(cpus=cpus, flags=flags):
+                self.exec.calls.clear()
+                with mock.patch.object(os, "sched_getaffinity", create=True, return_value=set(range(cpus))), \
+                     mock.patch.object(cargo_rattle, "_cpu_limit", return_value=2):
+                    status, _, err = self.prove(pkg, "--no-cache", *flags)
+                self.assertEqual(status, 0, err)
+                self.assertIn("verdict", self.exec.steps())
+                for i, step in enumerate(self.exec.steps()):
+                    threads = "1" if step in ("interface", "bodies") else expected
+                    self.assertEqual(self.exec.words(i, "--threads"), [threads], step)
+
     def test_step_limit_reaches_proof_steps(self):
         pkg = self.package(self.work / "p", {
             "sift": ("lib", ["std"], {}),

@@ -41,9 +41,11 @@ These are tests, and no proof.
   the repository root. The test feeds synthetic lines through flag liveness, fusion
   and encoding. It runs the emitted words against a C reference for both float widths,
   including signed zeros, infinities and NaNs. A bare FCMP leaves C set on unordered
-  inputs. ADC and SBB need C clear in that case. The test also checks that supported
-  conditional sets still use the shorter comparison. It does not test whether the
-  front end or instruction selector produces a particular sequence.
+  inputs. ADC and SBB need C clear in that case, even after a conditional set,
+  conditional move or INC. The test checks both paths of conditional branches
+  with clang resolving local labels. When an integer comparison replaces carry
+  before ADC, the floating comparison should still use the shorter encoding.
+  These tests do not establish which sequences the instruction selector produces.
 
 - **Scalar atomics on Apple Silicon.** After building the native compiler and its source layer, run
   `RATTLE="$PWD/port-macos/build/native-o3/rattle" python3 port-macos/test-atomic.py` from the repository root.

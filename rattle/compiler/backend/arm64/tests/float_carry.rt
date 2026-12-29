@@ -5,9 +5,10 @@ mod flags;
 mod fuse;
 mod line;
 
+use ids::Label;
 use line::Line;
-use machine::{Float, Vreg, Width};
-use x64::{A64, AluOp, Coding, Cond, Imm, Inst, Keeps, Op, RAX, RCX, Rm, XMM0, Xm};
+use machine::{Float, Size, Vreg, Width};
+use x64::{A64, AluOp, Coding, Cond, Imm, Inst, Keeps, Op, RAX, RCX, Rel, Rm, UnaryOp, XMM0, Xm};
 use x64_asm::Item;
 
 fn plain(op: Op) -> Line {
@@ -15,54 +16,98 @@ fn plain(op: Op) -> Line {
 }
 
 fn check(f: Float, name: &str, reader: Op, expected: Keeps) {
+    sequence(f, name, &[plain(reader)], expected);
+}
+
+fn sequence(f: Float, name: &str, tail: &[Line], expected: Keeps) {
     // The first item gives the comparison a predecessor, as in a function body.
-    let lines = [
+    let mut lines = vec![
         Line::Item(fuse::NOTHING),
         plain(Op::Ucomis { f, a: XMM0, b: Xm::Xmm { xmm: Vreg { n: 1 } } }),
-        plain(reader),
     ];
-    let (needs, labels) = flags::needs(&lines, 0);
-    let mut items = [fuse::NOTHING; 3];
-    for i in 0..3 {
+    lines.extend_from_slice(tail);
+    let (needs, labels) = flags::needs(&lines, 2);
+    let mut items = vec![fuse::NOTHING; lines.len()];
+    for i in 0..lines.len() {
         items[i] = flags::coded(lines[i].item(), needs[i]).unwrap();
     }
     fuse::fuse(&mut items, &needs, &labels);
-    let Item::Inst { inst: Inst::A64 { form: A64::Coded { keeps, op } } } = items[1] else {
+    let Item::Inst { inst: Inst::A64 { form: A64::Coded { keeps, .. } } } = items[1] else {
         panic!("missing comparison");
     };
-    let words = x64_encode::words_of(&Inst::A64 { form: A64::Coded { keeps, op } }).unwrap();
     assert!(keeps == expected);
-    assert!(words.len == if expected == Keeps::Lean { 1 } else { 2 });
-    let Item::Inst { inst } = items[2] else {
-        panic!("missing reader");
-    };
-    let tail = x64_encode::words_of(&inst).unwrap();
-    assert!(tail.len > 0);
     let bits = if f == Float::F32 { 32 } else { 64 };
     println!(".globl _{}_{}", name, bits);
     println!("_{}_{}:", name, bits);
-    // Rattle uses X19 and X20 as scratch. Preserve them for the C caller.
-    println!("stp x19, x20, [sp, #-16]!");
-    for i in 0..words.len {
-        println!(".long {}", words.words[i]);
+    // The encoder uses X19-X22 as scratch, including X22 to save carry across INC.
+    println!("stp x19, x20, [sp, #-32]!");
+    println!("stp x21, x22, [sp, #16]");
+    for i in 1..items.len() {
+        match items[i] {
+            Item::Inst { inst } => {
+                let words = x64_encode::words_of(&inst).unwrap();
+                if i == 1 {
+                    assert!(words.len == if expected == Keeps::Lean { 1 } else { 2 });
+                } else {
+                    assert!(words.len > 0);
+                }
+                for j in 0..words.len {
+                    println!(".long {}", words.words[j]);
+                }
+            }
+            Item::Jcc { cond, to } => {
+                // Keep the encoder's inverted condition. Let clang relocate the following B.
+                let words = x64_encode::words_of(&Inst::Jcc { cond, to: Rel::Near { by: 0 } }).unwrap();
+                assert!(words.len == 2 && words.words[1] == 0x1400_0000);
+                println!(".long {}", words.words[0]);
+                println!("b L{}_{}_{}", name, bits, to.id);
+            }
+            Item::Jmp { to } => println!("b L{}_{}_{}", name, bits, to.id),
+            Item::Here { label } => println!("L{}_{}_{}:", name, bits, label.id),
+            _ => panic!("unexpected item"),
+        }
     }
-    for i in 0..tail.len {
-        println!(".long {}", tail.words[i]);
-    }
-    println!("ldp x19, x20, [sp], #16");
+    println!("ldp x21, x22, [sp, #16]");
+    println!("ldp x19, x20, [sp], #32");
     println!("ret");
 }
 
 fn cases(f: Float) {
     let dst = Rm::Reg { reg: RAX };
     // Unordered means x86 CF=1 but raw FCMP C=1. SBB needs the complement.
-    check(f, "sbb", Op::Alu { op: AluOp::Sbb, w: Width::W64, dst: RAX, src: Rm::Reg { reg: RCX } }, Keeps::Full);
+    let sbb = Op::Alu { op: AluOp::Sbb, w: Width::W64, dst: RAX, src: Rm::Reg { reg: RCX } };
+    let adc = Op::AluImm { op: AluOp::Adc, dst, imm: Imm::I64 { value: 0 } };
+    check(f, "sbb", sbb, Keeps::Full);
     check(f, "sbb32", Op::AluTo { op: AluOp::Sbb, w: Width::W32, dst, src: RCX }, Keeps::Full);
-    check(f, "adc0", Op::AluImm { op: AluOp::Adc, dst, imm: Imm::I64 { value: 0 } }, Keeps::Full);
+    check(f, "adc0", adc, Keeps::Full);
     check(f, "sbbneg", Op::AluImm { op: AluOp::Sbb, dst, imm: Imm::I32 { bits: 0xFFFF_FFFF } }, Keeps::Full);
     check(f, "sbbneg64", Op::AluImm { op: AluOp::Sbb, dst, imm: Imm::I64 { value: -1 } }, Keeps::Full);
     check(f, "below", Op::Set { cond: Cond::B, dst }, Keeps::Lean);
     check(f, "parity", Op::Set { cond: Cond::P, dst }, Keeps::Lean);
+
+    // Return the earlier condition in X1 and the later arithmetic in X0.
+    let parity = plain(Op::Set { cond: Cond::P, dst: Rm::Reg { reg: RCX } });
+    let below = plain(Op::Cmov { cond: Cond::B, s: Size::S64, dst: RCX, src: dst });
+    sequence(f, "set_adc", &[parity, plain(adc)], Keeps::Full);
+    sequence(f, "cmov_sbb", &[below, plain(sbb)], Keeps::Full);
+
+    // INC preserves carry. An integer comparison replaces it.
+    let inc = plain(Op::Unary { op: UnaryOp::Inc, w: Width::W64, dst });
+    let cmp = plain(Op::AluImm { op: AluOp::Cmp, dst, imm: Imm::I64 { value: 1 } });
+    sequence(f, "inc_adc", &[parity, inc, plain(adc)], Keeps::Full);
+    sequence(f, "cmp_adc", &[parity, cmp, plain(adc)], Keeps::Lean);
+
+    let carry = Label { id: 0 };
+    let done = Label { id: 1 };
+    let end = Line::Item(Item::Here { label: done });
+    sequence(f, "fallthrough", &[
+        Line::Item(Item::Jcc { cond: Cond::A, to: done }), plain(sbb), end,
+    ], Keeps::Full);
+    sequence(f, "taken", &[
+        Line::Item(Item::Jcc { cond: Cond::B, to: carry }),
+        Line::Item(Item::Jmp { to: done }),
+        Line::Item(Item::Here { label: carry }), plain(sbb), end,
+    ], Keeps::Full);
 }
 
 #[unconfined]

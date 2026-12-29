@@ -11,7 +11,7 @@ mkdir "$work/src"
 cp "$emit"/{elements,flags,fuse,line}.rt "$work/src/"
 cp float_carry.rt "$work/src/main.rt"
 python3 "$port/native.py" "$work/out" float_carry \
-    --extra "float_carry=$work/src/main.rt,core,machine,object,x64,x64_asm,x64_encode,std"
+    --extra "float_carry=$work/src/main.rt,core,ids,machine,object,x64,x64_asm,x64_encode,std"
 "$work/out/float_carry" > "$work/words.s"
 clang -O2 -Wall -Wextra -Werror float_carry.c "$work/words.s" -o "$work/run"
 "$work/run"

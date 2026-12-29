@@ -57,6 +57,7 @@ What to know before you use it:
 - The arm64 proofs haven't been run since the two trees were joined. Where a merge conflicted in a proof, roscopeco's side was kept.
 - `std::process::Command` is absent on macOS.
 - `object` takes the optimizing generator only with `--unproved`.
+- [Concurrency and progress](CONCURRENCY.md) explains the scheduling and memory-ordering assumptions for Linux x86-64 and macOS arm64.
 
 ## How it works
 

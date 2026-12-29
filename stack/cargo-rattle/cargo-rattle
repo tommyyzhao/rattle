@@ -77,6 +77,7 @@ if sys.version_info < (3, 11):
 import argparse
 import base64
 import copy as copy_module
+import decimal
 import errno
 import hashlib
 import io
@@ -12149,13 +12150,13 @@ def _problem_text(code):
 
 
 def watch_roots(project):
-    """(folders, files) whose contents decide a check: each crate's `src/`, its root file, and the
+    """(folders, files) for checking and proving each local crate, including its root file and the
     Rattle.json of the project and of each package that is a folder of yours. Packages that were
     downloaded are not looked at: they cannot change without Rattle.json changing."""
     folders, files = [], []
     for crate in project.crates.values():
         if crate.package.source == "path":
-            folders.append(Path(crate.folder) / "src")
+            folders.extend(Path(crate.folder) / part for part in ("src", "proofs", "specs", "lemmas"))
         files.append(Path(crate.root))
     for package in project.packages:
         files.append(Path(package.folder) / MANIFEST)
@@ -12320,12 +12321,63 @@ def _kill_tree(proc):
         pass
 
 
+def _watch_number(value, expected):
+    # Compare exact JSON numbers, including exponent forms. True is not version 1.
+    return type(value) in (int, decimal.Decimal) and value == expected
+
+
+class _WatchProof:
+    """Count the whole proof stream independently of the display tail."""
+
+    def __init__(self):
+        self.goals = self.errors = 0
+        self.problem = self.end = None
+        self.hard_error = False
+
+    def proof_line(self, raw):
+        if self.problem or not raw.strip():
+            return
+        if self.end is not None:
+            self.problem = "output after the final proof verdict"
+            return
+        try:
+            row = json.loads(raw.decode("utf-8"), object_pairs_hook=_pairs, parse_constant=_no_constant,
+                             parse_float=decimal.Decimal)
+        except (Refusal, ValueError, RecursionError, decimal.InvalidOperation):
+            self.problem = "invalid JSON in the proof report"
+            return
+        if not isinstance(row, dict) or not isinstance(row.get("reason"), str):
+            self.problem = "proof record without a reason"
+        elif not _watch_number(row.get("version"), PROVE_JSON_VERSION):
+            self.problem = "unsupported proof report version"
+        elif row["reason"] == "goal":
+            self.goals += 1
+        elif row["reason"] == "error":
+            self.errors += 1
+            self.hard_error |= row.get("severity") != "warning"
+        elif row["reason"] == "prove-finished":
+            self.end = row
+
+    def verdict(self, status):
+        if self.problem or self.end is None:
+            return None
+        end = self.end
+        if not (_watch_number(end.get("goals"), self.goals) and _watch_number(end.get("errors"), self.errors)
+                and status is not None and 0 <= status <= 255 and _watch_number(end.get("exit_status"), status)):
+            return None
+        verdict = end.get("verdict")
+        if verdict == "proved":
+            return "proved" if status == 0 and not self.goals and not self.hard_error else None
+        return verdict if status != 0 and verdict in ("refused", "failed", "timed_out") else None
+
+
 class _Phase:
     """A command that runs beside the watch (the program, the tests, a proof): its own process group, its output
-    kept to the last 200 lines, ended at once by `cancel`. It never prints."""
+    read as a proof report or kept as a tail for display, ended at once by `cancel`. It never prints."""
 
     def __init__(self, name, argv, cwd, limit=None):
         self.name, self.argv, self.cwd, self.limit = name, argv, cwd, limit
+        self.report = _WatchProof() if name == "prove" else None
         self.lines, self.status, self.seconds = [], None, 0.0
         self.cancelled = self.timed_out = False
         self.proc = self.thread = self.timer = None
@@ -12336,7 +12388,8 @@ class _Phase:
         kwargs = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
         try:
             self.proc = subprocess.Popen(self.argv, cwd=str(self.cwd), stdin=subprocess.DEVNULL,
-                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **kwargs)
+                                         stdout=subprocess.PIPE,
+                                         stderr=subprocess.DEVNULL if self.report else subprocess.STDOUT, **kwargs)
         except OSError as e:
             self.lines, self.status = ["could not start: %s" % e], 127
             self.done.set()
@@ -12355,6 +12408,9 @@ class _Phase:
 
     def _read(self):
         for raw in self.proc.stdout:
+            if self.report is not None:
+                self.report.proof_line(raw)
+                continue
             self.lines.append(raw.decode("utf-8", "replace").rstrip("\r\n"))
             if len(self.lines) > 400:
                 del self.lines[:200]
@@ -12598,7 +12654,7 @@ class Watch:
         threading.Thread(target=self._scan, args=(self.scan_id, res.project), daemon=True).start()
         self.prove_at = self.clock() + getattr(self.args, "prove_after", _PROVE_AFTER) if self.run_prove else None
 
-    def _scan(self, scan_id, project):
+    def _scan(self, scan_id, project, seconds=None):
         """The state of the proofs, read from the files (what `cargo rattle status` reads): in a thread, after the check was shown."""
         try:
             report = status_report(project, target_dir(project, self.args), compiler=getattr(self.args, "compiler", None))
@@ -12607,6 +12663,10 @@ class Watch:
             held = summary["proved"] + summary["proved-up-to"]
             if held and not summary["unproved"]:
                 proof = {"state": "proved", "functions": held, "up_to": summary["proved-up-to"]}
+                if seconds is not None:
+                    proof["seconds"] = seconds
+                if self.changed():
+                    return  # the next cycle will report on the edited files
                 kept = now
             else:
                 why = next((c["why"] for c in report["crates"] if c["state"] not in ("proved", "proved-up-to")), "")
@@ -12629,12 +12689,12 @@ class Watch:
             self.prove_at = None
             if IS_WINDOWS:
                 return
-            phase = self.phases["prove"] = _Phase("prove", self._command("prove", "--message-format", "json"),
-                                                  self.folder, 3600).start()
-            self.proof = {"state": "proving"}
-            self.dirty = True
-            # what the functions look like as the proof reads them, kept now, not when it ends: you may have typed since
-            threading.Thread(target=self._hashes_for_proof, args=(phase, self.result.project), daemon=True).start()
+            with self.lock:
+                self.scan_id += 1  # discard any status scan from before this proof started
+                self.proof = {"state": "proving"}
+                self.dirty = True
+            self.phases["prove"] = _Phase("prove", self._command("prove", "--message-format", "json"),
+                                          self.folder, 3600).start()
         with self.lock:
             for name, phase in self.phases.items():
                 if phase.done.is_set() and not getattr(phase, "shown", False):
@@ -12647,45 +12707,17 @@ class Watch:
             self.show_state() if self.json else self.show()
 
     def _prove_done(self, phase):
-        goals = errors = 0
-        verdict = None
-        for line in phase.lines:
-            if line.startswith("{"):
-                try:
-                    entry = json.loads(line)
-                except ValueError:
-                    continue
-                goals += entry.get("reason") == "goal"
-                errors += entry.get("reason") == "error"
-                if entry.get("reason") == "prove-finished":
-                    verdict = entry.get("verdict")
-        if verdict == "proved":
-            self.proof = {"state": "proved", "functions": None, "up_to": 0, "seconds": phase.seconds}
-            self.proved_hashes = getattr(phase, "hashes", None)
-            threading.Thread(target=self._count_proved, args=(self.scan_id, self.result.project), daemon=True).start()
+        report = phase.report
+        verdict = report.verdict(phase.status)
+        if phase.timed_out:
+            self.proof = {"state": "refused", "goals": report.goals, "errors": report.errors, "verdict": "timed_out"}
+        elif phase.cancelled or verdict is None:
+            self.proof = {"state": "unknown", "why": report.problem or "missing or inconsistent final proof verdict"}
+        elif verdict == "proved":
+            self.proof = {"state": "looking"}
+            threading.Thread(target=self._scan, args=(self.scan_id, self.result.project, phase.seconds), daemon=True).start()
         else:
-            self.proof = {"state": "refused", "goals": goals, "errors": errors, "verdict": verdict or "failed"}
-
-    def _count_proved(self, scan_id, project):
-        """After this watch's own proof: how many functions it covers and how many only up to assumptions, from the
-        files, so that the line says what `status` says."""
-        try:
-            summary = status_report(project, target_dir(project, self.args),
-                                    compiler=getattr(self.args, "compiler", None))["summary"]
-        except (OSError, ValueError, KeyError, IndexError, SystemExit):
-            return
-        held = summary["proved"] + summary["proved-up-to"]
-        with self.lock:
-            if scan_id == self.scan_id and self.proof.get("state") == "proved" and held and not summary["unproved"]:
-                self.proof.update(functions=held, up_to=summary["proved-up-to"])
-                self.dirty = True
-
-    def _hashes_for_proof(self, phase, project):
-        try:
-            report = status_report(project, target_dir(project, self.args), compiler=getattr(self.args, "compiler", None))
-            phase.hashes = _function_hashes(project, report)
-        except (OSError, ValueError, KeyError, IndexError, SystemExit):
-            pass
+            self.proof = {"state": "refused", "goals": report.goals, "errors": report.errors, "verdict": verdict}
 
     def stop_phases(self):
         for phase in list(self.phases.values()):

@@ -381,6 +381,10 @@ proof  NOT PROVED  changed since the proof: hello::double
   `NOT PROVED`, with the functions that state a contract and changed since the last proof (found by
   their lines, so a neighbor's comment may name one too). `--prove` runs `cargo rattle prove` beside the
   watch after 3 seconds without a save, and a save stops it (Linux only: nothing models Windows).
+  The watch includes each local crate's `src/`, `proofs/`, `specs/` and `lemmas/`. It reads the complete
+  proof report on standard output, checks the final counts and process exit status, then refreshes
+  coverage from the files before showing success. A missing or inconsistent report gives an unknown
+  state. Use this feedback while editing. It does not provide a hermetic proof record.
 - `--run` builds and runs the program after a check without errors (stopped after 10 seconds or by the
   next save); `--test` runs `cargo rattle test`. Each shows its own line (`run`, `test`) and the last
   lines of its output.
@@ -401,7 +405,7 @@ as `prove` does, with `version` 1 and `reason`: `error` (an error or warning, as
 name of its lint, such as `unused_variables`),
 `check-finished` (`verdict`: `checks`, `refused` or `failed`; `"proved": false` always; `errors`,
 `warnings`, `seconds`, `exit_status`), and for `watch` also `proof-state` (`state`: `looking`, `never`,
-`stale`, `proving`, `proved`, `refused`, with `changed`), `run-finished` and `test-finished`
+`stale`, `proving`, `proved`, `refused`, `unknown`, with `changed` when stale), `run-finished` and `test-finished`
 (`exit_status`, `output`) and `watch-stopped`. Each line of a `watch` has the `cycle` it belongs to. A
 reader skips a `reason` that it does not know.
 

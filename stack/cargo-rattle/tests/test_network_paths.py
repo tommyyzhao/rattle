@@ -67,7 +67,7 @@ class NetworkPaths(unittest.TestCase):
                       "read_releases",  # the list of releases, as it came over https
                       "_contract_lines",  # the contracts that the compiler lists; none of their paths is opened
                       "_theorem_resources",  # compiler diagnostic counts and limits only, no paths are followed
-                      "_prove_done",  # the JSON lines that `cargo rattle prove` printed, read by `watch --prove`
+                      "proof_line",  # the JSON lines that `cargo rattle prove` printed, read by `watch --prove`
                       "restore"}  # the seal of a kept proof cache: written by `prove` itself, in the user's own folder
 
     def test_no_manifest_is_read_in_a_way_that_skips_the_check(self):

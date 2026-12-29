@@ -339,6 +339,19 @@ class WarningTests(Case):
 
 
 class WatchTests(Case):
+    def test_proof_only_edits_are_watched(self):
+        roots = cargo_rattle.watch_roots(self._project())
+        for directory in ("proofs", "specs", "lemmas"):
+            before = cargo_rattle.watch_snapshot(roots)
+            path = self.folder / directory / "Lib.antt"
+            write(path, "mod Example\n")
+            created = cargo_rattle.watch_snapshot(roots)
+            self.assertTrue(cargo_rattle.snapshots_differ(before, created), directory)
+            write(path, "mod ChangedExample\n")
+            self.assertTrue(cargo_rattle.snapshots_differ(created, cargo_rattle.watch_snapshot(roots)))
+            path.unlink()
+            self.assertTrue(cargo_rattle.snapshots_differ(created, cargo_rattle.watch_snapshot(roots)))
+
     def test_the_first_screen_says_check_and_never_says_proved(self):
         w, shown, code = self.watch([])
         self.assertEqual(code, 0)
@@ -625,6 +638,61 @@ class ScreenTests(Case):
         self.assertTrue(drawn.endswith("\x1b[J"))
 
 
+class ProofPhaseTests(Case):
+    END = '{"reason":"prove-finished","version":1,"verdict":"proved","goals":0,"errors":0,"exit_status":0}'
+
+    def finish(self, stdout, status=0, stderr="", timed_out=False):
+        code = ("import sys\nsys.stdout.buffer.write(%r)\nsys.stderr.buffer.write(%r)\nsys.exit(%d)" %
+                (stdout if isinstance(stdout, bytes) else stdout.encode(), stderr.encode(), status))
+        phase = cargo_rattle._Phase("prove", [sys.executable, "-c", code], self.folder).start()
+        self.assertTrue(phase.done.wait(10))
+        phase.timed_out = timed_out
+        w = cargo_rattle.Watch(self.ns(), io.StringIO())
+        w.result = cargo_rattle.CheckResult()
+        w.result.ok = True
+        with mock.patch.object(threading, "Thread") as thread:
+            w._prove_done(phase)
+        return w.proof, thread.called
+
+    def test_a_success_line_cannot_outvote_a_failed_or_timed_out_process(self):
+        for status, expired in [(1, False), (0, True)]:
+            proof, started = self.finish(self.END, status, timed_out=expired)
+            self.assertFalse(started)
+            self.assertNotEqual(proof["state"], "proved")
+
+    def test_valid_success_is_rechecked_and_stderr_is_not_a_proof(self):
+        warning = '{"version":1,"reason":"error","severity":"warning"}\n'
+        future = '{"version":1,"reason":"future","extra":1}\n'
+        proof, started = self.finish(warning + future + self.END.replace('"errors":0', '"errors":1'),
+                                     stderr='{"version":2}\n')
+        self.assertTrue(started)
+        self.assertEqual(proof["state"], "looking")
+        self.assertFalse(self.finish("", stderr=self.END)[1])
+
+    def test_proof_stream_is_checked_in_full(self):
+        for text in [
+            self.END + "\n" + self.END, self.END + "\nextra", "{\n" + self.END,
+            self.END.replace('"version":1', '"version":1.00000000000000001'),
+            self.END.replace('"version":1', '"version":2,"version":1'),
+            self.END.replace('"goals":0', '"goals":false'), self.END.replace('"errors":0', '"errors":1'),
+            self.END.replace('"exit_status":0', '"exit_status":1'),
+            '{"version":2,"reason":"future"}\n' + self.END,
+            '{"version":1,"reason":"goal"}\n' + self.END.replace('"goals":0', '"goals":1'),
+            '{"version":1,"reason":"error","severity":"error"}\n' + self.END.replace('"errors":0', '"errors":1'),
+            b'\xff\n' + self.END.encode(), '[]\n' + self.END,
+        ]:
+            with self.subTest(text=text):
+                proof, started = self.finish(text)
+                self.assertFalse(started)
+                self.assertEqual(proof["state"], "unknown")
+
+    def test_a_long_refusal_counts_goals_outside_the_display_tail(self):
+        end = '{"reason":"prove-finished","version":1,"verdict":"refused","goals":401,"errors":0,"exit_status":101}'
+        proof, started = self.finish('{"version":1,"reason":"goal"}\n' * 401 + end, 101, "progress\n" * 401)
+        self.assertFalse(started)
+        self.assertEqual(proof, dict(state="refused", goals=401, errors=0, verdict="refused"))
+
+
 class PhaseTests(Case):
     def test_a_command_beside_the_watch_is_ended_by_cancel_with_its_children(self):
         code = "import subprocess,sys,time;subprocess.Popen([sys.executable,'-c','import time;time.sleep(60)']);time.sleep(60)"
@@ -768,12 +836,31 @@ class ProofWordsTests(Case):
 
     def test_after_the_proof_of_the_watch_itself_the_counts_come_from_the_files(self):
         w = self.scanned(self.SUMMARY)
-        w.proof = {"state": "proved", "functions": None, "up_to": 0, "seconds": 1.0}
+        w.proof = {"state": "looking"}
         report = {"summary": self.SUMMARY, "crates": [], "assumptions": []}
         with mock.patch.object(cargo_rattle, "status_report", lambda *a, **k: report), \
                 mock.patch.object(cargo_rattle, "target_dir", lambda *a: self.folder / "target"):
-            w._count_proved(w.scan_id, None)
-        self.assertEqual((w.proof["functions"], w.proof["up_to"]), (5, 2))
+            w._scan(w.scan_id, None, seconds=1.0)
+            self.assertEqual(w.proof["seconds"], 1.0)
+            self.assertEqual((w.proof["functions"], w.proof["up_to"]), (5, 2))
+            report["summary"] = dict(self.SUMMARY, unproved=1)
+            w._scan(w.scan_id, None, seconds=1.0)
+            self.assertEqual(w.proof["state"], "stale")
+            report["summary"] = self.SUMMARY
+            with mock.patch.object(w, "changed", return_value=True):
+                w._scan(w.scan_id, None, seconds=1.0)
+            self.assertEqual(w.proof["state"], "stale")
+
+    def test_starting_a_proof_invalidates_the_previous_status_scan(self):
+        w = self.scanned(self.SUMMARY)
+        old = w.scan_id
+        w.prove_at = w.clock() - 1
+        with mock.patch.object(cargo_rattle, "IS_WINDOWS", False), mock.patch.object(w, "show"), \
+                mock.patch.object(cargo_rattle._Phase, "start", lambda phase: phase):
+            w.tick()
+        with mock.patch.object(cargo_rattle, "target_dir", side_effect=OSError("late scan")):
+            w._scan(old, None)
+        self.assertEqual(w.proof["state"], "proving")
 
 
 class ClockTests(Case):

@@ -51,7 +51,9 @@ attempt() {
 warns() {
   attempt "$2" "${@:3}"
   local without=$status
-  attempt "$2" --lint-contracts "${@:3}"
+  attempt "$2" --lint-contracts --lint-contracts-json "${@:3}"
+  grep -Fq "\"code\":\"$1\"" "$work/app.theorem.lints.json"
+  grep -Fq '"status":"completed"' "$work/app.theorem.lints.json"
   grep -q "warning\[$1\]" "$work/errors" || { echo "expected warning[$1] for: $2"; cat "$work/errors"; exit 1; }
   [[ $status == "$without" ]] || { echo "a warning changed the status for: $2"; exit 1; }
   attempt "$2" "${@:3}"
@@ -60,7 +62,8 @@ warns() {
 
 # quiet SOURCE [OPTION...]: the lints ran, and found nothing
 quiet() {
-  attempt "$1" --lint-contracts "${@:2}"
+  attempt "$1" --lint-contracts --lint-contracts-json "${@:2}"
+  grep -Fq '"status":"completed","count":0,"findings":[]' "$work/app.theorem.lints.json"
   grep -q 'found nothing to warn of' "$work/errors" || { echo "expected no warning for: $1"; cat "$work/errors"; exit 1; }
 }
 
@@ -104,7 +107,8 @@ quiet "$color #[allow(unqualified_constructor, reason = \"a test\")] fn f(x: Opt
 cleared="fn f(v: &mut [u8]) -> usize ensures { result ≡ length v.old } { v.fill(0); v.len() } $main"
 attempt "$cleared" --lint-contracts
 ! grep -q 'warning' "$work/errors" || { echo "unmentioned_new without its option"; exit 1; }
-attempt "$cleared" --lint-contracts --lint-contracts-more
+attempt "$cleared" --lint-contracts --lint-contracts-more --lint-contracts-json
+grep -Fq '"code":"unmentioned_new"' "$work/app.theorem.lints.json"
 grep -q 'warning\[unmentioned_new\]' "$work/errors" || { echo "expected warning[unmentioned_new]"; cat "$work/errors"; exit 1; }
 grep -q '`v.new ≡ …`' "$work/errors" || { echo "expected the note to name v.new"; cat "$work/errors"; exit 1; }
 quiet "fn f(v: &mut [u8]) -> usize ensures { (result ≡ length v.old) × (length v.new ≡ length v.old) } { v.fill(0); v.len() } $main" --lint-contracts-more
@@ -142,7 +146,9 @@ warns always_true "#[allow(unmet_requires, reason = \"a test\")] fn f(x: u8) -> 
 # A result that no clause speaks of is often meant, so it takes the second option.
 attempt "fn f(x: &mut u8) -> u8 ensures { x.new ≡ x.old } { 7 } $main" --lint-contracts
 ! grep -q 'warning' "$work/errors" || { echo "unmentioned_result without its option"; exit 1; }
-attempt "fn f(x: &mut u8) -> u8 ensures { x.new ≡ x.old } { 7 } $main" --lint-contracts --lint-contracts-more
+attempt "fn f(x: &mut u8) -> u8 ensures { x.new ≡ x.old } { 7 } $main" --lint-contracts --lint-contracts-more --lint-contracts-json
+grep -Fq '"code":"unmentioned_result"' "$work/app.theorem.lints.json"
+grep -Fq '"clause":null' "$work/app.theorem.lints.json"
 grep -q 'warning\[unmentioned_result\]' "$work/errors" || { echo "expected warning[unmentioned_result]"; cat "$work/errors"; exit 1; }
 quiet "fn f(x: &mut u8) -> u8 ensures { result ≡ 7 × x.new ≡ x.old } { 7 } $main" --lint-contracts-more
 quiet "fn f(x: &mut u8) ensures { x.new ≡ x.old } { } $main" --lint-contracts-more
@@ -155,6 +161,15 @@ quiet "fn is_ok(r: &Result<u8, u8>) -> bool
   fn unwrap_or(r: Result<u8, u8>, default: u8) -> u8
   ensures { result ≡ elim r [ Ok value ↦ value | Err _ ↦ default ] } { match r { Ok(v) => v, Err(_) => default } }
   $main" --lint-contracts-more
+
+# A skipped test harness and a failure before lint are distinct from a completed check.
+attempt "$main" --tests --lint-contracts --lint-contracts-json
+grep -Fq '"status":"no-tests"' "$work/app.theorem.lints.json"
+attempt 'fn broken(' --lint-contracts --lint-contracts-json
+[[ $status != 0 && ! -e "$work/app.theorem.lints.json" ]]
+attempt "$main" --lint-contracts-json
+[[ $status != 0 ]]
+grep -Fq 'needs `--lint-contracts`' "$work/errors"
 
 # Only the theorem step takes the options.
 if proving_step contracts app "$work/app.rt" --lint-contracts 2> "$work/errors" || ! grep -q 'takes `--lint-contracts`' "$work/errors"; then

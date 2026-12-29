@@ -320,12 +320,52 @@ fn given_twice(krate: &str) -> String {
     format!("error: there are two contracts files for `{krate}`")
 }
 
+/// The report belongs to this invocation, even if the proof later refuses.
+#[unconfined]
+fn write_lints(
+    arguments: &Arguments<'_>,
+    status: &str,
+    findings: &[(String, lints::Warning)],
+) -> Result<(), String> {
+    use crate::contract_list::json::Object;
+    let mut rows = Vec::new();
+    for (file, warning) in findings {
+        let row = Object::new()
+            .text("code", warning.code)
+            .text("file", file)
+            .text("function", &warning.function)
+            .number("start", warning.span.start() as usize)
+            .number("length", warning.span.len() as usize);
+        let row = match warning.clause {
+            Some(index) => row.number("clause", index),
+            None => row.json("clause", "null"),
+        };
+        rows.push(row.end());
+    }
+    let report = Object::new()
+        .number("version", 1)
+        .text("crate", arguments.crate_name)
+        .flag("tests", arguments.tests == Tests::Kept)
+        .text("mode", if arguments.lints_more { "more" } else { "basic" })
+        .text("status", status)
+        .number("count", rows.len())
+        .list("findings", &rows)
+        .end();
+    disk::write(&format!("{}.lints.json", arguments.output), report.as_bytes())
+}
+
 #[unconfined]
 pub fn theorem(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String>
     panics_only_if { AnttMayPanic }
 {
+    if arguments.lints_json {
+        disk::remove_old(&format!("{}.lints.json", arguments.output))?;
+    }
     // Every proved build runs this with `--tests` too. With no tests there is no harness to read the output.
     if arguments.tests == Tests::Kept && !crate::testing::has_test_code(arguments, pool)? {
+        if arguments.lints_json {
+            write_lints(arguments, "no-tests", &[])?;
+        }
         return disk::write(arguments.output, &[]);
     }
 
@@ -339,7 +379,10 @@ pub fn theorem(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String>
 
     // A warning never changes what is proved, so this comes before the proving and returns nothing of it.
     if arguments.lints_contracts {
-        lints::report(&session, arguments.lints_more)?;
+        let findings = lints::report(&session, arguments.lints_more, arguments.lints_json)?;
+        if arguments.lints_json {
+            write_lints(arguments, "completed", &findings)?;
+        }
     }
 
     let mir = whole_crate(&batches);

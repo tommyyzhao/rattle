@@ -8,7 +8,7 @@
 //! the list.
 
 mod functions;
-mod json;
+pub mod json;
 mod names;
 mod places;
 mod reads;

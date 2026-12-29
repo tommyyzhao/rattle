@@ -153,6 +153,80 @@ LOOP_SOURCE = "".join("    // line %d\n" % n for n in range(1, 21)) + "fn count_
     "".join("    // line %d\n" % n for n in range(28, 30)) + "    count\n}\n"
 
 
+class ContractLint(JsonBase):
+    def report(self, command, cwd, env, what):
+        result = self.exec(command, cwd, env, what)
+        if command[1] != "theorem":
+            self.assertNotIn("--lint-contracts-json", command)
+            return result
+        self.assertIn("--lint-contracts", command)
+        self.assertIn("--lint-contracts-json", command)
+        tests = "--tests" in command
+        path = Path(command[command.index("--output") + 1] + ".lints.json")
+        self.assertFalse(path.exists())
+        finding = dict(file="src/main.rt", function="f", code="always_true", clause=0, start=3, length=5)
+        data = dict(version=1, crate=command[command.index("--crate-name") + 1], tests=tests,
+                    mode="more" if "--lint-contracts-more" in command else "basic",
+                    status="no-tests" if tests else "completed",
+                    count=0 if tests else 1, findings=[] if tests else [finding])
+        path.write_text(json.dumps(data))
+        return result
+
+    def test_fresh_reports_on_normal_and_warm_library_and_binary_proofs(self):
+        self.pkg = self.package(self.work / "both", {"liba": ("lib", ["std"], {}), "app": ("bin", ["liba"], {})})
+        with mock.patch.object(cargo_rattle, "_prove_exec", self.report):
+            for mode in ("basic", "basic", "more"):
+                status, out, err = self.json("--lint-contracts", mode)
+                self.assertEqual(status, 0, err)
+                end = lines_of(out)[-1]
+                self.assertEqual(end["verdict"], "proved")
+                steps = end["contract_lint"]["steps"]
+                record = json.loads((self.pkg / "target/prove/record.json").read_text())
+                self.assertEqual(record["contract_lint"], end["contract_lint"])
+                self.assertEqual([(s["crate"], s["status"], s["count"]) for s in steps],
+                                 [(c, status, count) for c in ("liba", "app")
+                                  for status, count in (("no-tests", 0), ("completed", 1))])
+                self.assertTrue(all(s["mode"] == mode for s in steps))
+
+    def test_missing_report_refuses_success_but_keeps_failure_status(self):
+        for fail in (None, "theorem"):
+            self.exec.fail_on = fail
+            status, out, err = self.json("--lint-contracts", "basic")
+            self.assertNotEqual(status, 0, err)
+            end = lines_of(out)[-1]
+            self.assertEqual(end["verdict"], "refused")
+            self.assertEqual(end["contract_lint"]["steps"], [
+                {"crate": "mid", "tests": True, "status": "unavailable"}])
+
+    def test_completed_findings_survive_a_later_refusal(self):
+        self.exec.fail_on = "verdict"
+        with mock.patch.object(cargo_rattle, "_prove_exec", self.report):
+            status, out, err = self.json("--lint-contracts", "basic")
+        self.assertNotEqual(status, 0)
+        step = lines_of(out)[-1]["contract_lint"]["steps"][-1]
+        self.assertEqual(step["findings"][0]["code"], "always_true")
+
+    def test_invalid_or_mismatched_reports_are_never_clean(self):
+        path = self.work / "report"
+        valid = dict(version=1, crate="a", mode="basic", status="completed", tests=False, count=0, findings=[])
+        def read(text):
+            path.write_text(text)
+            return cargo_rattle._contract_lint_report(path, "a", False, "basic", str)
+        self.assertEqual(read(json.dumps(valid)), valid)
+        for bad in (dict(crate="b"), dict(version=True), dict(count=False), dict(count=1),
+                    dict(tests=0), dict(mode="more"), dict(status="no-tests"), dict(status="unknown"),
+                    dict(count=1, findings=[{}]), dict(findings=None)):
+            self.assertIsNone(read(json.dumps({**valid, **bad})))
+        self.assertIsNone(read('{"count":0,' + json.dumps(valid)[1:]))
+        self.assertIsNone(read(json.dumps(valid)[:-1]))
+        row = dict(file="a.rt", function="f", code="always_true", clause=1, start=0, length=4)
+        for bad in (dict(code="unknown"), dict(code="unmentioned_result", clause=None), dict(clause=None),
+                    dict(length=-1), dict(start=True), dict(file=""), dict(function=[])):
+            self.assertIsNone(read(json.dumps(dict(valid, count=1, findings=[{**row, **bad}]))))
+        repeated = dict(valid, count=2, findings=[row, row])
+        self.assertEqual(read(json.dumps(repeated)), repeated)
+
+
 class Page(JsonBase):
     def test_the_example_of_the_page_is_what_prove_prints_for_its_text(self):
         (source,), (text,), (example,) = fences("rattle"), fences("text"), fences("json")

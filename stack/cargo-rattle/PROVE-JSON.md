@@ -132,6 +132,42 @@ is `"proved"`. A stream with no `prove-finished` line was cut off.
 checks run only on a whole program, so a yes says less of those libraries. The key
 is present only when there is such a library. `--check-kit` prints no JSON.
 
+### Contract warnings
+
+Use `cargo rattle prove --message-format json --lint-contracts basic` or
+`--lint-contracts more`. The second mode also checks for unmentioned results
+and unmentioned new values. Without this option the field is absent and
+consumers have no contract lint evidence. Source warnings from `check` are separate.
+
+The optional `contract_lint` object on `prove-finished` has `version` 1,
+`mode` and `steps` in invocation order. Each entry identifies the project
+`crate` and whether it was compiled with `tests`. A run that stops early may
+have only a prefix of the expected steps. Require both scopes for every
+expected project crate before accepting coverage.
+When a successful run writes `target/prove/record.json`, it includes the
+same object beside the compiler, kit and program input hashes. Enabling
+lint does not change the proof cache policy.
+
+* `completed` reports the producer's `version`, `mode`, `count` and `findings`.
+  Only a completed check with zero findings means the enabled rules were quiet.
+* `no-tests` means there was no test harness and the compiler skipped that pass.
+* `unavailable` means the driver received no valid report. An otherwise
+  successful step with missing or invalid evidence stops the proof run.
+
+Each finding has a lint `code`, `file`, bare `function` name, and zero-based
+`start` and `length` in bytes of the compiler's source buffer. The `clause`
+index is zero-based within the function. Function-wide findings use null
+and the span of an anchor clause. Preserve repeated findings in order.
+Diagnostics can also appear in the human-readable warning stream.
+
+The compiler writes `OUTPUT.lints.json` on `theorem --lint-contracts
+--lint-contracts-json`, optionally with `--lint-contracts-more`. Each
+invocation collects its own report, including on a warm proof run. Lint
+finishes before proving, so a refusal can carry completed findings.
+These are source heuristics on declared modules. Async functions are skipped
+and reasoned suppressions apply. This field does not cover prebuilt crates,
+certify a statement hash or establish that a contract is strong enough.
+
 ### Foreign declarations
 
 On a successful run this fork includes `foreign_scan` in the final line and in

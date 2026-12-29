@@ -130,6 +130,7 @@ options:
                             The warnings change no verdict
   --lint-contracts-more     with --lint-contracts, also warn of a function whose ensures never mention
                             its result. That is often meant, so it is off by default
+  --lint-contracts-json     with --lint-contracts, write findings beside the theorem output as .lints.json
   --records FILE            the .contracts.records of each crate below, even indirectly, which make a
                             trial over its cache faster
   --unproved-module MODULE  prove only as much of it as the other modules use
@@ -291,6 +292,7 @@ pub struct Arguments<'a> {
     pub skips_callees: bool,
     pub lints_contracts: bool,
     pub lints_more: bool,
+    pub lints_json: bool,
     pub writes_mir: bool,
     pub refuses_fallback: bool,
     asks_for_notes: bool,
@@ -367,6 +369,7 @@ impl<'a> Arguments<'a> {
             skips_callees: false,
             lints_contracts: false,
             lints_more: false,
+            lints_json: false,
             writes_mir: false,
             refuses_fallback: false,
             asks_for_notes: false,
@@ -442,6 +445,8 @@ impl<'a> Arguments<'a> {
                 arguments.lints_contracts = true;
             } else if word.as_str() == "--lint-contracts-more" {
                 arguments.lints_more = true;
+            } else if word.as_str() == "--lint-contracts-json" {
+                arguments.lints_json = true;
             } else if word.as_str() == "--no-fallback" {
                 arguments.refuses_fallback = true;
             } else if let Some((_, value)) = words.next() {
@@ -502,6 +507,9 @@ impl<'a> Arguments<'a> {
         }
         if arguments.lints_more && !arguments.lints_contracts {
             return Err(String::from("error: `--lint-contracts-more` needs `--lint-contracts`"));
+        }
+        if arguments.lints_json && !arguments.lints_contracts {
+            return Err(String::from("error: `--lint-contracts-json` needs `--lint-contracts`"));
         }
         if arguments.skips_callees && (!arguments.is_trial || arguments.only.is_empty()) {
             return Err(String::from("error: `--no-callees` needs `--trial` and `--only`"));

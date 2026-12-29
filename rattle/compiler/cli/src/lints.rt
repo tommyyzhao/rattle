@@ -53,13 +53,18 @@ const LOOSE: [&str; 7] = ["→", "×", "⊎", "λ", "↦", ":", "."];
 
 #[derive(Drop)]
 pub struct Warning {
+    pub code: &'static str,
+    pub function: String,
+    /// Zero-based within the function. A function-wide warning only has an anchor.
+    pub clause: Option<usize>,
     pub span: Span,
     pub message: String,
 }
 
 /// Prints a warning for each weak contract of the crate's own modules. It is for the `theorem` step.
 #[unconfined]
-pub fn report(session: &Session, is_more: bool) -> Result<(), String> {
+pub fn report(session: &Session, is_more: bool, retain: bool) -> Result<Vec<(String, Warning)>, String> {
+    let mut retained = Vec::new();
     let mut constants = BTreeSet::new();
     for (position, module) in session.modules().iter().enumerate() {
         if session.is_declared(position) {
@@ -80,10 +85,13 @@ pub fn report(session: &Session, is_more: bool) -> Result<(), String> {
             is_more,
         );
         found.sort_by_key(|it| it.span.start());
-        for warning in &found {
+        for warning in found {
             count = count.saturating_add(1);
             let shown = render::excerpt(module.path(), module.source(), warning.span, None);
             crate::disk::warn(&format!("{}\n{shown}", warning.message))?;
+            if retain {
+                retained.push((String::from(module.path()), warning));
+            }
         }
     }
     if count == 0 {
@@ -95,7 +103,7 @@ pub fn report(session: &Session, is_more: bool) -> Result<(), String> {
              #[allow(NAME, reason = \"WHY\")] on the function"
         ))?;
     }
-    Ok(())
+    Ok(retained)
 }
 
 /// The names of the `const`s that a crate's modules declare outside impls and traits.
@@ -207,6 +215,9 @@ fn check_function(
         if is_plain && keyword == "ensures" && silenced & ALWAYS_TRUE == 0 {
             if let Some(why) = always_true(&words) {
                 found.push(Warning {
+                    code: "always_true",
+                    function: String::from(name),
+                    clause: Some(index),
                     span: text.span(),
                     message: format!(
                         "warning[always_true]: this `ensures` clause of `{name}` is true whatever `{name}` does, \
@@ -223,6 +234,9 @@ fn check_function(
         {
             if let Some(why) = never_true(&words) {
                 found.push(Warning {
+                    code: "unmet_requires",
+                    function: String::from(name),
+                    clause: Some(index),
                     span: text.span(),
                     message: format!(
                         "warning[unmet_requires]: this `requires` clause of `{name}` can never be met, so no call \
@@ -236,6 +250,9 @@ fn check_function(
         if silenced & SHADOWED_CONSTANT == 0 {
             for shadowed in shadowed_constants(&words, constants) {
                 found.push(Warning {
+                    code: "shadowed_constant",
+                    function: String::from(name),
+                    clause: Some(index),
                     span: text.span(),
                     message: format!(
                         "warning[shadowed_constant]: in this clause of `{name}`, `{shadowed}` in a pattern binds a \
@@ -249,6 +266,9 @@ fn check_function(
         if is_plain && keyword == "ensures" && silenced & BLIND_EQUALITY == 0 {
             for pair in blind_equalities(&words, &blind) {
                 found.push(Warning {
+                    code: "blind_equality",
+                    function: String::from(name),
+                    clause: Some(index),
                     span: text.span(),
                     message: format!(
                         "warning[blind_equality]: this `ensures` clause of `{name}` says {pair} are equal, but a clause \
@@ -261,6 +281,9 @@ fn check_function(
         if silenced & UNQUALIFIED_CONSTRUCTOR == 0 {
             for bare in bare_constructors(&words, imported) {
                 found.push(Warning {
+                    code: "unqualified_constructor",
+                    function: String::from(name),
+                    clause: Some(index),
                     span: text.span(),
                     message: format!(
                         "warning[unqualified_constructor]: in this clause of `{name}`, `{bare}` in a pattern is no \
@@ -279,6 +302,9 @@ fn check_function(
         && let Some(span) = first_io
     {
         found.push(Warning {
+            code: "io_without_always",
+            function: String::from(name),
+            clause: None,
             span,
             message: format!(
                 "warning[io_without_always]: `{name}` has an `io` clause but no `always io`, so it may do any IO \
@@ -297,6 +323,9 @@ fn check_function(
         for changed in changed_parameters(function, source) {
             if names_word(&ensures_text, &changed, "old") && !names_word(&ensures_text, &changed, "new") {
                 found.push(Warning {
+                    code: "unmentioned_new",
+                    function: String::from(name),
+                    clause: None,
                     span,
                     message: format!(
                         "warning[unmentioned_new]: the `ensures` clauses of `{name}` speak of `{changed}.old` but none says \
@@ -316,6 +345,9 @@ fn check_function(
         && let Some(span) = first_ensures
     {
         found.push(Warning {
+            code: "unmentioned_result",
+            function: String::from(name),
+            clause: None,
             span,
             message: format!(
                 "warning[unmentioned_result]: no `ensures` clause of `{name}` says anything of `result`, so \

@@ -9415,6 +9415,40 @@ class ProveCache:
             pass
 
 
+_CONTRACT_CLAUSE_LINTS = {"always_true", "unmet_requires", "shadowed_constant",
+                          "blind_equality", "unqualified_constructor"}
+_CONTRACT_MORE_LINTS = {"unmentioned_new", "unmentioned_result"}
+
+
+def _contract_lint_report(path, name, tests, mode, shown):
+    """Accept only a complete report from this theorem invocation. Never parse the diagnostic prose."""
+    try:
+        data = _DECODER.decode(path.read_text(encoding="utf-8").strip())
+    except (Refusal, OSError, ValueError, RecursionError):
+        return None
+    if (not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] != 1
+            or data.get("crate") != name or data.get("tests") is not tests or data.get("mode") != mode
+            or type(data.get("count")) is not int or not isinstance(data.get("findings"), list)
+            or data["count"] != len(data["findings"])
+            or not (data.get("status") == "completed" or
+                    (tests and data.get("status") == "no-tests" and not data["findings"]))):
+        return None
+    for row in data["findings"]:
+        if (not isinstance(row, dict) or not isinstance(row.get("code"), str)
+                or not all(isinstance(row.get(k), str) and row[k] for k in ("file", "function"))
+                or not all(type(row.get(k)) is int and row[k] >= 0 for k in ("start", "length"))
+                or "clause" not in row):
+            return None
+        if row["code"] in _CONTRACT_CLAUSE_LINTS:
+            if type(row["clause"]) is not int or row["clause"] < 0:
+                return None
+        elif row["clause"] is not None or not (row["code"] == "io_without_always" or
+                                                (mode == "more" and row["code"] in _CONTRACT_MORE_LINTS)):
+            return None
+        row["file"] = shown(row["file"])
+    return data
+
+
 class Prove:
     def __init__(self, args):
         if IS_WINDOWS:  # first, so that no one is asked for a package or a compiler to no end
@@ -9454,6 +9488,8 @@ class Prove:
         self.alone = []  # the libraries that no program with a verdict uses: they were proved, and in no program
         self.step_failed = False  # a step ran and said no: the message above it is the compiler's
         self.reporter = JsonReport(self.source_line, self.shown)
+        if getattr(args, "lint_contracts", None):
+            self.reporter.contract_lint = {"version": 1, "mode": args.lint_contracts, "steps": []}
         if getattr(args, "message_format", "human") == "json":
             self.json = self.reporter
         self.current_crate = None
@@ -9478,6 +9514,20 @@ class Prove:
     def run_step(self, argv, cwd, what, outputs):
         """Run one step. It has to end with status 0 and leave each of `outputs`, or this stops."""
         self.planned += 1
+        # The kit's recheck recipe must run unchanged. Only project theorem
+        # invocations have a selected crate and a driver-owned sidecar.
+        lint = self.reporter.contract_lint if argv[0] == "theorem" and self.current_crate is not None else None
+        if lint is not None:
+            name, tests = self.current_crate, "--tests" in argv
+            sidecar = Path(str(outputs[0]) + ".lints.json")
+            lint["steps"].append({"crate": name, "tests": tests, "status": "unavailable"})
+            try:
+                sidecar.unlink(missing_ok=True)
+            except OSError as error:
+                raise Refused("cannot clear the contract lint report for %s: %s" % (what, error))
+            argv = argv + ["--lint-contracts", "--lint-contracts-json"]
+            if lint["mode"] == "more":
+                argv.append("--lint-contracts-more")
         step_limit = getattr(self.args, "step_limit", None)
         if step_limit is not None and argv[0] in ("logic", "contracts", "theorem", "typing", "verdict"):
             argv = argv + ["--step-limit", step_limit]
@@ -9492,6 +9542,12 @@ class Prove:
             else:
                 self.cache.keep(*kept)  # a step that ended, well or refused, has left a cache that is whole
         text = out_text, err_text
+        if lint is not None:
+            report = _contract_lint_report(sidecar, name, tests, lint["mode"], self.shown)
+            if report is not None:
+                lint["steps"][-1] = report
+            elif status == 0:
+                raise Refused("missing or invalid contract lint report for %s" % what)
         if status != 0:
             self.print_text(text)
             if status == _STEP_LIMIT:
@@ -10218,6 +10274,8 @@ class Prove:
                              "named": None if any(v is None for v in lists.values()) else lists}
         record = {"format": RECORD_FORMAT, "compiler_sha256": self.kit.data["compiler_sha256"],
                   "kit_sha256": self.kit.json_sha, "programs": entries, "foreign_scan": self.foreign_scan}
+        if self.reporter.contract_lint is not None:
+            record["contract_lint"] = self.reporter.contract_lint
         if self.cache is not None and self.cache.reused:
             record["reused"] = self.cache.reused  # steps that took what an earlier run kept (see `status`)
         if self.fresh:
@@ -10434,6 +10492,7 @@ class JsonReport:
         self.read_line, self.shown = read_line, shown  # a line of a source file, a path as the crate's own
         self.out = out or sys.stdout
         self.ids = self.goals = self.errors = 0
+        self.contract_lint = None
         self.crate = None
         self.broken_by = None  # (function, how, goal, block) -> the entry of `broken by`, or None
         self.goal_ids = {}  # (crate, function, goal_name) -> unique id in this step, or None if ambiguous
@@ -10520,6 +10579,8 @@ class JsonReport:
     def finish(self, verdict, exit_status, message=None, foreign_scan=None, alone=None, compiler_returncode=None):
         line = {"reason": "prove-finished", "verdict": verdict, "exit_status": exit_status,
                 "goals": self.goals, "errors": self.errors, "message": message}
+        if self.contract_lint is not None:
+            line["contract_lint"] = self.contract_lint
         if compiler_returncode is not None:
             line["compiler_returncode"] = compiler_returncode
         if verdict == "timed_out":
@@ -11526,6 +11587,8 @@ def cmd_prove(args):
     if unfold_seconds is not None and (not math.isfinite(unfold_seconds) or unfold_seconds < 0):
         die("--unfold-seconds must be a non-negative number")
     if getattr(args, "check_kit", False):
+        if getattr(args, "lint_contracts", None):
+            die("--check-kit does not run contract lints")
         if step_limit is not None:
             die("--check-kit does not take --step-limit")
         compiler = compiler_or_die(getattr(args, "compiler", None))
@@ -17105,6 +17168,8 @@ def main():
     p.add_argument("--message-format", choices=("human", "json"), default="human",
                    help="json: one JSON object per line on standard output, a line for each open goal "
                    "and a last one for the end (stack/cargo-rattle/PROVE-JSON.md); the status lines stay on stderr")
+    p.add_argument("--lint-contracts", choices=("basic", "more"),
+                   help="run contract warnings on each theorem and include the findings in the JSON verdict")
     p.add_argument("--no-values", action="store_true", help="do not say the values that a refused goal shows")
     p.add_argument("--no-unfold", action="store_true", help="do not try unfolding crate specs on open goals")
     p.add_argument("--unfold-seconds", type=float, metavar="SECONDS", default=_UNFOLD_SECONDS,

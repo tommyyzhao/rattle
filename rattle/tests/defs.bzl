@@ -199,7 +199,8 @@ cd "$(dirname {source})"
 status=$?
 want=1
 # A limit that an option sets ends a step with 3 and not with 1, which is a refusal.
-{{ grep -q '`--max-' $root/{expected} && grep -q '` allows' $root/{expected}; }} || grep -q 'for `--search-depth`' $root/{expected} && want=3
+# Ignore quoted options in source excerpts and notes.
+grep -Eq '^error(\\[[^]]+\\])?: .*(`--max-[a-z0-9-]+` allows|for `--search-depth`)' $root/{expected} && want=3
 [ $status = $want ] && diff -u $root/{expected} $TEST_TMPDIR/errors
 """.format(command = " ".join(words), source = source.short_path, expected = expected.short_path)
     return _script(ctx, text, [rattle, source, expected] + interfaces + layouts)

@@ -8,6 +8,27 @@ use base::{ItemId, SourceFile, Span, checked};
 use driver::{Diagnostic, Session};
 use syntax::TokenKind;
 
+/// Only an error heading can report an option limit. Excerpts and notes can
+/// quote the same words, even in a comment on an unrelated source error.
+#[never_panics]
+pub(crate) fn is_limit(report: &str) -> bool {
+    for line in report.lines() {
+        if !line.starts_with("error: ") && !line.starts_with("error[") {
+            continue;
+        }
+        if line.contains("for `--search-depth`") {
+            return true;
+        }
+        if let Some((_, rest)) = line.split_once("`--max-")
+            && let Some((_, after)) = rest.split_once('`')
+            && after.starts_with(" allows")
+        {
+            return true;
+        }
+    }
+    false
+}
+
 pub fn errors(session: &Session, errors: &[Diagnostic]) -> String {
     let mut report = String::new();
     for found in errors.iter().take(limits::MAX_PRINTED_ERRORS) {

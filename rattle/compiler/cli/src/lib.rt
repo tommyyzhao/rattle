@@ -64,11 +64,6 @@ pub const EDITED_STATUS: u8 = 4;
 /// `--search-depth`.
 pub const LIMIT_STATUS: u8 = 3;
 
-#[never_panics]
-fn is_limit(report: &str) -> bool {
-    (report.contains("`--max-") && report.contains("` allows")) || report.contains("for `--search-depth`")
-}
-
 #[unconfined]
 pub fn finish(outcome: Result<(), String>) -> ExitCode {
     match outcome {
@@ -79,7 +74,7 @@ pub fn finish(outcome: Result<(), String>) -> ExitCode {
             if report.starts_with(EDITED_DURING) {
                 return ExitCode::from(EDITED_STATUS);
             }
-            if is_limit(&report) {
+            if render::is_limit(&report) {
                 return ExitCode::from(LIMIT_STATUS);
             }
             ExitCode::FAILURE

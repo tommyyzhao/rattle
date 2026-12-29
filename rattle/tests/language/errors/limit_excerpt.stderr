@@ -1,0 +1,13 @@
+error: nothing named `Missing` is in scope
+ --> limit_excerpt.rt:4:17
+  |
+4 | pub fn first(x: Missing) {} // `--max-macro-depth` allows
+  |                 ^^^^^^^
+
+error: nothing named `Unknown` is in scope
+ --> limit_excerpt.rt:5:18
+  |
+5 | pub fn second(x: Unknown) {} // for `--search-depth`
+  |                  ^^^^^^^
+
+found 2 errors

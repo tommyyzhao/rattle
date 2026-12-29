@@ -39,6 +39,10 @@ Slot 8 keeps its first share live while slot 7 cycles through all 255
 generations. Each time slot 7 reopens, the example checks that both the
 first receipt and the immediately preceding receipt are stale. Slot 8 can
 still release and reopen for the same owner after slot 7 is exhausted.
+It then retains a share after the original handle is released. In the
+next generation it transfers the first handle and retains the new one.
+Both operations exercise the rights of a nonzero ticket while the slot
+still has capacity.
 
 This is a single-threaded, in-memory example. Owner zero is reserved.
 The caller must assign unique slot IDs and must never restart a generation

@@ -97,7 +97,30 @@ fn main() {
     release(&mut other, other_first);
     let reopened = other.open(1).unwrap();
     assert!(!other.live(independent) && other.live(reopened.receipt()));
+
+    // A retained share can itself retain, even after the opener leaves.
+    let child = other.retain(&reopened).unwrap();
+    let opener = reopened.receipt();
     release(&mut other, reopened);
+    let sibling = other.retain(&child).unwrap();
+    assert!(!other.live(opener) && other.count() == 2);
+    assert!(other.live(child.receipt()) && other.live(sibling.receipt()));
+    expect_none(other.retain(&child));
+    release(&mut other, child);
+    release(&mut other, sibling);
+
+    // Transferring the first ticket leaves room for one share of the new owner.
+    let source = other.open(1).unwrap();
+    let spent = source.receipt();
+    let target = match other.transfer(source, 2) {
+        Ok(handle) => handle,
+        Err(_original) => panic!("expected transfer"),
+    };
+    let share = other.retain(&target).unwrap();
+    assert!(!other.live(spent) && target.owner() == 2 && share.owner() == 2);
+    assert!(other.count() == 2 && other.live(target.receipt()) && other.live(share.receipt()));
+    release(&mut other, target);
+    release(&mut other, share);
     assert!(other.count() == 0 && book.count() == 0);
     println!("255 generations, 0 live handles");
 }

@@ -75,6 +75,9 @@ The journal uses shared locks for readers and exclusive locks for writers.
 All participants must cooperate and keep the same file in place. A writer
 holds the lock from before replay through `write_all` and `sync_all`.
 After a failed write or a lost response, read the file before retrying.
+Check the prior history, record position and exact event. A timer and the
+next activity can share an attempt digit, as in `F1T2S2`. Never change an
+attempt digit to make a stale retry succeed.
 The CRC detects accidental damage. A lost suffix of complete records
 looks like an earlier history. The program does not sync the parent
 directory on creation or guarantee survival of a power loss.
@@ -84,7 +87,11 @@ every valid history, cuts a longest history at every byte and checks
 recovery and repair. It flips every bit at every cut of a second record.
 Changing an S to a C before any checksum byte arrives can leave a valid
 partial record. The test checks all 1,040 distinct valid torn histories
-and rejects trailing bytes after each terminal outcome. It races two
+and rejects trailing bytes after each terminal outcome. For every legal
+append it replaces a different torn event, retries from every incomplete
+byte image of that replacement and checks that a full write followed by a
+duplicate leaves the file unchanged. These are restart tests on prepared
+files. They do not simulate storage failures. The test also races two
 writers creating the same file and checks conflicting writers behind a
 held lock on both an empty journal and a torn first record.
 

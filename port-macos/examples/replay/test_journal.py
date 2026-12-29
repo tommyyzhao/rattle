@@ -42,6 +42,37 @@ def check(exe, path):
             assert path.read_bytes() == encode(history)
         call(want=history)
 
+    # A replacement may itself tear. Once the old tail is truncated, all
+    # earlier cuts with the same complete prefix lead to the same byte image.
+    siblings = {}
+    for history in valid:
+        if history:
+            siblings.setdefault(history[:-2], []).append(history)
+    retries = 0
+    for prefix, choices in siblings.items():
+        for index, history in enumerate(choices):
+            # Start with a different legal event missing its last CRC byte.
+            other = choices[index - 1]
+            assert other != history
+            path.write_bytes(encode(other)[:-1])
+            event = history[-2:]
+            call(event, want=history)
+            committed = path.read_bytes()
+            assert committed == encode(history)
+
+            # Lost acknowledgement after a complete write. Replaying the
+            # exact event must fail without advancing the workflow twice.
+            call(event)
+            assert path.read_bytes() == committed
+            for cut in range(9):
+                # Crash just after truncation, or part way through writing
+                # the replacement. Retry from that image in a fresh process.
+                path.write_bytes(committed[:len(committed) - 9 + cut])
+                call(event, want=history)
+                assert path.read_bytes() == committed, (prefix, event, cut)
+                retries += 1
+    assert retries == (len(valid) - 1) * 9
+
     longest = max(valid, key=len)
     whole = encode(longest)
     assert len(whole) == 15 * 9
@@ -162,7 +193,8 @@ def check(exe, path):
     race(b"", ("S1", "F1"))
     race(encode("S1")[:4], ("S1", "F1"))
     print(f"{len(valid)} histories, {len(whole)} cuts and byte flips, "
-          f"360 final-record mutations, {len(partial)} partial records, terminal tails and writers passed")
+          f"360 final-record mutations, {len(partial)} partial records, {retries} interrupted retries, "
+          f"{len(valid) - 1} lost acknowledgements, terminal tails and writers passed")
 
 
 if __name__ == "__main__":

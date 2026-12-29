@@ -7697,6 +7697,18 @@ def _scan_text(scan, file, folder, text, path, defaults, root_folder, read, in_t
             i = end
         return outer, inner, i
 
+    def macro_item(i):
+        """An item macro can start with a path, including a leading ::."""
+        if i < n and lexemes[i][0] == "::":
+            i += 1
+        while i + 1 < n and re.fullmatch(r"(?:r#)?[A-Za-z_]\w*", lexemes[i][0]):
+            if lexemes[i + 1][0] == "!":
+                return True
+            if lexemes[i + 1][0] != "::":
+                break
+            i += 2
+        return False
+
     def items(i, folder, path, flags, in_test, until_brace, trail, doubt):
         while i < n:
             if lexemes[i][0] == "}":
@@ -7732,7 +7744,7 @@ def _scan_text(scan, file, folder, text, path, defaults, root_folder, read, in_t
                 if j < n and lexemes[j][0].startswith('"'):
                     abi, j = lexemes[j][0].strip('"'), j + 1
                 if j < n and lexemes[j][0] == "{":
-                    # An extern block: each `fn` in it is declared here and defined elsewhere.
+                    # An extern block declares functions defined elsewhere.
                     i = foreign_block(j, path, abi)
                     continue
                 i = j  # `extern "C" fn name() {..}` is defined here, so it reads as a fn
@@ -7789,28 +7801,35 @@ def _scan_text(scan, file, folder, text, path, defaults, root_folder, read, in_t
                 else:
                     i = j + 1
                 continue
-            if word == "macro_rules":
-                scan.macros += 1
-                i = skip_item(i)
-                continue
-            if i + 1 < n and lexemes[i + 1][0] == "!" and re.fullmatch(r"[A-Za-z_]\w*", word or ""):
+            if word == "macro_rules" or macro_item(i):
                 scan.macros += 1  # a call at item level may write functions
-                i = skip_item(i)
-                continue
             i = skip_item(i)
         return i
 
     def foreign_block(i, path, abi):
-        """The `fn`s of the extern block that opens at lexemes[i]. Returns the index after it."""
+        """Read only declarations, skipping callback types and unexpanded macro arguments."""
         end = skip_balanced(i)
         j = i + 1
         while j < end - 1:
-            if lexemes[j][0] == "fn" and j + 1 < end:
-                name, line = lexemes[j + 1][0], lexemes[j + 1][1]
-                fn = _Function(name, path + [name], rel, line)
-                fn.kind, fn.abi, fn.has_body = "foreign", abi, False
-                if abi not in _NOT_FOREIGN:  # `extern "Rattle"` is defined in a crate below
-                    scan.functions.append(fn)
+            _, _, j = attributes(j)
+            if macro_item(j):
+                scan.macros += 1
+                j = skip_item(j)
+                continue
+            # Only a named fn declares a function. A return type may itself be
+            # `extern "C" fn(...)`, and parameters and contract clauses are groups.
+            while j < end - 1 and lexemes[j][0] != ";":
+                word = lexemes[j][0]
+                if word in ("(", "[", "{"):
+                    j = skip_balanced(j)
+                    continue
+                if word == "fn" and j + 1 < end - 1 and lexemes[j + 1][0] != "(":
+                    name, line = lexemes[j + 1]
+                    fn = _Function(name, path + [name], rel, line)
+                    fn.kind, fn.abi, fn.has_body = "foreign", abi, False
+                    if abi not in _NOT_FOREIGN:  # `extern "Rattle"` is defined in a crate below
+                        scan.functions.append(fn)
+                j += 1
             j += 1
         return end
 

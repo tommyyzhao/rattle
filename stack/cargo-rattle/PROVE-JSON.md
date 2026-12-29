@@ -140,8 +140,11 @@ The scope is the union for the run, without any claim about call reachability.
 | `unavailable` | The scanner could not read the root or failed. All three other fields are null. |
 
 `names` lists qualified foreign function names in source order by file and line.
+For example, `fn apply(cb: extern "C" fn(u64));` in a foreign block contributes
+only `apply`. A callback type does not declare a second function.
 `problems` counts reported scan problems. `macros` counts macro definitions and
-item calls skipped by the scanner. The existing `assumed` list combines the
+item calls skipped by the scanner, including qualified calls such as
+`dep::declare!()` inside or outside a foreign block. The existing `assumed` list combines the
 observed names across crates and is omitted when no names were found. Foreign
 contracts are taken on trust. The driver warns on stderr about incomplete or
 unavailable scans without changing the proof verdict.

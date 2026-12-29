@@ -412,6 +412,33 @@ class Ending(JsonBase):
             self.assertNotEqual(scan["state"], "observed")
             self.assertIn("foreign function scan incomplete", err)
 
+    def test_qualified_item_macros_leave_the_foreign_scan_incomplete(self):
+        self.source('mod inner { dep::make_items!(); crate::other::declare! {} }\n'
+                    '::api::items![];\n'
+                    'unsafe extern "C" { fn known(); }\n'
+                    'fn main() { dep::run!(); }\n', "crates/mid/src/main.rt")
+        status, out, err = self.json()
+        self.assertEqual(status, 0, err)
+        end = lines_of(out)[-1]
+        self.assertEqual(end["foreign_scan"]["mid"], {
+            "state": "incomplete", "names": ["mid::known"], "macros": 3, "problems": 0})
+        self.assertIn("foreign function scan incomplete", err)
+        record = json.loads((self.pkg / "target/prove/record.json").read_text())
+        self.assertEqual(record["foreign_scan"], end["foreign_scan"])
+
+    def test_callback_types_do_not_declare_foreign_functions(self):
+        self.source('unsafe extern "C" {\n'
+                    '    safe fn apply(cb: extern "C" fn(u64) -> u64);\n'
+                    '    pub fn factory() -> extern "C" fn(u64);\n'
+                    '    fn last();\n'
+                    '}\nfn main() {}\n', "crates/mid/src/main.rt")
+        status, out, err = self.json()
+        self.assertEqual(status, 0, err)
+        end = lines_of(out)[-1]
+        self.assertEqual(end["assumed"], ["mid::apply", "mid::factory", "mid::last"])
+        self.assertEqual(end["foreign_scan"]["mid"], {
+            "state": "observed", "names": end["assumed"], "macros": 0, "problems": 0})
+
     def test_a_proof_with_no_foreign_function_says_nothing_of_assumptions(self):
         status, out, err = self.json()
         self.assertNotIn("assumed", lines_of(out)[-1])

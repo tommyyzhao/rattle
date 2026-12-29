@@ -278,6 +278,23 @@ class StatusTests(ProveBase):
         self.assertEqual(self.report()["crates"][0]["macros"], 2)
         self.assertIn("may write functions that are not listed", self.status())
 
+    def test_foreign_items_skip_macro_arguments_and_callback_types(self):
+        write_package(self.dir, {"app": {"path": ".", "deps": ["std"]}}, {
+            "src/main.rt": '''
+                unsafe extern "C" {
+                    dep::declare! { fn template(); }
+                    #[link_name = "call"]
+                    safe fn invoke(cb: extern "C" fn(u64)) ensures { ⊤ };
+                    fn factory() -> extern "C" fn();
+                }
+                extern "Rattle" { fn linked(); }
+                fn main() {}
+            '''})
+        report = self.report()
+        self.assertEqual(report["crates"][0]["macros"], 1)
+        self.assertEqual([a["name"] for a in report["assumptions"]], ["app::invoke", "app::factory"])
+        self.assertEqual(report["summary"]["foreign"], 2)
+
     def test_a_file_that_a_mod_names_and_is_missing_is_said(self):
         write_package(self.dir, {"app": {"path": ".", "deps": ["std"]}},
                       {"src/main.rt": "mod gone;\nfn f() {}\n"})

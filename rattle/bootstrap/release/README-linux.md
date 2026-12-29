@@ -6,11 +6,13 @@ This package includes the Rattle compiler and its compiled standard library. `BU
 
     tar xf rattle-x86_64-linux.tar.gz
     cd rattle-x86_64-linux
-    sha256sum --check --quiet SHA256SUMS
+    ./verify.sh
     ./build.sh hello.rt
     ./hello
 
 It prints `Hello from Rattle (15 letters)`.
+
+Compare the tarball with the release's external `SHA256SUMS` before unpacking it. In a fresh directory, `verify.sh` checks the regular files against the inner manifest and checks all seven relative links from `std/NAME.rts` to `NAME.rto`. Run it before creating extra files such as `hello`. It requires Bash, GNU findutils, coreutils and `cmp`. A package's own checks cannot establish its origin.
 
 `./build.sh PROGRAM.rt [OUTPUT] [OPTION]...` compiles one file that uses the standard library. The program's crate is named after the file, as rustc does it, with a `_` in front if the name starts with a digit (`01_fizzbuzz.rt` is the crate `_01_fizzbuzz`, and the program is still `01_fizzbuzz`). `./rattle --version` says which commit the compiler was built from. `-O3` runs every optimization pass, and `--watch` builds again whenever the file changes. `./rattle --help` lists the steps and options.
 
@@ -37,7 +39,8 @@ You need Linux on x86-64 with AVX2, as the project's README asks, and Bash. It w
 | `hello.rt` | the example |
 | `licenses/` | the license and notice files of the repository, and those of the Rust crates that are linked into the compiler |
 | `BUILD-INFO.md` | build inputs and checksums of regular payload files |
-| `SHA256SUMS` | the checksum of every other file |
+| `verify.sh` | checks the unpacked file inventory and standard library links |
+| `SHA256SUMS` | the checksum of every other regular file |
 
 ## License
 

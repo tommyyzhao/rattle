@@ -18,7 +18,7 @@
 # Not proved: the Linux package's build.sh and everything in the Windows zip are --unproved builds (README of each says so).
 #
 # Environment: RATTLE (the compiler, default build/rattle); COMMIT and SOURCE_DATE_EPOCH (default: HEAD of the checkout above
-# this folder and its time, which a tree without Git has to give); ROUNDS; WORK (parent for a fresh folder, default build/).
+# this folder and its time, which a tree without Git has to give); ROUNDS; WORK (under build/ or outside the checkout).
 set -euo pipefail
 
 usage() { echo "usage: release.sh [--windows DLL] [--out DIR]" >&2; exit 2; }
@@ -69,10 +69,18 @@ mkdir -p "$out"
 out=$(realpath "$out")
 # Two rounds can agree on a stale file left in both trees. Always start in
 # a fresh directory, even when the caller reuses WORK. Keep it for inspection.
-parent=${WORK:-$here/build}
-mkdir -p "$parent"
-work=$(mktemp -d "$(realpath "$parent")/release-work.XXXXXX")
 root=$(realpath "$here/..")
+parent=$(realpath -m "${WORK:-$here/build}")
+# The license scan walks the checkout except rattle/build. Its notices
+# subtree is itself copied recursively, so neither may contain staging.
+notices=$(realpath build/notices)
+case "$parent" in
+  "$notices"|"$notices"/*) fail "WORK cannot be in build/notices" ;;
+  "$root/rattle/build"|"$root/rattle/build"/*) ;;
+  "$root"|"$root"/*) fail "WORK must be outside the checkout or under rattle/build" ;;
+esac
+mkdir -p "$parent"
+work=$(mktemp -d "$parent/release-work.XXXXXX")
 compiler_sha=$(sha256sum "$compiler" | cut -d' ' -f1)
 dll_sha=
 [ -z "$dll" ] || dll_sha=$(sha256sum "$dll" | cut -d' ' -f1)
@@ -93,7 +101,11 @@ copy_licenses() {
   cp -r "$here/build/notices" "$to/rust-crates"
 }
 
-# info FOLDER TITLE COMMANDS: writes BUILD-INFO.md with the sha256 of every file but SHA256SUMS and BUILD-INFO.md itself.
+# Hash regular payload files, including nested files named like the manifests.
+checksums() {
+  find . -type f ! -path ./SHA256SUMS "$@" -printf '%P\0' | sort -z | xargs -0 -r sha256sum -b --
+}
+
 write_info() {
   local folder=$1 title=$2 commands=$3
   {
@@ -106,10 +118,10 @@ write_info() {
     printf 'Reference commands for the default build\n\n```\n%s\n```\n\n' "$commands"
     printf 'The Rust crate licenses under `licenses/rust-crates/` were copied from `build/notices`.\n\n'
     printf '## SHA-256 of regular payload files\n\nSee the external `SHA256SUMS` for the entire archive, including this file.\n\n```\n'
-    (cd "$folder" && find . -type f ! -name BUILD-INFO.md ! -name SHA256SUMS | sed 's|^\./||' | sort | xargs -d '\n' sha256sum | sed 's/  / */')
+    (cd "$folder" && checksums ! -path ./BUILD-INFO.md)
     printf '```\n'
   } > "$folder/BUILD-INFO.md"
-  (cd "$folder" && find . -type f ! -name SHA256SUMS | sed 's|^\./||' | sort | xargs -d '\n' sha256sum | sed 's/  / */' > SHA256SUMS)
+  (cd "$folder" && checksums > SHA256SUMS)
 }
 
 # 2. The Linux package.
@@ -117,19 +129,20 @@ linux_package() {
   local round=$1 pkg=$work/round$1/rattle-x86_64-linux
   mkdir -p "$pkg"
   cp "$compiler" "$pkg/rattle"
-  cp bootstrap/release/build.sh bootstrap/release/make-std.sh "$pkg/"
+  cp bootstrap/release/{build,make-std,verify}.sh "$pkg/"
   cp bootstrap/release/hello-linux.rt "$pkg/hello.rt"
   cp bootstrap/release/README-linux.md "$pkg/README.md"
-  chmod 755 "$pkg/rattle" "$pkg/build.sh" "$pkg/make-std.sh"
-  chmod 644 "$pkg/hello.rt" "$pkg/README.md"
   echo "std for Linux (round $round)" >&2
   RATTLE=$compiler bash bootstrap/release/make-std.sh "$here" "$pkg/std" 2> "$work/round$round/make-std.log" ||
     { cat "$work/round$round/make-std.log" >&2; fail "make-std.sh failed"; }
   [ -s "$pkg/std/contracts.jsonl" ] || fail "missing or empty Linux std/contracts.jsonl"
   copy_licenses "$pkg/licenses"
+  find "$pkg" -type f -exec chmod 644 {} +
+  chmod 755 "$pkg"/{rattle,build.sh,make-std.sh,verify.sh}
   write_info "$pkg" "Rattle compiler for Linux x86-64" "bash rattle/bootstrap/bootstrap.sh              # the compiler, build/rattle
 bash rattle/bootstrap/notices.sh                  # build/notices
 bash rattle/bootstrap/release.sh                  # this package: make-std.sh with that compiler, then pack.py"
+  bash bootstrap/release/verify.sh "$pkg"
   python3 bootstrap/release/pack.py tar.gz "$pkg" "$work/round$round/rattle-x86_64-linux.tar.gz" "$epoch"
 }
 
@@ -179,6 +192,10 @@ for archive in "${archives[@]}"; do
       fail "$archive differs between round 1 and round $round (see $work): nothing was written to $out"
   done
 done
+[ "$(sha256sum "$compiler" | cut -d' ' -f1)" = "$compiler_sha" ] || fail "compiler changed during packaging"
+if [ -n "$dll" ]; then
+  [ "$(sha256sum "$dll" | cut -d' ' -f1)" = "$dll_sha" ] || fail "DLL changed during packaging"
+fi
 for archive in "${archives[@]}"; do cp "$work/round1/$archive" "$out/$archive"; done
 (cd "$out" && sha256sum "${archives[@]}" | sed 's/  / */' | tee SHA256SUMS)
 if [ "$rounds" -gt 1 ]; then comparison="$rounds rounds gave the same bytes"; fi

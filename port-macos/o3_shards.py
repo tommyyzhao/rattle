@@ -8,6 +8,8 @@ import stat
 import subprocess
 import unicodedata
 
+from program_outcome import TRAPS
+
 
 def digest(path):
     sha = hashlib.sha256()
@@ -102,7 +104,8 @@ def plan(port, tests, roots, want, count, *, source_tree=False):
     programs = {Path(root).relative_to(tests).as_posix(): digest(Path(root)) for root in roots}
     if len(programs) != len(roots):
         raise ValueError("duplicate test program")
-    files = ["check-o3.py", "o3_shards.py", "differ_run.py", "signal_test.py", "compile.sh", "stdlib-cache.py",
+    files = ["check-o3.py", "o3_shards.py", "program_outcome.py", "edge_outcome.py",
+             "differ_run.py", "signal_test.py", "compile.sh", "stdlib-cache.py",
              "build/rattle-a64"]
     for crate in ("core", "os", "access", "global", "alloc", "heap", "std"):
         files.extend(f"build/std/{crate}.{ext}" for ext in ("rti", "rtc", "rtb", "rtg", "rto"))
@@ -112,6 +115,10 @@ def plan(port, tests, roots, want, count, *, source_tree=False):
         tools[checker.name] = digest(checker)
     if "programs/linux/signals/src/main.rt" in programs:
         tools["signals/output"] = digest(Path(tests) / "programs/linux/signals/output")
+    for program in programs:
+        fixture = TRAPS.get(program)
+        if fixture:
+            tools["tests/" + fixture] = digest(Path(tests) / fixture)
     revision = subprocess.check_output(["git", "rev-parse", "--verify", "HEAD"], cwd=port, text=True).strip()
     result = {"schema": "rattle.check-o3.v1", "revision": revision, "filter": want, "shards": count,
               "tools": tools, "programs": programs}

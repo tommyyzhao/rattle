@@ -347,8 +347,11 @@ current limits of the command-line report, see
 - `check-o3.py` and `differ.py` compare stdout and stderr byte for byte,
   including numbers that resemble addresses or durations. For the printers
   fixture, stdout may interleave `ab` and `xy` while preserving each pair's
-  order. Equal termination statuses in the optimizer comparison alone
-  do not establish that a program exited successfully.
+  order. Matching nonzero exits show agreement only. The optimizer check
+  rejects matching crashes unless [the exact test](program_outcome.py)
+  expects that signal, stdout and diagnostic form. Some deliberate aborts
+  are silent. The shard plan includes the expected output files. A matching
+  diagnostic form alone cannot establish the cause of a panic.
 - `python3 check-o3.py programs/linux/signals` waits for the fixture's exact
   readiness line before sending TERM. Each generator must exit normally with
   status 15. The runner drains both pipes under one deadline, rejects extra

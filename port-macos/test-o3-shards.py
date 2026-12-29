@@ -3,10 +3,13 @@
 """Check shard accounting without invoking either generator."""
 import json
 from pathlib import Path
+import signal
 import tempfile
 import unittest
 from unittest.mock import patch
 
+from differ_run import Result
+from program_outcome import FIRST_PANICS, TRAPS, agree
 from o3_shards import assigned, canonical, digest, plan, record, verify
 
 
@@ -75,6 +78,55 @@ class Coverage(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify(self.folder, self.run)
             (self.folder / "1.json").unlink()
+
+    def test_optimizer_termination(self):
+        def matches(root, code, out=b"", err=b""):
+            result = Result(code, out, err)
+            return agree(root, result, result, self.folder, optimizer=True)
+
+        for status in (0, 1, 7, 15, 132, 143, 200, 211):
+            self.assertTrue(matches("other.rt", status))
+        for root in [*TRAPS, "other.rt", "dialect/panics/new.rt", "programs/printers/src/main.rt"]:
+            for status in (None, -signal.SIGTERM, -signal.SIGSEGV, -signal.SIGKILL):
+                self.assertFalse(matches(root, status, b"abxy" if "printers" in root else b""), root)
+        for root in TRAPS:
+            for status in (0, 132, 133):
+                self.assertFalse(matches(root, status), root)
+        self.assertFalse(matches("dialect/panics/new.rt", -signal.SIGILL))
+        self.assertTrue(matches("panic/src/main.rt", -signal.SIGILL))
+        self.assertFalse(matches("panic/src/main.rt", -signal.SIGILL, b"extra"))
+        self.assertFalse(matches("panic/src/main.rt", -signal.SIGILL, err=b"extra"))
+        overflow = "language/futures/aborts/long_chain.rt"
+        self.assertTrue(matches(overflow, -signal.SIGTRAP))
+        self.assertFalse(matches(overflow, -signal.SIGILL))
+        short = "dialect/panics/generic.rt"
+        self.assertTrue(matches(short, -signal.SIGILL, err=b"panicked: overflow\n"))
+        self.assertFalse(matches(short, -signal.SIGILL))
+        for root in FIRST_PANICS:
+            expected = self.folder / TRAPS[root]
+            expected.parent.mkdir(parents=True)
+            expected.write_bytes(b"before\n")
+            panic = b"panicked at main.rt:1:2:\nmessage\n"
+            self.assertTrue(matches(root, -signal.SIGILL, b"before\n", panic))
+            self.assertFalse(matches(root, -signal.SIGILL, b"wrong", panic))
+            self.assertFalse(matches(root, -signal.SIGILL, b"before\n"))
+
+    def test_shard_binds_panic_fixture(self):
+        root = next(iter(FIRST_PANICS))
+        tests = self.folder / "tests"
+        fixture = tests / TRAPS[root]
+        fixture.parent.mkdir(parents=True)
+        with patch("o3_shards.digest", side_effect=lambda p: digest(p) if p.exists() else "tool"), \
+                patch("o3_shards.subprocess.check_output", return_value="rev"):
+            def current():
+                return plan(self.folder, tests, [tests / root], "", 1)
+            fixture.write_bytes(b"before")
+            receipts = self.folder / "receipts"
+            record(receipts, current(), 0, [(root, "same")])
+            verify(receipts, current())
+            fixture.write_bytes(b"after")
+            with self.assertRaises(ValueError):
+                verify(receipts, current())
 
     def test_source_tree_receipts_bind_modules_and_overlay(self):
         repo = self.folder.resolve()

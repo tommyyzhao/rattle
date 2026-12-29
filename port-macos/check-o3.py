@@ -6,7 +6,7 @@ import argparse, glob, os, re, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import o3_shards
-from differ_run import same_output
+from program_outcome import agree
 from signal_test import run_signals
 here = os.path.dirname(os.path.realpath(__file__)); tests = os.path.realpath(f"{here}/../rattle/tests")
 parser = argparse.ArgumentParser(description=__doc__)
@@ -78,7 +78,7 @@ def one(root):
             except subprocess.TimeoutExpired: return "skipped" if not ends else "DIFFERS", "takes over a minute"
             ends.append(r)
         a, b = ends
-        if same_output(os.path.relpath(root, tests), a, b):
+        if agree(os.path.relpath(root, tests), a, b, Path(tests), optimizer=True):
             return "same", ""
         return "DIFFERS", " | ".join(f"{r.returncode} stdout={r.stdout[-80:]!r} stderr={r.stderr[-80:]!r}" for r in ends)
 

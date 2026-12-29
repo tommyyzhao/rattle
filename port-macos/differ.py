@@ -8,14 +8,13 @@ import json
 import os
 from pathlib import Path
 import re
-import signal
 import subprocess
 import sys
 import tempfile
 
 from check_elf import check_elf
-from differ_run import read, run, same_output, summary
-from edge_outcome import outcome
+from differ_run import read, run, summary
+import program_outcome
 from o3_shards import canonical, digest, source_snapshot
 
 P = Path(__file__).resolve().parent
@@ -23,9 +22,7 @@ TREE = P / "build/tree"
 LIB = {"core": "", "os": ",core", "access": ",core,os", "heap": ",core,access,os",
        "global": ",core", "alloc": ",core,global", "std": ",core,access,alloc,global,heap,os"}
 SIGNALS = "tests/programs/linux/signals/src/main.rt"
-# The six documented exceptions in tests/first_programs/README.md.
-PANICS = {f"tests/first_programs/{name}/src/main.rt" for name in (
-    "bowling_night", "dungeon_crawl", "grocery_receipt", "matrix_product", "meter_ring_buffer", "weekly_timesheet")}
+PANICS = {"tests/" + name for name in program_outcome.FIRST_PANICS}
 
 
 def discover(want):
@@ -90,18 +87,7 @@ def linux(out, cases):
 
 
 def agree(root, mac, x86):
-    if not same_output(root.removeprefix("tests/"), mac, x86):
-        return False
-    if root in PANICS:
-        if mac.returncode != -signal.SIGILL:
-            return False
-        try:
-            outcome(mac, "rattle", root)
-        except ValueError:
-            return False
-        return mac.stdout == (TREE / root).parents[1].joinpath("expected.txt").read_bytes()
-    # A pair of crashes is never evidence of agreement.
-    return mac.returncode >= 0
+    return program_outcome.agree(root.removeprefix("tests/"), mac, x86, TREE / "tests")
 
 
 def describe(result):

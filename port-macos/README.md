@@ -93,6 +93,9 @@ library together in a separate directory and point `RATTLE` at the seed.
 Use an empty Cargo output directory per checkout. The driver asks Cargo
 for the current artifact even when an older library is present. A warm
 Cargo build still uses its cache and cannot establish reproducibility.
+The dylib build uses the nightly pinned in `antt-link/rust-toolchain.toml`
+with `-Ztrim-paths` and `profile.release.trim-paths="all"` so that Rust
+source locations use package paths instead of the absolute checkout path.
 Record `rustc -vV` and `cargo -V` from `antt-link`, the SDK and linker,
 the checkout path, the seed and library hashes and any build overrides.
 In each prepared arm64 tree run the following from `port-macos` with

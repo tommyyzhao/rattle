@@ -11,8 +11,11 @@ def main():
     name = "libantt_link.dylib"
     # Always let Cargo check the path dependencies, build scripts and generated
     # shims. An old file in target/release may belong to another build.
+    # Rust embeds source locations in release builds too. Use the pinned
+    # nightly's per-package remapping so checkout paths stay out of the image.
     command = [
-        "cargo", "rustc", "--locked", "--release", "--lib", "--crate-type", "cdylib",
+        "cargo", "-Ztrim-paths", "--config", 'profile.release.trim-paths="all"',
+        "rustc", "--locked", "--release", "--lib", "--crate-type", "cdylib",
         "--message-format=json-render-diagnostics", "--quiet", "--",
         "-C", f"link-arg=-Wl,-install_name,@executable_path/{name}",
     ]

@@ -32,7 +32,7 @@ class BuildChecker(unittest.TestCase):
             (crate / "src/lib.rs").write_text(
                 '#[unsafe(no_mangle)] pub extern "C" fn sample() -> i32 { facade::sample() }\n')
             source = dep / "src/lib.rs"
-            source.write_text("pub fn sample() -> i32 { 11 }\n")
+            source.write_text('pub fn sample() -> i32 { 11 + file!().len() as i32 }\n')
             target = root / "custom output"
             env = dict(os.environ, CARGO_NET_OFFLINE="true", CARGO_TARGET_DIR=str(target))
             subprocess.run(["cargo", "generate-lockfile"], cwd=crate, env=env, check=True)
@@ -47,6 +47,17 @@ class BuildChecker(unittest.TestCase):
             self.assertTrue(first.is_relative_to(target))
             self.assertEqual(build(), first)
             original = first.read_bytes()
+            self.assertNotIn(bytes(root), original)
+            # A different checkout path and a fresh Cargo directory, including
+            # the copied path dependency and the stale default library.
+            other = root / "a second checkout"
+            shutil.copytree(crate, other / "antt-link")
+            shutil.copyfile(driver, other / driver.name)
+            independent = dict(env, CARGO_TARGET_DIR=str(other / "empty target"))
+            path = subprocess.check_output([sys.executable, other / driver.name], env=independent, text=True)
+            rebuilt = Path(path.strip())
+            self.assertTrue(rebuilt.is_relative_to(other))
+            self.assertEqual(rebuilt.read_bytes(), original)
             source.write_text("pub fn sample() -> i32 { 22 }\n")
             self.assertNotEqual(build().read_bytes(), original)
             self.assertEqual(old.read_bytes(), b"stale")

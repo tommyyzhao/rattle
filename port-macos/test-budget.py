@@ -107,19 +107,14 @@ def corpus(generate=histories):
 
 
 def check(folder, data, expected):
-    from replay_checks import check_stream
+    from replay_checks import builds, check_stream
 
     # Only Rattle needs the Drop derive and the unconfined I/O attribute.
     for name, attribute in [("budget", "#[derive(Drop)]"), ("main", "#[unconfined]")]:
         source = (EXAMPLE / (name + ".rt")).read_text()
         (folder / (name + ".rs")).write_text(source.replace(attribute + "\n", ""))
-    for label, args in [
-        ("rust", ["rustc", "--edition=2024", "-O", "-C", "overflow-checks=yes", folder / "main.rs", "-o"]),
-        ("baseline", [HERE / "compile.sh", "--proved", EXAMPLE / "main.rt"]),
-        ("optimized", [HERE / "compile.sh", EXAMPLE / "main.rt"]),
-    ]:
-        binary = folder / label
-        subprocess.run([*args, binary], check=True, timeout=180)
+    for binary in builds(folder, folder / "main.rs", EXAMPLE / "main.rt"):
+        label = binary.name
         result = subprocess.run([binary], input=data, capture_output=True, timeout=60, check=True)
         if result.stderr:
             raise ValueError(f"{label}: unexpected stderr {result.stderr[:240]!r}")

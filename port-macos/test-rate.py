@@ -7,6 +7,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+from replay_checks import builds
+
 
 HERE = Path(__file__).resolve().parent
 RATE = HERE / "examples/rate"
@@ -78,16 +80,13 @@ def check(folder):
     for n, d, limit in cases():
         data.extend(f"{n} {d} {limit}\n".encode("ascii"))
         expected.append(2 if d == 0 or limit > SCALE else int(n * SCALE <= d * limit))
+    if hashlib.sha256(data).hexdigest() != "98805e1d1cfb8a4dd5a2aed7267d4a323c3f7e6cbd421d262d689b8c6a083ef0":
+        raise ValueError("rate input corpus changed")
     digest = hashlib.sha256(expected).hexdigest()
     if len(expected) != 183377 or digest != "22ae3f316c6cac0af18f149ceccc9808eeb3eb9172bdf6ae681341c57f56c554":
         raise ValueError("unexpected reference corpus")
-    for name, args in [
-        ("rust", ["rustc", "--edition=2024", "-O", "-C", "overflow-checks=yes", RATE / "reference.rs", "-o"]),
-        ("baseline", [HERE / "compile.sh", "--proved", RATE / "guard.rt"]),
-        ("optimized", [HERE / "compile.sh", RATE / "guard.rt"]),
-    ]:
-        binary = folder / name
-        subprocess.run([*args, binary], check=True, timeout=180)
+    for binary in builds(folder, RATE / "reference.rs", RATE / "guard.rt"):
+        name = binary.name
         actual = subprocess.check_output([binary], input=bytes(data), timeout=60)
         if len(actual) != len(expected):
             raise ValueError(f"{name}: got {len(actual)} bytes, expected {len(expected)}")

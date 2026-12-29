@@ -10,6 +10,7 @@ here = os.path.dirname(os.path.realpath(__file__)); COUNTS = {"signs": 120, "gua
 COUNTS["equality"] = 8
 COUNTS["wrapshift"] = 8
 COUNTS["scaled"] = 8
+COUNTS["dispatch"] = 18
 disk_programs = {os.path.splitext(os.path.basename(p))[0] for p in glob.glob(f"{here}/edges/*.rs")}
 unlisted = sorted(disk_programs - set(COUNTS))
 missing_files = sorted(set(COUNTS) - disk_programs)

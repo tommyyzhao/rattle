@@ -32,6 +32,7 @@ This fork joins [rattle-foundation/rattle](https://github.com/rattle-foundation/
 | File | What it does |
 |---|---|
 | `from-seed.sh` | Builds this tree's compiler from an older native one. The seed only makes stage 1. |
+| `build-antt.py` | Builds the AnTT dylib with Cargo's locked dependencies and prints the artifact path. |
 | `native.py` | Builds a crate of `seed/crates.txt` and those below it. `-O3` takes the optimizing generator. |
 | `compile.sh` | Compiles one program. It keeps the compiled standard library in `build/std`. |
 | `crates.sh` | Writes `seed/crates.txt` anew, after a change to the BUILD files. |
@@ -87,19 +88,31 @@ keys. Set them explicitly from a clean checkout and record their values.
 Without them the corresponding fields in `--version` remain unknown.
 
 Use two separate clean checkouts of one commit with the same seed,
-AnTT library, target and worker count. In each prepared arm64 tree run
-the following from `port-macos` with Python 3.11 or later.
+target, Rust toolchain and worker count. Keep the seed and its own
+library together in a separate directory and point `RATTLE` at the seed.
+Use an empty Cargo output directory per checkout. The driver asks Cargo
+for the current artifact even when an older library is present. A warm
+Cargo build still uses its cache and cannot establish reproducibility.
+Record `rustc -vV` and `cargo -V` from `antt-link`, the SDK and linker,
+the checkout path, the seed and library hashes and any build overrides.
+In each prepared arm64 tree run the following from `port-macos` with
+Python 3.11 or later.
 
 ```sh
 export RATTLE_VERSION=contract-check-v1 RATTLE_COMMIT="$(git rev-parse HEAD)"
-export TARGET=aarch64-macos RATTLE_JOBS=2
-python3 native.py build/pin rattle --image build/libantt_link.dylib -O3
-cp build/libantt_link.dylib build/pin/
-build/pin/rattle --version
+export TARGET=aarch64-macos RATTLE_JOBS=2 CARGO_BUILD_JOBS=2
+export CARGO_TARGET_DIR="$PWD/build/pin-antt"
+library=$(python3 build-antt.py) || exit 1
+python3 native.py build/pin rattle --image "$library" -O3
+cp "$library" build/pin/
+DYLD_PRINT_LIBRARIES=1 build/pin/rattle --version 2>build/pin-images.log
+dwarfdump --uuid build/pin/libantt_link.dylib
 python3 stdlib-contracts.py build/pin build/contracts
 ```
 
-Compare both executables and checker libraries with `cmp`, then compare
+Check the loaded library path and UUID in each log against the local
+copy. The UUID helps identify the image and does not replace a byte
+comparison. Compare both executables and checker libraries with `cmp`, then compare
 the two contracts directories with `diff -ru`. Keep the manifests and raw
 JSONL. Require a named review of each changed crate on upgrade. A fresh
 output directory prevents partial reruns from mixing old and new streams.
@@ -113,6 +126,8 @@ neither proof status nor equality of final theorem statements.
 
 ## Tests
 
+- `python3 test-build-antt.py` uses a small offline Cargo project on
+  macOS to check dependency edits, redirected output and a missing lockfile.
 - On Apple Silicon, `python3 test-rate.py` compares the two native Rattle
   generators with an independent Rust `u128` implementation and Python
   integer arithmetic over 183,377 triples. [The guard](examples/rate/guard.rt)

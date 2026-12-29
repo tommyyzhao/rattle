@@ -10,12 +10,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 level=-O3; [ "${1:-}" != --baseline ] || { level=; shift; }
 out=${1:-build/native${level:+-o3}}
-library=antt-link/target/release/libantt_link.dylib
-
-# AnTT, as a library that macOS's loader finds beside the executable.
-dylib() { (cd antt-link && cargo rustc --release --lib --crate-type cdylib --quiet -- \
-  -C link-arg=-Wl,-install_name,@executable_path/libantt_link.dylib); }
-dylib
+library=$(python3 build-antt.py)
 python3 native.py "$out" rattle ${level:+"$level"} --image "$library"
 
 # The shims that AnTT's crate asks for, named as this compiler names them. If they changed, AnTT is linked again.
@@ -25,7 +20,7 @@ options=(); for crate in $(grep "^antt " seed/crates.txt | cut -d' ' -f3-); do
   --crate-name antt --output "$OLDPWD/$out/antt.shims" "${options[@]}" compiler/antt/src/lib.rt)
 if ! cmp -s "$out/antt.shims" antt-link/src/native_shims.rs; then
   cp "$out/antt.shims" antt-link/src/native_shims.rs
-  dylib
+  library=$(python3 build-antt.py)
 fi
 cp "$library" "$out/"
 # It has to start, and load AnTT.

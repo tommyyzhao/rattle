@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Exercise the checker build driver on macOS with a small local Rust dependency."""
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+HERE = Path(__file__).resolve().parent
+
+
+@unittest.skipUnless(sys.platform == "darwin", "requires the macOS linker")
+class BuildChecker(unittest.TestCase):
+    def test_locked_path_dependency(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            driver = root / "build-antt.py"
+            shutil.copyfile(HERE / driver.name, driver)
+            crate = root / "antt-link"
+            dep = crate / "facade"
+            (dep / "src").mkdir(parents=True)
+            (crate / "src").mkdir()
+            shutil.copyfile(HERE / "antt-link/rust-toolchain.toml", crate / "rust-toolchain.toml")
+            (crate / "Cargo.toml").write_text(
+                '[package]\nname = "antt-link"\nversion = "0.1.0"\nedition = "2024"\n'
+                '[lib]\ncrate-type = ["staticlib"]\n[dependencies]\nfacade = { path = "facade" }\n')
+            (dep / "Cargo.toml").write_text('[package]\nname = "facade"\nversion = "0.1.0"\nedition = "2024"\n')
+            (crate / "src/lib.rs").write_text(
+                '#[unsafe(no_mangle)] pub extern "C" fn sample() -> i32 { facade::sample() }\n')
+            source = dep / "src/lib.rs"
+            source.write_text("pub fn sample() -> i32 { 11 }\n")
+            target = root / "custom output"
+            env = dict(os.environ, CARGO_NET_OFFLINE="true", CARGO_TARGET_DIR=str(target))
+            subprocess.run(["cargo", "generate-lockfile"], cwd=crate, env=env, check=True)
+            old = crate / "target/release/libantt_link.dylib"
+            old.parent.mkdir(parents=True)
+            old.write_bytes(b"stale")
+
+            def build():
+                return Path(subprocess.check_output([sys.executable, driver], env=env, text=True).strip())
+
+            first = build()
+            self.assertTrue(first.is_relative_to(target))
+            self.assertEqual(build(), first)
+            original = first.read_bytes()
+            source.write_text("pub fn sample() -> i32 { 22 }\n")
+            self.assertNotEqual(build().read_bytes(), original)
+            self.assertEqual(old.read_bytes(), b"stale")
+            (crate / "Cargo.lock").unlink()
+            result = subprocess.run([sys.executable, driver], env=env, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(b"--locked", result.stderr)
+            self.assertEqual(result.stdout, b"")
+            self.assertFalse((crate / "Cargo.lock").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

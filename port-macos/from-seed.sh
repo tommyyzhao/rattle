@@ -7,11 +7,7 @@
 # builds itself twice from the sources as they are, to the same bytes.
 set -euo pipefail
 seed=$(realpath "$1"); cd "$(dirname "$0")"; here=$PWD
-library=antt-link/target/release/libantt_link.dylib; shims=antt-link/src/native_shims.rs
-
-# AnTT, as a library that macOS's loader finds beside the executable.
-dylib() { (cd antt-link && cargo rustc --release --lib --crate-type cdylib --quiet -- \
-  -C link-arg=-Wl,-install_name,@executable_path/libantt_link.dylib); }
+shims=antt-link/src/native_shims.rs
 
 # stage COMPILER TREE FOLDER [--proved]. The shims that AnTT's crate asks for are named as the compiler names them.
 stage() {
@@ -23,14 +19,14 @@ stage() {
     --output "$here/$3/antt.shims" "${options[@]}" compiler/antt/src/lib.rt)
   if ! cmp -s "$3/antt.shims" $shims; then
     echo "The shims changed: AnTT is linked again. Commit $shims, or each new checkout does this too."
-    # If that fails, the old shims come back, so that the next run doesn't take the old library for a new one.
-    cp $shims build/old_shims.rs; cp "$3/antt.shims" $shims; dylib || { cp build/old_shims.rs $shims; exit 1; }
+    cp $shims build/old_shims.rs; cp "$3/antt.shims" $shims
+    library=$(python3 build-antt.py) || { cp build/old_shims.rs $shims; exit 1; }
   fi
   cp "$library" "$3/"
 }
 
 python3 ../rattle/compiler/backend/arm64/layer.py --for-compiler > /dev/null
-[ -e "$library" ] || dylib
+library=$(python3 build-antt.py)
 
 old=build/seed-tree; rm -rf "$old"; cp -R -P build/arm64 "$old"
 # `find` goes into no folder that is a link, so only the copy's own links are replaced.

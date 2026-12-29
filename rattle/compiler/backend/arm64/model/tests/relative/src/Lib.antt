@@ -1,0 +1,147 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Regression proofs for the four relative templates in the ARM64 overlay's
+-- assembler/specs/Encoding.antt. Instruction fetch and LDRSW read the same
+-- byte map. Word values, including valid opcodes, do not determine roles.
+from Arm64.Decode use bits8, branch, decode, decode_more, pre, str
+from Arm64.Execute use
+    Access, Machine, access_of, execute, is_predictable, load, reads, stored, writes
+from Prim.Native.Nat use ℕ, ◌%◌, ◌-◌, ◌/◌, ◌^◌
+from native.Bool use eqb
+from native.List use get_or
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+-- Place the template at 0x1000 and the logical stack (X4) at 0x2000.
+abbrev start : List ℕ → Bool → Machine
+start words z = record {
+  registers = record {
+    x = λ r. cond (eqb r 4) 0x2000 0;
+    sp = 0x3000;
+    pc = 0x1000;
+    n = false;
+    z = z;
+    c = false;
+    v = false;
+    q = λ _. 0;
+  };
+  bytes = λ a. let k = a - 0x1000 in get_or words (k / 4) 0 / 256 ^ (k % 4) % 256;
+}
+
+pub data Event : Type 0 where
+  plain : (pc : ℕ) → Event
+  literal : (pc address : ℕ) → Event
+  write : (pc address size : ℕ) → Event
+
+abbrev matches : Event → ℕ → Option Access → Bool
+matches (plain p) pc none = eqb p pc
+matches (literal p a) pc (some (reads address size)) = eqb p pc && eqb a address && eqb size 4
+matches (write p a n) pc (some (writes address size)) = eqb p pc && eqb a address && eqb n size
+matches _ _ _ = false
+
+-- Fetch from the actual PC. The expected trace never supplies a word or a
+-- branch target. Each event checks the PC and the entire data access.
+unfoldable pub trace : List Event → Machine → (Machine → Bool) → Bool
+trace [] s done = done s
+trace (event ∷ rest) s done = elim (decode (load 4 s.registers.pc s.bytes)) [
+  | none ↦ false
+  | some i ↦
+      is_predictable i
+      && matches event s.registers.pc (access_of i s.registers)
+      && trace rest (execute i s) done
+]
+
+abbrev at_pc : ℕ → Machine → Bool
+at_pc pc s = eqb s.registers.pc pc
+
+abbrev address : ℕ → Machine
+address d = start [ 0x100000B0, 0x98000071, 0x8B110200, 0x14000002, d ] false
+
+abbrev jump : ℕ → Machine
+jump d = start [ 0x100000B0, 0x98000071, 0x8B110210, 0xD61F0200, d ] false
+
+abbrev conditional : ℕ → Bool → Machine
+conditional d = start [ 0x540000C1, 0x100000B0, 0x98000071, 0x8B110210, 0xD61F0200, d ]
+
+abbrev call : ℕ → Machine
+call d = start [ 0x100000D0, 0x98000091, 0x8B110211, 0xF81F8C90, 0xD61F0220, d ] false
+
+abbrev short : List Event
+short = [ plain 0x1000, literal 0x1004 0x1010, plain 0x1008, plain 0x100C ]
+
+-- The distance occupies the low four bytes of d. The following facts
+-- hold independently of those bytes. Stop at the terminal transfer.
+pub address_skips : (d : ℕ) → trace short (address d) (at_pc 0x1014) ≡ true
+unfolding trace decode decode_more load
+address_skips d = refl
+
+pub jump_reads : (d : ℕ) → trace short (jump d) (λ _. true) ≡ true
+unfolding trace decode decode_more load
+jump_reads d = refl
+
+abbrev taken : List Event
+taken = [ plain 0x1000, plain 0x1004, literal 0x1008 0x1014, plain 0x100C, plain 0x1010 ]
+
+pub equal_taken : (d : ℕ) → trace taken (conditional d true) (λ _. true) ≡ true
+unfolding trace decode decode_more load
+equal_taken d = refl
+
+pub equal_skipped : (d : ℕ) → trace [ plain 0x1000 ] (conditional d false) (at_pc 0x1018) ≡ true
+unfolding trace decode decode_more load
+equal_skipped d = refl
+
+abbrev calling : List Event
+calling = [ plain 0x1000, literal 0x1004 0x1014, plain 0x1008, write 0x100C 0x1FF8 8, plain 0x1010 ]
+
+pub call_pushes_return : (d : ℕ)
+    → trace calling
+        (call d)
+        (λ s. eqb (s.registers.x 4) 0x1FF8 && eqb (load 8 0x1FF8 s.bytes) 0x1018)
+      ≡ true
+unfolding trace decode decode_more load stored
+call_pushes_return d = refl
+
+pub call_forward : trace calling (call 0x28) (at_pc 0x1040) ≡ true
+unfolding trace decode decode_more load stored
+call_forward = refl
+
+pub equal_backward : trace taken (conditional 0xFFFFFFE0 true) (at_pc 0xFF8) ≡ true
+unfolding trace decode decode_more load
+equal_backward = refl
+
+-- The skip instruction and the data beside it can be identical.
+pub decodable_data : decode (load 4 0x1010 (address 0x14000002).bytes) ≡ some (branch 2)
+unfolding decode decode_more load
+decodable_data = refl
+
+-- The distance can even decode to a store that writes back to SP.
+-- The address template reads it as a number and leaves SP unchanged.
+pub would_write_sp : decode (load 4 0x1010 (address 0x38008FE0).bytes) ≡ some (str bits8 pre 0 31 8)
+unfolding decode decode_more load
+would_write_sp = refl
+
+pub fetched_as_store :
+    let s = address 0x38008FE0 in
+    trace
+      [ write 0x1010 0x3008 1 ]
+      (record s { registers = record s.registers { pc = 0x1010 } })
+      (λ t. eqb t.registers.sp 0x3008)
+    ≡ true
+unfolding trace decode decode_more load
+fetched_as_store = refl
+
+pub data_preserves_sp :
+    trace short
+      (address 0x38008FE0)
+      (λ s. at_pc 0x1014 s && eqb s.registers.sp 0x3000 && eqb (s.registers.x 0) 0x38009FF4)
+    ≡ true
+unfolding trace decode decode_more load
+data_preserves_sp = refl
+
+-- A local trace does not certify a safe destination. With distance -4
+-- the next PC is the literal itself. The linker must constrain the target.
+pub jump_to_literal : trace short (jump 0xFFFFFFFC) (at_pc 0x1010) ≡ true
+unfolding trace decode decode_more load
+jump_to_literal = refl

@@ -5,6 +5,7 @@ The baseline generator's proof is about a small abstract machine (`../x86/assemb
 | Folder | What it has |
 |---|---|
 | `model/` | What A64 instructions do: the baseline instruction set and, in `Richer`, additional instructions including the acquire loads and release stores used by both generators. **It is trusted.** Floats follow `logic/semantics/ieee`, and the choice of NaNs Arm's manual. `model/tests/compare.py ANTT` compares it with this Mac's processor, on random instructions and special values, one thread at a time (add `COUNT richer` for the second kind) |
+| [Relative traces](model/tests/relative/README.md) | AnTT checks which words the baseline jump, conditional jump, address and call templates fetch, and which they read as data. The checks stop at the transfer. |
 | `performs/` | The start of a proof that a processor does what the optimizing generator's instructions say, by the same model |
 | `theory/` | `Chip`: that model as a processor. `Follows`: the proof that it follows the small machine. `AddChecked`: the theorem about one function's code. `Example`: a processor that meets that theorem's assumptions |
 | `linking/` | `arm64_implements`: in any loaded program that holds what upstream's `HoldsCode` asks, laid out as `specs/Mapped.antt` says, every function's code implements its MIR |

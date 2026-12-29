@@ -27,6 +27,20 @@ impl Lines {
         text[start..end].trim_end_matches(['\r', '\n'])
     }
 
+    /// A proof column counts characters from 1. Return UTF-16 bounds on this zero-based line.
+    /// Unlike a cursor request, a place outside the saved text cannot identify a goal.
+    pub fn proof_range(&self, text: &str, line: usize, column: usize) -> Option<(usize, usize)> {
+        self.starts.get(line)?;
+        let mut chars = self.line(text, line).chars();
+        let mut start = 0;
+        for _ in 0..column.checked_sub(1)? {
+            start += chars.next()?.len_utf16();
+        }
+        let rest = chars.as_str();
+        let width = if rest.is_empty() { 0 } else { units(rest.trim_end()).max(1) };
+        Some((start, start + width))
+    }
+
     /// The byte at a line and a column. A column past the end of its line is that end.
     pub fn offset(&self, text: &str, line: usize, column: usize) -> usize {
         let Some(&start) = self.starts.get(line) else {

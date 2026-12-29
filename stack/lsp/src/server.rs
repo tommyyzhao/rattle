@@ -235,7 +235,7 @@ impl Server {
                     return;
                 };
                 if proof_input && self.workspace.holds(&path)
-                    && self.workspace.saved_source(&path).is_none_or(|disk| disk.text != text)
+                    && self.workspace.fresh_source(&path).is_none_or(|disk| disk.text != text)
                 {
                     self.unsaved.insert(path.clone());
                 }
@@ -377,8 +377,10 @@ impl Server {
             Ok(goals::Verdict::Proved) => messages.push(log(&format!("The proof command reported success for the saved inputs ({secs:.1}s)."))),
             Ok(goals::Verdict::Refused) => {
                 let count = report.goals.len();
+                // Read each saved file once for this report, including any accompanying errors.
+                let mut saved = HashMap::new();
                 for goal in report.goals {
-                    match self.place_of(&goal.file, goal.line, goal.column) {
+                    match self.place_of(&mut saved, &goal.file, goal.line, goal.column) {
                         Some((path, uri, range, line)) => {
                             let words = format!("{}: the goal {} is {}\n{}", goal.declaration, goal.name, goal.status.words(), goal.message);
                             let entries = [("range", range), ("severity", number(1)), ("source", string("rattle")), ("code", string(&goal.name)), ("message", string(&words))];
@@ -394,7 +396,7 @@ impl Server {
                         said.push(other.message.clone());
                         continue;
                     };
-                    match self.place_of(file, *line, *column) {
+                    match self.place_of(&mut saved, file, *line, *column) {
                         Some((_, uri, range, _)) => {
                             let entries = [("range", range), ("severity", number(if other.is_error { 1 } else { 2 })), ("source", string("rattle")), ("message", string(&other.message))];
                             now.entry(uri).or_default().push(object(entries));
@@ -424,19 +426,22 @@ impl Server {
     }
 
     /// The file, its URI, the range and the line from 0 of a place that a run reported, if it is in the workspace.
-    fn place_of(&mut self, file: &str, line: usize, column: usize) -> Option<(PathBuf, String, Value, usize)> {
+    fn place_of(
+        &mut self,
+        saved: &mut HashMap<PathBuf, Option<Rc<Source>>>,
+        file: &str,
+        line: usize,
+        column: usize,
+    ) -> Option<(PathBuf, String, Value, usize)> {
         let path = plain(&self.workspace.root.join(file));
         if !self.workspace.holds(&path) {
             return None;
         }
-        let source = self.workspace.saved_source(&path)?;
-        let line = line.checked_sub(1).filter(|line| *line < source.text.split('\n').count())?;
-        let row = source.lines.line(&source.text, line);
-        // The protocol counts UTF-16 units, the run characters; the line ends where its text does.
-        let before: String = row.chars().take(column.saturating_sub(1)).collect();
-        let (start, end) = (units(&before), units(row.trim_end()));
+        let source = saved.entry(path.clone()).or_insert_with(|| self.workspace.fresh_source(&path)).as_ref()?;
+        let line = line.checked_sub(1)?;
+        let (start, end) = source.lines.proof_range(&source.text, line, column)?;
         let uri = self.uri(&path)?;
-        Some((path, uri, range([line, start], [line, end.max(start + 1)]), line))
+        Some((path, uri, range([line, start], [line, end]), line))
     }
 
     /// The goals on the line of a request, as texts for hover.

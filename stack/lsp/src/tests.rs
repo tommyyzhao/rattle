@@ -1520,6 +1520,59 @@ fn a_column_counts_characters_and_the_protocol_units() {
     assert!(shown.contains(r#""range":{"start":{"line":1,"character":13},"end":{"line":1,"character":19}}"#), "{shown}");
 }
 
+#[cfg(unix)]
+#[test]
+fn proof_ranges_end_at_the_saved_line_boundary() {
+    let text = "e\u{301}😀\r\n\r\nend";
+    let mut editor = Editor::started(&PROVE, &[], &[("src/lib.rt", text), ("goals.jsonl", "")], "{}");
+    editor.open("src/lib.rt", text);
+    for (line, column, units) in [(1, 4, 4), (2, 1, 0), (3, 4, 3)] {
+        let goal = goal_line("src/lib.rt", line, column, "open", "end", false);
+        write(&editor, "goals.jsonl", &format!("{goal}\n{}\n", finished("refused")));
+        editor.tell("textDocument/didSave", "src/lib.rt", "}");
+        let messages = run_ends(&mut editor);
+        let at = format!(r#"{{"line":{},"character":{units}}}"#, line - 1);
+        let expected = format!(r#""range":{{"start":{at},"end":{at}}}"#);
+        assert!(last_shown(&messages).contains(&expected), "{messages:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_goal_past_the_saved_column_cannot_offer_an_answer() {
+    let mut editor = Editor::started(&PROVE, &[], &[("src/lib.rt", "😀"), ("goals.jsonl", "")], "{}");
+    let goal = goal_line("src/lib.rt", 1, 3, "open", "past", true);
+    write(&editor, "goals.jsonl", &format!("{goal}\n{}\n", finished("refused")));
+    editor.open("src/lib.rt", "😀");
+    editor.tell("textDocument/didSave", "src/lib.rt", "}");
+    let messages = run_ends(&mut editor);
+    let uri = editor.folder.uri("src/lib.rt");
+    let range = format!(r#"{{"textDocument":{{"uri":"{uri}"}},"range":{{"start":{{"line":0}},"end":{{"line":0}}}}}}"#);
+    assert!(editor.ask("textDocument/codeAction", &range).contains(r#""result":[]"#));
+    assert!(messages.iter().any(|m| m.contains("past in src/lib.rt")), "{messages:?}");
+    assert!(!messages.iter().any(|m| m.contains(r#""code":"past""#)));
+}
+
+#[cfg(unix)]
+#[test]
+fn proof_positions_refresh_even_when_a_save_preserves_size_and_timestamp() {
+    let (old, new) = ("//abcd!", "//😀!");
+    assert_eq!(old.len(), new.len());
+    let mut editor = Editor::started(&PROVE, &[], &[("src/lib.rt", old), ("goals.jsonl", "")], "{}");
+    editor.open("src/lib.rt", old);
+    let path = editor.folder.0.join("src/lib.rt");
+    let stamp = fs::metadata(&path).unwrap().modified().unwrap();
+    editor.change("src/lib.rt", new);
+    write(&editor, "src/lib.rt", new);
+    fs::File::options().write(true).open(&path).unwrap().set_modified(stamp).unwrap();
+    assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), stamp);
+    let goal = goal_line("src/lib.rt", 1, 4, "open", "fresh", false);
+    write(&editor, "goals.jsonl", &format!("{goal}\n{}\n", finished("refused")));
+    editor.tell("textDocument/didSave", "src/lib.rt", "}");
+    let messages = run_ends(&mut editor);
+    assert!(last_shown(&messages).contains(r#""range":{"start":{"line":0,"character":4},"end":{"line":0,"character":5}}"#), "{messages:?}");
+}
+
 #[test]
 fn the_lines_of_the_page_are_read_and_what_is_not_understood_is_counted() {
     let page = include_str!("../../cargo-rattle/PROVE-JSON.md");

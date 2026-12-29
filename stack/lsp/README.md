@@ -85,6 +85,10 @@ lsp --goals cargo rattle prove --message-format json -- rattle mir ...
   Save or close each edited file to resume. Undo alone still counts as an edit until save or close.
   A save or manual run clears previous goals immediately, including when the replacement run is
   stopped or fails to start. Diagnostics from the ordinary check remain independent.
+- The server reads each referenced file afresh once per proof report. A column immediately
+  after a line's last character gets an empty range at the end of that line. For a location
+  beyond the saved line or column, the server logs the problem and offers no answer edit.
+  Columns in proof reports count characters from one. Editor ranges count UTF-16 units from zero.
 - This depends on which files the editor reports. The server does not watch external writes or
   certify that all dependencies are unchanged. Use a fresh project proof for a release decision.
 - One run at a time: a new save ends the run that is going, and everything that it started, and begins again.

@@ -125,6 +125,15 @@ The test repeats a step after staging and after atomic replacement,
 before appending its success. After recording success it checks that
 repeating the event leaves the journal unchanged.
 
+The reference join uses private copies of the original route and trip
+bytes. Before publishing a retry, the coordinator compares the staged
+bytes with any result it already published for that attempt. It checks
+the routes and previously committed outputs before replacement and
+checks them again with the new output before acknowledging success.
+Two tests edit a route name without changing the file length or timestamp,
+once after ingest and once after a directory sync error. Both leave the
+journal at the aggregate step and preserve any prior result.
+
 A bad gzip checksum, a missing trailer and an unknown route must each
 leave an existing result intact. The test records failure, repairs the
 input and records a timer event before retrying. If a directory blocks
@@ -141,4 +150,6 @@ both cases the journal stays on the same attempt until a successful retry.
 
 Each read of the journal and each replay starts a new process. This tests interruptions
 between operations with one coordinator. It does not simulate power loss
-or competing workers publishing the same file.
+or competing workers publishing the same file. The coordinator keeps its
+reference bytes in memory. The journal alone cannot recover the identity
+of those inputs after a coordinator crash.

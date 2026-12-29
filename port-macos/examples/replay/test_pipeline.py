@@ -74,11 +74,24 @@ def check(bins, folder, restart=None, fault=None, inputs=None, existing=False):
     totals = folder / "totals.csv"
     packed = folder / "totals.csv.gz"
     if inputs is None:
-        routes.write_bytes('route_id,route_short_name\r\nA,"East, 1"\r\nB,東\r\n'.encode())
+        route_data = 'route_id,route_short_name\r\nA,"East, 1"\r\nB,東\r\n'.encode()
         feed = b'route_id,service_id\n' + b'B,WK\nA,"S,A"\nA,WK\n' * 5000
     else:
         route_data, feed = inputs
-        routes.write_bytes(route_data)
+    routes.write_bytes(route_data)
+    # Never derive the reference result from files a worker can change.
+    with tempfile.TemporaryDirectory() as tmp:
+        frozen = Path(tmp)
+        (frozen / "routes.txt").write_bytes(route_data)
+        (frozen / "trips.txt").write_bytes(feed)
+        expected_totals = oracle(frozen)
+    committed = {routes: route_data}
+
+    def verify_inputs():
+        for path, expected in committed.items():
+            if path.read_bytes() != expected:
+                raise ValueError(f"changed pipeline file: {path.name}")
+
     original = gzip.compress(feed, mtime=0)
     archive.write_bytes(original)
 
@@ -97,12 +110,14 @@ def check(bins, folder, restart=None, fault=None, inputs=None, existing=False):
         assert (log.read_bytes() if log.exists() else b"") == encode(history)
         return result.decode().split()
 
-    def work(step, stop=None, substitute=None):
-        target, command = {
-            "ingest": (trips, [bins / "codec", "ingest", archive]),
-            "aggregate": (totals, [bins / "gtfs_join", routes, trips]),
-            "compress": (packed, [bins / "codec", "compress", totals]),
-        }[step]
+    workers = {
+        "ingest": (trips, [bins / "codec", "ingest", archive]),
+        "aggregate": (totals, [bins / "gtfs_join", routes, trips]),
+        "compress": (packed, [bins / "codec", "compress", totals]),
+    }
+
+    def work(step, stop=None, substitute=None, previous=None):
+        target, command = workers[step]
         stage = target.with_suffix(target.suffix + ".pending")
         try:
             with stage.open("wb") as out:
@@ -113,9 +128,12 @@ def check(bins, folder, restart=None, fault=None, inputs=None, existing=False):
                 os.fsync(out.fileno())
             data = stage.read_bytes()
             actual = gzip.decompress(data) if step == "compress" else data
-            expected = feed if step == "ingest" else oracle(folder)
+            verify_inputs()
+            expected = feed if step == "ingest" else expected_totals
             if actual != expected:
                 raise ValueError("wrong output")
+            if previous is not None and data != previous:
+                raise ValueError("retry differs from published output")
             if stop == "staged":
                 assert not target.exists()
                 return
@@ -125,7 +143,6 @@ def check(bins, folder, restart=None, fault=None, inputs=None, existing=False):
             raise
         # A failed directory sync cannot undo a successful replacement.
         sync_parent(target)
-        assert target.read_bytes() == data
         return data
 
     def retry_worker(step, history, attempt):
@@ -224,7 +241,7 @@ sys.stderr.buffer.write(b"!")
         assert not list(folder.glob("*.pending"))
         assert state(history) == ["run", "aggregate", attempt]
         if directory:
-            assert totals.read_bytes() == oracle(folder)
+            assert totals.read_bytes() == expected_totals
             return totals.read_bytes()
         if existing:
             assert totals.read_bytes() == sentinel
@@ -248,9 +265,10 @@ sys.stderr.buffer.write(b"!")
         if restart and step == restart[0] and restart[1] != "recorded":
             previous = work(step, stop=restart[1])
             assert state(history) == ["run", step, attempt]
-        output = work(step)
-        if previous is not None:
-            assert output == previous
+        output = work(step, previous=previous)
+        target, _ = workers[step]
+        committed[target] = output
+        verify_inputs()
         state(history, "S" + attempt)
         history += "S" + attempt
         if restart == (step, "recorded"):
@@ -264,6 +282,37 @@ sys.stderr.buffer.write(b"!")
     assert history == expected.get(failed_step.get(fault), "S1S2S3")
     assert state(history) == ["completed"]
     assert not list(folder.glob("*.pending"))
+
+
+def check_drift(bins, folder, fault):
+    # Change the copied input after ingest or just before a retry. Keep its
+    # length and timestamp so only a content check can notice the change.
+    route_data = b"route_id,route_short_name\nA,X\n"
+    feed = b"route_id,service_id\nA,U\n"
+    routes = folder / "routes.txt"
+    totals = folder / "totals.csv"
+    run = subprocess.run
+
+    def edit_before_join(args, *rest, **kwargs):
+        if args[0] == bins / "gtfs_join" and (fault is None or totals.is_file()):
+            info = routes.stat()
+            routes.write_bytes(route_data.replace(b",X", b",Y"))
+            os.utime(routes, ns=(info.st_atime_ns, info.st_mtime_ns))
+        return run(args, *rest, **kwargs)
+
+    with patch.object(subprocess, "run", edit_before_join):
+        try:
+            check(bins, folder, inputs=(route_data, feed), fault=fault)
+        except ValueError as error:
+            assert str(error) == "changed pipeline file: routes.txt", error
+        else:
+            raise AssertionError("acknowledged changed route data")
+    assert (folder / "events").read_bytes() == encode("S1")
+    assert not list(folder.glob("*.pending"))
+    if fault is None:
+        assert not totals.exists()
+    else:
+        assert totals.read_bytes().splitlines()[-1] == b"A,U,X,1"
 
 
 if __name__ == "__main__":
@@ -286,7 +335,10 @@ if __name__ == "__main__":
                 for existing in (False, True):
                     with tempfile.TemporaryDirectory() as folder:
                         check(bins, Path(folder), fault=fault, existing=existing)
-            print(mode, "nine restarts and eleven failure cases passed")
+            for fault in (None, "directory sync"):
+                with tempfile.TemporaryDirectory() as folder:
+                    check_drift(bins, Path(folder), fault)
+            print(mode, "nine restarts, eleven failure cases and two input changes passed")
             for source in map(Path, sys.argv[1:]):
                 inputs = read_feed(source)
                 for case in [None, *cases]:

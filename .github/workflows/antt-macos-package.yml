@@ -72,8 +72,11 @@ jobs:
           path: .package-tools
           sparse-checkout: .github
           persist-credentials: false
-      - name: Where the packing takes the sources from
-        run: echo "SOURCE_ROOT=$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
+      - name: Verify the packaging tools and record the checkout repository
+        run: |
+          test "$(git -C .package-tools rev-parse HEAD)" = "$GITHUB_SHA"
+          echo "SOURCE_ROOT=$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
+          echo "SOURCE_REPOSITORY=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" >> "$GITHUB_ENV"
       - name: Install the pinned toolchain
         working-directory: antt
         run: |
@@ -160,7 +163,7 @@ jobs:
             echo "|---|---|"
             echo "| Made on | **GitHub's runner**, not on a Mac of the project: \`macos-15\` (arm64), image \`${ImageOS:-?} ${ImageVersion:-?}\` |"
             echo "| Run | $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID (attempt $GITHUB_RUN_ATTEMPT), workflow \`antt-macos-package\` |"
-            echo "| Packed by | \`.github/scripts/antt_macos_package.py\` of commit \`$GITHUB_SHA\` |"
+            echo "| Packed by | \`.github/scripts/antt_macos_package.py\` of commit \`$GITHUB_SHA\` of $SOURCE_REPOSITORY |"
             echo "| Build command | \`cargo build --release --locked -p antt -p antt-core\` in \`antt/\`, with \`MACOSX_DEPLOYMENT_TARGET=11.0\`, \`SOURCE_DATE_EPOCH=$epoch\` (the time of the commit) and \`RUSTFLAGS\` that only remap the paths of the source, \`~/.cargo\` and \`~/.rustup\` |"
             echo "| Oldest macOS | the programs ask for macOS **11.0** (\`minos\` in their load commands); the package was tested only on the macOS of the runner |"
             echo "| Signature | the ad hoc signature that Apple's linker writes (\`Signature=adhoc\`); not signed by a developer, not notarized |"
@@ -178,7 +181,7 @@ jobs:
           python3 .package-tools/.github/scripts/antt_macos_package.py pack "$b" "$RUNNER_TEMP/out"
       - name: Test it, unpacked in an empty folder with no Rust on the path
         run: |
-          bash .package-tools/.github/scripts/antt_macos_test.sh "$RUNNER_TEMP/out/antt-aarch64-macos.tar.gz" "$INPUT_VERSION" "${INPUT_COMMIT:0:12}" 2>&1 | tee "$RUNNER_TEMP/out/test.log"
+          bash .package-tools/.github/scripts/antt_macos_test.sh "$RUNNER_TEMP/out/antt-aarch64-macos.tar.gz" "$INPUT_VERSION" "$INPUT_COMMIT" "$SOURCE_REPOSITORY" 2>&1 | tee "$RUNNER_TEMP/out/test.log"
       - name: Summary
         if: always()
         run: |

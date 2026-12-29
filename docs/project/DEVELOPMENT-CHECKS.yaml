@@ -23,6 +23,7 @@ scripts:
   model_declaration.py: Fails an AI disclosure that does not name the harness and the exact model.
   naming.py: Enforces NAMING.yaml (Rust or plain names only).
   no_secrets.py: Refuses a change that adds a key, token or key file.
+  package_source.py: Defines the repository URL format and VERSION file used by the Windows and AnTT macOS packagers.
   project_dir.py: The one place that names docs/project, where the checks find the project notes; test_project_dir.py fails a check script that spells it out.
   project_yaml.py: Keeps the project YAML templates, their samples and antt's copy in step.
   prove_package.py: Takes the newest published Linux package and runs `cargo-rattle prove` on a true package, a false one and one with an open hole (prove-package.yml).

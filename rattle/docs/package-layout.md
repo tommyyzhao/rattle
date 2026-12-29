@@ -50,6 +50,14 @@ The Windows CI test ZIP names the checkout repository and commit in both
 URL to `windows_package.py pack --repository URL` alongside `--commit SHA`.
 The checker compares those records. It does not check repository membership.
 
+For AnTT macOS packages, set `SOURCE_REPOSITORY` to the HTTPS checkout URL and
+`SOURCE_ROOT` to the source checkout. The packer checks its Git HEAD against
+`COMMIT` and the supplied `VERSION_LINE` against the version and 12-digit stamp.
+The workflow checks the packaging tools at their own revision, which can be newer
+than the source. Run `antt_macos_test.sh ARCHIVE VERSION FULL_COMMIT REPOSITORY_URL`
+to compare the unpacked metadata and the executable's stamp with the expected build.
+These checks do not establish which source produced a manually supplied binary.
+
 The Windows CI test ZIP also carries `std/contracts.jsonl` and includes the optimized
 `.rts` objects. Its packer and checker require a nonempty export. The export lets
 the driver look up inherited contracts and carries no proof of them.

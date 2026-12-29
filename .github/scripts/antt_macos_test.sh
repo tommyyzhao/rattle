@@ -2,12 +2,12 @@
 # Copyright 2026 Open Rattle contributors
 # SPDX-License-Identifier: Apache-2.0
 #
-# antt_macos_test.sh ARCHIVE VERSION SHORT: does what the README of the package says, in an empty folder, with no Rust on the path and
+# antt_macos_test.sh ARCHIVE VERSION COMMIT REPOSITORY: does what the README of the package says, in an empty folder, with no Rust on the path and
 # an empty home. Exit status 0 only if every check passed. Written for bash 3.2 (the one that macOS ships) and for GNU bash.
 # TARGET (default aarch64-macos) names the package folder; the test of this script on Linux sets it.
 set -u
 archive=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
-version=$2 short=$3 target=${TARGET:-aarch64-macos}
+version=$2 commit=$3 repository=$4 target=${TARGET:-aarch64-macos}
 work=$(mktemp -d "${TMPDIR:-/tmp}/antt-test.XXXXXX")
 cp "$archive" "$work/"
 [ -f "$archive.sha256" ] && cp "$archive.sha256" "$work/"
@@ -34,9 +34,15 @@ grep -q " \*antt$" SHA256SUMS && grep -q " \*antt-core$" SHA256SUMS && ok "SHA25
 
 run ./antt --version > "$work/version.txt" 2>&1; status "antt --version" $? 0
 head -n 1 "$work/version.txt"
-want="antt $version+$short"
-case "$(head -n 1 "$work/version.txt")" in "$want"*) ok "the version line starts with '$want'";; *) bad "the version line does not start with '$want'";; esac
-[ "$(sed -n 's/^version //p' VERSION)" = "$version" ] && ok "VERSION says $version" || bad "VERSION does not say $version"
+want="antt $version+${commit:0:12}"
+case "$(head -n 1 "$work/version.txt")" in
+  "$want"|"$want (build "*) ok "binary stamp $want" ;;
+  *) bad "the version line does not match $want" ;;
+esac
+printf 'version %s\ncommit %s\nrepository %s\n' "$version" "$commit" "$repository" > "$work/expected"
+cmp -s "$work/expected" VERSION && ok "VERSION matches the requested source" || bad "VERSION source mismatch"
+[ "$(grep '^| Source |' BUILD-INFO.md)" = "| Source | commit \`$commit\` of $repository |" ] \
+  && ok "BUILD-INFO.md matches the requested source" || bad "BUILD-INFO.md source mismatch"
 
 run ./antt check lib > "$work/lib1.txt" 2>&1; status "antt check lib" $? 0
 tail -n 1 "$work/lib1.txt"

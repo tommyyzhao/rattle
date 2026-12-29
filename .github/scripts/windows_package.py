@@ -32,9 +32,10 @@ import time
 import zipfile
 from pathlib import Path
 
+from package_source import REPOSITORY, version_file
+
 ROOT = Path(os.environ.get("SOURCE_ROOT") or Path(__file__).resolve().parents[2])
 NAME = "rattle-x86_64-windows"
-REPOSITORY = re.compile(r"https://[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*/[A-Za-z0-9-]+/(?!\.{1,2}$)[A-Za-z0-9._-]+")
 CRATES = ("core", "os", "access", "heap", "global", "alloc", "std")
 PROGRAMS = ("grades", "game_of_life", "bank", "rpn", "word_frequency", "fraction_arithmetic", "sequences", "life")
 # What windows.sh calls each file of std/, and what the package calls it. `optimized` is the object at -O3 that `rattle build -O3` links in
@@ -177,7 +178,7 @@ def pack(args):
     for text in ("LICENSE", "NOTICE"):
         shutil.copyfile(root / text, package / text)
     (package / "VERSION").write_text(
-        f"version {args.version}\ncommit {args.commit}\nrepository {args.repository}\n", encoding="utf-8")
+        version_file(args.version, args.commit, args.repository), encoding="utf-8")
     (package / "README.md").write_text(readme(args.version, args.commit), encoding="utf-8")
     sums = sorted(
         (p.relative_to(package).as_posix(), sha256(p.read_bytes())) for p in package.rglob("*") if p.is_file())

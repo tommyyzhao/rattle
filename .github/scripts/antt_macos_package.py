@@ -10,12 +10,16 @@
       Lays out OUTDIR/antt-aarch64-macos/ like the Linux package and writes OUTDIR/antt-aarch64-macos.tar.gz and
       OUTDIR/antt-aarch64-macos.tar.gz.sha256. Environment: COMMIT (40 hex), VERSION, VERSION_LINE (the first line that
       `antt --version` printed), NOTES (a text file with the facts of the build, put into BUILD-INFO.md), SOURCE_DATE_EPOCH.
+      SOURCE_REPOSITORY must be the HTTPS URL of the repository containing COMMIT. SOURCE_ROOT must be a Git
+      checkout at COMMIT. The version stamp is checked again against the unpacked program by antt_macos_test.sh.
       Runs `cargo metadata` in antt/ for the crates whose licenses go with the programs (TRIPLE names another target).
 
 The sources are those of the checkout that this script lies in, or of SOURCE_ROOT; the package's README lies beside the script.
 Standard library only. The same input gives the same bytes: members sorted, owner root, times set to SOURCE_DATE_EPOCH, gzip header time 0.
 `--target NAME` (default aarch64-macos) names the package; a test on Linux uses it to run this script with Linux programs."""
 import gzip, hashlib, io, json, os, pathlib, re, shutil, subprocess, sys, tarfile
+
+from package_source import REPOSITORY, version_file
 
 ROOT = pathlib.Path(os.environ.get("SOURCE_ROOT") or pathlib.Path(__file__).resolve().parents[2])
 TEXT = pathlib.Path(__file__).resolve().parents[1] / "release/antt-macos"
@@ -82,8 +86,20 @@ def crate_licenses(stage, triple):
 
 def pack(bindir, outdir, target="aarch64-macos"):
     commit, version = os.environ["COMMIT"], os.environ["VERSION"]
-    assert re.fullmatch(r"[0-9a-f]{40}", commit), "COMMIT is not a full commit id"
-    assert re.fullmatch(r"0\.1\.0-preview\.[0-9]+|[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?", version), "VERSION"
+    repository = os.environ.get("SOURCE_REPOSITORY", "")
+    if not REPOSITORY.fullmatch(repository):
+        sys.exit("SOURCE_REPOSITORY must have the form https://HOST/OWNER/NAME")
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+        sys.exit("COMMIT is not a full commit id")
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?", version):
+        sys.exit("invalid VERSION")
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    if head != commit:
+        sys.exit(f"source HEAD {head} does not match COMMIT {commit}")
+    stamp = f"antt {version}+{commit[:12]}"
+    line = os.environ.get("VERSION_LINE", "")
+    if not re.fullmatch(re.escape(stamp) + r"(?: \(build [^\r\n]+\))?", line):
+        sys.exit(f"VERSION_LINE does not match {stamp}")
     epoch = int(os.environ.get("SOURCE_DATE_EPOCH", "0"))
     name = f"antt-{target}"
     bindir, outdir = pathlib.Path(bindir), pathlib.Path(outdir)
@@ -119,7 +135,7 @@ def pack(bindir, outdir, target="aarch64-macos"):
     assert broken != lib, "antt/docs/first-proof/src/Lib.antt has changed: update the refused example"
     (stage / "examples/first-proof/src/Lib.antt").write_bytes(lib.encode())
     (stage / "examples/wrong-proof/src/Lib.antt").write_bytes(broken.encode())
-    (stage / "VERSION").write_bytes(f"version {version}\ncommit {commit}\nrepository https://github.com/rattle-foundation/rattle\n".encode())
+    (stage / "VERSION").write_bytes(version_file(version, commit, repository).encode())
     readme = (TEXT / "README.md").read_text(encoding="utf-8")
     (stage / "README.md").write_bytes(readme.replace("@VERSION@", version).replace("@COMMIT@", commit).replace("@SHORT@", commit[:12]).encode())
 
@@ -134,8 +150,9 @@ def pack(bindir, outdir, target="aarch64-macos"):
 |---|---|
 | Package | AnTT for macOS on Apple silicon (arm64) |
 | Version | {version} |
-| Source | commit `{commit}` of rattle-foundation/rattle, folder `antt/`. One change: the version of the crate `antt-cli` is `{version}+{commit[:12]}` (it is `0.0.0` in the repository), in `crates/antt-cli/Cargo.toml` and `Cargo.lock`, so that `antt --version` says what it is |
-| Version line | `{os.environ.get("VERSION_LINE", "(not recorded)")}` |
+| Source | commit `{commit}` of {repository} |
+| Source changes | In `antt/`, the version of the crate `antt-cli` was changed from `0.0.0` to `{version}+{commit[:12]}` in `crates/antt-cli/Cargo.toml` and `Cargo.lock` |
+| Version line | `{line}` |
 
 {notes}
 

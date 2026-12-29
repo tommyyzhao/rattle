@@ -50,7 +50,8 @@ if [ -f windows.jsonl ]; then cp windows.jsonl "$OUT/std/contracts.jsonl"; fi
     def package(self):
         return subprocess.run(
             ["bash", "bootstrap/release.sh", "--windows", "../host.dll"], cwd=self.tree,
-            env=dict(PATH=os.environ["PATH"], COMMIT="1" * 40, SOURCE_DATE_EPOCH="1700000000", ROUNDS="2"),
+            env=dict(PATH=os.environ["PATH"], COMMIT="1" * 40, SOURCE_DATE_EPOCH="1700000000", ROUNDS="2",
+                     WORK=str(self.tree / "build/work")),
             text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30)
 
     def test_both_archives_preserve_their_own_export_and_record_its_digest(self):
@@ -82,6 +83,24 @@ if [ -f windows.jsonl ]; then cp windows.jsonl "$OUT/std/contracts.jsonl"; fi
     def test_missing_windows_export_stops_publication(self):
         (self.tree / "windows.jsonl").unlink()
         self.assert_no_publication()
+
+    def test_reused_work_directory_does_not_contribute_files_to_either_archive(self):
+        stale = []
+        for round_number in (1, 2):
+            for target in ("linux", "windows"):
+                std = self.tree / f"build/work/round{round_number}/rattle-x86_64-{target}/std"
+                std.mkdir(parents=True)
+                stale.append(std / "obsolete.rti")
+                stale[-1].write_bytes(b"old interface")
+        result = self.package()
+        self.assertEqual(result.returncode, 0, result.stdout)
+        out = self.tree / "build/release"
+        with tarfile.open(out / "rattle-x86_64-linux.tar.gz") as tar:
+            self.assertNotIn("rattle-x86_64-linux/std/obsolete.rti", tar.getnames())
+        with zipfile.ZipFile(out / "rattle-x86_64-windows.zip") as z:
+            self.assertNotIn("rattle-x86_64-windows/std/obsolete.rti", z.namelist())
+        for path in stale:
+            self.assertEqual(path.read_bytes(), b"old interface")
 
     def test_empty_windows_export_stops_publication(self):
         (self.tree / "windows.jsonl").write_bytes(b"")

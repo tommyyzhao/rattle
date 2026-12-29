@@ -18,7 +18,7 @@
 # Not proved: the Linux package's build.sh and everything in the Windows zip are --unproved builds (README of each says so).
 #
 # Environment: RATTLE (the compiler, default build/rattle); COMMIT and SOURCE_DATE_EPOCH (default: HEAD of the checkout above
-# this folder and its time, which a tree without Git has to give); ROUNDS; WORK (default: a new folder in build/, kept).
+# this folder and its time, which a tree without Git has to give); ROUNDS; WORK (parent for a fresh folder, default build/).
 set -euo pipefail
 
 usage() { echo "usage: release.sh [--windows DLL] [--out DIR]" >&2; exit 2; }
@@ -65,9 +65,11 @@ compiler=$(realpath "$compiler")
 [ -z "$dll" ] || dll=$(realpath "$dll")
 mkdir -p "$out"
 out=$(realpath "$out")
-work=${WORK:-$(mktemp -d "$here/build/release-work.XXXXXX")}
-mkdir -p "$work"
-work=$(realpath "$work")
+# Two rounds can agree on a stale file left in both trees. Always start in
+# a fresh directory, even when the caller reuses WORK. Keep it for inspection.
+parent=${WORK:-$here/build}
+mkdir -p "$parent"
+work=$(mktemp -d "$(realpath "$parent")/release-work.XXXXXX")
 root=$(realpath "$here/..")
 compiler_sha=$(sha256sum "$compiler" | cut -d' ' -f1)
 dll_sha=

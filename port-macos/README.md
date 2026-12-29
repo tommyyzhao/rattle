@@ -276,15 +276,19 @@ current limits of the command-line report, see
   allowance and a 64-bit remaining budget. Each narrow value uses the
   low 8, 16, 32 or 64 bits of a decimal wire word. The test exercises
   each 8-bit comparison exhaustively, then checks wider boundaries and
-  random words. Both Rattle generators and rustc must agree with Python
-  on all 313,308 results. The shared Rust-dialect fixture tests execution
+  random words. It also flips each bit of six wire words at coupled
+  boundaries. Both Rattle generators and rustc must agree with Python
+  on all 319,468 results. The shared Rust-dialect fixture tests execution
   only. It does not prove a guard or guarantee calls survive optimization.
 - On Apple Silicon, `python3 test-ffi.py` uses the native compiler in
   `build/rattle-a64`, rustc with edition 2024 and Apple Clang. It compiles
   the same caller with rustc and Rattle against a shared C library. The
   baseline callers use optimized C and the optimized callers use unoptimized
-  C. Each checks eleven results, including 128-bit arguments starting in
+  C. Each checks thirteen results, including 128-bit arguments starting in
   odd registers, float aggregates on the stack and a 17-byte result.
+  Two cases pass and return a 24-byte aggregate with a trailing scalar.
+  Seven or eight leading words put the copy pointer in the last argument
+  register or on the stack. Each case exercises 64 single-bit inputs.
   This covers fixed-arity imports. Callbacks and variadic calls remain
   outside the native port's supported scope.
 - `python3 check-o3.py programs/linux/signals` waits for the fixture's exact

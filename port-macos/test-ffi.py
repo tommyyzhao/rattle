@@ -9,7 +9,7 @@ import tempfile
 here = Path(__file__).resolve().parent
 source = here / "ffi/arguments.rs"
 values = here.parent / "rattle/tests/ffi/values/values.c"
-cases = "odd wrapped last_pair whole_word spill packed bytes17 mixed pair ninth stack128".split()
+cases = "odd wrapped last_pair whole_word spill packed bytes17 mixed pair ninth stack128 words7 words8".split()
 expected = "".join(f"{name} true\n" for name in cases).encode()
 
 

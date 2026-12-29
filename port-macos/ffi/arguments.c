@@ -7,6 +7,22 @@ typedef struct { float a, b, c; } Triple;
 typedef struct { float f; } Single;
 typedef struct { uint8_t data[3]; } Three;
 typedef struct { uint8_t data[17]; } Bytes;
+typedef struct { uint64_t lo, mid, hi; } Words;
+_Static_assert(sizeof(Words) == 24, "three complete words");
+
+// The indirect result pointer must not consume an argument register.
+// Vary the number of scalar arguments before the indirect copy.
+Words words7(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e,
+             uint64_t f, uint64_t g, Words w, uint64_t tail) {
+    return (Words){w.mid ^ a ^ (b << 4) ^ (c << 8),
+                   w.hi ^ d ^ (e << 4) ^ (f << 8), w.lo ^ g ^ tail};
+}
+
+Words words8(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e,
+             uint64_t f, uint64_t g, uint64_t h, Words w, uint64_t tail) {
+    w.mid ^= h;
+    return words7(a, b, c, d, e, f, g, w, tail);
+}
 
 // The first word occupies x0. Apple Clang starts the next pair at x1.
 Wide odd(uint64_t first, Wide n, uint64_t last) {

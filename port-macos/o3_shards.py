@@ -102,7 +102,7 @@ def plan(port, tests, roots, want, count, *, source_tree=False):
     programs = {Path(root).relative_to(tests).as_posix(): digest(Path(root)) for root in roots}
     if len(programs) != len(roots):
         raise ValueError("duplicate test program")
-    files = ["check-o3.py", "o3_shards.py", "signal_test.py", "compile.sh", "stdlib-cache.py",
+    files = ["check-o3.py", "o3_shards.py", "differ_run.py", "signal_test.py", "compile.sh", "stdlib-cache.py",
              "build/rattle-a64"]
     for crate in ("core", "os", "access", "global", "alloc", "heap", "std"):
         files.extend(f"build/std/{crate}.{ext}" for ext in ("rti", "rtc", "rtb", "rtg", "rto"))

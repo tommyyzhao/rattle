@@ -14,7 +14,7 @@ import sys
 import tempfile
 
 from check_elf import check_elf
-from differ_run import read, run, summary
+from differ_run import read, run, same_output, summary
 from edge_outcome import outcome
 from o3_shards import canonical, digest, source_snapshot
 
@@ -90,7 +90,7 @@ def linux(out, cases):
 
 
 def agree(root, mac, x86):
-    if mac.returncode is None or mac != x86:
+    if not same_output(root.removeprefix("tests/"), mac, x86):
         return False
     if root in PANICS:
         if mac.returncode != -signal.SIGILL:

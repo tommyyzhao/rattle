@@ -17,6 +17,16 @@ class Result(NamedTuple):
     stderr: bytes
 
 
+def same_output(program, left, right):
+    if left.returncode is None or left.returncode != right.returncode or left.stderr != right.stderr:
+        return False
+    if program == "programs/printers/src/main.rt":
+        # Each thread writes twice. Only the order between threads can vary.
+        return all(r.stdout.translate(None, b"xy") == b"ab" and r.stdout.translate(None, b"ab") == b"xy"
+                   for r in (left, right))
+    return left.stdout == right.stdout
+
+
 def run(command, ready=None, timeout=60):
     with tempfile.TemporaryDirectory() as cwd:
         if ready is not None:

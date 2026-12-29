@@ -37,7 +37,8 @@ with tempfile.TemporaryDirectory() as to, ThreadPoolExecutor(4) as pool:
         if r.returncode:
             sys.exit(f"compile.sh failed for {name} (exit {r.returncode}):\n{r.stderr[-2000:]}")
     list(pool.map(build, COUNTS))
-    subprocess.run(["clang", "-dynamiclib", "-x", "c", "-", "-o", f"{to}/pages.dylib"], input=PAGES.encode(), check=True)
+    if "pages" in COUNTS:
+        subprocess.run(["clang", "-dynamiclib", "-x", "c", "-", "-o", f"{to}/pages.dylib"], input=PAGES.encode(), check=True)
     def run(program, case, runtime):
         env = {**os.environ, "RUST_BACKTRACE": "0"}
         if program == "pages":

@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""check-o3.py [SUBSTRING] [SHARD/SHARDS]: builds each test program with the generator that is proved and with -O3,
-which isn't, runs both, and compares their output and how they end. It needs build/rattle-a64, and no other machine."""
+"""check-o3.py [SUBSTRING] [SHARD/SHARDS]: compare baseline and -O3 output and termination.
+Both builds skip program proofs. Requires build/rattle-a64."""
 import argparse, glob, os, re, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import o3_shards
+from differ_run import same_output
 from signal_test import run_signals
 here = os.path.dirname(os.path.realpath(__file__)); tests = os.path.realpath(f"{here}/../rattle/tests")
 parser = argparse.ArgumentParser(description=__doc__)
@@ -31,9 +32,10 @@ if shards < 1 or not (0 <= shard < shards):
     sys.exit(f"invalid shard {shard}/{shards}")
 def discover():
     kinds = ("library", "language", "programs", "dialect", "panic", "main", "first_programs", "random")
-    return sorted(f for kind in kinds for f in glob.glob(f"{tests}/{kind}/**/*.r[ts]", recursive=True)
-                  if want in f and ".windows." not in f
-                  and re.search(r"^(pub )?(total )?fn main\(\)", Path(f).read_text(errors="replace"), re.M))
+    return sorted(os.path.join(tests, name) for kind in kinds
+                  for name in glob.iglob(f"{kind}/**/*.r[ts]", root_dir=tests, recursive=True)
+                  if want in name and ".windows." not in name
+                  and re.search(r"^(pub )?(total )?fn main\(\)", Path(tests, name).read_text(errors="replace"), re.M))
 
 
 inventory = discover()
@@ -54,10 +56,6 @@ if args.verify:
         sys.exit(f"cannot verify shards: {error}")
     print(f"{len(inventory)} programs agreed across {count} shards")
     sys.exit(0)
-# What differs from one run to the next, whatever the generator.
-VARIES = re.compile(rb"0x[0-9a-f]{6,}|\d+(\.\d+)?(ns|us|ms|s)\b")
-# Two threads of it print with no lock, so its bytes come in any order.
-IN_ANY_ORDER = "programs/printers/src/main.rt"
 SIGNALS = "programs/linux/signals/src/main.rt"
 
 def one(root):
@@ -78,14 +76,17 @@ def one(root):
             except ValueError as error:
                 return "DIFFERS", f"{level or '-O3'}: {error}"
             except subprocess.TimeoutExpired: return "skipped" if not ends else "DIFFERS", "takes over a minute"
-            text = bytes(sorted(r.stdout)) if root.endswith(IN_ANY_ORDER) else VARIES.sub(b"", r.stdout)
-            ends.append((r.returncode, text, VARIES.sub(b"", r.stderr)))
-        return ("same", "") if ends[0] == ends[1] else ("DIFFERS", f"{ends[0][0]} {ends[0][1][-200:]!r} | {ends[1][0]} {ends[1][1][-200:]!r}")
+            ends.append(r)
+        a, b = ends
+        if same_output(os.path.relpath(root, tests), a, b):
+            return "same", ""
+        return "DIFFERS", " | ".join(f"{r.returncode} stdout={r.stdout[-80:]!r} stderr={r.stderr[-80:]!r}" for r in ends)
 
 # The library, once. After that no build looks for changes to it, and each has one thread, as there is one build for each
 # processor already.
 with tempfile.TemporaryDirectory() as to:
-    b = subprocess.run([f"{here}/compile.sh", f"{tests}/first_programs/bowling_night/src/main.rt", f"{to}/first"], capture_output=True, text=True)
+    b = subprocess.run([f"{here}/compile.sh", f"{tests}/first_programs/bowling_night/src/main.rt", f"{to}/first"],
+                       env={**os.environ, "IS_FRESH": ""}, capture_output=True, text=True)
     if b.returncode: sys.exit(b.stderr.strip()[-2000:] or "compile.sh failed")
 ENV = {**os.environ, "THREADS": "1", "IS_FRESH": "1"}
 if args.record:

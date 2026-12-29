@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 """Exercise process results and suite accounting without needing Docker or a compiler."""
+import itertools
 import json
 import os
 from pathlib import Path
@@ -149,6 +150,20 @@ class Differential(unittest.TestCase):
         self.addCleanup(tree.stop)
         for root in ("test", "ok", "skip", "diff", "other"):
             (self.folder / root).write_bytes(b"fn main() {}\n")
+
+    def test_printer_interleavings(self):
+        root = "tests/programs/printers/src/main.rt"
+        legal = {b"abxy", b"axby", b"axyb", b"xaby", b"xayb", b"xyab"}
+        outputs = [bytes(p) for p in itertools.permutations(b"abxy")] + [b"", b"aabxy", b"abxy!"]
+        for a, b in itertools.product(outputs, repeat=2):
+            self.assertEqual(differ.agree(root, Result(0, a, b""), Result(0, b, b"")),
+                             a in legal and b in legal, (a, b))
+
+    def test_ordinary_output_is_exact(self):
+        for a, b in [(b"0xabcdef", b"0x123456"), (b"1ms", b"2ms"), (b"abxy", b"xyab")]:
+            first = Result(0, a, a)
+            self.assertFalse(differ.agree("test", first, first._replace(stdout=b)))
+            self.assertFalse(differ.agree("test", first, first._replace(stderr=b)))
 
     def test_signal_and_shell_exit(self):
         killed = python("import os, signal; os.kill(os.getpid(), signal.SIGTERM)")

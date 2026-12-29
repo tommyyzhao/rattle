@@ -128,6 +128,13 @@ comparison. Compare both executables and checker libraries with `cmp`, then comp
 the two contracts directories with `diff -ru`. Keep the manifests and raw
 JSONL. Require a named review of each changed crate on upgrade. A fresh
 output directory prevents partial reruns from mixing old and new streams.
+The v1 manifest's `interfaces_sha256` maps the file names passed with
+`--interface` and `--codegen-interface` to their SHA-256 digests. Earlier
+manifests without this field have unknown interface inputs. The exporter
+compares these files, the compiler, checker library and crate list before
+and after export. Keep the layered source tree and build directory fixed
+throughout the run. These checks cannot detect an edit that is reverted
+between observations and do not seal the source tree.
 Before publishing, the exporter checks every trait method reference against
 the declaration in the seven streams, including its parameter count and any
 inherited clauses listed as complete. The manifest still counts functions

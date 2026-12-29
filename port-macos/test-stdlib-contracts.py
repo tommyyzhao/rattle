@@ -6,6 +6,7 @@ from pathlib import Path
 import runpy
 import tempfile
 import unittest
+from unittest import mock
 
 
 contracts = runpy.run_path(str(Path(__file__).with_name("stdlib-contracts.py")))
@@ -49,6 +50,50 @@ class ExportTests(unittest.TestCase):
                          hashlib.sha256((self.root / "std.jsonl").read_bytes()).hexdigest())
         self.write("core", dict(self.method, clauses=[]))
         self.inspect()
+
+    def build_inputs(self):
+        build = self.root / "build"
+        build.mkdir()
+        for name in ("rattle", "libantt_link.dylib"):
+            (build / name).write_bytes(b"tool")
+        for crate in contracts["LIBRARY"].split(","):
+            for kind in ("interface", "codegen-interface"):
+                (build / f"{crate}.{kind}").write_bytes(crate.encode())
+        return build
+
+    def test_manifest_covers_exactly_the_interfaces_passed_to_the_compiler(self):
+        build = self.build_inputs()
+        with mock.patch("subprocess.check_output", return_value="rattle"), mock.patch("subprocess.run") as run:
+            contracts["export"](build, self.root)
+            used = {path for call in run.call_args_list for arg, path in zip(call.args[0], call.args[0][1:])
+                    if arg in ("--interface", "--codegen-interface")}
+            self.assertEqual(len(used), 12)
+            manifest = self.root / "manifest.json"
+            before = json.loads(manifest.read_bytes())
+            self.assertEqual(before["interfaces_sha256"],
+                             {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in used})
+            (build / "core.codegen-interface").write_bytes(b"edit")
+            contracts["export"](build, self.root)
+            after = json.loads(manifest.read_bytes())
+            self.assertEqual(before["crates"], after["crates"])
+            self.assertNotEqual(before["interfaces_sha256"], after["interfaces_sha256"])
+
+    def test_changed_interface_prevents_publication(self):
+        build = self.build_inputs()
+        output = self.root / "published"
+
+        def compile_crate(argv, **kwargs):
+            path = argv[argv.index("--output") + 1]
+            path.write_bytes((self.root / path.name).read_bytes())
+            if path.name == "std.jsonl":
+                (build / "core.interface").write_bytes(b"edit")
+
+        with mock.patch("sys.argv", ["export", str(build), str(output)]), \
+                mock.patch("subprocess.check_output", return_value="rattle"), \
+                mock.patch("subprocess.run", side_effect=compile_crate):
+            with self.assertRaisesRegex(ValueError, "changed"):
+                contracts["main"]()
+        self.assertFalse(output.exists())
 
     def test_listed_clauses(self):
         impl = dict(self.impl, clauses_complete=True, clauses=[dict(inherited=True, text="ok")])

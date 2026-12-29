@@ -120,23 +120,41 @@ def inspect_library(folder):
 def export(build, destination):
     compiler = build / "rattle"
     tree = HERE / "build/arm64/rattle"
+    crate_list = HERE / "seed/crates.txt"
+    seed = crate_list.read_bytes()
     roots = {name: (root, deps) for name, root, *deps in
-             (line.split() for line in (HERE / "seed/crates.txt").read_text().splitlines())}
+             (line.split() for line in seed.decode("utf-8").splitlines())}
     flags = ["--threads", "2", "--target", TARGET, "--library-crates", LIBRARY]
+    commands = []
+    inputs = set()
     for name in LIBRARY.split(","):
         root, deps = roots[name]
         path = destination / f"{name}.jsonl"
-        interfaces = [arg for dep in deps for kind in ("interface", "codegen-interface")
-                      for arg in ("--" + kind, build / f"{dep}.{kind}")]
-        subprocess.run([compiler, "contract-list", *flags, "--crate-name", name, "--output", path,
-                        *interfaces, root], cwd=tree, check=True, timeout=120)
+        interfaces = []
+        for dep in deps:
+            for kind in ("interface", "codegen-interface"):
+                interface = build / f"{dep}.{kind}"
+                inputs.add(interface)
+                interfaces.extend(["--" + kind, interface])
+        commands.append([compiler, "contract-list", *flags, "--crate-name", name, "--output", path,
+                         *interfaces, root])
+
+    def fingerprints():
+        return {"compiler_sha256": digest(compiler),
+                "checker_library_sha256": digest(build / "libantt_link.dylib"),
+                "interfaces_sha256": {p.name: digest(p) for p in sorted(inputs)}}
+
+    before = fingerprints()
+    for command in commands:
+        subprocess.run(command, cwd=tree, check=True, timeout=120)
     exports = inspect_library(destination)
     manifest = {
         "version": 1, "kind": "source-contracts", "target": TARGET, "flags": flags,
         "compiler_version": subprocess.check_output([compiler, "--version"], text=True).strip(),
-        "compiler_sha256": digest(compiler), "checker_library_sha256": digest(build / "libantt_link.dylib"),
-        "crate_list_sha256": digest(HERE / "seed/crates.txt"), "crates": exports,
+        **before, "crate_list_sha256": hashlib.sha256(seed).hexdigest(), "crates": exports,
     }
+    if crate_list.read_bytes() != seed or fingerprints() != before:
+        raise ValueError("compiler, checker, crate list or dependency interfaces changed during export")
     (destination / "manifest.json").write_text(json.dumps(manifest, sort_keys=True, indent=2) + "\n")
 
 

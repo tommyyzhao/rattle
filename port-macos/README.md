@@ -242,6 +242,23 @@ dependency. Each generator returns 1,572,864 words for comparison, covering
 all 16-bit values and selected 32-bit ranges under four discarded prefixes.
 The test also requires an overflow diagnostic at the expected source line.
 
+By default the compiler sees absolute paths for `--extra` roots. They can
+appear in the executable. For builds in different checkouts with the same
+directory layout, add `--relative-roots`. The driver resolves each supplied
+root from the invoking directory as before, then passes it relative to the
+compiler's working directory (`TREE`). This can change paths in diagnostics
+and `file!` output. Keep the relative layout fixed, including symlink
+destinations. Other build inputs such as `--env` values remain unchanged.
+
+For example, build the formatter from `port-macos` after preparing the
+compiler layout. Compare `build/fmt/rattle_format` across fresh checkouts.
+
+```sh
+python3 native.py build/fmt rattle_format --relative-roots \
+  --extra format=../rattle/tools/format/src/lib.rt,core,base,walk,goal_lemmas,syntax,std \
+  --extra rattle_format=../rattle/tools/format/cli/src/main.rt,core,base,goal_lemmas,std,format
+```
+
 Name the extra crate on each source option, as in `rattle build`. For example,
 from `port-macos` the conditions fixture enables a feature in its caller only.
 

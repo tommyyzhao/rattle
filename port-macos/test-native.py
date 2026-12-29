@@ -26,6 +26,8 @@ if step == "link":
         Path(__file__).with_name("libantt_link.dylib").write_bytes(b"second")
 elif step == "interface":
     source = Path(args[args.index("--codegen-output") - 1])
+    if os.getenv("EXPECT_ROOT") and str(source) != os.environ["EXPECT_ROOT"]:
+        sys.exit("wrong source path: " + str(source))
     to.write_bytes(source.read_bytes())
     codegen = Path(args[args.index("--codegen-output") + 1])
     if os.getenv("BREAK_INTERFACE"):
@@ -131,6 +133,20 @@ class Cache(unittest.TestCase):
         self.assertEqual((out / "example.interface").read_bytes(), b"second")
         self.assertEqual((out / "example.codegen-interface").read_bytes(), b"cg:second")
         self.build(0)
+
+    def test_relative_roots_are_opt_in_and_part_of_the_cache_key(self):
+        tree = self.root / "layer"
+        tree.mkdir()
+        command = [sys.executable, DRIVER, "out", "example", "-O3", "--extra", "example=src/main.rt"]
+        for relative, steps in [(False, 4), (True, 2), (True, 0), (False, 2)]:
+            with self.subTest(relative=relative, steps=steps):
+                expected = "../src/main.rt" if relative else str(self.src.resolve())
+                result = subprocess.run(command + (["--relative-roots"] if relative else []),
+                                        cwd=self.root, env=dict(self.env, TREE=str(tree), EXPECT_ROOT=expected),
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f", {steps} steps,", result.stdout)
+                self.assertEqual(self.exe.read_bytes(), b"first")
 
     def test_replaced_launcher_updates_embedded_bytes(self):
         launcher = self.root / "launcher.hex"

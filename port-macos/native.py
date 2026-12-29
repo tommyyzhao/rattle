@@ -34,6 +34,8 @@ parser.add_argument("--image", type=os.path.realpath)
 parser.add_argument("-O3", action="store_true")
 parser.add_argument("--proved", action="store_true")
 parser.add_argument("--extra", action="append", default=[], metavar="NAME=ROOT,DEPENDENCY...")
+parser.add_argument("--relative-roots", action="store_true",
+                    help="pass --extra sources relative to TREE, including in file! and diagnostics")
 settings = {
     "--feature": "CRATE/NAME",
     "--edition": "CRATE/YEAR",
@@ -51,7 +53,11 @@ for extra in args.extra:
     name, _, rest = extra.partition("=")
     if not name or not rest or name in application:
         parser.error("expected a distinct --extra NAME=ROOT,DEPENDENCY... for each extra crate")
-    root, *needs = rest.split(","); crates[name] = [os.path.realpath(root), *needs]
+    root, *needs = rest.split(",")
+    root = os.path.realpath(root)
+    if args.relative_roots:
+        root = os.path.relpath(root, tree)
+    crates[name] = [root, *needs]
     application[name] = ["--checks", name, "--lossy-casts", name]
 
 def closure(name, seen):

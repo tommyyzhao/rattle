@@ -52,8 +52,8 @@ def json_text(chunks, output, hasher=None):
     return nonempty
 
 
-def batch_statements(stream, names, output):
-    """Write canonical statement rows to private storage and retain only the review identities."""
+def batch_statements(stream, names, output, package, schema):
+    """Stage the rows and hash the canonical review identity in the same pass."""
     if stream.readline(64) != b"antt-core.batch-hashes.v1\n":
         raise ValueError("expected antt-core.batch-hashes.v1")
 
@@ -74,7 +74,10 @@ def batch_statements(stream, names, output):
         if stream.read(1) != b"\n":
             raise ValueError("incomplete batch field")
 
-    identities = []
+    # The reviewed object has sorted keys and no trailing newline. Its rows
+    # are [name, sha256] pairs, even though the manifest also carries evidence.
+    identity = hashlib.sha256(b'{"package":' + encode(package) + b',"schema":' + encode(schema)
+                              + b',"statements":[')
     with tempfile.SpooledTemporaryFile(max_size=CHUNK) as prefix:
         common = hashlib.sha256()
         for tag in (b"kernel", b"kernel", b"checked", b"native"):
@@ -82,25 +85,27 @@ def batch_statements(stream, names, output):
             common.update(b"\n")
             prefix.write(b"\\n")
         output.write(b"[")
-        for name in names:
+        for index, name in enumerate(names):
             requested = name.encode()
             if b"".join(field(b"name", len(requested))) != requested:
                 raise ValueError(f"expected batch evidence for {name!r}")
-            if identities:
+            if index:
                 output.write(b",")
+                identity.update(b",")
             output.write(b'{"evidence":"')
             prefix.seek(0)
             shutil.copyfileobj(prefix, output, CHUNK)
             report = common.copy()
             json_text(field(b"evidence"), output, report)
             report.update(b"\npassed\n")
-            sha = report.hexdigest()
-            output.write(b'\\npassed\\n","name":' + encode(name) + b',"sha256":' + encode(sha) + b'}')
-            identities.append([name, sha])
+            key, sha = encode(name), encode(report.hexdigest())
+            output.write(b'\\npassed\\n","name":' + key + b',"sha256":' + sha + b'}')
+            identity.update(b"[" + key + b"," + sha + b"]")
         if stream.read(8) != b"passed\n":
             raise ValueError("expected exactly one final batch pass")
         output.write(b"]")
-    return identities
+    identity.update(b"]}")
+    return identity.hexdigest()
 
 
 def inventory_bytes(path):
@@ -185,7 +190,7 @@ def snapshot(args, output):
         position = output.tell()
         output.write(b"0" * 64 + b'","statements":')
         with show("--batch-hashes") as report:
-            identities = batch_statements(report, names, output)
+            set_hash = batch_statements(report, names, output, args.package, schema)
         output.write(b"}\n")
     if file_digest(checker) != checker_hash:
         raise ValueError("checker changed during export")
@@ -194,8 +199,6 @@ def snapshot(args, output):
     for path, entry in zip(args.inputs, inputs):
         if file_digest(path) != entry["sha256"]:
             raise ValueError(f"input changed during export: {path}")
-    identity = {"schema": schema, "package": args.package, "statements": identities}
-    set_hash = digest(encode(identity))
     if args.expect is not None and set_hash != args.expect:
         raise ValueError(f"statement set differs from the reviewed set (got {set_hash})")
     output.seek(position)

@@ -73,8 +73,10 @@ This check cannot detect a missing module if both its file and its names
 were left out of the original review.
 
 The exporter hashes inputs and processes checker output in 64 KiB chunks.
-It keeps the ordered names and digests in memory and stages the canonical
-JSON in a private temporary file. Allow temporary space for the input copies,
+It sorts the requested names in memory and stages the canonical JSON in a
+private temporary file. It hashes each name and digest as it writes the
+row, so it never holds a second list of pairs or their complete JSON
+encoding. Allow temporary space for the input copies,
 the escaped manifest and any large shared report prefix. Both checker runs,
 the final input checks and any requested digest comparison must succeed
 before the exporter copies the candidate to stdout. Check the exit status

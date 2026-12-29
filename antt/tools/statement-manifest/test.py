@@ -18,11 +18,13 @@ HERE = Path(__file__).resolve().parent
 SOURCE = (HERE / "example.core.antt").read_text(encoding="utf-8")
 
 
-def read_batch(data, names):
+def read_batch(data, names, package="demo", schema="rattle.core-statements.v1"):
     output = io.BytesIO()
-    identities = batch_statements(io.BytesIO(data), names, output)
+    actual = batch_statements(io.BytesIO(data), names, output, package, schema)
     rows = json.loads(output.getvalue())
-    if identities != [[row["name"], row["sha256"]] for row in rows]:
+    identity = {"schema": schema, "package": package,
+                "statements": [[row["name"], row["sha256"]] for row in rows]}
+    if actual != hashlib.sha256(encode(identity)).hexdigest():
         raise AssertionError("review identity differs from exported rows")
     return rows
 
@@ -227,6 +229,24 @@ class StatementManifest(unittest.TestCase):
                 read_batch(data, names)
         with self.assertRaises(ValueError):
             read_batch(raw, names[::-1])
+
+    def test_streaming_identity_matches_whole_object(self):
+        def frame(tag, value):
+            data = value.encode()
+            return tag + b" " + str(len(data)).encode() + b"\n" + data + b"\n"
+
+        names = sorted(['a"\n\\', "e\u0301", "é", "λ" * (CHUNK + 1)])
+        batch = b"antt-core.batch-hashes.v1\n"
+        batch += b"".join(frame(tag, "x") for tag in (b"kernel", b"kernel", b"checked", b"native"))
+        batch += b"".join(frame(b"name", name) + frame(b"evidence", str(i))
+                          for i, name in enumerate(names))
+        for schema in ("rattle.core-statements.v1", "rattle.core-definitions.v1"):
+            with self.subTest(schema=schema):
+                rows = read_batch(batch + b"passed\n", names, 'δ"\\\t', schema)
+                self.assertEqual([row["name"] for row in rows], names)
+                for suffix in (b"", b"passed", b"passed\n!"):
+                    with self.assertRaises(ValueError):
+                        read_batch(batch + suffix, names, "demo", schema)
 
     def test_streaming_canonical_bytes_and_late_failures(self):
         def frame(tag, data):

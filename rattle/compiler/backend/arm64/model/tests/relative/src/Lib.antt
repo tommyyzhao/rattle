@@ -3,10 +3,12 @@
 -- Regression proofs for the four relative templates in the ARM64 overlay's
 -- assembler/specs/Encoding.antt. Instruction fetch and LDRSW read the same
 -- byte map. Word values, including valid opcodes, do not determine roles.
+pub mod Alignment
 from Arm64.Decode use bits8, branch, decode, decode_more, pre, str
 from Arm64.Execute use
     Access, Machine, access_of, execute, is_predictable, load, reads, stored, writes
 from Prim.Native.Nat use ℕ, ◌%◌, ◌-◌, ◌/◌, ◌^◌
+from RelativeTrace.Alignment use sp_ok
 from native.Bool use eqb
 from native.List use get_or
 from std.Bool use Bool, cond, false, true, ◌&&◌
@@ -49,6 +51,7 @@ trace (event ∷ rest) s done = elim (decode (load 4 s.registers.pc s.bytes)) [
   | none ↦ false
   | some i ↦
       is_predictable i
+      && sp_ok s.registers.sp i
       && matches event s.registers.pc (access_of i s.registers)
       && trace rest (execute i s) done
 ]
@@ -145,3 +148,51 @@ data_preserves_sp = refl
 pub jump_to_literal : trace short (jump 0xFFFFFFFC) (at_pc 0x1010) ≡ true
 unfolding trace decode decode_more load
 jump_to_literal = refl
+
+-- STR X0, [SP, #8]!  The effective address and resulting SP would
+-- both be aligned. Reject the incoming SP before either is computed.
+abbrev push : ℕ → Machine
+push sp =
+    let s = start [ 0xF8008FE0, 0xF8008FE0 ] false in
+    record s { registers = record s.registers { sp = sp } }
+
+pub rejects_misaligned : trace [ write 0x1000 0x1010 8 ] (push 0x1008) (λ _. true) ≡ false
+unfolding trace decode decode_more load
+rejects_misaligned = refl
+
+pub writes_back :
+    trace [ write 0x1000 0x1008 8 ] (push 0x1000) (λ s. eqb s.registers.sp 0x1008) ≡ true
+unfolding trace decode decode_more load
+writes_back = refl
+
+pub checks_again :
+    trace [ write 0x1000 0x1008 8, write 0x1004 0x1010 8 ] (push 0x1000) (λ _. true) ≡ false
+unfolding trace decode decode_more load stored
+checks_again = refl
+
+-- Two adjacent jump templates. The second displacement also decodes as
+-- STRB W0, [SP, #8]!  Jumping to the second entry reads it as data, but
+-- jumping four words farther fetches it as an instruction instead.
+abbrev adjacent : ℕ → Machine
+adjacent d =
+    start [ 0x100000B0, 0x98000071, 0x8B110210, 0xD61F0200, d, 0x100000B0, 0x98000071, 0x8B110210,
+        0xD61F0200, 0x38008FE0 ]
+      false
+
+pub enters_second :
+    trace short (adjacent 0) (λ s.
+      trace
+        [ plain 0x1014, literal 0x1018 0x1024, plain 0x101C, plain 0x1020 ]
+        s
+        λ t. eqb t.registers.sp 0x3000)
+    ≡ true
+unfolding trace decode decode_more load
+enters_second = refl
+
+pub enters_data :
+    trace short
+      (adjacent 16)
+      (λ s. trace [ write 0x1024 0x3008 1 ] s λ t. eqb t.registers.sp 0x3008)
+    ≡ true
+unfolding trace decode decode_more load
+enters_data = refl

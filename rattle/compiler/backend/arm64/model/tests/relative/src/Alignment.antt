@@ -1,0 +1,77 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Additional trace premise for executions with stack alignment checking
+-- enabled. Only the base field can name SP. Check it before indexing.
+from Arm64.Decode use
+    Index, Instr, Size, bits64, casal, ldaddal, ldr, ldrsw_literal, ldur_q, post, pre, richer, str,
+    stur_q, swpal
+from Arm64.Richer use
+    Place, after_moving, ahead, before_moving, indexed, load_acquire, moves, moves_vector, store,
+    store_release
+from Prim.Native.Nat use ℕ, ◌%◌, ◌<◌
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use [], ◌∷◌
+from std.Path use refl, ◌≡◌
+
+abbrev base_ok : ℕ → ℕ → Bool
+base_ok sp n = cond (eqb n 31) (eqb (sp % 16) 0) true
+
+abbrev place_ok : ℕ → Place → Bool
+place_ok sp (ahead n _) = base_ok sp n
+place_ok sp (before_moving n _) = base_ok sp n
+place_ok sp (after_moving n _) = base_ok sp n
+place_ok sp (indexed n _ _) = base_ok sp n
+
+-- Cover the register-based memory operations in Arm64.Execute.access_of.
+-- The PC-relative literal read has no base register.
+abbrev pub sp_ok : ℕ → Instr → Bool
+sp_ok sp (ldr _ _ _ n _) = base_ok sp n
+sp_ok sp (str _ _ _ n _) = base_ok sp n
+sp_ok sp (ldur_q _ n _) = base_ok sp n
+sp_ok sp (stur_q _ n _) = base_ok sp n
+sp_ok sp (swpal _ _ _ n) = base_ok sp n
+sp_ok sp (ldaddal _ _ _ n) = base_ok sp n
+sp_ok sp (casal _ _ _ n) = base_ok sp n
+sp_ok sp (richer (moves _ _ p _)) = place_ok sp p
+sp_ok sp (richer (moves_vector _ _ p _)) = place_ok sp p
+sp_ok sp (richer (load_acquire _ _ n)) = base_ok sp n
+sp_ok sp (richer (store_release _ _ n)) = base_ok sp n
+sp_ok _ _ = true
+
+pub ordinary_base : (sp n : ℕ) → n < 31 → base_ok sp n ≡ true
+ordinary_base sp n lt = let other : eqb n 31 ≡ false = grind_qf only lt in rw other refl
+
+pub load_base :
+    (sp n : ℕ) (w : Size) (index : Index) (t d : ℕ) → n < 31 → sp_ok sp (ldr w index t n d) ≡ true
+load_base sp n w index t d lt = ordinary_base sp n lt
+
+pub store_base :
+    (sp n : ℕ) (w : Size) (index : Index) (t d : ℕ) → n < 31 → sp_ok sp (str w index t n d) ≡ true
+store_base sp n w index t d lt = ordinary_base sp n lt
+
+-- A pre-indexed access at an aligned address can still fail. Conversely
+-- a post-indexed writeback can leave SP unaligned for the next access.
+pub before_index : sp_ok 0x1008 (ldr bits64 pre 0 31 8) ≡ false
+before_index = refl
+
+pub before_writeback : sp_ok 0x1000 (str bits64 post 0 31 8) ≡ true
+before_writeback = refl
+
+pub not_a_base : (sp : ℕ)
+    → sp_ok sp (ldrsw_literal 31 1) && sp_ok sp (richer (moves store 3 (indexed 4 31 0) 31)) ≡ true
+not_a_base sp = refl
+
+-- Compare every result separately, so one failing check cannot mask
+-- another. The offset register in the indexed form is not the base.
+pub other_bases : (sp : ℕ)
+    → let ok = eqb (sp % 16) 0 in
+      [ sp_ok sp (ldur_q 0 31 0), sp_ok sp (stur_q 0 31 0), sp_ok sp (swpal bits64 1 2 31),
+        sp_ok sp (ldaddal bits64 1 2 31), sp_ok sp (casal bits64 1 2 31),
+        sp_ok sp (richer (load_acquire 3 0 31)), sp_ok sp (richer (store_release 3 0 31)),
+        sp_ok sp (richer (moves store 3 (ahead 31 0) 0)),
+        sp_ok sp (richer (moves store 3 (before_moving 31 8) 0)),
+        sp_ok sp (richer (moves_vector true 4 (after_moving 31 8) 0)),
+        sp_ok sp (richer (moves_vector false 4 (indexed 31 4 0) 0)) ]
+      ≡ [ ok, ok, ok, ok, ok, ok, ok, ok, ok, ok, ok ]
+other_bases sp = refl

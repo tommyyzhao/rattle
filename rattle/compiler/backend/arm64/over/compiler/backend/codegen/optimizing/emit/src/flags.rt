@@ -66,6 +66,12 @@ fn effect(op: Op) -> (u8, u8) {
     }
 }
 
+/// Whether the operation consumes flags, even when it leaves no live flags.
+pub fn reads_flags(op: Op) -> bool {
+    let (reads, _) = effect(op);
+    reads != 0
+}
+
 /// What is read from just before the line on, given what is from just after it.
 fn before(line: Line, after: u8, labels: &mut [u8], changed: &mut bool) -> u8 {
     match line {

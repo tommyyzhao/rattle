@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Exercise the real flag liveness, fusion and encoder with synthetic optimizer input.
+mod elements;
+mod flags;
+mod fuse;
+mod line;
+
+use line::Line;
+use machine::{Float, Vreg, Width};
+use x64::{A64, AluOp, Coding, Cond, Imm, Inst, Keeps, Op, RAX, RCX, Rm, XMM0, Xm};
+use x64_asm::Item;
+
+fn plain(op: Op) -> Line {
+    Line::Item(Item::Inst { inst: Inst::Op { coding: Coding::Plain, op } })
+}
+
+fn check(f: Float, name: &str, reader: Op, expected: Keeps) {
+    // The first item gives the comparison a predecessor, as in a function body.
+    let lines = [
+        Line::Item(fuse::NOTHING),
+        plain(Op::Ucomis { f, a: XMM0, b: Xm::Xmm { xmm: Vreg { n: 1 } } }),
+        plain(reader),
+    ];
+    let (needs, labels) = flags::needs(&lines, 0);
+    let mut items = [fuse::NOTHING; 3];
+    for i in 0..3 {
+        items[i] = flags::coded(lines[i].item(), needs[i]).unwrap();
+    }
+    fuse::fuse(&mut items, &needs, &labels);
+    let Item::Inst { inst: Inst::A64 { form: A64::Coded { keeps, op } } } = items[1] else {
+        panic!("missing comparison");
+    };
+    let words = x64_encode::words_of(&Inst::A64 { form: A64::Coded { keeps, op } }).unwrap();
+    assert!(keeps == expected);
+    assert!(words.len == if expected == Keeps::Lean { 1 } else { 2 });
+    let Item::Inst { inst } = items[2] else {
+        panic!("missing reader");
+    };
+    let tail = x64_encode::words_of(&inst).unwrap();
+    assert!(tail.len > 0);
+    let bits = if f == Float::F32 { 32 } else { 64 };
+    println!(".globl _{}_{}", name, bits);
+    println!("_{}_{}:", name, bits);
+    // Rattle uses X19 and X20 as scratch. Preserve them for the C caller.
+    println!("stp x19, x20, [sp, #-16]!");
+    for i in 0..words.len {
+        println!(".long {}", words.words[i]);
+    }
+    for i in 0..tail.len {
+        println!(".long {}", tail.words[i]);
+    }
+    println!("ldp x19, x20, [sp], #16");
+    println!("ret");
+}
+
+fn cases(f: Float) {
+    let dst = Rm::Reg { reg: RAX };
+    // Unordered means x86 CF=1 but raw FCMP C=1. SBB needs the complement.
+    check(f, "sbb", Op::Alu { op: AluOp::Sbb, w: Width::W64, dst: RAX, src: Rm::Reg { reg: RCX } }, Keeps::Full);
+    check(f, "sbb32", Op::AluTo { op: AluOp::Sbb, w: Width::W32, dst, src: RCX }, Keeps::Full);
+    check(f, "adc0", Op::AluImm { op: AluOp::Adc, dst, imm: Imm::I64 { value: 0 } }, Keeps::Full);
+    check(f, "sbbneg", Op::AluImm { op: AluOp::Sbb, dst, imm: Imm::I32 { bits: 0xFFFF_FFFF } }, Keeps::Full);
+    check(f, "sbbneg64", Op::AluImm { op: AluOp::Sbb, dst, imm: Imm::I64 { value: -1 } }, Keeps::Full);
+    check(f, "below", Op::Set { cond: Cond::B, dst }, Keeps::Lean);
+    check(f, "parity", Op::Set { cond: Cond::P, dst }, Keeps::Lean);
+}
+
+#[unconfined]
+fn main() {
+    cases(Float::F32);
+    cases(Float::F64);
+}

@@ -81,13 +81,17 @@ fn asking(item: Item) -> Option<Item> {
         Item::Jcc { cond, to } => return Some(Item::Jcc { cond: of_floats(cond)?, to }),
         Item::Inst { inst: Inst::A64 { form } } => match form {
             A64::Coded { op, .. } | A64::From { op, .. } => (form, op),
-            _ => return Some(item),
+            A64::Store { .. } | A64::Far { .. } => return Some(item),
+            A64::Via { .. } | A64::Joined { .. } => return None,
         },
         _ => return Some(item),
     };
     let op = match op {
         Op::Set { cond, dst } => Op::Set { cond: of_floats(cond)?, dst },
         Op::Cmov { cond, s, dst, src } => Op::Cmov { cond: of_floats(cond)?, s, dst, src },
+        // A quiet ADC or SBB can read C without writing NZCV. On unordered
+        // inputs raw FCMP leaves C set, but these readers need C clear.
+        _ if crate::flags::reads_flags(op) => return None,
         _ => return Some(item),
     };
     let form = match form {

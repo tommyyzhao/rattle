@@ -36,6 +36,15 @@ The assembler in `over/compiler/backend/x86/assembler` writes A64, and is proved
 
 These are tests, and no proof.
 
+- **Carry after floating comparisons on Apple Silicon.** With the native compiler and
+  its source layer built, run `rattle/compiler/backend/arm64/tests/float_carry.sh` from
+  the repository root. The test feeds synthetic lines through flag liveness, fusion
+  and encoding. It runs the emitted words against a C reference for both float widths,
+  including signed zeros, infinities and NaNs. A bare FCMP leaves C set on unordered
+  inputs. ADC and SBB need C clear in that case. The test also checks that supported
+  conditional sets still use the shorter comparison. It does not test whether the
+  front end or instruction selector produces a particular sequence.
+
 - **Scalar atomics on Apple Silicon.** After building the native compiler and its source layer, run
   `RATTLE="$PWD/port-macos/build/native-o3/rattle" python3 port-macos/test-atomic.py` from the repository root.
   The test checks a signed helper in baseline, optimized, specialized and mixed builds. It looks for

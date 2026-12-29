@@ -12,8 +12,10 @@ compiler = Path(os.environ.get("RATTLE", here / "build/rattle-a64")).resolve()
 std = here / "build/std"
 crates = "core,os,access,global,alloc,heap,std"
 original = (here / "examples/replay/replay.rt").read_text()
-changed = original.replace('println!("completed")', 'println!("done")')
-broken = changed.replace('println!("done")', 'println!(123)')
+completion = 'out.push_str("completed")'
+assert original.count(completion) == 1, "update the replay edit fixture"
+changed = original.replace(completion, 'out.push_str("done")')
+broken = original.replace(completion, 'out.push_str(123)')
 sample = b"S1S2S3\nS1F2\nC1\n"
 
 

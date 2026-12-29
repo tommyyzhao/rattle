@@ -335,6 +335,41 @@ class LineEnds(FmtBase):
 
 
 class Refusals(FmtBase):
+    def test_named_refusal_does_not_authorize_other_copies_after_a_crash(self):
+        folder = self.package()
+        write(folder / "src/a.rt", "SYNTAX\n")
+        write(folder / "src/z.rt", MESSY)
+
+        def interrupted(command, cwd):
+            # A named error, one partly rewritten copy and one unprocessed file.
+            Path(command[2]).write_bytes(b"partial")
+            return status, "", "error: %s: syntax error\n" % command[1]
+
+        with mock.patch.object(cargo_rattle, "run_compiler", interrupted):
+            for status in (-9, 101, 0):
+                for flags in (["--check"], []):
+                    with self.subTest(status=status, flags=flags):
+                        code, out, err = self.fmt(folder, *flags)
+                        self.assertEqual((code, out), (1, ""))
+                        for file in ("main.rt", "z.rt"):
+                            self.assertIn("error: src/%s: rattle_format failed" % file, err)
+                            self.assertEqual(self.read(folder / "src" / file), MESSY.encode())
+
+    def test_refusal_at_a_batch_boundary_preserves_valid_neighbors(self):
+        folder = self.package()
+        (folder / "src/00.rt").write_bytes(b"a\r\nb\n")
+        for i in range(200):
+            write(folder / ("src/d%03d/lib.rt" % i), "SYNTAX\n" if i == 199 else MESSY)
+        crlf = folder / "src/main.rt"
+        crlf.write_bytes(MESSY.replace("\n", "\r\n").encode())
+        code, _, err = self.fmt(folder)
+        self.assertEqual(code, 1)
+        self.assertEqual([len(c) - 1 for c in self.formatter.calls], [200, 1])
+        self.assertIn("error: src/d199/lib.rt", err)
+        self.assertEqual(self.read(folder / "src/d199/lib.rt"), b"SYNTAX\n")
+        self.assertEqual(self.read(folder / "src/d198/lib.rt"), NEAT.encode())
+        self.assertEqual(self.read(crlf), NEAT.replace("\n", "\r\n").encode())
+
     def test_a_syntax_error_leaves_the_file_names_it_and_the_others_are_formatted(self):
         folder = self.package()
         broken = b"fn a() {}\n\nSYNTAX  \n"

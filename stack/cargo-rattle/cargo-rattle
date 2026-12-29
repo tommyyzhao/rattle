@@ -13158,9 +13158,12 @@ def _fmt_run(formatter, texts):
                 else:
                     if line.strip():
                         other.append(line)
-            if status != 0 and (other or not refused):
-                # it did not say which file it is about, so none of these can be trusted
-                why = "; ".join(other) or "it ended with status %d and said nothing" % status
+            # Only a completed format_all may authorize sibling writes. A crash
+            # can follow a named refusal and leave a scratch file partly written.
+            clean = status == 0 and not refused and not other
+            named_errors = status == 1 and refused and not other
+            if not (clean or named_errors):
+                why = "; ".join(other) or "unexpected exit status %d for the reported errors" % status
                 for i in batch:
                     results[i] = ("error", "%s failed: %s" % (FORMATTER, why))
                 continue

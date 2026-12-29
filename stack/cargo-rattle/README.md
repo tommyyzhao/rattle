@@ -1545,6 +1545,8 @@ $ cargo rattle fmt --stdin         # text in on standard input, formatted text o
   one or the new one. A file that was changed by someone else while it was formatted is left alone, and named.
 - **A file that does not parse** is left byte for byte, and the message names the file and the line (`error: src/main.rt: line 3:
   syntax error (...)`). The other files are still formatted, and the exit status is 1.
+  If the formatter crashes or its diagnostics contradict its exit status, `fmt` discards the
+  entire affected batch of scratch copies and reports an error for each file.
 - **`--check`** lists, one on each line on standard output, the files that would change, and exits with 1 if there is one (or if a
   file cannot be formatted). **`--stdin`** takes no file: it prints the formatted text and nothing else; if the text cannot be
   formatted it prints nothing, names `<stdin>` and the line, and exits with 1; with `--check` it prints nothing and exits with 1

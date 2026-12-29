@@ -214,13 +214,30 @@ class TheoremResources(JsonBase):
             self.assertEqual(end["theorem_resources"]["status"], "unavailable")
 
     def test_ignore_resource_report_after_interruption(self):
-        self.exec.fail_status = -9
         self.exec.after = self.emit
-        status, out, err = self.json("--resource-json")
-        self.assertEqual(status, 102, err)
+        for child in (-9, 137):
+            with self.subTest(child=child):
+                self.exec.fail_status = child
+                status, out, err = self.json("--resource-json")
+                end = lines_of(out)[-1]
+                self.assertEqual((status, end["verdict"], end["compiler_returncode"]), (102, "failed", child), err)
+                self.assertNotIn("theorem_resources", end)
+                self.assertNotIn("resource_limit", end)
+
+    def test_wall_timeout_after_report_is_still_a_driver_timeout(self):
+        def expire(n):
+            self.emit(n)
+            if self.exec.calls[-1][0][1] == "theorem":
+                raise cargo_rattle.StepTimedOut("the theorem took more than 3600 seconds")
+
+        self.exec.after = expire
+        status, out, err = self.json("--resource-json", "--step-limit", "123")
         end = lines_of(out)[-1]
+        self.assertEqual((status, end["verdict"]), (1, "timed_out"), err)
         self.assertNotIn("theorem_resources", end)
-        self.assertNotIn("resource_limit", end)
+        self.assertNotIn("compiler_returncode", end)
+        self.assertEqual(end["resource_limit"], dict(source="driver", cause="wall", unit="seconds",
+                                                     limit=3600, used=None))
 
 
 class TheoremTactics(JsonBase):

@@ -113,6 +113,11 @@ def main(exe, feeds):
         boundaries(exe, folder, routes)
         generate(folder, 350, 25000)
         check(exe, folder)
+        # A valid join must still fail if stdout is a read-only descriptor.
+        with (folder / "routes.txt").open("rb") as readonly:
+            failed = subprocess.run([exe, folder / "routes.txt", folder / "trips.txt"],
+                                    stdout=readonly, stderr=subprocess.PIPE, timeout=30)
+        assert failed.returncode == 1 and failed.stderr == b"gtfs_join: cannot write output\n", failed
         for r, t in [
             (b"", trips), (routes, b""), (routes + b"A,2\n", trips),
             (routes, trips + b"B,WK\n"), (routes, trips + b"A\n"),

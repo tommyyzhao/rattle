@@ -196,14 +196,8 @@ fn field(out: &mut Vec<u8>, value: &[u8]) {
 }
 
 #[unconfined]
-fn write_all(mut bytes: &[u8]) -> Result<(), &'static str> {
-    while !bytes.is_empty() {
-        match io::write(1, bytes) {
-            Ok(0) | Err(_) => return Err("cannot write output"),
-            Ok(n) => bytes = &bytes[n..],
-        }
-    }
-    Ok(())
+fn write_all(bytes: &[u8]) -> Result<(), &'static str> {
+    io::write_all(1, bytes).map_err(|_| "cannot write output")
 }
 
 #[unconfined]

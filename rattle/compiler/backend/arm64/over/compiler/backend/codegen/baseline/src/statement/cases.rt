@@ -146,7 +146,7 @@ fn compare_word(pass: &mut Codegen<'_>, condition: Condition, key: u128, label: 
     pass.jump_if(Rax, condition, source, label);
 }
 
-/// Jumps into the table that follows, each of whose entries is a jump of five bytes.
+/// Jumps to a 20-byte table entry consisting of four instructions and a displacement word.
 fn enter_table(pass: &mut Codegen<'_>, first: u64, count: u64, is_long: bool, default: Label)
     requires { IsMade pass.old.asm default }
     ensures { Adds pass.old pass.new (spec.EnterTable is_long first count default) }

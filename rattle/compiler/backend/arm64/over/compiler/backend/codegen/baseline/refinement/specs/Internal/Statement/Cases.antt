@@ -70,7 +70,7 @@ abbrev pub Subtract : (first : ℕ) → Fragment
 Subtract first =
     When (not (eqb first 0)) (PrepareWord first Rcx ▹ Is (Alu Sub Rax (word_source first Rcx)))
 
--- An entry has five bytes.
+-- Each entry has four instructions followed by a displacement word, 20 bytes in all.
 abbrev pub JumpToEntry : Fragment
 JumpToEntry = WithLabel λ table.
     RefersToLabel (LoadAddress Rcx) table

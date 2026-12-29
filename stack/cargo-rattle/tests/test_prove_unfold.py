@@ -111,8 +111,10 @@ class ProbeExec(Exec):
     """Stand-in `_prove_exec` that fails the real `theorem` step and responds to unfold probes
     based on which spec function the scratch `Lib.antt` unfolds."""
 
-    def __init__(self, initial_err, accept_spec=None, remaining_err="", probe_error=None):
+    def __init__(self, initial_err, accept_spec=None, remaining_err="", probe_error=None,
+                 *, fail_tests=False):
         super().__init__()
+        self.fail_tests = fail_tests
         self.initial_err = initial_err
         self.accept_spec = accept_spec
         self.remaining_err = remaining_err
@@ -129,7 +131,7 @@ class ProbeExec(Exec):
         out_path = Path(command[command.index("--output") + 1])
         is_probe = "_unfold" in out_path.parts
         if not is_probe:
-            if "--tests" in command:
+            if "--tests" in command and not self.fail_tests:
                 out_path.parent.mkdir(parents=True, exist_ok=True)
                 out_path.write_bytes(b"out")
                 return 0, "", ""
@@ -409,6 +411,34 @@ class Suggestions(ProveBase):
         lines = [json.loads(line) for line in out.splitlines()]
         self.assertEqual([line["reason"] for line in lines], ["goal", "goal", "prove-finished"])
         self.assertEqual([line["id"] for line in lines[:-1]], [0, 1])
+
+    def test_json_different_locations_do_not_disambiguate_an_unfold_probe(self):
+        # The probe names a declaration and goal, not a file or occurrence.
+        a = OPEN_SINGLE.replace("src/main.rt", "src/a.rt")
+        b = OPEN_SINGLE.replace("src/main.rt", "src/b.rt")
+        probe = ProbeExec(a + "\n" + b, accept_spec="beta_spec")
+        status, out, _ = self.run_with_probe(self.make_demo(), probe, "--message-format", "json")
+        self.assertEqual(status, 101)
+        self.assertTrue(probe.probes)
+        first, second, end = map(json.loads, out.splitlines())
+        self.assertEqual([(r["id"], r["file"]) for r in (first, second)],
+                         [(0, "src/a.rt"), (1, "src/b.rt")])
+        self.assertEqual(end["reason"], "prove-finished")
+        self.assertEqual(end["verdict"], "refused")
+
+    def test_json_refused_test_theorem_probes_keep_tests_enabled(self):
+        probe = ProbeExec(OPEN_SINGLE, accept_spec="beta_spec", fail_tests=True)
+        status, out, _ = self.run_with_probe(self.make_demo(), probe, "--message-format", "json")
+        self.assertEqual(status, 101)
+        goal, suggestion, end = map(json.loads, out.splitlines())
+        self.assertEqual(suggestion["reason"], "unfold-suggestion")
+        self.assertEqual(suggestion["goal_id"], goal["id"])
+        self.assertEqual(end["verdict"], "refused")
+        theorems = [cmd for cmd, _ in probe.calls if cmd[1] == "theorem"]
+        self.assertTrue(probe.probes)
+        self.assertEqual(len(theorems), 1 + len(probe.probes))
+        for command in theorems:
+            self.assertIn("--tests", command)
 
     def test_json_partial_probe_uses_remaining_goal_text(self):
         probe = ProbeExec(OPEN_TWO, accept_spec="beta_spec", remaining_err=ONLY_OTHER)

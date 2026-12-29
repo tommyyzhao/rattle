@@ -14,10 +14,11 @@ library=$(python3 build-antt.py)
 python3 native.py "$out" rattle ${level:+"$level"} --image "$library"
 
 # The shims that AnTT's crate asks for, named as this compiler names them. If they changed, AnTT is linked again.
+folder=$(cd "$out" && pwd -P)
 options=(); for crate in $(grep "^antt " seed/crates.txt | cut -d' ' -f3-); do
-  options+=(--interface "$PWD/$out/$crate.interface" --codegen-interface "$PWD/$out/$crate.codegen-interface"); done
+  options+=(--interface "$folder/$crate.interface" --codegen-interface "$folder/$crate.codegen-interface"); done
 (cd build/arm64/rattle && ../../rattle-a64 shims --library-crates core,os,access,heap,global,alloc,std \
-  --crate-name antt --output "$OLDPWD/$out/antt.shims" "${options[@]}" compiler/antt/src/lib.rt)
+  --crate-name antt --output "$folder/antt.shims" "${options[@]}" compiler/antt/src/lib.rt)
 if ! cmp -s "$out/antt.shims" antt-link/src/native_shims.rs; then
   cp "$out/antt.shims" antt-link/src/native_shims.rs
   library=$(python3 build-antt.py)

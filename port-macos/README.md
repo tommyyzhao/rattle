@@ -2,7 +2,11 @@
 
 A native arm64 Rattle compiler for macOS, whose programs are native arm64 executables. This is an unofficial port of [anthropics/rattle](https://github.com/anthropics/rattle), from its commit `3237c149`.
 
-**The arm64 machine code is not verified.** Rattle's proofs stop at MIR here, and what turns MIR into arm64 is only tested. See [Limits](#limits).
+**These build commands do not prove the resulting executable.** The
+[ARM64 model and proofs](../rattle/compiler/backend/arm64/README.md)
+cover parts of the native backend. The LLVM path has separate [limits](#limits).
+
+## LLVM build
 
 ```sh
 ./build.sh                           # makes dist/
@@ -20,10 +24,23 @@ dist/bin/rattle                      # the whole compiler, with the prover
 
 This fork joins [rattle-foundation/rattle](https://github.com/rattle-foundation/rattle) with [roscopeco/rattle](https://github.com/roscopeco/rattle)'s arm64 port, and works on what `-O3` makes for arm64. It isn't affiliated with either.
 
+Run the commands below from `port-macos`. Start with an older native
+ARM64 Rattle compiler and keep its adjacent AnTT library if required.
+`from-seed.sh` compares the compiler executables from stages two and
+three, then installs a checked compiler and library pair in `build/`.
+The alternative bootstrap path uses the LLVM build above and
+`./build-arm64.sh` with `antt` on `PATH`. It depends on the older
+compiler accepting the current declarations in the staged source tree.
+
+When updating an existing checkout after ARM64 overrides are added or
+removed, run `python3 ../rattle/compiler/backend/arm64/layer.py --for-compiler`
+from `port-macos` before compiling. This updates the links that select
+the library sources. Cache validation uses the already selected files.
+
 ```sh
 ./from-seed.sh OLDER_RATTLE          # three stages; the last two have to be the same bytes
 ./compile.sh hello.rt                # ./hello, at -O3; the first run also compiles the standard library
-./compile.sh --proved hello.rt       # with the generator whose code is proved, which is much slower
+./compile.sh --proved hello.rt       # baseline generator, still skips program proofs
 ./check-o3.py                        # each test program, both ways: output and exit code have to agree
 ./edges.py                           # what -O3 rewrites for arm64, at the edges of its types, against rustc
 ./fuzz.py 200 5000                   # random loops, against rustc without its optimizer
@@ -94,7 +111,11 @@ check the reported target, file headers, execution and refusal paths.
 What to know before you use it:
 
 - **No proof covers the code that `-O3` makes for arm64**, nor a compiler that is built with it. `check-o3.py`, `edges.py` and the self-build test it.
-- The arm64 proofs haven't been run since the two trees were joined. Where a merge conflicted in a proof, roscopeco's side was kept.
+- In `compile.sh`, the historical flag `--proved` selects `--baseline`.
+  Both paths invoke `build --unproved`. The native backend has a trusted A64
+  model and proofs for individual functions under layout assumptions.
+  [Open obligations](../rattle/compiler/backend/arm64/README.md#what-isnt)
+  include loading the image, starting the runtime and proving process behavior.
 - `std::process::Command` is absent on macOS.
 - `object` takes the optimizing generator only with `--unproved`.
 - [Concurrency and progress](CONCURRENCY.md) explains the scheduling and memory-ordering assumptions for Linux x86-64 and macOS arm64.
@@ -269,6 +290,8 @@ current limits of the command-line report, see
   replay and journaling. It also runs the pipeline restart tests. These
   scripts use their own fixtures and require Python assertions enabled.
   They test execution and leave the shared standard library cache in place.
+- `python3 test-replay-checks.py` checks that the replay harness rejects
+  workers that hold back a reply until the next record or EOF.
 - `python3 test-budget.py` compares [Build accounting](examples/budget/README.md)
   after every reservation, commit, release and refusal with a Python ticket model.
 - `python3 test-term.py` compares the [bounded expression evaluator](examples/term/README.md)
@@ -317,6 +340,11 @@ current limits of the command-line report, see
   register or on the stack. Each case exercises 64 single-bit inputs.
   This covers fixed-arity imports. Callbacks and variadic calls remain
   outside the native port's supported scope.
+- `check-o3.py` and `differ.py` compare stdout and stderr byte for byte,
+  including numbers that resemble addresses or durations. For the printers
+  fixture, stdout may interleave `ab` and `xy` while preserving each pair's
+  order. Equal termination statuses in the optimizer comparison alone
+  do not establish that a program exited successfully.
 - `python3 check-o3.py programs/linux/signals` waits for the fixture's exact
   readiness line before sending TERM. Each generator must exit normally with
   status 15. The runner drains both pipes under one deadline, rejects extra
@@ -418,7 +446,7 @@ current limits of the command-line report, see
 
 ## Limits
 
-- **No theorem covers native code.** Rattle proves things of a program's MIR, and its x86 backend is proved to keep them. This backend, LLVM and `runtime.c` are only tested. `rattle verdict` still writes x86-64 Linux executables.
+- **The LLVM path is tested through execution.** The proofs for the native ARM64 backend do not cover `rattle-arm64`, LLVM or `runtime.c`.
 - System calls that `runtime.c` lacks fail with `ENOSYS`, and `rattlec` warns of them. It lacks `epoll`, `inotify`, `io_uring` and whatever else is only Linux's.
 - `std::env::consts::ARCH` still says `x86_64`, and `target_os` is `linux`.
 - A call through an `extern "C"` pointer isn't translated, nor is a program's own C or Rust import.
@@ -548,7 +576,8 @@ releases temporary link data between builds. After ten warmup rebuilds,
 idle resident memory must grow by less than 32 MiB over 40 unchanged
 rebuilds. Rebuild the compiler first if it predates this fix.
 
-Use `--baseline` for a clean comparison with the same generator. The default
+For a clean comparison, use `--baseline` with `rattle build` or
+`--proved` with `compile.sh`. The default
 clean build uses the optimizer on arm64. Explicit `-O3` is incompatible with
 `--incremental` and `--watch`.
 

@@ -11,6 +11,9 @@
   <a href="https://discord.gg/AAUDYuWYb2"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/button-discord-dark.svg"><img src="docs/images/readme/button-discord-light.svg" height="36" alt="Discord"></picture></a>
 </p>
 
+> **Building this fork on Apple Silicon?** Follow the [macOS source build](port-macos/README.md#the-native-compiler-with-no-llvm).
+> The installation instructions below point to upstream distributions. They do not install the changes on this branch.
+
 Rattle is a language that looks like Rust and lets you prove what a function promises, for every input. This project is a group of volunteers, not a registered foundation, and everyone can contribute. New here? [The website](https://rattle-foundation.github.io/) shows in a minute what it is about.
 
 > **Where this comes from.** Anthropic created [Rattle](https://github.com/anthropics/rattle) and released it under Apache 2.0. This project continues it with a direction of its own: the core first. It carries on work from [Open Rattle](https://github.com/openrattleorg/rattle), a community fork where [@AlxcBTW](https://github.com/AlxcBTW), who leads this project, was the second most active contributor, with 233 merged pull requests. Thank you to everyone whose work is in this history. Neither Anthropic nor Open Rattle is affiliated with this project or endorses it. There is no token and no coin.

@@ -23,7 +23,5 @@ if ! cmp -s "$out/antt.shims" antt-link/src/native_shims.rs; then
   library=$(python3 build-antt.py)
 fi
 cp "$library" "$out/"
-# It has to start, and load AnTT.
-usage=$("$out/rattle" 2>&1 || true)
-[[ $usage == "usage: rattle"* ]] || { echo "$out/rattle doesn't start" >&2; exit 1; }
+python3 check-native-pair.py "$out/rattle" "$library"
 echo "$out/rattle"

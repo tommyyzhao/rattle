@@ -23,6 +23,7 @@ stage() {
     library=$(python3 build-antt.py) || { cp build/old_shims.rs $shims; exit 1; }
   fi
   cp "$library" "$3/"
+  python3 check-native-pair.py "$3/rattle" "$library"
 }
 
 python3 ../rattle/compiler/backend/arm64/layer.py --for-compiler > /dev/null
@@ -43,4 +44,6 @@ stage "$here/build/stage2/rattle" "$here/build/arm64/rattle" build/native-o3
 cmp build/stage2/rattle build/native-o3/rattle; echo "The compiler reproduces itself"
 # What these two were linked from is of no more use: another compiler would make it anew. Stage 1's stays, for the next run.
 rm -f build/{stage2,native-o3}/*.{bodies,object,interface,codegen-interface}{,.key}
-cp "$library" build/native-o3/rattle build/; mv build/rattle build/rattle-a64; echo "build/rattle-a64"
+cp "$library" build/native-o3/rattle build/; mv build/rattle build/rattle-a64
+python3 check-native-pair.py build/rattle-a64 "$library"
+echo "build/rattle-a64"

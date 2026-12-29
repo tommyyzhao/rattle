@@ -53,6 +53,17 @@ their own diagnostics. This record gives no proof status, CPU time or peak RSS.
 | `compile.sh` | Compiles one program. It keeps the compiled standard library in `build/std`. |
 | `crates.sh` | Writes `seed/crates.txt` anew, after a change to the BUILD files. |
 
+After copying AnTT, `build-native.sh` and each stage of `from-seed.sh`
+run `check-native-pair.py`. The latter build also checks the final copy in
+`build/`. On Apple Silicon this requires Apple's `dyld_info` and a compiler
+that allows dyld to report loaded images. The check compares the installed
+dylib with the Cargo artifact, checks that it exports the compiler's AnTT
+imports, then runs `--version` without inherited dyld overrides. It fails
+if the loader does not confirm the adjacent image or either file changes
+between hashes. Run `python3 test-native-pair.py` for the Mach-O fixtures.
+Matching symbol names and successful startup leave calling conventions,
+checker behavior and independent build reproducibility to separate tests.
+
 Both `from-seed.sh` and `build-arm64.sh` check that every logic library
 the compiler embeds has readable AnTT sources. If you prepare the tree
 yourself for a compiler build with `native.py`, first run

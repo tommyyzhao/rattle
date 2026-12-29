@@ -249,6 +249,9 @@ root from the invoking directory as before, then passes it relative to the
 compiler's working directory (`TREE`). This can change paths in diagnostics
 and `file!` output. Keep the relative layout fixed, including symlink
 destinations. Other build inputs such as `--env` values remain unchanged.
+For example, `file!` in a dependency's exported macro names the caller's
+source file. In a function defined by the dependency it names the
+dependency's file. Both paths follow the selected mode.
 
 For example, build the formatter from `port-macos` after preparing the
 compiler layout. Compare `build/fmt/rattle_format` across fresh checkouts.

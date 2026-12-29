@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Run declared multi-crate fixtures against a warm native.py output directory."""
 from pathlib import Path
+import os
 import shutil
 import subprocess
 import sys
@@ -39,6 +40,40 @@ def exercise(out, flags):
         if run.returncode or run.stderr or run.stdout != expected:
             raise ValueError(f"{name} {options}: status {run.returncode}, "
                              f"stdout {run.stdout[:500]!r}, stderr {run.stderr[:500]!r}")
+
+    # file! in an exported macro names its caller. The same builtin in
+    # a dependency function names the file that defines the function.
+    with tempfile.TemporaryDirectory() as folder:
+        project = Path(folder).resolve()
+        main = project / "src/main.rt"
+        nested = main.with_name("nested.rt")
+        helper = project / "helper/src/lib.rs"
+        main.parent.mkdir()
+        helper.parent.mkdir(parents=True)
+        own = "pub fn own() -> &'static str { file!() }\n"
+        helper.write_text("#[macro_export]\nmacro_rules! here { () => { file!() }; }\n" + own)
+        nested.write_text(own)
+        main.write_text("""mod nested;
+#[unconfined]
+fn main() {
+    println!("{}", file!());
+    println!("{}", helper::here!());
+    println!("{}", nested::own());
+    println!("{}", helper::own());
+}
+""")
+        tree = Path(os.environ.get("TREE", here / "build/arm64/rattle")).resolve()
+        for options in ([], ["--relative-roots"], []):
+            paths = [str(p) for p in (main, main, nested, helper)]
+            if options:
+                paths = [os.path.relpath(p, tree) for p in paths]
+            expected = "".join(path + "\n" for path in paths).encode()
+            check("caller", project, options, dependencies=["helper"], expected=expected)
+            check("caller", project, options, dependencies=["helper"], expected=expected, warm=True)
+            if options:
+                nested.write_text(own.replace("file!()", "missing_function()"))
+                check("caller", project, options, dependencies=["helper"], reject=f" --> {paths[2]}:1:".encode())
+                nested.write_text(own)
 
     conditions = tests / "dialect/conditions"
     loud = ["--feature", "conditions/loud"]
@@ -79,7 +114,7 @@ def exercise(out, flags):
     other = ["--env", "variables/GREETING=next/value"]
     check("variables", variables, env + other, expected=changed)
     check("variables", variables, env[:2] + other + env[2:])
-    print(f"{flags or ['--baseline']}: linked modules, features, debug assertions, edition and env passed")
+    print(f"{flags or ['--baseline']}: file paths, linked modules, features, debug assertions, edition and env passed")
 
 
 if __name__ == "__main__":

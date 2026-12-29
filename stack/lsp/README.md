@@ -124,6 +124,12 @@ lsp --goals cargo rattle prove --message-format json -- rattle mir ...
   goal name and ordered prerequisites before showing previews. Ambiguous
   or inconsistent links suppress previews for that run without hiding the
   underlying diagnostics.
+  With `--diagnostic-context` the server also checks the invocation's step,
+  command and test mode, goal uniqueness within that step, and the final
+  suggestion count. It checks the format of the file digests and requires
+  a consistent base within a series. A missing file and an empty file are
+  distinct. Hover does not read the proof file or reconstruct probe bytes.
+  A preview describes the earlier run and may be stale after an edit.
 - Like the check, the command comes from your editor's settings alone, and it writes to the workspace
   (`target/`).
 

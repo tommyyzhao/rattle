@@ -6,6 +6,7 @@
 //! a time, and it can be stopped. What it prints on standard output is read as
 //! the lines that `stack/cargo-rattle/PROVE-JSON.md` describes.
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -168,6 +169,8 @@ pub fn read_report(input: impl Read) -> io::Result<Report> {
                 if previews.broken || previews.attach(&line, &mut read.goals).is_none() {
                     previews.broken = true;
                     read.skipped += 1;
+                } else {
+                    previews.count += 1;
                 }
             }
             Some("goal") => match goal(&line) {
@@ -185,6 +188,12 @@ pub fn read_report(input: impl Read) -> io::Result<Report> {
                 }
             },
             Some("prove-finished") => {
+                if let Some(count) = line.get("unfold_suggestions") {
+                    if count.as_f64() != Some(previews.count as f64) || previews.invocation.is_none() {
+                        previews.broken = true;
+                    }
+                    previews.counted = true;
+                }
                 let Some(verdict) = text(&line, "verdict") else {
                     read.problem = Some("the final line lacks a verdict");
                     break;
@@ -206,12 +215,40 @@ pub fn read_report(input: impl Read) -> io::Result<Report> {
         }
     }
     // A later duplicate can make a previously accepted link ambiguous.
-    if previews.broken {
+    if previews.broken || (previews.invocation.is_some() && !previews.counted) {
         for goal in &mut read.goals {
             goal.unfolding = None;
         }
     }
     Ok(read)
+}
+
+#[derive(PartialEq)]
+struct Invocation {
+    step: u64,
+    command: String,
+    tests: bool,
+    crate_name: Option<String>,
+}
+
+fn invocation(line: &Value) -> Option<Invocation> {
+    let context = line.get("invocation")?;
+    let step = context.get("step")?.as_f64()?;
+    let command = text(context, "command")?;
+    let Value::Bool(tests) = context.get("tests")? else { return None };
+    // JSON numbers in this reader are doubles. Keep step identity exact.
+    if step < 1.0 || step >= 9007199254740992.0 || step.fract() != 0.0 || command.is_empty() {
+        return None;
+    }
+    Some(Invocation { step: step as u64, command, tests: *tests, crate_name: text(line, "crate") })
+}
+
+fn digest(value: &Value) -> Option<&str> {
+    let s = value.as_str()?;
+    if s.len() != 64 || !s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        return None;
+    }
+    Some(s)
 }
 
 /// IDs count goals and diagnostics together, from zero. Each theorem step
@@ -221,12 +258,43 @@ struct Previews {
     by_id: Vec<Option<(usize, String)>>,
     first: usize,
     prior: Vec<usize>,
+    invocation: Option<Invocation>,
+    occurrences: HashMap<(String, String), usize>,
+    base: Option<String>,
+    count: usize,
+    counted: bool,
     broken: bool,
 }
 
 impl Previews {
     fn diagnostic(&mut self, line: &Value, is_goal: bool, index: usize) {
-        if !self.prior.is_empty() {
+        if line.get("invocation").is_some() {
+            let Some(next) = invocation(line) else {
+                self.broken = true;
+                return;
+            };
+            if let Some(current) = &self.invocation {
+                if next.step < current.step || (next.step == current.step && (next != *current || !self.prior.is_empty())) {
+                    self.broken = true;
+                }
+            } else if !self.by_id.is_empty() {
+                self.broken = true;
+            }
+            if self.invocation.as_ref() != Some(&next) {
+                self.first = self.by_id.len();
+                self.prior.clear();
+                self.occurrences.clear();
+                self.invocation = Some(next);
+            }
+            if is_goal {
+                if let (Some(declaration), Some(name)) = (text(line, "declaration"), text(line, "name")) {
+                    *self.occurrences.entry((declaration, name)).or_insert(0) += 1;
+                }
+            }
+        } else if self.invocation.is_some() {
+            self.broken = true;
+        } else if !self.prior.is_empty() {
+            // Older streams have only the boundary after a series of probes.
             self.first = self.by_id.len();
             self.prior.clear();
         }
@@ -244,6 +312,26 @@ impl Previews {
         let id = n as usize;
         let (index, crate_name) = self.by_id.get(id)?.as_ref()?;
         let goal = goals.get_mut(*index)?;
+        if let Some(current) = &self.invocation {
+            if current.command != "theorem" || invocation(line).as_ref() != Some(current)
+                || self.occurrences.get(&(goal.declaration.clone(), goal.name.clone())) != Some(&1)
+            {
+                return None;
+            }
+            // Check metadata consistency only. A preview never authorizes a file edit.
+            let base = match line.get("base_sha256")? {
+                Value::Null => None,
+                hash => Some(digest(hash)?.to_owned()),
+            };
+            digest(line.get("probe_sha256")?)?;
+            if self.prior.is_empty() {
+                self.base = base;
+            } else if base != self.base {
+                return None;
+            }
+        } else if line.get("invocation").is_some() || line.get("base_sha256").is_some() || line.get("probe_sha256").is_some() {
+            return None;
+        }
         if goal.unfolding.is_some() || crate_name.is_empty() || line.get("crate")?.as_str()? != crate_name
             || line.get("declaration")?.as_str()? != goal.declaration || line.get("name")?.as_str()? != goal.name
             || line.get("file")?.as_str()? != "proofs/Lib.antt"
@@ -251,7 +339,7 @@ impl Previews {
             return None;
         }
         let context = match line.get("requires_goal_ids") {
-            None => "Prerequisites unknown.".to_owned(),
+            None if self.invocation.is_none() => "Prerequisites unknown.".to_owned(),
             Some(Value::Array(ids)) => {
                 if ids.len() != self.prior.len() {
                     return None;
@@ -273,7 +361,8 @@ impl Previews {
         let probe = match line.get("provenance").and_then(|p| p.get("probe")).and_then(Value::as_str) {
             Some("exit_zero") => "Probe exit_zero.",
             Some("remaining_goals_text") => "Probe remaining_goals_text (inferred from diagnostics).",
-            _ => "Probe unknown.",
+            _ if self.invocation.is_none() => "Probe unknown.",
+            _ => return None,
         };
         let module = line.get("module")?.as_str()?;
         let spec = line.get("spec")?.as_str()?;

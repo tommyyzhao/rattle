@@ -1451,6 +1451,49 @@ fn unfolding_previews_follow_goal_ids_and_keep_edits_separate() {
 }
 
 #[test]
+fn contextual_previews_require_the_same_step_and_a_complete_series() {
+    let step = r#""invocation":{"step":3,"command":"theorem","tests":false}"#;
+    let with = |row: &str, fields: &str| row.replacen('{', &format!("{{{fields},"), 1);
+    let first = with(&goal_line("a.rt", 1, 1, "open", "g", true), step);
+    let second = with(&goal_line("a.rt", 2, 1, "open", "h", false), step).replace(r#""id":0"#, r#""id":1"#);
+    let block = with(r#"{"reason":"unfold-suggestion","version":1,"goal_id":0,"crate":"c","declaration":"f","name":"g","spec":"foo","module":"M","file":"proofs/Lib.antt","text":"first","requires_goal_ids":[],"provenance":{"probe":"remaining_goals_text"},"base_sha256":null,"probe_sha256":"HASH"}"#, step)
+        .replace("HASH", &"a".repeat(64));
+    let next = block.replace("first", "second").replace(r#""goal_id":0"#, r#""goal_id":1"#)
+        .replace(r#""name":"g""#, r#""name":"h""#).replace("[]", "[0]");
+    let end = with(&finished("refused"), r#""unfold_suggestions":2"#).replace(r#""goals":1"#, r#""goals":2"#);
+    let stream = format!("{first}\n{second}\n{block}\n{next}\n{end}");
+    let check = |data: &str, expected: bool| {
+        let r = read(data);
+        assert_eq!(r.verdict(Some(101)), Ok(Verdict::Refused));
+        assert_eq!(r.goals.len(), 2);
+        assert_eq!(r.goals[0].paste.len(), 1);
+        assert!(r.goals.iter().all(|g| hover(g).contains("Unfolding preview") == expected), "{data}");
+    };
+    check(&stream, true);
+    let later = |row: &str| row.replace(r#""step":3"#, r#""step":8"#);
+    let independent = later(&next).replace("[0]", "[]");
+    check(&format!("{first}\n{block}\n{}\n{independent}\n{end}", later(&second)), true);
+    // The first step can be silent after its diagnostics. Step 8 may not link back to it.
+    check(&format!("{first}\n{}\n{}\n{}\n{end}", later(&second), later(&block), later(&next)), false);
+    check(&stream.replace(&next, ""), false);
+    check(&stream.replace(r#""unfold_suggestions":2,"#, ""), false);
+    check(&stream.replace(r#""unfold_suggestions":2"#, r#""unfold_suggestions":true"#), false);
+    check(&stream.replace("theorem", "interface"), false);
+    check(&stream.replace(r#""step":3"#, r#""step":0"#), false);
+    check(&stream.replace(r#""name":"h""#, r#""name":"g""#), false);
+    for bad in [
+        later(&next), next.replace("false", "true"), next.replace("false", "0"),
+        next.replace(&format!("{step},"), ""), next.replace("null", &format!("\"{}\"", "b".repeat(64))),
+        next.replace(&"a".repeat(64), "short"), next.replace(r#""requires_goal_ids":[0],"#, ""),
+        next.replace("remaining_goals_text", "unknown"),
+    ] {
+        check(&stream.replace(&next, &bad), false);
+    }
+    check(&format!("{first}\n{block}\n{second}\n{}\n{end}", next.replace("[0]", "[]")), false);
+    check(&format!("{}\n{}\n{second}\n{}\n{end}", later(&first), later(&block), next.replace("[0]", "[]")), false);
+}
+
+#[test]
 fn a_report_counts_repeated_goal_names_and_keeps_distinct_answers() {
     let first = goal_line("a.rt", 2, 3, "open", "g", true).replace("a < 255", "∀x:ℕ. x ≥ 0");
     let second = goal_line("b.rt", 2, 3, "open", "g", false).replace(r#""id":0"#, r#""id":1"#);

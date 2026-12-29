@@ -79,8 +79,8 @@ impl<'a> BuiltIn<'a> {
             "cfg" => condition(first, conditions),
             "if_debug_assertions" => self.if_debug_assertions(first, conditions),
             "pin" => self.pin(first),
-            "env" => variable(first, conditions),
-            "option_env" => self.optional_variable(first, conditions),
+            "env" => variable(first, conditions, traces),
+            "option_env" => self.optional_variable(first, conditions, traces),
             "with_tests" => self.with_tests(first, conditions, false),
             "with_io_tests" => self.with_tests(first, conditions, true),
             "derive_debug" => debug::write(self, first),
@@ -218,9 +218,13 @@ impl<'a> BuiltIn<'a> {
         self,
         name: Value<'_>,
         conditions: Conditions<'_>,
+        traces: &mut Traces,
     ) -> Result<TokenBuf, Error> {
         let mut out = TokenBuf::new();
-        match conditions.configuration.variable(&name_in(name)?) {
+        let name = name_in(name)?;
+        let value = conditions.configuration.variable(&name);
+        traces.environment.push((name, true, value.is_some()));
+        match value {
             Some(value) => {
                 self.quote("$::Some(", &mut out)?;
                 push_string(value, &mut out)?;
@@ -279,9 +283,10 @@ fn may_be_place(expression: &TokenBuf) -> bool {
     )
 }
 
-fn variable(name: Value<'_>, conditions: Conditions<'_>) -> Result<TokenBuf, Error> {
+fn variable(name: Value<'_>, conditions: Conditions<'_>, traces: &mut Traces) -> Result<TokenBuf, Error> {
     let name = name_in(name)?;
     let value = conditions.configuration.variable(&name);
+    traces.environment.push((name, false, value.is_some()));
     let mut out = TokenBuf::new();
     push_string(value.ok_or(Error::NoVariable)?, &mut out)?;
     Ok(out)

@@ -164,6 +164,18 @@ fn crate_line(arguments: &Arguments<'_>, session: &Session, texts: &Texts<'_>) -
             }
         }
     }
+    let mut environment = Vec::new();
+    for expansion in session.expansions() {
+        for (name, optional, present) in expansion.origins.environment() {
+            environment.push(
+                Object::new()
+                    .text("name", name)
+                    .flag("optional", *optional)
+                    .flag("present", *present)
+                    .end(),
+            );
+        }
+    }
     Object::line("crate")
         .text("crate", arguments.crate_name)
         .text("target", arguments.target.name())
@@ -173,5 +185,6 @@ fn crate_line(arguments: &Arguments<'_>, session: &Session, texts: &Texts<'_>) -
         .list("files", &files)
         .texts("included_files", &included)
         .list("built_in_reads", &reads::list(texts))
+        .list("header_env_lookups", &environment)
         .end()
 }

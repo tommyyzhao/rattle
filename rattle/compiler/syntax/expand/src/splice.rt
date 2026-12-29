@@ -118,6 +118,11 @@ impl Origins {
     pub fn bindings(&self) -> &[Binding] {
         &self.bindings
     }
+
+    /// Build variable lookups in this expansion, as (name, optional, present).
+    pub fn environment(&self) -> &[(String, bool, bool)] {
+        &self.traces.environment
+    }
 }
 
 /// Expands one item. Its result depends only on the item and on the macros that it finds, unless it

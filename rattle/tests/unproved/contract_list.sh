@@ -98,3 +98,26 @@ diff <(grep '"reason":"function"' tests.jsonl | grep -v '"test_only":true') <(gr
 
 contracts whole windows.jsonl --target x86_64-windows
 head -n 1 windows.jsonl | grep -q '"target":"x86_64-windows"'
+
+# Header expansion observes generated calls and preserves repeated lookups.
+# The body is deliberately unopened. An empty binding is still present.
+mkdir -p lookups/src
+cat > lookups/src/lib.rt <<'EOF'
+macro_rules! read { ($m:ident) => { $m!("MODE") }; }
+pub const A: &str = read!(env);
+pub const B: &str = read!(env);
+pub const C: Option<&str> = option_env!("EMPTY");
+pub const D: Option<&str> = option_env!("MISSING");
+pub fn body() -> &'static str { env!("BODY") }
+EOF
+for threads in 1 4; do
+    contracts lookups "env-$threads.jsonl" --threads "$threads" --env one_of_each/MODE=opaque_value --env one_of_each/EMPTY=
+done
+cmp env-1.jsonl env-4.jsonl
+mode='{"name":"MODE","optional":false,"present":true}'
+empty='{"name":"EMPTY","optional":true,"present":true}'
+absent='{"name":"MISSING","optional":true,"present":false}'
+head -n 1 env-1.jsonl | grep -Fq "\"header_env_lookups\":[$mode,$mode,$empty,$absent]"
+! grep -q 'opaque_value' env-1.jsonl || fail "the lookup report leaked a value"
+! contracts lookups required.jsonl 2> errors || fail "a required missing variable should be refused"
+[[ ! -e required.jsonl ]]

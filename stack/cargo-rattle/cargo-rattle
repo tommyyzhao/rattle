@@ -8489,6 +8489,35 @@ def _contract_lines(text):
     return lines
 
 
+def _contract_counts(lines):
+    """Count written clauses once, even after the driver copies them to implementations."""
+    functions = [row for row in lines if row["reason"] == "function"]
+    return {"types": sum(row["reason"] == "type" for row in lines), "functions": len(functions),
+            "clauses": sum(not c["inherited"] for row in functions for c in row["clauses"])}
+
+
+def _check_contract_rows(name, lines):
+    """Check the producer's own totals before discarding the crate footer or merging any traits."""
+    seen = set()
+    for row in lines:
+        kind = row["reason"]
+        if kind not in ("function", "type"):
+            continue
+        path = row.get("path")
+        if not isinstance(path, str) or not path or (kind, path) in seen:
+            die("missing or duplicate %s path in the contract list for crate `%s`" % (kind, name))
+        seen.add((kind, path))
+        if kind == "function":
+            clauses = row.get("clauses")
+            if not isinstance(clauses, list) or not all(isinstance(c, dict) and type(c.get("inherited")) is bool
+                                                        for c in clauses):
+                die("invalid clauses in the contract list for crate `%s`" % name)
+    for key, count in _contract_counts(lines).items():
+        value = lines[-1].get(key)
+        if type(value) is not int or value != count:
+            die("wrong %s count in the contract list for crate `%s`: expected %d" % (key, name, count))
+
+
 def _contract_list(job, name, tests):
     """The lines that the compiler writes for one crate, or None if it refuses the crate."""
     crate, std, libs = job.project.crates[name], job.compiler.std, job.libraries()
@@ -8516,6 +8545,7 @@ def _contract_list(job, name, tests):
                 or lines[0].get("crate") != name or lines[-1].get("crate") != name
                 or any(row["reason"] in ("crate", "contracts-finished", "error") for row in lines[1:-1])):
             die("incomplete or mismatched contract list for crate `%s`" % name)
+        _check_contract_rows(name, lines)
         return lines
     except (OSError, UnicodeError) as error:
         die("cannot read the contract list for crate `%s`: %s" % (name, error))
@@ -8560,8 +8590,15 @@ def _contract_reads(header):
     included = header.get("included_files")
     if not isinstance(included, list) or not all(isinstance(path, str) for path in included):
         included = None
+    lookups = header.get("header_env_lookups")
+    if isinstance(lookups, list) and all(isinstance(event, dict) and isinstance(event.get("name"), str)
+                                         and type(event.get("optional")) is bool and type(event.get("present")) is bool
+                                         for event in lookups):
+        lookups = [{key: event[key] for key in ("name", "optional", "present")} for event in lookups]
+    else:
+        lookups = None
     return {"crate": header["crate"], "target": header.get("target"), "tests": header.get("tests"),
-            "calls": calls, "included_files": included}
+            "calls": calls, "included_files": included, "header_env_lookups": lookups}
 
 
 def contract_lists(args):
@@ -8582,7 +8619,13 @@ def contract_lists(args):
             return None, 0, None
 
     methods, has_library = {}, False
-    for lines in lists.values():
+    functions = set()
+    for name, lines in lists.items():
+        for row in lines:
+            if row["reason"] == "function":
+                if row["path"] in functions:
+                    die("duplicate function path in the contract list for crate `%s`: %s" % (name, row["path"]))
+                functions.add(row["path"])
         methods.update(_trait_methods(lines))
     chosen = []
     for name in order:
@@ -8660,11 +8703,9 @@ def cmd_contracts(args):
         print("\n".join(rest), file=sys.stderr)
     for line in lines or []:
         print(json.dumps(line, ensure_ascii=True, separators=(",", ":")))
-    counts = {reason: sum(line["reason"] == reason for line in lines or []) for reason in ("type", "function")}
-    clauses = sum(not clause["inherited"] for line in lines or [] for clause in line.get("clauses", ()))
     status = 0 if lines is not None else (1 if problem else FAILED)
-    report.emit({"reason": "contracts-finished", "crate": None, "crates": crates, "types": counts["type"],
-                 "functions": counts["function"], "clauses": clauses, "errors": report.errors,
+    report.emit({"reason": "contracts-finished", "crate": None, "crates": crates, **_contract_counts(lines or []),
+                 "errors": report.errors,
                  "exit_status": status, "message": problem, "read_scan": scan})
     if problem:
         print("error: %s" % problem, file=sys.stderr)

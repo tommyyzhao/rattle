@@ -119,6 +119,8 @@ impl Stamp {
 
 #[derive(Clone, Drop)]
 pub(crate) struct Traces {
+    /// Successful expansion retains lookup order, optionality and presence, never the value.
+    pub(crate) environment: Vec<(String, bool, bool)>,
     /// Those after the item's, in order, each with its first trace.
     runs: Vec<(Trace, Run)>,
     /// No trace from this one on means anything.
@@ -128,6 +130,7 @@ pub(crate) struct Traces {
 impl Traces {
     pub(crate) fn new(item_len: usize) -> Self {
         Traces {
+            environment: Vec::new(),
             runs: Vec::new(),
             next: in_item(item_len),
         }

@@ -27,8 +27,10 @@ NEXT = "core::iter::iterator::Iterator::next"
 
 def listed(*paths, crate="hello"):
     """What the compiler writes for a crate that has just these functions."""
-    lines = [LINES[0]] + [BY_PATH[path] for path in paths] + [LINES[-1]]
-    return copy.deepcopy([dict(line, crate=crate) if line["reason"] != "function" else line for line in lines])
+    functions = [BY_PATH[path] for path in paths]
+    direct = [c for f in functions for c in f["clauses"] if c["inherited"] is False]
+    end = dict(LINES[-1], crate=crate, types=0, functions=len(paths), clauses=len(direct))
+    return [dict(LINES[0], crate=crate), *copy.deepcopy(functions), end]
 
 
 def trait_method(path, *clauses, parameters=()):
@@ -151,6 +153,23 @@ class ContractsTests(Case):
             self.assertIs(scan["complete"], False)
             self.assertEqual(scan["crates"][0]["calls"], expected)
 
+    def test_dependency_header_lookups_keep_duplicates_and_omit_values(self):
+        folder = self.two_crates()
+        header, end = listed(crate="app_a")
+        self.fake.lists["app_a"] = [header, end]
+        event = {"name": "MODE", "optional": True, "present": False}
+        for raw, expected in ((None, None), ([], []), ([dict(event, present=0)], None),
+                              ([dict(event, value="hidden"), event], [event, event])):
+            header["header_env_lookups"] = raw
+            code, lines, err = self.json(folder, "--bin", "app")
+            self.assertEqual(code, 0, err)
+            scan = lines[-1]["read_scan"]
+            self.assertIs(scan["complete"], False)
+            self.assertEqual(scan["crates"][0]["header_env_lookups"], expected)
+            self.assertNotIn("hidden", json.dumps(scan))
+        del header["header_env_lookups"]
+        self.assertIsNone(cargo_rattle._contract_reads(header)["header_env_lookups"])
+
     def test_missing_duplicate_or_wrong_crate_boundary_cannot_finish_the_package(self):
         folder = self.two_crates()
         header, end = listed(crate="app_a")
@@ -171,6 +190,68 @@ class ContractsTests(Case):
             self.assertNotEqual(code, 0, err)
             self.assertIsNone(lines[-1]["read_scan"])
 
+    def test_count_mismatches_in_unselected_dependencies_fail_before_merging(self):
+        folder = self.two_crates()
+        for field in ("types", "functions", "clauses"):
+            for value in (False, 0.0, 1, -1, None):
+                with self.subTest(field=field, value=value):
+                    rows = listed(crate="app_a")
+                    rows[-1][field] = value
+                    self.fake.lists["app_a"] = rows
+                    code, lines, err = self.json(folder, "--bin", "app")
+                    self.assertNotEqual(code, 0, err)
+                    self.assertEqual(len(lines), 1)
+                    self.assertIn("app_a", lines[-1]["message"])
+                    self.assertIsNone(lines[-1]["read_scan"])
+
+    def test_lost_or_duplicate_records_and_malformed_clauses(self):
+        folder = self.project()
+        for change in ("lost", "duplicate", "missing path", "flag", "missing clauses", "inherited"):
+            with self.subTest(change=change):
+                rows = listed("one_of_each::midpoint")
+                if change == "lost":
+                    del rows[1]
+                elif change == "duplicate":
+                    rows.insert(1, rows[1])
+                    rows[-1].update(functions=2, clauses=6)
+                elif change == "missing path":
+                    del rows[1]["path"]
+                elif change == "missing clauses":
+                    del rows[1]["clauses"]
+                else:
+                    rows[1]["clauses"][0]["inherited"] = 0 if change == "flag" else True
+                self.fake.lists["hello"] = rows
+                code, lines, err = self.json(folder)
+                self.assertNotEqual(code, 0, err)
+                self.assertIn("hello", lines[-1]["message"])
+                self.assertIsNone(lines[-1]["read_scan"])
+
+    def test_an_extension_record_does_not_contribute_clauses(self):
+        folder = self.project()
+        rows = listed("one_of_each::midpoint")
+        rows.insert(1, {"version": 1, "reason": "extension", "clauses": [{"inherited": False}]})
+        self.fake.lists["hello"] = rows
+        code, lines, err = self.json(folder)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(lines[-1]["clauses"], 3)
+
+    def test_repeated_imported_type_is_valid_but_duplicate_trait_path_is_not(self):
+        folder = self.two_crates()
+        for name in ("app_a", "app_b"):
+            rows = listed(crate=name)
+            rows.insert(1, LINES[1])
+            rows[-1].update(types=1)
+            self.fake.lists[name] = rows
+        code, lines, err = self.json(folder)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(lines[-1]["types"], 2)
+        for rows in self.fake.lists.values():
+            rows.insert(1, trait_method("app_a::Scale::by"))
+            rows[-1].update(functions=1)
+        code, lines, err = self.json(folder, "--bin", "app")
+        self.assertNotEqual(code, 0, err)
+        self.assertIn("duplicate function path", lines[-1]["message"])
+
     def test_the_clauses_of_a_trait_in_another_crate_of_the_package(self):
         folder = self.two_crates()
         line = copy.deepcopy(BY_PATH["one_of_each::impl-Score-for-Range::add_to"])
@@ -179,8 +260,10 @@ class ContractsTests(Case):
         self.fake.lists["app_a"] = listed(crate="app_a")
         self.fake.lists["app_a"].insert(1, trait_method("app_a::Scale::by", ("ensures", "result ≡ factor"),
                                                        parameters=("self", "factor")))
+        self.fake.lists["app_a"][-1].update(functions=1, clauses=1)
         self.fake.lists["app"] = listed(crate="app")
         self.fake.lists["app"].insert(1, line)
+        self.fake.lists["app"][-1].update(functions=1)
         code, lines, err = self.json(folder, "--bin", "app")
         self.assertEqual(code, 0, err)
         (made,) = [it for it in lines if it["reason"] == "function"]

@@ -153,6 +153,76 @@ class ProveBase(Base):
 
 
 class Steps(ProveBase):
+    @unittest.skipUnless(os.name == "posix", "prove uses POSIX locks")
+    def test_clean_cannot_remove_a_running_proofs_reports(self):
+        pkg = self.package(self.work / "p", {"app": ("bin", ["std"], {})})
+        for options in ([], ["--target-dir", str(self.work / "custom")]):
+            target = Path(options[-1]) if options else pkg / "target"
+            report = target / "prove/crates/app/app.theorem.resources.json"
+
+            def during_step(number):
+                if number != 1:
+                    return
+                write(report, "original")
+                for extra, expected in [(["--release"], 0), ([], 1)]:
+                    result = subprocess.run([sys.executable, cargo_rattle.__file__, "clean", *options, *extra],
+                                            cwd=pkg, capture_output=True, text=True, timeout=10)
+                    self.assertEqual(result.returncode, expected, result.stderr)
+                    if expected:
+                        self.assertIn("prove", result.stderr)
+                self.assertEqual(report.read_text(), "original")
+
+            self.exec.calls.clear()
+            self.exec.after = during_step
+            status, _, err = self.prove(pkg, *options)
+            self.assertEqual(status, 0, err)
+            self.assertTrue(report.exists())
+            self.assertEqual(self.run_in(pkg, "clean", *options)[0], 0)
+            self.assertFalse(target.exists())
+
+    @unittest.skipUnless(os.name == "posix", "prove uses POSIX locks")
+    def test_prove_cannot_start_during_clean(self):
+        pkg = self.package(self.work / "p", {"app": ("bin", ["std"], {})})
+        target = pkg / "target"
+        target.mkdir()
+        drop_links = cargo_rattle.drop_links_below
+
+        def during_clean(folder):
+            status, _, err = self.prove(pkg)
+            self.assertEqual(status, 1, err)
+            self.assertIn("clean", err)
+            self.assertFalse(self.exec.calls)
+            drop_links(folder)
+
+        with mock.patch.object(cargo_rattle, "drop_links_below", side_effect=during_clean) as entered:
+            self.assertEqual(self.run_in(pkg, "clean")[0], 0)
+            entered.assert_called_once_with(target)
+        self.assertFalse(target.exists())
+        self.assertEqual(self.prove(pkg)[0], 0)
+
+    @unittest.skipUnless(os.name == "posix", "prove uses POSIX locks")
+    def test_replaced_target_is_neither_cleaned_nor_used_for_proof(self):
+        import fcntl
+        pkg = self.package(self.work / "p", {"app": ("bin", ["std"], {})})
+        target = pkg / "target"
+        target.mkdir()
+        flock = fcntl.flock
+
+        def replace_before_lock(fd, mode):
+            target.rmdir()
+            target.mkdir()
+            write(target / "keep", "new")
+            flock(fd, mode)
+
+        for command in ["clean", "prove"]:
+            with mock.patch.object(fcntl, "flock", side_effect=replace_before_lock):
+                status, _, err = self.run_in(pkg, "clean") if command == "clean" else self.prove(pkg)
+            self.assertEqual(status, 1, err)
+            self.assertIn("changed while taking its lock", err)
+            self.assertEqual((target / "keep").read_text(), "new")
+            (target / "keep").unlink()
+        self.assertFalse(self.exec.calls)
+
     def test_negative_thread_count_cannot_create_an_unreadable_proof_record(self):
         pkg = self.package(self.work / "p", {"app": ("bin", ["std"], {})})
         status, _, err = self.prove(pkg, "--jobs", "-1")
@@ -726,15 +796,13 @@ class Hardening(ProveBase):
         self.exec.say_on = ("theorem", "note: this build checks no proof, so nothing in it is proved.\n")
         self.prove_refused(pkg, "said that it checks no proof", status=101)
 
-    # Windows has no `fcntl`, and `prove` takes no lock there. The test puts a stand-in for it in `sys.modules`,
-    # which gets as far as `os.O_NOFOLLOW`, that Windows does not have: a fault of the test, not of `prove`.
-    @unittest.skipUnless(hasattr(os, "O_NOFOLLOW"), "the lock is taken only where os.O_NOFOLLOW and fcntl are")
+    @unittest.skipUnless(os.name == "posix", "prove uses POSIX locks")
     def test_a_second_command_in_the_same_target_folder_is_refused(self):
+        import fcntl
         pkg = self.two_files()
-        fake = mock.Mock()
-        fake.LOCK_EX, fake.LOCK_NB = 2, 4
-        fake.flock.side_effect = BlockingIOError("held")
-        with mock.patch.dict("sys.modules", {"fcntl": fake}):
+        (pkg / "target").mkdir()
+        with (pkg / "target/prove.lock").open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             self.prove_refused(pkg, "another `cargo rattle prove` is running")
         self.assertEqual(self.exec.calls, [])
 

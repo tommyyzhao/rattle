@@ -76,6 +76,7 @@ if sys.version_info < (3, 11):
 
 import argparse
 import base64
+import contextlib
 import copy as copy_module
 import decimal
 import errno
@@ -6530,6 +6531,33 @@ def target_dir(project, args, check=True):
     return target
 
 
+@contextlib.contextmanager
+def _target_lock(target, *, cleaning):
+    """Keep clean from unlinking a live prove.lock. The directory itself survives until rmtree's last step."""
+    if os.name == "nt":  # no proof runs here
+        yield
+        return
+    import fcntl
+    try:
+        fd = os.open(target, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as e:
+        die("cannot open target folder %s for locking: %s" % (target, e))
+    try:
+        try:
+            mode = fcntl.LOCK_EX if cleaning else fcntl.LOCK_SH
+            fcntl.flock(fd, mode | fcntl.LOCK_NB)
+            # A clean may have finished between open and flock, leaving us with a deleted directory.
+            if not os.path.samestat(os.fstat(fd), target.lstat()):
+                die("target folder %s changed while taking its lock" % target)
+        except BlockingIOError:
+            die("target folder %s is busy with `cargo rattle clean` or `cargo rattle prove`" % target)
+        except OSError as e:
+            die("cannot lock target folder %s: %s" % (target, e))
+        yield
+    finally:
+        os.close(fd)
+
+
 # What `cargo rattle` makes at the top of a target folder, and in `target/prove`. A folder that the person named
 # with --target-dir is theirs until it holds only these, and each folder of ours holds what we always write into it
 # (preview 1 to 3 alike): `.fingerprint` for a build or a check, `record.json`, `crates`, `in` or `recheck` for a proof.
@@ -9819,7 +9847,7 @@ class Prove:
         self.cache = ProveCache.for_job(self)
         self.items = {}
         self.unsnapped = []
-        self.lock = None
+        self.lock = contextlib.ExitStack()
         self.older_compiler = None  # the flag that the compiler did not know (see `hint`)
         self.owns_out = False  # the lock of the target folder is held and the folder is ours (set by `run_steps`)
         self.json = None
@@ -10647,25 +10675,23 @@ class Prove:
 
     def take_lock(self):
         """Two commands in one target folder would delete each other's steps and read each other's files."""
-        try:
-            import fcntl
-        except ImportError:  # no `prove` runs where there is none (Windows has nothing to prove with)
+        if os.name == "nt":  # only tests with a stand-in proof kit reach this point on Windows
             return
+        import fcntl
         self.target.mkdir(parents=True, exist_ok=True)
+        self.lock.enter_context(_target_lock(self.target, cleaning=False))
         # Not through a link: a project that is cloned can have `target/prove.lock` lead to a file of yours.
         try:
             handle = os.open(str(self.target / "prove.lock"),
                              os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o644)  # nor wait for a pipe's reader
         except OSError as e:
             die("%s cannot be used as a lock: %s" % (self.target / "prove.lock", e))
+        self.lock.callback(os.close, handle)
         if not stat.S_ISREG(os.fstat(handle).st_mode):
-            os.close(handle)
             die("%s is not a plain file" % (self.target / "prove.lock"))
-        self.lock = os.fdopen(handle, "w")
         try:
-            fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
-            self.lock.close()
             die("another `cargo rattle prove` is running with %s as its target folder: wait for it, or "
                 "name another folder with --target-dir" % self.target)
 
@@ -12169,7 +12195,7 @@ def cmd_prove(args):
             _prove_json_end(job, wants_json, "failed", 1, stop.code)
         raise
     finally:
-        if job is not None and job.lock is not None:
+        if job is not None:
             job.lock.close()  # the lock is only for the steps
     job.finish(order, results)  # first: it finds out what the proof takes on trust
     _prove_json_end(job, wants_json, "proved", 0, foreign_scan=job.foreign_scan, alone=job.alone)
@@ -12235,7 +12261,6 @@ def _same_drive(path):
 # only and keeps its state in a child process; `watch` is written to switch to it when the compiler
 # can check a library and speak JSON (see the list in the pull request).
 
-import contextlib  # the imports of this section: nothing else uses them
 import signal
 import threading
 
@@ -13391,11 +13416,6 @@ def cmd_clean(args):
     project = load_project_for_clean(args)
     target = target_dir(project, args, check=False)
     doomed = target / "release" if args.release else target
-    if getattr(args, "target_dir", None) and doomed.is_dir() and not is_link(doomed):
-        if args.release:  # `doomed` is the folder `release`: the sign is inside it
-            refuse_foreign_target(doomed.parent, "cargo rattle clean --release", only="release")
-        else:
-            refuse_foreign_target(doomed, "cargo rattle clean")
     # What is above the folder to remove must not be a link: the delete would go where it leads. The
     # folder itself may be one, and then only the link is removed.
     guard(project, doomed.parent)
@@ -13409,18 +13429,30 @@ def cmd_clean(args):
         else:
             doomed.unlink()
     else:
-        drop_links_below(doomed)  # a link inside is removed itself, and nothing is read or deleted through it
-        for path in doomed.rglob("*"):
-            if path.is_file():
-                files += 1
-                size += path.stat().st_size
-        if sys.version_info >= (3, 12):
-            shutil.rmtree(doomed, onexc=_make_writable)
-        else:
-            shutil.rmtree(doomed, onerror=_make_writable)
+        with contextlib.nullcontext() if args.release else _target_lock(target, cleaning=True):
+            if getattr(args, "target_dir", None):
+                if args.release:
+                    refuse_foreign_target(target, "cargo rattle clean --release", only="release")
+                else:
+                    refuse_foreign_target(target, "cargo rattle clean")
+            files, size = _remove_target_tree(doomed)
     if not args.release:
         _forget_proof_cache(project)
     say("Removed", "%d file%s, %s total" % (files, "" if files == 1 else "s", _bytes(size)), False)
+
+
+def _remove_target_tree(doomed):
+    files, size = 0, 0
+    drop_links_below(doomed)  # a link inside is removed itself, and nothing is read or deleted through it
+    for path in doomed.rglob("*"):
+        if path.is_file():
+            files += 1
+            size += path.stat().st_size
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(doomed, onexc=_make_writable)
+    else:
+        shutil.rmtree(doomed, onerror=_make_writable)
+    return files, size
 
 
 def _forget_proof_cache(project):

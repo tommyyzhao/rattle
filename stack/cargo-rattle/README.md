@@ -188,6 +188,11 @@ makes no program. `clean` removes `target` (`--release`: only `target/release`) 
 for `target` or anything above `release` stops and names it. A link inside what `clean` removes is removed
 itself, never followed.
 
+On systems with proof support, `clean` and `prove` both lock the target directory. If one is using
+that directory, the other stops before removing any proof files. Wait for it to finish or use separate,
+non-overlapping target directories. `clean --release` leaves proof files alone. This coordination requires
+both commands to use a driver with directory locking. It does not cover manual deletion or direct compiler runs.
+
 A folder that a command creates, writes or deletes below `target` goes through one check (`guard`), which
 refuses a link, or on Windows a junction, in any part of the path below the project's folder, and names it:
 `build`, `check` and `run` (`target`, the profile folder and its `.fingerprint`), `prove` (`target/prove`,

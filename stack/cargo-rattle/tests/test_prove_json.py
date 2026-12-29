@@ -226,12 +226,13 @@ class Goals(JsonBase):
                             "result = args.x + args.x\n"
                             "      -- `omega` then went on past its bounds, and gave up: for that it has 9 steps in a call\n", 1)
         self.says(text)
-        first, second, _ = lines_of(self.json()[1])
+        first, second, end = lines_of(self.json()[1])
         self.assertEqual(first["status"], "refused")
         self.assertEqual(first["notes"], ["`grind_qf`: the goal does not follow."])
         self.assertEqual(second["status"], "timed_out")
         self.assertEqual(first["provenance"]["status"], "text_fallback")
         self.assertEqual(second["provenance"]["status"], "text_limit_words")
+        self.assertNotIn("resource_limit", end)
         self.assertEqual(len(second["notes"]), 1)
 
     def test_the_place_is_the_line_of_the_goal_and_its_first_character_that_is_not_blank(self):
@@ -359,10 +360,21 @@ class Ending(JsonBase):
             plain = self.prove(self.pkg)
         (end,) = lines_of(out)
         self.assertEqual((end["verdict"], end["exit_status"]), ("timed_out", 1))
+        self.assertEqual(end["resource_limit"], {"source": "driver", "cause": "wall",
+                                                 "unit": "seconds", "limit": 3600, "used": None})
         self.assertIn("took more than 3600 seconds", end["message"])
         self.assertEqual(plain[0], 1)
         self.assertIn("cargo rattle: the interface of `mid` took more than 3600 seconds", plain[2])
         self.assertEqual(plain[1], "")
+
+    def test_a_compiler_limit_does_not_imply_the_configured_step_limit(self):
+        self.exec.fail_on = "theorem"
+        self.exec.fail_status = 3
+        status, out, _ = self.json("--step-limit", "12345")
+        end = lines_of(out)[-1]
+        self.assertEqual((status, end["verdict"]), (3, "refused"))
+        self.assertEqual(end["resource_limit"], {"source": "compiler", "cause": "unknown",
+                                                 "unit": None, "limit": None, "used": None})
 
     def test_the_flag_has_two_values(self):
         status, out, err = self.prove(self.pkg, "--message-format", "xml")

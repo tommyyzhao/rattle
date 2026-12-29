@@ -58,6 +58,8 @@ specs of the crate. It has `goal_id` (the `id` of the preceding `goal` line), `c
 On this line, `provenance.probe` is `exit_zero` when the probe succeeded or `remaining_goals_text`
 when the probe failed with other open goals and the target disappeared from the parsed diagnostics.
 Neither changes the original run's verdict.
+The driver omits a suggestion if the crate, declaration and goal name do not identify exactly
+one goal in the current compiler step. Goal IDs remain unique across the whole run.
 
 An `error` line has `id`, `kind` (`"error"`), `severity` (`"error"` or `"warning"`), `code` (or `null`), `crate`,
 `message` (the first line), `file`, `line` and `column` (or `null`), and `rendered`, the compiler's whole text for it.
@@ -87,6 +89,13 @@ on them. The build checks each index, sum, division and shift as it runs, so on 
 When `holds` is `true` the values are no run of the program: the facts lack something that the code never does.
 
 ## The last line
+
+This fork adds an optional `resource_limit` object in version 1. For a driver wall timeout it gives
+`source: "driver"`, `cause: "wall"`, `unit: "seconds"` and the configured `limit` for one step.
+For a compiler limit (exit 3), the existing verdict remains `"refused"`. The object gives
+`source: "compiler"`, `cause: "unknown"`, and null `unit` and `limit`. The compiler exit alone
+cannot say which budget ran out. `used` is null in both cases. A goal's text or the time
+budget for optional unfolding suggestions cannot produce a terminal resource attribution.
 
 `verdict` is `"proved"`, `"refused"` (a step failed: goals or errors came before), `"timed_out"` (a step ran for
 more than an hour) or `"failed"` (`prove` could not start or was stopped: `message` says why). `exit_status` is

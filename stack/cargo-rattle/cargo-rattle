@@ -9418,6 +9418,8 @@ class Prove:
     def print_text(self, text):
         """What a step printed: as it is, or as the lines of `--message-format json`."""
         if self.json is not None:
+            # Probes refer only to the step whose two streams we are about to read.
+            self.json.goal_ids.clear()
             for t in text:
                 self.json.take(t)
             return
@@ -10277,7 +10279,7 @@ class JsonReport:
         self.ids = self.goals = self.errors = 0
         self.crate = None
         self.broken_by = None  # (function, how, goal, block) -> the entry of `broken by`, or None
-        self.goal_ids = {}  # (crate, function, goal_name) -> emitted goal id
+        self.goal_ids = {}  # (crate, function, goal_name) -> unique id in this step, or None if ambiguous
 
     def emit(self, entry):
         entry = dict(reason=entry.pop("reason"), version=PROVE_JSON_VERSION, **entry)
@@ -10315,7 +10317,8 @@ class JsonReport:
             notes = goal["notes"]
             status, basis = _goal_status(how, notes)
             broken = self.broken_by(function, how, goal, block) if self.broken_by else None
-            self.goal_ids[(self.crate, function, goal["name"])] = self.ids
+            key = self.crate, function, goal["name"]
+            self.goal_ids[key] = None if key in self.goal_ids else self.ids
             self.emit({
                 "reason": "goal", "id": self.ids, "kind": "goal", "severity": "error", "code": "rattle.open-goal",
                 "status": status, "crate": self.crate, "declaration": function,
@@ -10330,10 +10333,13 @@ class JsonReport:
 
     def unfold_suggestion_line(self, function, goal_name, entry, probe_status):
         """Emit a verified unfolding suggestion after its `goal` line, referencing that goal's `id`."""
+        goal_id = self.goal_ids.get((self.crate, function, goal_name))
+        if goal_id is None:
+            return  # The probe names a goal, but cannot identify an occurrence.
         self.emit({
             "reason": "unfold-suggestion",
             "provenance": {"probe": "exit_zero" if probe_status == 0 else "remaining_goals_text"},
-            "goal_id": self.goal_ids.get((self.crate, function, goal_name)),
+            "goal_id": goal_id,
             "crate": self.crate,
             "declaration": function,
             "name": goal_name,
@@ -10355,6 +10361,13 @@ class JsonReport:
     def finish(self, verdict, exit_status, message=None, assumed=None, alone=None):
         line = {"reason": "prove-finished", "verdict": verdict, "exit_status": exit_status,
                 "goals": self.goals, "errors": self.errors, "message": message}
+        if verdict == "timed_out":
+            line["resource_limit"] = {"source": "driver", "cause": "wall", "unit": "seconds",
+                                      "limit": _BUILD_SECONDS, "used": None}
+        elif verdict == "refused" and exit_status == _EXIT_LIMIT:
+            # A compiler limit may be unrelated to the requested kernel step budget.
+            line["resource_limit"] = {"source": "compiler", "cause": "unknown", "unit": None,
+                                      "limit": None, "used": None}
         if assumed:  # `proved` is up to these: their contracts are axioms (see `status`)
             line["assumed"] = assumed
         if alone:  # `proved` says less of these: no program that was proved uses them

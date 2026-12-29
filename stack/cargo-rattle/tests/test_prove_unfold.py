@@ -17,6 +17,7 @@ Run: python3 -m unittest discover -s stack/cargo-rattle/tests -p 'test_prove_unf
 """
 
 import hashlib
+import io
 import json
 import os
 import tempfile
@@ -355,6 +356,15 @@ class Suggestions(ProveBase):
                          ("beta_spec", "Rattle.demo.specs", "proofs/Lib.antt"))
         self.assertIn("unfolding beta_spec\ndbl-returns known = grind\n", sugg["text"])
 
+    def test_json_withholds_a_suggestion_for_duplicate_goal_names(self):
+        probe = ProbeExec(OPEN_SINGLE + "\n" + OPEN_SINGLE, accept_spec="beta_spec")
+        status, out, _ = self.run_with_probe(self.make_demo(), probe, "--message-format", "json")
+        self.assertEqual(status, 101)
+        self.assertTrue(probe.probes)
+        lines = [json.loads(line) for line in out.splitlines()]
+        self.assertEqual([line["reason"] for line in lines], ["goal", "goal", "prove-finished"])
+        self.assertEqual([line["id"] for line in lines[:-1]], [0, 1])
+
     def test_json_partial_probe_uses_remaining_goal_text(self):
         probe = ProbeExec(OPEN_TWO, accept_spec="beta_spec", remaining_err=ONLY_OTHER)
         status, out, _ = self.run_with_probe(self.make_demo(), probe, "--message-format", "json")
@@ -407,6 +417,21 @@ class Suggestions(ProveBase):
         self.assertEqual(status2, 101)
         self.assertEqual(probe2.probes, [])
         self.assertNotIn("closes by unfolding", err2)
+
+
+class GoalLinks(unittest.TestCase):
+    def test_json_links_are_local_to_one_step_across_both_streams(self):
+        out = io.StringIO()
+        report = cargo_rattle.JsonReport(lambda *_: None, str, out=out)
+        report.crate = "demo"
+        job = mock.Mock(json=report)
+        entry = {"text": "answer", "spec": "beta_spec", "module": "Rattle.demo.specs"}
+        for streams in [(OPEN_SINGLE, OPEN_SINGLE), ("", OPEN_SINGLE), ("", ONLY_OTHER)]:
+            cargo_rattle.Prove.print_text(job, streams)
+            report.unfold_suggestion_line("dbl", "returns", entry, 0)
+        rows = [json.loads(line) for line in out.getvalue().splitlines()]
+        self.assertEqual([row["id"] for row in rows if row["reason"] == "goal"], [0, 1, 2, 3])
+        self.assertEqual([row["goal_id"] for row in rows if row["reason"] == "unfold-suggestion"], [2])
 
 
 class Controls(ProveBase):

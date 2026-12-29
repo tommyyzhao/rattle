@@ -7,14 +7,14 @@
 #   release.sh [--windows DLL] [--out DIR]
 #
 # Run it on Linux in a tree after bootstrap.sh (build/rattle) and notices.sh (build/notices). Nothing is made by hand: the
-# packages come from that tree and from DLL only, and every file in them is listed with its sha256 in BUILD-INFO.md.
+# packages come from the checkout and supplied inputs. BUILD-INFO.md lists checksums of regular payload files.
 #
 #   --windows DLL  rattle_host.dll, which bootstrap/image/windows/build.ps1 builds on a Windows machine (see windows.sh). With it
 #                  the Windows zip is made as well: windows.sh builds rattle.exe from this tree's compiler.
 #   --out DIR      where the packages and SHA256SUMS are written (default build/release)
 #
 # Each package is made ROUNDS times (default 2) from nothing, and the archives of all rounds have to be the same bytes: if they
-# differ, nothing is written and the script says which. The Windows round runs windows.sh again, so rattle.exe is linked twice.
+# differ, nothing is published. ROUNDS=1 skips comparison. Each Windows round links rattle.exe.
 # Not proved: the Linux package's build.sh and everything in the Windows zip are --unproved builds (README of each says so).
 #
 # Environment: RATTLE (the compiler, default build/rattle); COMMIT and SOURCE_DATE_EPOCH (default: HEAD of the checkout above
@@ -42,6 +42,8 @@ compiler=${RATTLE:-$here/build/rattle}
 out=${out:-$here/build/release}
 rounds=${ROUNDS:-2}
 [ "$rounds" -ge 1 ] || fail "ROUNDS has to be at least 1"
+comparison="require byte-identical archives across $rounds rounds"
+if [ "$rounds" -eq 1 ]; then comparison="one round, no archive comparison"; fi
 
 # 1. Inputs, all named at once.
 missing=()
@@ -85,7 +87,7 @@ copy_licenses() {
     cd "$root"
     find . \( -path ./rattle/build -o -path ./.git -o -name target -o -name 'bazel-*' \) -prune -o -type f \
       \( -name 'LICENSE*' -o -name 'LICENCE*' -o -name 'COPYRIGHT*' -o -name 'NOTICE*' -o -name 'COPYING*' \) -print |
-      sed 's|^\./||' | sort | grep -vx -e LICENSE -e NOTICE > "$work/license-files.txt" || true
+      sed -e 's|^\./||' -e '/^LICENSE$/d' -e '/^NOTICE$/d' | sort > "$work/license-files.txt"
     tar -hcf - -T "$work/license-files.txt" | tar -xf - -C "$to"
   )
   cp -r "$here/build/notices" "$to/rust-crates"
@@ -97,13 +99,13 @@ write_info() {
   {
     printf '# Build information\n\n| | |\n|---|---|\n'
     printf '| Package | %s |\n' "$title"
-    printf '| Source | commit `%s` of rattle-foundation/rattle (the folder `rattle/` and what it needs), with no patch |\n' "$commit"
-    printf '| Compiler that built it | `build/rattle` of that tree, sha256 `%s` (the compiler of the Linux package) |\n' "$compiler_sha"
-    [ -z "$dll_sha" ] || printf '| rattle_host.dll | built on Windows with `bootstrap/image/windows/build.ps1`, sha256 `%s` |\n' "$dll_sha"
-    printf '| Made by | `rattle/bootstrap/release.sh`, which made it %s time(s) from nothing and checked that the archives are the same bytes |\n\n' "$rounds"
-    printf 'Commands:\n\n```\n%s\n```\n\n' "$commands"
-    printf 'The licenses of the Rust crates under `licenses/rust-crates/` come from `bootstrap/notices.sh` of that commit.\n\n'
-    printf '## SHA-256 of every file\n\n(`BUILD-INFO.md` cannot hold its own checksum; `SHA256SUMS` beside the archive, on the release page, has that of the whole archive.)\n\n```\n'
+    printf '| Source | declared commit `%s` |\n' "$commit"
+    printf '| Compiler input | sha256 `%s` (included in the Linux package) |\n' "$compiler_sha"
+    [ -z "$dll_sha" ] || printf '| rattle_host.dll input | sha256 `%s` |\n' "$dll_sha"
+    printf '| Packaging policy | `rattle/bootstrap/release.sh`, %s |\n\n' "$comparison"
+    printf 'Reference commands for the default build\n\n```\n%s\n```\n\n' "$commands"
+    printf 'The Rust crate licenses under `licenses/rust-crates/` were copied from `build/notices`.\n\n'
+    printf '## SHA-256 of regular payload files\n\nSee the external `SHA256SUMS` for the entire archive, including this file.\n\n```\n'
     (cd "$folder" && find . -type f ! -name BUILD-INFO.md ! -name SHA256SUMS | sed 's|^\./||' | sort | xargs -d '\n' sha256sum | sed 's/  / */')
     printf '```\n'
   } > "$folder/BUILD-INFO.md"
@@ -179,4 +181,5 @@ for archive in "${archives[@]}"; do
 done
 for archive in "${archives[@]}"; do cp "$work/round1/$archive" "$out/$archive"; done
 (cd "$out" && sha256sum "${archives[@]}" | sed 's/  / */' | tee SHA256SUMS)
-echo "release.sh: $rounds round(s) gave the same bytes. Packages are in $out"
+if [ "$rounds" -gt 1 ]; then comparison="$rounds rounds gave the same bytes"; fi
+echo "release.sh: $comparison. Packages are in $out"

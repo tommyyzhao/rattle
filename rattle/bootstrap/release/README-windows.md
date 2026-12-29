@@ -2,7 +2,7 @@
 
 **Nothing in this package is proved. In builds like these, even safe code can corrupt memory, and a program made here comes with no guarantee at all. It is for trying Rattle out and not for real use.**
 
-This is the Rattle compiler for Windows, from [rattle-foundation/rattle](https://github.com/rattle-foundation/rattle): `rattle.exe` compiles a Rattle source file and writes a Windows `.exe` with no help from other tools. `BUILD-INFO.md` names the commit it was built from, the commands, and the sha256 of every file. The Linux compiler is a separate package, and only on Linux can the compiler prove programs.
+`rattle.exe` compiles a Rattle source file into a Windows executable. Only the separate Linux compiler can prove programs. `BUILD-INFO.md` lists the declared source revision, compiler digest and packaging policy.
 
 ## Try it
 
@@ -44,11 +44,10 @@ On Windows Server 2025 Datacenter, version 10.0.26100, 64-bit, without administr
 | File | What it is |
 |---|---|
 | `rattle.exe` | the compiler for Windows |
-| `rattle_format.exe` | lays out Rattle source: `rattle_format FILE..` rewrites each file in place. It reads only files, prints `error: FILE: ...` for one that it refuses and leaves that file as it is. `cargo rattle fmt` runs it on a package and keeps CRLF line ends |
 | `rattle_host.dll` | the compiler's Rust half (AnTT and its facade), which `rattle.exe` loads. It contains the Microsoft C runtime, linked in statically (`+crt-static`, built with the Visual Studio build tools), so it needs only the Windows system DLLs. The runtime code is Microsoft's, under the terms of the Visual Studio build tools that built it, and is not covered by Apache 2.0 |
 | `std\` | the seven crates of the standard library (`core`, `os`, `access`, `heap`, `global`, `alloc`, `std`), compiled for Windows, as `.rti`, `.rtc`, `.rto` (for `--baseline`) and `.rtb` (for `-O3`), and the contracts of its traits' methods (`contracts.jsonl`, for `cargo rattle contracts`) |
 | `build.cmd`, `hello.rt`, `examples\` | the command and the programs |
-| `BUILD-INFO.md` | the commit, the commands and the checksum of every file |
+| `BUILD-INFO.md` | build inputs and checksums of regular payload files |
 | `LICENSE`, `NOTICE`, `licenses\` | see below |
 | `SHA256SUMS` | the checksum of every other file |
 

@@ -47,16 +47,17 @@ if [ -f windows.jsonl ]; then cp windows.jsonl "$OUT/std/contracts.jsonl"; fi
             (self.tree / (target + ".jsonl")).write_bytes(
                 b'{"reason":"function","owner":{"kind":"trait"},"path":"core::Trait::' + target.encode() + b'"}\n')
 
-    def package(self):
+    def package(self, rounds="2", *, path=None):
         return subprocess.run(
             ["bash", "bootstrap/release.sh", "--windows", "../host.dll"], cwd=self.tree,
-            env=dict(PATH=os.environ["PATH"], COMMIT="1" * 40, SOURCE_DATE_EPOCH="1700000000", ROUNDS="2",
+            env=dict(PATH=path or os.environ["PATH"], COMMIT="1" * 40, SOURCE_DATE_EPOCH="1700000000", ROUNDS=rounds,
                      WORK=str(self.tree / "build/work")),
             text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30)
 
     def test_both_archives_preserve_their_own_export_and_record_its_digest(self):
         result = self.package()
         self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("2 rounds gave the same bytes", result.stdout)
         for target in ("windows", "linux"):
             with self.subTest(target=target):
                 folder = "rattle-x86_64-" + target
@@ -73,6 +74,25 @@ if [ -f windows.jsonl ]; then cp windows.jsonl "$OUT/std/contracts.jsonl"; fi
                 line = hashlib.sha256(expected).hexdigest().encode() + b" *std/contracts.jsonl"
                 for record in ("SHA256SUMS", "BUILD-INFO.md"):
                     self.assertIn(line, files[record].splitlines())
+
+    def test_single_round_makes_no_comparison_claim(self):
+        result = self.package(rounds="1")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("no archive comparison", result.stdout)
+        with tarfile.open(self.tree / "build/release/rattle-x86_64-linux.tar.gz") as archive:
+            info = archive.extractfile("rattle-x86_64-linux/BUILD-INFO.md").read()
+        self.assertIn(b"no archive comparison", info)
+        self.assertNotIn(b"with no patch", info)
+
+    def test_license_scan_error_stops_publication(self):
+        broken = self.tree / "find"
+        broken.write_text('#!/bin/sh\nif [ -d rattle/bootstrap ]; then echo "scan failed" >&2; exit 10; fi\n'
+                          f'exec "{shutil.which("find")}" "$@"\n')
+        broken.chmod(0o755)
+        result = self.package(path=str(self.tree) + os.pathsep + os.environ["PATH"])
+        self.assertIn("scan failed", result.stdout)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(list((self.tree / "build/release").iterdir()), [])
 
     def assert_no_publication(self):
         result = self.package()

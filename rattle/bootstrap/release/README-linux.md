@@ -1,6 +1,6 @@
 # Rattle compiler for Linux x86-64
 
-The Rattle compiler from [rattle-foundation/rattle](https://github.com/rattle-foundation/rattle), with its standard library already compiled, so that you can try Rattle without the four to six hours that building the compiler takes. `BUILD-INFO.md` names the commit it was built from, the commands, and the sha256 of every file.
+This package includes the Rattle compiler and its compiled standard library. `BUILD-INFO.md` lists the declared source revision, compiler digest and packaging policy.
 
 ## Try it
 
@@ -31,13 +31,12 @@ You need Linux on x86-64 with AVX2, as the project's README asks, and Bash. It w
 | File | What it is |
 |---|---|
 | `rattle` | the compiler |
-| `rattle_format` | lays out Rattle source: `rattle_format FILE..` rewrites each file in place. It reads only files, prints `error: FILE: ...` for one that it refuses and leaves that file as it is. `cargo rattle fmt` runs it on a package and keeps CRLF line ends |
 | `std/` | the standard library's seven crates (`core`, `os`, `access`, `heap`, `global`, `alloc`, `std`), compiled at `-O3` by `make-std.sh`, and the contracts of its traits' methods (`contracts.jsonl`, for `cargo rattle contracts`) |
 | `build.sh` | compiles one program |
 | `make-std.sh` | builds `std/` again from a checkout: `./make-std.sh PATH/TO/rattle` |
 | `hello.rt` | the example |
 | `licenses/` | the license and notice files of the repository, and those of the Rust crates that are linked into the compiler |
-| `BUILD-INFO.md` | the commit, the commands and the checksum of every file |
+| `BUILD-INFO.md` | build inputs and checksums of regular payload files |
 | `SHA256SUMS` | the checksum of every other file |
 
 ## License

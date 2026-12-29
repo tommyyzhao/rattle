@@ -23,7 +23,7 @@ use crate::report::{self, Problem};
 use crate::source::{Source, What};
 use crate::symbols::{symbols, Symbol};
 use crate::uses;
-use crate::workspace::{Open, Workspace};
+use crate::workspace::{Open, SavedInputs, Workspace, is_proved_file};
 
 /// How often a check that runs, or is about to, is looked at.
 const TICK: Duration = Duration::from_millis(20);
@@ -309,7 +309,7 @@ impl Server {
             Ok(Some(ended)) => messages.extend(self.publish(&ended)),
             Err(e) => messages.push(shown_message(1, &format!("The check could not run: {e}"))),
         }
-        match self.goals.start(&self.workspace.root).and_then(|()| self.goals.end()) {
+        match self.goals.start(&mut self.workspace).and_then(|()| self.goals.end()) {
             Ok(None) => {}
             Ok(Some(ended)) => messages.extend(self.publish_goals(ended)),
             Err(e) => messages.push(shown_message(1, &format!("The proof run could not be completed: {e}"))),
@@ -364,6 +364,10 @@ impl Server {
 
     /// The goals and errors that a run of the goals' command printed, as problems.
     fn publish_goals(&mut self, ended: Proved) -> Vec<Value> {
+        let mut saved = ended.inputs;
+        if !self.workspace.unchanged(&saved) {
+            return vec![shown_message(2, "A saved input changed during the proof run or became unreadable. Run the proof again.")];
+        }
         let report = ended.report;
         let secs = ended.took.as_secs_f64();
         let log = |text: &str| notification("window/logMessage", object([("type", number(3)), ("message", string(text))]));
@@ -377,8 +381,7 @@ impl Server {
             Ok(goals::Verdict::Proved) => messages.push(log(&format!("The proof command reported success for the saved inputs ({secs:.1}s)."))),
             Ok(goals::Verdict::Refused) => {
                 let count = report.goals.len();
-                // Read each saved file once for this report, including any accompanying errors.
-                let mut saved = HashMap::new();
+                // Reuse the checked text. Read any other reported files once.
                 for goal in report.goals {
                     match self.place_of(&mut saved, &goal.file, goal.line, goal.column) {
                         Some((path, uri, range, line)) => {
@@ -428,7 +431,7 @@ impl Server {
     /// The file, its URI, the range and the line from 0 of a place that a run reported, if it is in the workspace.
     fn place_of(
         &mut self,
-        saved: &mut HashMap<PathBuf, Option<Rc<Source>>>,
+        saved: &mut SavedInputs,
         file: &str,
         line: usize,
         column: usize,
@@ -739,13 +742,6 @@ fn root(asked: &Value) -> PathBuf {
         Some(path) => path,
         None => plain(&std::env::current_dir().unwrap_or_default()),
     }
-}
-
-/// Whether a saved file can change what is proved.
-fn is_proved_file(path: &Path) -> bool {
-    path.extension().is_some_and(|e| e == "rt" || e == "rs" || e == "antt")
-        || matches!(path.file_name().and_then(|s| s.to_str()),
-            Some("Rattle.json" | "Rattle.lock.json" | "antt-project.json" | "Cargo.toml" | "Cargo.lock"))
 }
 
 fn shown_message(kind: i32, text: &str) -> Value {

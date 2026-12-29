@@ -47,6 +47,9 @@ struct Below {
 /// When a file was last changed, and its length then.
 type Stamp = (Option<SystemTime>, u64);
 
+/// Saved files at the start of a proof command, including absent new files.
+pub type SavedInputs = HashMap<PathBuf, Option<Rc<Source>>>;
+
 #[derive(Default)]
 pub struct Workspace {
     pub root: PathBuf,
@@ -76,9 +79,38 @@ impl Workspace {
         {
             return Some(Rc::clone(source));
         }
-        let source = Rc::new(Source::new(fs::read_to_string(path).ok()?));
+        let text = fs::read_to_string(path).ok()?;
+        let source = match self.open.get(path) {
+            Some(open) if open.source.text == text => Rc::clone(&open.source),
+            _ => Rc::new(Source::new(text)),
+        };
         self.read.insert(path.to_owned(), (stamp, Rc::clone(&source)));
         Some(source)
+    }
+
+    fn proof_source(&mut self, path: &Path) -> io::Result<Option<Rc<Source>>> {
+        let source = self.fresh_source(path);
+        if source.is_none() && path.try_exists()? {
+            return Err(io::Error::new(ErrorKind::InvalidData, format!("cannot read proof input {}", path.display())));
+        }
+        Ok(source)
+    }
+
+    pub fn proof_inputs(&mut self) -> io::Result<SavedInputs> {
+        let paths: Vec<_> = self.open.keys().filter(|p| is_proved_file(p) && self.holds(p)).cloned().collect();
+        paths.into_iter().map(|path| {
+            let source = self.proof_source(&path)?;
+            Ok((path, source))
+        }).collect()
+    }
+
+    /// Check the original paths even if the user closed a buffer during the run.
+    pub fn unchanged(&mut self, inputs: &SavedInputs) -> bool {
+        inputs.iter().all(|(path, before)| {
+            self.holds(path) && self.proof_source(path).is_ok_and(|now| {
+                now.as_ref().map(|s| &s.text) == before.as_ref().map(|s| &s.text)
+            })
+        })
     }
 
     /// Whether a file is below the workspace's folder, wherever links lead.
@@ -276,4 +308,11 @@ fn real(path: &Path) -> Option<PathBuf> {
 
 pub fn is_source(path: &Path) -> bool {
     path.extension().is_some_and(|e| e == "rt" || e == "rs")
+}
+
+/// Whether a saved file can change what is proved.
+pub fn is_proved_file(path: &Path) -> bool {
+    is_source(path) || path.extension().is_some_and(|e| e == "antt")
+        || matches!(path.file_name().and_then(|s| s.to_str()),
+            Some("Rattle.json" | "Rattle.lock.json" | "antt-project.json" | "Cargo.toml" | "Cargo.lock"))
 }

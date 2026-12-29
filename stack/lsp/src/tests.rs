@@ -1565,6 +1565,109 @@ fn a_column_counts_characters_and_the_protocol_units() {
     assert!(shown.contains(r#""range":{"start":{"line":1,"character":13},"end":{"line":1,"character":19}}"#), "{shown}");
 }
 
+#[test]
+fn proof_inputs_track_creation_and_removal_even_after_close() {
+    let folder = Folder::new(&[]);
+    let mut workspace = Workspace::default();
+    workspace.root = folder.0.clone();
+    let path = folder.0.join("Rattle.lock.json");
+    let open = || crate::workspace::Open {
+        uri: folder.uri("Rattle.lock.json"),
+        version: Value::Null,
+        source: std::rc::Rc::new(Source::new("{}".to_owned())),
+    };
+    workspace.open.insert(path.clone(), open());
+    let absent = workspace.proof_inputs().unwrap();
+    workspace.open.clear();
+    assert!(workspace.unchanged(&absent));
+    fs::write(&path, "{}").unwrap();
+    assert!(!workspace.unchanged(&absent));
+
+    workspace.open.insert(path.clone(), open());
+    let present = workspace.proof_inputs().unwrap();
+    workspace.open.clear();
+    assert!(workspace.unchanged(&present));
+    fs::remove_file(&path).unwrap();
+    assert!(!workspace.unchanged(&present));
+    fs::create_dir(&path).unwrap();
+    assert!(!workspace.unchanged(&absent));
+    workspace.open.insert(path, open());
+    assert!(workspace.proof_inputs().is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn proof_ranges_distinguish_same_named_files_and_mixed_unicode() {
+    let (a, b) = ("a/src/lib.rt", "b/src/lib.rt");
+    let text = "\t𝄞e\u{301} X \r\n\r\nend";
+    let mut editor = Editor::started(&PROVE, &[], &[(a, text), (b, "short"), ("goals.jsonl", "")], "{}");
+    editor.open(a, text);
+    editor.open(b, "short");
+    let goal = goal_line(a, 1, 6, "refused", "mixed", false);
+    write(&editor, "goals.jsonl", &format!("{goal}\n{}\n", finished("refused")));
+    editor.tell("textDocument/didSave", a, "}");
+    let messages = run_ends(&mut editor);
+    let shown: Vec<_> = messages.iter().filter(|m| m.contains("publishDiagnostics")).collect();
+    assert_eq!(shown.len(), 1, "{messages:?}");
+    assert!(shown[0].contains(&editor.folder.uri(a)), "{messages:?}");
+    assert!(shown[0].contains(r#""range":{"start":{"line":0,"character":6},"end":{"line":0,"character":7}}"#), "{messages:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn changing_a_saved_input_during_the_command_retires_the_entire_proof_report() {
+    // Change a file after the command read it, without sending didChange or didSave.
+    // The new text has the same byte count and timestamp but different UTF-16 columns.
+    let old = "//abcd!";
+    let new = "//😀!";
+    assert_eq!(old.len(), new.len());
+    for (target, verdict) in [("src/lib.rt", "refused"), ("dep/src/lib.rt", "refused"), ("dep/src/lib.rt", "proved")] {
+        let script = r#"cat goals.jsonl
+if test -f change; then
+    cp -p "$1" stamp && cat change > "$1" && touch -r stamp "$1" || exit 2
+fi
+exit "$2""#;
+        let status = if verdict == "proved" { "0" } else { "101" };
+        let command = ["sh", "-c", script, "prove", target, status];
+        let files = [("src/lib.rt", old), ("dep/src/lib.rt", old), ("change", new), ("proofs/Lib.antt", "")];
+        let mut editor = Editor::started(&command, &[], &files, "{}");
+        let mut report = String::new();
+        if verdict == "refused" {
+            report.push_str(&goal_line("src/lib.rt", 1, 4, "refused", "stale", true));
+            report.push('\n');
+        }
+        write(&editor, "goals.jsonl", &format!("{report}{}\n", finished(verdict)));
+        for file in ["src/lib.rt", "dep/src/lib.rt"] {
+            editor.open(file, old);
+        }
+        let path = editor.folder.0.join(target);
+        let time = fs::metadata(&path).unwrap().modified().unwrap();
+        editor.tell("textDocument/didSave", "src/lib.rt", "}");
+        let messages = run_ends(&mut editor);
+        assert_eq!(fs::read_to_string(&path).unwrap(), new);
+        assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), time);
+        let uri = editor.folder.uri("src/lib.rt");
+        let range = format!(r#"{{"textDocument":{{"uri":"{uri}"}},"range":{{"start":{{"line":0}},"end":{{"line":0}}}}}}"#);
+        let at = format!(r#"{{"textDocument":{{"uri":"{uri}"}},"position":{{"line":0,"character":3}}}}"#);
+        assert!(!messages.iter().any(|m| m.contains("reported success") || m.contains(r#""code":"stale""#)), "{messages:?}");
+        assert!(messages.iter().any(|m| m.contains("changed during the proof run")), "{messages:?}");
+        assert!(!editor.ask("textDocument/hover", &at).contains("Goal "));
+        assert!(editor.ask("textDocument/codeAction", &range).contains(r#""result":[]"#));
+
+        // A fresh run can publish results again.
+        fs::remove_file(editor.folder.0.join("change")).unwrap();
+        editor.change(target, new);
+        editor.tell("textDocument/didSave", target, "}");
+        let messages = run_ends(&mut editor);
+        if verdict == "proved" {
+            assert!(messages.iter().any(|m| m.contains("reported success")), "{messages:?}");
+        } else {
+            assert!(last_shown(&messages).contains(r#""code":"stale""#), "{messages:?}");
+            assert!(editor.ask("textDocument/codeAction", &range).contains("Add the answer"));
+        }
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn proof_ranges_end_at_the_saved_line_boundary() {

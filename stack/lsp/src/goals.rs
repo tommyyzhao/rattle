@@ -17,6 +17,7 @@ use json::Value;
 
 use crate::shadow::Shadow;
 use crate::place::units;
+use crate::workspace::{SavedInputs, Workspace};
 
 /// The version of the lines that this reads. A line of another one is not read.
 const VERSION: f64 = 1.0;
@@ -557,6 +558,7 @@ fn in_own_group(_: &mut Command) {}
 
 /// A run that ended, with what it printed.
 pub struct Ended {
+    pub inputs: SavedInputs,
     pub report: Report,
     pub code: Option<i32>,
     /// The end of what it said on standard error.
@@ -566,6 +568,7 @@ pub struct Ended {
 
 struct Running {
     program: Program,
+    inputs: SavedInputs,
     scratch: Shadow,
     began: Instant,
 }
@@ -605,11 +608,13 @@ impl Goals {
     }
 
     /// Starts the run that was asked for, if none runs.
-    pub fn start(&mut self, root: &Path) -> io::Result<()> {
+    pub fn start(&mut self, workspace: &mut Workspace) -> io::Result<()> {
         if !self.wanted || self.running.is_some() {
             return Ok(());
         }
         self.wanted = false;
+        let inputs = workspace.proof_inputs()?;
+        let root = &workspace.root;
         let scratch = Shadow::bare()?;
         let (words, out, said) = (&self.command, File::create(scratch.file("out"))?, File::create(scratch.file("said"))?);
         let Some((program, arguments)) = words.split_first() else {
@@ -621,7 +626,7 @@ impl Goals {
         command.args(arguments).current_dir(root).stdin(Stdio::null()).stdout(out).stderr(said);
         in_own_group(&mut command);
         let program = Program(command.spawn()?);
-        self.running = Some(Running { program, scratch, began: Instant::now() });
+        self.running = Some(Running { program, inputs, scratch, began: Instant::now() });
         Ok(())
     }
 
@@ -634,7 +639,7 @@ impl Goals {
         if let Ok(None) = status {
             return Ok(None);
         }
-        let Some(Running { scratch, began, .. }) = self.running.take() else {
+        let Some(Running { inputs, scratch, began, .. }) = self.running.take() else {
             return Ok(None);
         };
         let code = status?.and_then(|s| s.code());
@@ -644,7 +649,7 @@ impl Goals {
         }
         let report = read_report(out)?;
         let said = stderr_tail(&scratch.file("said"))?;
-        Ok(Some(Ended { report, code, said, took: began.elapsed() }))
+        Ok(Some(Ended { inputs, report, code, said, took: began.elapsed() }))
     }
 }
 

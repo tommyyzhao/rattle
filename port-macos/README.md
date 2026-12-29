@@ -113,6 +113,20 @@ For release builds use an immutable checkout and a private output
 directory. The checks cannot prevent an edit after the final scan.
 Run `python3 test-native.py` for the cache regression tests.
 
+`compile.sh` uses Python 3 to check the standard library cache. Its stamp
+tracks the compiler, crate list, target flags, cache helper, library source
+paths and all five outputs per crate. It checks file identity, size and
+nanosecond modification and change times. A metadata-only change can
+trigger a conservative rebuild. Keep release inputs immutable.
+
+Readers share a lock on `build/std.lock` through the compiler process.
+A refresh waits for existing readers, including incremental sessions,
+to finish. Close their standard input to let a waiting refresh proceed.
+Keep the lock file in place. `IS_FRESH=1` skips validation for an already
+prepared, fixed tree, while still taking the reader lock. Programs reading
+`build/std` directly need to coordinate with writers themselves.
+Run `python3 test-stdlib-cache.py` for cache and lock regression tests.
+
 Run `./compile.sh --incremental example.rt build/example` to build once and
 keep the compiler running. Save an edit and press Return to rebuild. Each
 build prints `ok` or `failed`. Run the executable from another terminal after

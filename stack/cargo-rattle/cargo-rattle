@@ -9470,20 +9470,24 @@ def _contract_lint_report(path, name, tests, mode, shown):
     return data
 
 
+def _unsigned_figure(text):
+    # The manifest decoder's 18-digit limit would reject valid u64 figures.
+    if len(text) > 20 or text.startswith("-"):
+        raise ValueError("invalid unsigned figure")
+    value = int(text)
+    if value >= 2**64:
+        raise ValueError("unsigned figure out of range")
+    return value
+
+
 def _theorem_resources(path, name, tests, *, tactics=False):
     """Only direct checker observations, never amounts guessed from flags or diagnostics."""
     raw = read_regular(path, 1 << 20)
     if raw is None:
         return None
 
-    def unsigned(text):
-        # The manifest decoder's 18-digit limit would reject valid u64 figures.
-        if len(text) > 20 or text.startswith("-"):
-            raise ValueError("invalid resource figure")
-        return int(text)
-
     try:
-        data = json.loads(raw.decode("utf-8"), object_pairs_hook=_pairs, parse_int=unsigned,
+        data = json.loads(raw.decode("utf-8"), object_pairs_hook=_pairs, parse_int=_unsigned_figure,
                           parse_float=_no_float, parse_constant=_no_constant)
     except (Refusal, ValueError, RecursionError):
         return None
@@ -9521,21 +9525,30 @@ def _theorem_resources(path, name, tests, *, tactics=False):
     return data
 
 
-def _body_env_report(path, name, target, closure):
+_FILE_COUNTS = json.JSONDecoder(object_pairs_hook=_pairs, parse_float=_no_float,
+                                parse_int=_unsigned_figure, parse_constant=_no_constant)
+
+
+def _body_report(kind, path, name, target, closure):
     """Validate the v1 producer's closed schema before repeating any observation in the verdict."""
     raw = read_regular(path, 8 << 20)
     if raw is None:
         return None
     try:
-        data = _DECODER.decode(raw.decode("utf-8").strip())
+        decoder = _FILE_COUNTS if kind == "files" else _DECODER
+        data = decoder.decode(raw.decode("utf-8").strip())
         json.dumps(data, ensure_ascii=False).encode("utf-8")  # reject unpaired surrogates
     except (Refusal, ValueError, RecursionError):
         return None
     fields = {"version", "scope", "crate", "target", "tests", "whole_program", "count",
-              "truncated", "unresolved_owner", "header_env_lookups", "frames"}
+              "truncated", "unresolved_owner", "frames"}
+    scope = "retained-header-expansions"
+    if kind == "env":
+        fields.add("header_env_lookups")
+        scope = "retained-headers-and-completed-mir-expansions"
     if (not isinstance(data, dict) or data.keys() != fields
             or type(data["version"]) is not int or data["version"] != 1
-            or data["scope"] != "retained-headers-and-completed-mir-expansions"
+            or data["scope"] != scope
             or data["crate"] != name or data["target"] != target
             or data["tests"] is not False or data["whole_program"] is not False
             or type(data["count"]) is not int or type(data["truncated"]) is not bool
@@ -9548,27 +9561,38 @@ def _body_env_report(path, name, target, closure):
             and isinstance(r["name"], str) and type(r["optional"]) is bool and type(r["present"]) is bool
             for r in reads)
 
-    headers = data["header_env_lookups"]
-    if not valid(headers):
+    headers = data.get("header_env_lookups", [])
+    if not valid(headers) or len(data["frames"]) > 4096:
         return None
     batch = count = size = 0
     missing = False
     for frame in data["frames"]:
-        if (not isinstance(frame, dict) or frame.keys() != {"batch", "crate", "path", "lookups"}
-                or type(frame["batch"]) is not int or frame["batch"] < batch
-                or not frame["lookups"] or not valid(frame["lookups"])):
+        if not isinstance(frame, dict):
             return None
+        if kind == "files":
+            if frame.keys() != {"crate", "path", "include_str", "include_bytes"}:
+                return None
+            text, binary = frame["include_str"], frame["include_bytes"]
+            if type(text) is not int or type(binary) is not int or text + binary == 0:
+                return None
+            count = min(2**64 - 1, count + text + binary)
+        else:
+            if (frame.keys() != {"batch", "crate", "path", "lookups"}
+                    or type(frame["batch"]) is not int or frame["batch"] < batch
+                    or not frame["lookups"] or not valid(frame["lookups"])):
+                return None
+            batch = frame["batch"]
+            count += len(frame["lookups"])
+            size += sum(len(r["name"].encode()) for r in frame["lookups"])
+            if count > 4096 or size > 1 << 20:
+                return None
         owner, item = frame["crate"], frame["path"]
         if owner is None and item is None:
             missing = True
         elif (not isinstance(owner, str) or owner not in closure or not isinstance(item, str)
               or not item.startswith(owner + "::") or len(item) <= len(owner) + 2):
             return None
-        batch = frame["batch"]
-        count += len(frame["lookups"])
-        size += sum(len(r["name"].encode()) for r in frame["lookups"])
-    if (count > 4096 or size > 1 << 20 or data["count"] != count + len(headers)
-            or data["unresolved_owner"] is not missing):
+    if data["count"] != count + len(headers) or data["unresolved_owner"] is not missing:
         return None
     return data
 
@@ -9612,9 +9636,10 @@ class Prove:
         self.alone = []  # the libraries that no program with a verdict uses: they were proved, and in no program
         self.step_failed = False  # a step ran and said no: the message above it is the compiler's
         self.reporter = JsonReport(self.source_line, self.shown)
-        if getattr(args, "observe_body_env", False):
-            self.reporter.body_env = {"version": 1, "whole_program": False, "project": {},
-                                      "kit_unobserved": [], "programs": {}}
+        for kind in ("env", "files"):
+            if getattr(args, "observe_body_" + kind, False):
+                self.reporter.body_reports[kind] = {"version": 1, "whole_program": False, "project": {},
+                                                    "kit_unobserved": [], "programs": {}}
         if getattr(args, "lint_contracts", None):
             self.reporter.contract_lint = {"version": 1, "mode": args.lint_contracts, "steps": []}
         if getattr(args, "message_format", "human") == "json":
@@ -10323,40 +10348,53 @@ class Prove:
         argv = (["bodies", "--crate-name", name, "--threads", 1, "--output", pc.rtb]
                 + self.feature_flags(name) + self.interface_words(item, codegen=True)
                 + ["--export-output", pc.rtg, self.path(crate.root)])
-        evidence = self.reporter.body_env
-        if evidence is not None:
-            entry = evidence["project"][name]
-            entry["status"] = "unavailable"
-            sidecar = Path(str(pc.rtb) + ".env.json")
+        reports = self.reporter.body_reports
+        if reports:
+            sidecars = {}
+            for kind, evidence in reports.items():
+                evidence["project"][name]["status"] = "unavailable"
+                sidecars[kind] = Path(str(pc.rtb) + "." + kind + ".json")
+                argv.append("--body-" + kind + "-json")
             try:
-                for output in (sidecar, pc.rtb, pc.rtg):
+                for output in (*sidecars.values(), pc.rtb, pc.rtg):
                     output.unlink(missing_ok=True)
             except OSError as error:
                 raise Refused("cannot clear bodies outputs for `%s`: %s" % (name, error))
-            argv.append("--body-env-json")
             inputs = self.body_inputs(crate, argv)
         self.run_step(argv, self.project.folder, "bodies of `%s`" % name, [pc.rtb, pc.rtg])
-        if evidence is not None:
+        if reports:
             if inputs != self.body_inputs(crate, argv):
                 raise Refused("bodies inputs changed for `%s`" % name, _EXIT_EDITED)
-            report = _body_env_report(sidecar, name, "x86_64-linux", self.postorder(name))
-            if report is None or any(p.is_symlink() or not p.is_file() for p in (pc.rtb, pc.rtg)):
-                raise Refused("missing or invalid bodies environment evidence for `%s`" % name)
-            incomplete = report["truncated"] or report["unresolved_owner"]
-            entry.update(status="incomplete" if incomplete else "observed", report=report,
-                         inputs_sha256=inputs, bodies_sha256=_hash_file(pc.rtb))
+            if any(p.is_symlink() or not p.is_file() for p in (pc.rtb, pc.rtg)):
+                raise Refused("missing or invalid bodies outputs for `%s`" % name)
+            body_hash = _hash_file(pc.rtb)
+            closure = set(self.postorder(name))
+            invalid = []
+            for kind, sidecar in sidecars.items():
+                report = _body_report(kind, sidecar, name, "x86_64-linux", closure)
+                if report is None:
+                    invalid.append(kind)
+                    continue
+                incomplete = report["truncated"] or report["unresolved_owner"] or report["count"] == 2**64 - 1
+                entry = reports[kind]["project"][name]
+                entry.update(status="incomplete" if incomplete else "observed", report=report,
+                             inputs_sha256=inputs, bodies_sha256=body_hash)
+            if invalid:
+                raise Refused("missing or invalid bodies evidence (%s) for `%s`" % (", ".join(invalid), name))
 
     def check_body_outputs(self, order):
-        if self.reporter.body_env is None:
+        if not self.reporter.body_reports:
             return
         for name in order:
             if name in self.kit.library:
                 continue
-            entry = self.reporter.body_env["project"][name]
+            entries = [report["project"][name] for report in self.reporter.body_reports.values()]
             path = self.items[name]["pc"].rtb
-            if path.is_symlink() or not path.is_file() or entry.get("bodies_sha256") != _hash_file(path):
-                entry.clear()
-                entry["status"] = "unavailable"
+            digest = None if path.is_symlink() or not path.is_file() else _hash_file(path)
+            if digest is None or any(entry.get("bodies_sha256") != digest for entry in entries):
+                for entry in entries:
+                    entry.clear()
+                    entry["status"] = "unavailable"
                 raise Refused("bodies changed for `%s`" % name, _EXIT_EDITED)
 
     def bodies_for(self, name, done):
@@ -10420,8 +10458,7 @@ class Prove:
             self.recheck_library()
         for name in order:
             self.prepare(self.project.crates[name])
-        if self.reporter.body_env is not None:
-            evidence = self.reporter.body_env
+        for evidence in self.reporter.body_reports.values():
             evidence["project"] = {c: {"status": "not-run"} for c in order}
             evidence["programs"] = {c: self.postorder(c) for c in wanted if self.project.crates[c].kind == "bin"}
             evidence["kit_unobserved"] = sorted({d for c in order for d in self.items[c]["library"]})
@@ -10481,8 +10518,8 @@ class Prove:
                   "kit_sha256": self.kit.json_sha, "programs": entries, "foreign_scan": self.foreign_scan}
         if self.reporter.contract_lint is not None:
             record["contract_lint"] = self.reporter.contract_lint
-        if self.reporter.body_env is not None:
-            record["body_env"] = self.reporter.body_env
+        for kind, evidence in self.reporter.body_reports.items():
+            record["body_" + kind] = evidence
         if self.cache is not None and self.cache.reused:
             record["reused"] = self.cache.reused  # steps that took what an earlier run kept (see `status`)
         if self.fresh:
@@ -10700,7 +10737,7 @@ class JsonReport:
         self.out = out or sys.stdout
         self.ids = self.goals = self.errors = 0
         self.contract_lint = None
-        self.body_env = None
+        self.body_reports = {}
         self.theorem_resources = None
         self.theorem_tactics = None
         self.crate = None
@@ -10791,8 +10828,8 @@ class JsonReport:
                 "goals": self.goals, "errors": self.errors, "message": message}
         if self.contract_lint is not None:
             line["contract_lint"] = self.contract_lint
-        if self.body_env is not None:
-            line["body_env"] = self.body_env
+        for kind, evidence in self.body_reports.items():
+            line["body_" + kind] = evidence
         if verdict == "refused" and exit_status == 101 and self.theorem_tactics is not None:
             line["theorem_tactics"] = self.theorem_tactics
         if verdict == "refused" and exit_status == 101 and self.theorem_resources is not None:
@@ -11814,7 +11851,7 @@ def cmd_prove(args):
     if getattr(args, "check_kit", False):
         if getattr(args, "resource_json", False) or getattr(args, "tactic_json", False):
             die("--check-kit does not run project theorems")
-        if getattr(args, "observe_body_env", False):
+        if getattr(args, "observe_body_env", False) or getattr(args, "observe_body_files", False):
             die("--check-kit does not run project bodies")
         if getattr(args, "lint_contracts", None):
             die("--check-kit does not run contract lints")
@@ -17400,6 +17437,8 @@ def main():
                    help="include direct tactic ceiling findings on a project theorem refusal in JSON")
     p.add_argument("--observe-body-env", action="store_true",
                    help="include project bodies environment lookups in the JSON verdict and record")
+    p.add_argument("--observe-body-files", action="store_true",
+                   help="include retained project file include counts in the JSON verdict and record")
     p.add_argument("--lint-contracts", choices=("basic", "more"),
                    help="run contract warnings on each theorem and include the findings in the JSON verdict")
     p.add_argument("--no-values", action="store_true", help="do not say the values that a refused goal shows")

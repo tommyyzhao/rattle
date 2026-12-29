@@ -233,6 +233,35 @@ file reads, discarded expansions, proof phases or unobserved crates.
 Use these reports as positive evidence of lookups. They cannot establish
 purity, confinement, totality or a hermetic verdict of record.
 
+### File includes in project bodies
+
+Use `cargo rattle prove --observe-body-files --message-format json` with
+a compiler supporting `bodies --body-files-json`. This adds `body_files`
+to `prove-finished` and to the successful proof record. It uses the same
+version 1 project entries, program order, unobserved kit list, statuses
+and 8 MiB per-report limit as `body_env`. The option leaves cache policy
+unchanged and cannot be used with `--check-kit`.
+
+The [compiler report](../../rattle/docs/CONTRACTS-JSON.md#observed-file-includes-during-a-bodies-step)
+counts successful `include_str` and `include_bytes` answers in retained
+header expansions. Keep repeated frames. The limit is 4,096 nonempty
+frames, each of which can contain multiple answers. The driver treats
+truncation, unresolved ownership or a possibly saturated count of
+2^64 − 1 as `incomplete`. A missing report is never an observed zero.
+
+Request both options to collect both reports from a single bodies step.
+For a given invocation the two entries have the same input and bodies
+digests. Use the invoking crate to look up the entry. An owner can belong
+to a dependency, and frame positions across reports are independent.
+An invalid report stops the run. A valid sibling can still appear in the
+failure diagnostic. A failed bodies step or changed bodies artifact
+invalidates both entries for that invocation.
+
+These counts exclude speculative file prefetch and discarded expansions.
+They contain neither included paths nor file contents. The invocation
+digest does not bind arbitrary external file bytes. `whole_program` stays
+false, including when both reports are empty.
+
 ### Contract warnings
 
 Use `cargo rattle prove --message-format json --lint-contracts basic` or

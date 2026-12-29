@@ -293,7 +293,8 @@ class TheoremTactics(JsonBase):
 
 
 class BodyEnvironment(JsonBase):
-    def sample(self, name):
+    @staticmethod
+    def sample(name):
         lookup = dict(name="ABSENT", optional=True, present=False)
         frames = [dict(batch=0, crate=name, path=name + "::f", lookups=[lookup, lookup])]
         return dict(version=1, crate=name, target="x86_64-linux", tests=False, whole_program=False,
@@ -390,7 +391,7 @@ class BodyEnvironment(JsonBase):
 
         def parse(text):
             path.write_text(text)
-            return cargo_rattle._body_env_report(path, "mid", "x86_64-linux", ["mid", "core"])
+            return cargo_rattle._body_report("env", path, "mid", "x86_64-linux", ["mid", "core"])
 
         data = self.sample("mid")
         self.assertIsNone(parse('{"version":1,' + json.dumps(data)[1:]))
@@ -406,6 +407,148 @@ class BodyEnvironment(JsonBase):
         frame.update(crate=None, path=None)
         data.update(unresolved_owner=True, truncated=True)
         self.assertEqual(parse(json.dumps(data)), data)
+
+
+class BodyFiles(JsonBase):
+    def sample(self, name):
+        frame = dict(crate=name, path=name + "::read", include_str=1, include_bytes=2)
+        return dict(version=1, crate=name, target="x86_64-linux", tests=False, whole_program=False,
+                    scope="retained-header-expansions", count=6, frames=[frame, frame],
+                    truncated=False, unresolved_owner=False)
+
+    def observe(self, n):
+        command, _ = self.exec.calls[-1]
+        if command[1] != "bodies":
+            self.assertNotIn("--body-files-json", command)
+            return
+        self.assertEqual(command.count("--body-files-json"), 1)
+        name = command[command.index("--crate-name") + 1]
+        path = Path(command[command.index("--output") + 1] + ".files.json")
+        self.assertFalse(path.exists())
+        data = self.sample(name)
+        if name != "mid":
+            data.update(count=0, frames=[])
+        path.write_text(json.dumps(data))
+        if "--body-env-json" in command:
+            env = Path(command[command.index("--output") + 1] + ".env.json")
+            env.write_text(json.dumps(BodyEnvironment.sample(name)))
+
+    def test_kit_has_no_project_observations(self):
+        status, _, err = self.json("--observe-body-files", "--check-kit")
+        self.assertNotEqual(status, 0)
+        self.assertIn("does not run project bodies", err)
+        self.assertEqual(self.exec.calls, [])
+
+    def test_shared_reports_in_two_diamonds(self):
+        self.pkg = self.package(self.work / "pair", {
+            "mid": ("lib", ["std"], {}), "a": ("lib", ["mid"], {}), "b": ("lib", ["mid"], {}),
+            "one": ("bin", ["a", "b"], {}), "two": ("bin", ["a", "b"], {})})
+        self.exec.after = self.observe
+        status, out, err = self.json("--observe-body-env", "--observe-body-files", "--no-cache")
+        self.assertEqual(status, 0, err)
+        self.assertEqual(self.exec.steps().count("bodies"), 5)
+        end = lines_of(out)[-1]
+        record = json.loads((self.pkg / "target/prove/record.json").read_text())
+        files, env = end["body_files"], end["body_env"]
+        self.assertEqual(record["body_files"], files)
+        self.assertEqual(record["body_env"], env)
+        self.assertFalse(files["whole_program"])
+        self.assertIn("std", files["kit_unobserved"])
+        self.assertEqual(files["programs"], env["programs"])
+        for root in ("one", "two"):
+            self.assertEqual(files["programs"][root].count("mid"), 1)
+            self.assertEqual(files["project"][root]["report"]["count"], 0)
+        shared = files["project"]["mid"]
+        self.assertEqual(shared["report"], self.sample("mid"))
+        self.assertEqual(shared["status"], "observed")
+        for key in ("inputs_sha256", "bodies_sha256"):
+            self.assertEqual(shared[key], env["project"]["mid"][key])
+
+    def test_files_only_and_incomplete(self):
+        status, out, err = self.json()
+        self.assertEqual(status, 0, err)
+        self.assertNotIn("body_files", lines_of(out)[-1])
+        self.assertFalse(any("--body-files-json" in c for c, _ in self.exec.calls))
+
+        def observe(n):
+            self.observe(n)
+            if self.exec.steps()[-1] == "bodies":
+                path = Path(self.exec.words(-1, "--output")[0] + ".files.json")
+                data = self.sample("mid")
+                data["frames"][0].update(crate=None, path=None)
+                data.update(unresolved_owner=True, truncated=True)
+                path.write_text(json.dumps(data))
+
+        self.exec.after = observe
+        status, out, err = self.json("--observe-body-files")
+        self.assertEqual(status, 0, err)
+        self.assertNotIn("body_env", lines_of(out)[-1])
+        entry = lines_of(out)[-1]["body_files"]["project"]["mid"]
+        self.assertEqual(entry["status"], "incomplete")
+        self.assertEqual(entry["report"]["count"], 6)
+
+    def test_pair_failure_and_invalidated_body(self):
+        def change(n):
+            step = self.exec.steps()[-1]
+            if step == "interface":
+                output = Path(self.exec.words(-1, "--output")[0])
+                output.with_suffix(".rtb.files.json").write_text(json.dumps(self.sample("mid")))
+            self.observe(n)
+            if step == "bodies":
+                path = Path(self.exec.words(-1, "--output")[0] + ".files.json")
+                if fault == "missing":
+                    path.unlink()
+                if fault == "wrong":
+                    path.write_text(json.dumps(self.sample("other")))
+                if fault == "source":
+                    command, cwd = self.exec.calls[-1]
+                    self.assertEqual(command[-2:], ["--body-env-json", "--body-files-json"])
+                    (cwd / command[-3]).write_text("fn changed() {}")
+            if step == "verdict" and fault == "edit":
+                Path(self.exec.words(-1, "--bodies")[-1]).write_bytes(b"changed")
+
+        for fault in ("missing", "wrong", "edit", "source", "failed"):
+            with self.subTest(fault=fault):
+                self.exec.after = change
+                self.exec.fail_on = "bodies" if fault == "failed" else None
+                status, out, err = self.json("--observe-body-files", "--observe-body-env")
+                self.assertNotEqual(status, 0, err)
+                end = lines_of(out)[-1]
+                self.assertEqual(end["body_files"]["project"]["mid"], {"status": "unavailable"})
+                env = end["body_env"]["project"]["mid"]
+                if fault in ("missing", "wrong"):
+                    self.assertEqual(env["status"], "observed")
+                else:
+                    self.assertEqual(env, {"status": "unavailable"})
+                self.assertFalse((self.pkg / "target/prove/record.json").exists())
+
+    def test_file_counts_and_owners(self):
+        path = self.work / "files.json"
+
+        def parse(data):
+            path.write_text(data if isinstance(data, str) else json.dumps(data))
+            return cargo_rattle._body_report("files", path, "mid", "x86_64-linux", {"mid", "std"})
+
+        data = self.sample("mid")
+        self.assertEqual(parse(data), data)
+        self.assertIsNone(parse('{"count":6,' + json.dumps(data)[1:]))
+        self.assertIsNone(parse(" " * (8 << 20) + json.dumps(data)))
+        for change in (dict(count=5), dict(count=True), dict(whole_program=True), dict(tests=True),
+                       dict(scope="all"), dict(target="aarch64-macos"), dict(unresolved_owner=True),
+                       dict(header_env_lookups=[]), dict(count=0, frames=[{}])):
+            self.assertIsNone(parse(dict(data, **change)))
+        frame = data["frames"][0]
+        for change in (dict(include_str=True), dict(include_str=-1, include_bytes=4),
+                       dict(include_str=0, include_bytes=0), dict(include_bytes=2**64),
+                       dict(crate=None), dict(crate="other", path="other::f"), dict(path="mid::"),
+                       dict(path="std::f"), dict(filename="file")):
+            self.assertIsNone(parse(dict(data, count=3, frames=[dict(frame, **change)])))
+        for size in (4096, 4097):
+            report = dict(data, count=size * 3, frames=[frame] * size)
+            self.assertEqual(parse(report), report if size == 4096 else None)
+        maximum = 2**64 - 1
+        saturated = dict(data, count=maximum, frames=[dict(frame, include_str=maximum)])
+        self.assertEqual(parse(saturated), saturated)
 
 
 class ContractLint(JsonBase):

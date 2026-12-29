@@ -1365,6 +1365,7 @@ fn only_a_consistent_final_report_can_publish_a_proof_result() {
         proved.replace(r#""goals":0"#, r#""goals":false"#),
         proved.replace(r#""exit_status":0"#, r#""exit_status":1"#),
         refused.replace(r#""goals":1"#, r#""goals":2"#),
+        format!("{goal}\n{}", finished("refused").replace(r#""version":1"#, r#""version":1.00000000000000001"#)),
     ] {
         write(&editor, "goals.jsonl", &text);
         editor.tell("textDocument/didSave", "src/lib.rt", "}");
@@ -1478,6 +1479,7 @@ fn contextual_previews_require_the_same_step_and_a_complete_series() {
     check(&stream.replace(&next, ""), false);
     check(&stream.replace(r#""unfold_suggestions":2,"#, ""), false);
     check(&stream.replace(r#""unfold_suggestions":2"#, r#""unfold_suggestions":true"#), false);
+    check(&stream.replace(r#""unfold_suggestions":2"#, r#""unfold_suggestions":2.00000000000000001"#), false);
     check(&stream.replace("theorem", "interface"), false);
     check(&stream.replace(r#""step":3"#, r#""step":0"#), false);
     check(&stream.replace(r#""name":"h""#, r#""name":"g""#), false);
@@ -1513,6 +1515,32 @@ fn a_report_counts_repeated_goal_names_and_keeps_distinct_answers() {
         let changed = stream.replace(r#""exit_status":101"#, &format!(r#""exit_status":{status}"#));
         assert_eq!(read(&changed).verdict(Some(status)).is_ok(), status == 3);
     }
+}
+
+#[test]
+fn proof_verdict_numbers_must_match_before_rounding() {
+    let goal = goal_line("a.rt", 2, 3, "open", "g", true);
+    let end = finished("refused");
+    for (field, wrong) in [
+        (r#""version":1"#, "1.00000000000000001"),
+        (r#""goals":1"#, "0.99999999999999999"),
+        (r#""errors":0"#, "1e-500"),
+        (r#""exit_status":101"#, "101.000000000000001"),
+    ] {
+        let (key, _) = field.split_once(':').unwrap();
+        let bad = end.replace(field, &format!("{key}:{wrong}"));
+        assert!(read(&format!("{goal}\n{bad}")).verdict(Some(101)).is_err(), "{bad}");
+    }
+    let future = r#"{"reason":"future","ver\u0073ion":1.00000000000000001}"#;
+    assert!(read(&format!("{goal}\n{future}\n{end}")).verdict(Some(101)).is_err());
+    let success = finished("proved");
+    for token in ["1e-999999999999999999999", "-1e-999", "0.0000000000001"] {
+        let bad = success.replace(r#""goals":0"#, &format!(r#""goals":{token}"#));
+        assert!(read(&bad).verdict(Some(0)).is_err(), "{bad}");
+    }
+    let extra = r#"{"reason":"future","version":10e-1,"goals":0.1,"extra":{"version":2}}"#;
+    let exact = end.replace(":101,", ":1.0100e2,").replace(":0,", ":-0.0e900,");
+    assert_eq!(read(&format!("{goal}\n{extra}\n{exact}")).verdict(Some(101)), Ok(Verdict::Refused));
 }
 
 #[test]

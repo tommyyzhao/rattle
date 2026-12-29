@@ -28,7 +28,7 @@ pub mod pointer;
 pub mod schema;
 pub mod wire;
 
-pub use decode::{decode, Refused, MAX_DEPTH};
+pub use decode::{decode, decode_with_number_fields, Refused, MAX_DEPTH};
 pub use encode::{encode, quote};
 pub use wire::{from_str, to_string, Mismatch, Unreadable, Wire};
 

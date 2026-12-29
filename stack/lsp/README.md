@@ -103,6 +103,9 @@ lsp --goals cargo rattle prove --message-format json -- rattle mir ...
   of stdout, one final `prove-finished` line, matching goal and diagnostic counts, and an `exit_status`
   matching the process. It skips unknown version 1 events before the final line. Invalid JSON, another
   version or extra records after the verdict invalidate the result.
+- The version, final counts and exit status must match exactly. For example, `1e0` and `1.0` both
+  denote version 1, while `1.00000000000000001` does not. A mismatched optional suggestion
+  count disables previews without invalidating the proof verdict.
 - The 8 MiB limit covers the **entire stream**, including line endings and
   the final event. A project can exceed it even if every crate's observation
   report is within its own limit. Run large `--observe-body-env` or

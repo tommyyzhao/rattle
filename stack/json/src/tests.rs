@@ -3,6 +3,16 @@
 
 use crate::{decode, encode, Value, MAX_DEPTH};
 
+#[test]
+fn number_fields_keep_the_token_and_only_visit_the_outer_object() {
+    let text = r#"{"n\u0031": 1.00000000000000001 , "n2":-3.2E+5,"a":[{"n1":2}],"b":{"n1":3},"s":"4"}"#;
+    let mut seen = Vec::new();
+    let result = crate::decode_with_number_fields(text, &mut |key, raw| seen.push(format!("{key}={raw}")));
+    assert_eq!(result, decode(text));
+    assert_eq!(seen, ["n1=1.00000000000000001", "n2=-3.2E+5"]);
+    assert!(crate::decode_with_number_fields(r#"{"n":1,"n":2}"#, &mut |_, _| {}).is_err());
+}
+
 /// A small deterministic generator, so a failure reproduces from its seed.
 struct Rng(u64);
 

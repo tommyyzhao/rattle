@@ -20,7 +20,7 @@ use crate::place::units;
 use crate::workspace::{SavedInputs, Workspace};
 
 /// The version of the lines that this reads. A line of another one is not read.
-const VERSION: f64 = 1.0;
+const VERSION: u32 = 1;
 
 /// The most of a run's output that is read: a report, and the end of what it said on standard error.
 const MAX_REPORT: u64 = 8 << 20;
@@ -126,6 +126,33 @@ fn too_large() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "the full proof stream exceeds the editor's 8 MiB limit. Run the proof command separately to inspect its complete output")
 }
 
+// A JSON number already checked for syntax. Never let rounding turn a
+// fraction into a valid version, count or exit status. All supported values
+// fit in u32, since even a one-byte record counts against MAX_REPORT.
+fn exact_count(token: &str) -> Option<u32> {
+    if let Ok(n) = token.parse::<u32>() {
+        return Some(n);
+    }
+    let (mantissa, exponent) = token.split_once(['e', 'E']).unwrap_or((token, "0"));
+    if !mantissa.bytes().any(|b| matches!(b, b'1'..=b'9')) {
+        return Some(0);
+    }
+    if mantissa.starts_with('-') {
+        return None;
+    }
+    let fraction = mantissa.split_once('.').map_or(0, |(_, digits)| digits.len());
+    let power = exponent.parse::<i64>().ok()?.checked_sub(fraction as i64)?;
+    // A negative power is exact only if every discarded digit is zero.
+    let mut digits = mantissa.bytes().filter(|&b| b != b'.');
+    for _ in power..0 {
+        if digits.next_back()? != b'0' {
+            return None;
+        }
+    }
+    let n = digits.try_fold(0u32, |n, b| n.checked_mul(10)?.checked_add((b - b'0') as u32))?;
+    n.checked_mul(10u32.checked_pow(power.max(0).try_into().ok()?)?)
+}
+
 /// Stage the whole verdict before publishing any diagnostics. Count bytes,
 /// including line endings and blank lines, even if the file grew after stat.
 pub fn read_report(input: impl Read) -> io::Result<Report> {
@@ -151,12 +178,20 @@ pub fn read_report(input: impl Read) -> io::Result<Report> {
             read.problem = Some("more output followed the final proof verdict");
             break;
         }
-        let Ok(line) = json::decode(&buffer) else {
+        let (mut version, mut goals, mut errors, mut status, mut suggestions) = (None, None, None, None, None);
+        let Ok(line) = json::decode_with_number_fields(&buffer, &mut |key, raw| match key {
+            "version" => version = exact_count(raw),
+            "goals" => goals = exact_count(raw),
+            "errors" => errors = exact_count(raw),
+            "exit_status" => status = exact_count(raw),
+            "unfold_suggestions" => suggestions = exact_count(raw),
+            _ => {}
+        }) else {
             read.skipped += 1;
             read.problem = Some("the proof report contains invalid JSON");
             continue;
         };
-        if line.get("version").and_then(Value::as_f64) != Some(VERSION) {
+        if version != Some(VERSION) {
             read.skipped += 1;
             read.problem = Some("the proof report has an unsupported version");
             continue;
@@ -189,8 +224,8 @@ pub fn read_report(input: impl Read) -> io::Result<Report> {
                 }
             },
             Some("prove-finished") => {
-                if let Some(count) = line.get("unfold_suggestions") {
-                    if count.as_f64() != Some(previews.count as f64) || previews.invocation.is_none() {
+                if line.get("unfold_suggestions").is_some() {
+                    if suggestions != Some(previews.count as u32) || previews.invocation.is_none() {
                         previews.broken = true;
                     }
                     previews.counted = true;
@@ -199,13 +234,11 @@ pub fn read_report(input: impl Read) -> io::Result<Report> {
                     read.problem = Some("the final line lacks a verdict");
                     break;
                 };
-                if line.get("goals").and_then(Value::as_f64) != Some(read.goals.len() as f64)
-                    || line.get("errors").and_then(Value::as_f64) != Some(read.others.len() as f64)
+                if goals != Some(read.goals.len() as u32) || errors != Some(read.others.len() as u32)
                 {
                     read.problem = Some("the final counts disagree with the proof report");
                 }
-                read.exit_status = line.get("exit_status").and_then(Value::as_f64)
-                    .filter(|n| *n >= 0.0 && *n <= 255.0 && n.fract() == 0.0).map(|n| n as i32);
+                read.exit_status = status.filter(|&n| n <= 255).map(|n| n as i32);
                 read.end = Some((verdict, text(&line, "message")));
             }
             Some(_) => read.skipped += 1,

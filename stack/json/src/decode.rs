@@ -20,7 +20,13 @@ pub struct Refused {
 }
 
 pub fn decode(text: &str) -> Result<Value, Refused> {
-    let mut reader = Reader { bytes: text.as_bytes(), at: 0 };
+    decode_with_number_fields(text, &mut |_, _| {})
+}
+
+/// Like decode, also visiting the decoded key and original number token of
+/// each numeric field of the outermost object. Discard observations on error.
+pub fn decode_with_number_fields(text: &str, visit: &mut dyn FnMut(&str, &str)) -> Result<Value, Refused> {
+    let mut reader = Reader { bytes: text.as_bytes(), at: 0, visit };
     let value = reader.value(0)?;
     reader.space();
     if reader.at != reader.bytes.len() {
@@ -32,6 +38,7 @@ pub fn decode(text: &str) -> Result<Value, Refused> {
 struct Reader<'a> {
     bytes: &'a [u8],
     at: usize,
+    visit: &'a mut dyn FnMut(&str, &str),
 }
 
 impl Reader<'_> {
@@ -122,7 +129,12 @@ impl Reader<'_> {
             if !self.eat(b":") {
                 return self.refuse("expected :");
             }
+            self.space();
+            let start = self.at;
             let value = self.value(depth)?;
+            if depth == 1 && matches!(value, Value::Number(_)) {
+                (self.visit)(&key, std::str::from_utf8(&self.bytes[start..self.at]).expect("ASCII number"));
+            }
             entries.push((key, value));
             if seen.is_none() && entries.len() >= KEYS_BEFORE_SET {
                 seen = Some(entries.iter().map(|(k, _)| k.clone()).collect());

@@ -383,7 +383,11 @@ pub fn brief(id: ItemId, function: &Function<'_>, layouts: &Layouts<'_>) -> Opti
         put(&mut code, 0x9400_0000);
         Field::Call
     };
-    let at = code.len() as u32 - 4;
+    let end = code.len();
+    if end < 4 || end > 0xffff_ffff {
+        return None;
+    }
+    let at = (end - 4) as u32;
     if let Field::Call = field {
         // fmov x0, d0; ldr x30, [x4, #8]; add x4, x4, #16; ret
         put(&mut code, 0x9E66_0000);
@@ -393,5 +397,5 @@ pub fn brief(id: ItemId, function: &Function<'_>, layouts: &Layouts<'_>) -> Opti
     }
     let mut relocations = Vec::new();
     relocations.push(Relocation::new(at, field, Symbol::Function(id)));
-    Some(Code::new(code, relocations))
+    Code::checked(&code, relocations)
 }

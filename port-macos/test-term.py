@@ -138,6 +138,12 @@ def check(work, lines, expected):
                     raise ValueError(f"{name}: case {i} {lines[i][:100]!r}: {got[:80]!r} != {want!r}")
             raise ValueError(f"{name}: missing or extra output")
         check_stream(binary, b"1 7", b"2 3 5 +", b"1 9", b"7\n8\n9\n")
+        # Only LF ends a record. CR and form feed separate tokens, but
+        # vertical tab and the UTF-8 nonbreaking space do not.
+        framing = b"1\r7\r\n1\f9\n1\v7\n1\xc2\xa07\n1 7\r1 9\n\n1 8"
+        result = subprocess.run([binary], input=framing, capture_output=True, timeout=10, check=True)
+        if result.stderr or result.stdout != b"7\n9\ninvalid\ninvalid\ninvalid\ninvalid\n8\n":
+            raise ValueError(f"{name}: unexpected record boundaries: {result!r}")
         print(f"{name}: {len(lines)} cases and streaming checks matched")
 
 

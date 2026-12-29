@@ -130,6 +130,11 @@ def check(folder, data, expected):
             raise ValueError(f"{label}: missing or extra output")
         check_stream(binary, b"1 R 0 1", b"1 R 1 1", b"1 R 0 1",
                      b"1 0 1 0 1 1 0 0\n1 0 1 0 0 0 1 1\n1 0 1 0 1 1 0 0\n")
+        # A bare CR between operations keeps the same ledger. LF starts a new one.
+        framing = b"1\rR 0 1\rR 1 1\r\n1\fR\t1 1"
+        result = subprocess.run([binary], input=framing, capture_output=True, timeout=10, check=True)
+        if result.stderr or result.stdout != (b"1 0 1 0 1 1 0 0\n0 0 1 0 1 1 0 0\n1 0 1 0 0 0 1 1\n"):
+            raise ValueError(f"{label}: unexpected record boundaries: {result!r}")
         print(f"{label}: all snapshots and streaming checks matched")
 
 

@@ -1028,6 +1028,19 @@ class Ending(JsonBase):
         status, out, err = self.prove(self.pkg)
         self.assertIn("proved up to assumptions: 2 foreign functions (mid::getpid, mid::write) are taken on trust", err)
 
+    def test_initial_bom_does_not_hide_foreign_items_in_roots_or_modules(self):
+        self.source('\ufeffunsafe extern "C" { fn getpid(); }\nmod child;\nfn main() {}\n',
+                    "crates/mid/src/main.rt")
+        self.source('\ufeffextern "C" { fn invoke(cb: extern "C" fn()); }\n'
+                    'extern "Rattle" { fn linked(); }\n', "crates/mid/src/child.rt")
+        status, out, err = self.json()
+        self.assertEqual(status, 0, err)
+        end = lines_of(out)[-1]
+        scan = end["foreign_scan"]["mid"]
+        self.assertEqual(scan["state"], "observed")
+        self.assertEqual(end["assumed"], ["mid::child::invoke", "mid::getpid"])
+        self.assertEqual([d["line"] for d in scan["declarations"]], [1, 1])
+
     def test_foreign_declarations_keep_paths_and_abis_even_on_the_same_line(self):
         self.source('mod a { extern "C" { #[link_name = "native"] fn f(); } } '
                     'mod b { extern /* abi */          "Rust" { fn f(); } }\n'
@@ -1124,7 +1137,8 @@ class Ending(JsonBase):
 
     def test_macro_or_unreadable_text_cannot_report_a_clean_scan(self):
         source = self.pkg / "crates/mid/src/main.rt"
-        for data in (b"make_items!();\nfn main() {}\n", b"fn main() {} // \xff\n"):
+        for data in (b"make_items!();\nfn main() {}\n", b"fn main() {} // \xff\n",
+                     b'\xef\xbb\xbf' * 2 + b'extern "C" { fn hidden(); }\n'):
             source.write_bytes(data)
             status, out, err = self.json()
             self.assertEqual(status, 0, err)

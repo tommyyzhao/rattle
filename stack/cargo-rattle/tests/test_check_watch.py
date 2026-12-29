@@ -854,16 +854,21 @@ class ProofWordsTests(Case):
     SUMMARY = {"proved": 3, "proved-up-to": 2, "unproved": 0, "no-contract": 1, "foreign": 2, "not-compiled": 0,
                "tests": 0}
 
-    def scanned(self, summary):
+    def scanned(self, summary, **fields):
         w = cargo_rattle.Watch(self.ns(color="never"), io.StringIO())
         w.result = cargo_rattle.CheckResult()
         w.result.ok, w.title = True, "hello v0.1.0"
-        report = {"summary": summary, "crates": [], "assumptions": []}
+        report = {"summary": summary, "crates": [], "assumptions": [], **fields}
         with mock.patch.object(cargo_rattle, "status_report", lambda *a, **k: report), \
                 mock.patch.object(cargo_rattle, "target_dir", lambda *a: self.folder / "target"), \
                 mock.patch.object(cargo_rattle, "_function_hashes", lambda *a: {}):
             w._scan(w.scan_id, None)
         return w
+
+    def test_missing_foreign_inventory_prevents_an_all_clear(self):
+        w = self.scanned(self.SUMMARY, foreign_scan_gaps={"sys": "unavailable"})
+        self.assertEqual(w.proof["state"], "unknown")
+        self.assertIn("sys", w.proof["why"])
 
     def test_a_count_that_has_functions_up_to_assumptions_says_so(self):
         w = self.scanned(self.SUMMARY)

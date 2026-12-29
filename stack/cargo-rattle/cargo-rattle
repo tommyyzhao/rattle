@@ -7621,7 +7621,8 @@ def _scan_crate(crate, root_folder):
             return
         seen.add(file)
         try:
-            text = file.read_text(encoding="utf-8")
+            # Match the compiler's module loader. Hashes and included data retain the original bytes.
+            text = file.read_text(encoding="utf-8-sig")
         except (OSError, UnicodeError) as e:
             scan.problems.append("%s: %s" % (file, e))
             return
@@ -7641,6 +7642,8 @@ def _scan_crate(crate, root_folder):
 def _scan_text(scan, file, folder, text, path, defaults, root_folder, read, in_test_file, trail=(), doubt=()):
     rel = file.relative_to(root_folder).as_posix() if _under(file, root_folder) else file.as_posix()
     blanked = _blank(text)
+    if "\ufeff" in blanked:
+        scan.problems.append("%s: unexpected byte order mark in source" % rel)
     lexemes, line, last = [], 1, 0
     for match in _LEXEME.finditer(blanked):
         line += blanked.count("\n", last, match.start())
@@ -8219,12 +8222,21 @@ def status_report(project, target, everything=False, compiler=None):
             if why_not[name] is None:
                 covered.setdefault(b, []).append(name)
 
-    assumptions = []
+    last = (shared["record"][0] or {}) if "record" in shared else {}
+    recorded = last.get("foreign_scan")
+    assumptions, gaps = [], {}
     for name in crate_order(project, list(crates)):
-        for fn in sorted(scans[name].functions, key=lambda f: (f.file, f.line)):
-            if fn.kind == "foreign":
-                assumptions.append({"kind": "foreign", "crate": name, "name": "::".join(fn.path),
-                                    "file": fn.file, "line": fn.line, "abi": fn.abi})
+        live = _foreign_observation(scans[name])
+        if live["state"] != "observed":
+            gaps[name] = live["state"]
+        elif name in covered:
+            if not isinstance(recorded, dict) or name not in recorded:
+                gaps[name] = "record-missing"
+            elif recorded[name] != live:
+                gaps[name] = "record-mismatch"
+        for decl in live.get("declarations", ()):
+            assumptions.append({"kind": "foreign", "crate": name, "name": decl["name"],
+                                "file": decl["file"], "line": decl["line"], "abi": decl["abi"]})
 
     report_crates, counts = [], {k: 0 for k in ("proved", "proved-up-to", "unproved", "no-contract",
                                                 "foreign", "not-compiled", "tests")}
@@ -8249,6 +8261,10 @@ def status_report(project, target, everything=False, compiler=None):
                     if name in closure(p)]
             state, why = "unproved", "no verdict covers this library (a library alone is not enough)" + (
                 "; " + "; ".join(over) if over else "")
+        missing = [b for b in below if b in gaps]
+        if missing:
+            warning = "foreign scan incomplete for " + ", ".join(missing)
+            why += "; " + warning
         functions = []
         # The functions that the proof names. `proved` comes only from them: what the scan finds and the
         # proof does not name was perhaps never compiled (a `cfg` that is off), and a verdict says
@@ -8269,6 +8285,8 @@ def status_report(project, target, everything=False, compiler=None):
                     why_not_seen = "under " + ", ".join(fn.doubts) + ", so the compiler may not have seen it as written"
                 elif named is not None and fn.spelling not in named:
                     why_not_seen = "the proof names no function `%s`" % fn.spelling
+                elif missing and fn.contract:
+                    why_not_seen = warning
                 else:
                     why_not_seen = None
                 if why_not_seen is None:
@@ -8295,7 +8313,8 @@ def status_report(project, target, everything=False, compiler=None):
     report = {"format": STATUS_FORMAT, "package": {"name": own.name, "version": own.version},
               "summary": counts, "assumptions": assumptions, "rests_on": _RESTS_ON,
               "crates": report_crates}
-    last = (shared["record"][0] or {}) if "record" in shared else {}
+    if gaps:
+        report["foreign_scan_gaps"] = gaps
     if "proof_validation" in last:
         report["proof_validation"] = last["proof_validation"]
     kept = last.get("reused", 0)
@@ -8309,17 +8328,22 @@ def status_lines(report):
     s = report["summary"]
     total = sum(s[k] for k in ("proved", "proved-up-to", "unproved", "no-contract", "foreign", "not-compiled"))
     proved = s["proved"] + s["proved-up-to"]
-    first = ("note: of %d function%s: %d proved by `cargo rattle prove`, %d with a contract that no "
-             "proof covers, %d with no contract, %d foreign"
+    gaps = report.get("foreign_scan_gaps")
+    qualifier = "without a confirmed status" if gaps else "that no proof covers"
+    first = ("note: of %d function%s: %d proved by `cargo rattle prove`, %d with a contract %s, "
+             "%d with no contract, %d foreign"
              % (total, "" if total == 1 else "s", proved, s["unproved"] + s["not-compiled"],
-                s["no-contract"], s["foreign"]))
+                qualifier, s["no-contract"], s["foreign"]))
     foreign = report["assumptions"]
-    second = ("note: assumed and not proved: %s, and %s"
-              % ("%d foreign function%s (%s)" % (len(foreign), "" if len(foreign) == 1 else "s",
-                                                 ", ".join(a["name"] for a in foreign[:3])
-                                                 + (", ..." if len(foreign) > 3 else ""))
-                 if foreign else "no foreign function", report["rests_on"]))
-    third = "note: `cargo rattle status` lists every function; `--json` gives the same for tools"
+    inventory = "no foreign function observed"
+    if foreign:
+        inventory = "%d foreign function%s (%s)" % (
+            len(foreign), "" if len(foreign) == 1 else "s",
+            ", ".join(a["name"] for a in foreign[:3]) + (", ..." if len(foreign) > 3 else ""))
+    if gaps:
+        inventory = "foreign scan incomplete" + ("; observed " + inventory if foreign else "")
+    second = "note: assumed and not proved: %s, and %s" % (inventory, report["rests_on"])
+    third = "note: `cargo rattle status` lists scanned functions; `--json` gives the same for tools"
     return [first, second, third]
 
 
@@ -12016,23 +12040,27 @@ def _scan_foreign(crate):
     """Record what a source scan saw. It cannot certify the expanded program."""
     try:
         scan = _scan_crate(crate, crate.folder)
-        if scan.files:
-            declarations = [{"name": "::".join(fn.path), "file": fn.file, "line": fn.line,
-                             "abi": fn.abi, "uncertain": fn.uncertain}
-                            for fn in sorted(scan.functions, key=lambda f: (f.file, f.line))
-                            if fn.kind == "foreign"]
-            names = [d["name"] for d in declarations]
-            # Repeated paths cannot be paired uniquely with expanded contracts.
-            incomplete = (scan.problems or scan.macros or len(set(names)) != len(names)
-                          or any(d["uncertain"] for d in declarations))
-            result = {"state": "incomplete" if incomplete else "observed",
-                      "names": names, "macros": scan.macros,
-                      "problems": len(scan.problems)}
-            if declarations:
-                result["declarations"] = declarations
-            return result
+        return _foreign_observation(scan)
     except (OSError, ValueError, KeyError, IndexError, RecursionError, SystemExit):
-        pass
+        return _foreign_observation(None)
+
+
+def _foreign_observation(scan):
+    if scan is not None and scan.files:
+        declarations = [{"name": "::".join(fn.path), "file": fn.file, "line": fn.line,
+                         "abi": fn.abi, "uncertain": fn.uncertain}
+                        for fn in sorted(scan.functions, key=lambda f: (f.file, f.line))
+                        if fn.kind == "foreign"]
+        names = [d["name"] for d in declarations]
+        # Repeated paths cannot be paired uniquely with expanded contracts.
+        incomplete = (scan.problems or scan.macros or len(set(names)) != len(names)
+                      or any(d["uncertain"] for d in declarations))
+        result = {"state": "incomplete" if incomplete else "observed",
+                  "names": names, "macros": scan.macros,
+                  "problems": len(scan.problems)}
+        if declarations:
+            result["declarations"] = declarations
+        return result
     return {"state": "unavailable", "names": None, "macros": None, "problems": None}
 
 
@@ -12735,7 +12763,11 @@ class Watch:
             now = _function_hashes(project, report)
             summary = report["summary"]
             held = summary["proved"] + summary["proved-up-to"]
-            if held and not summary["unproved"]:
+            if report.get("foreign_scan_gaps"):
+                proof = {"state": "unknown", "why": "foreign scan incomplete for " +
+                         ", ".join(report["foreign_scan_gaps"])}
+                kept = self.proved_hashes
+            elif held and not summary["unproved"]:
                 proof = {"state": "proved", "functions": held, "up_to": summary["proved-up-to"]}
                 if seconds is not None:
                     proof["seconds"] = seconds

@@ -246,6 +246,53 @@ class StatusTests(ProveBase):
         self.assertIn("sys::getpid", [f["name"] for c in json.loads(self.status("--json", "--all"))
                                       ["crates"] for f in c["functions"]])
 
+    def test_transitive_foreign_inventory_accounts_for_bom_and_missing_modules(self):
+        write_package(self.dir, {
+            "app": {"path": ".", "deps": ["std", "mid"]},
+            "mid": {"path": "mid", "deps": ["std", "sys"]},
+            "sys": {"path": "sys", "deps": ["std"]}}, {
+            "src/main.rt": "#[total]\nfn main() {}\n",
+            "mid/src/lib.rt": "",
+            "sys/src/lib.rt": '\ufeffunsafe extern "C" { pub fn getpid() -> i32; }\n'})
+        self.verdict()
+        report = self.report()
+        self.assertEqual(self.states()["app::main"], "proved-up-to")
+        self.assertEqual(report["assumptions"][0]["name"], "sys::getpid")
+        self.assertNotIn("foreign_scan_gaps", report)
+
+        self.edit("sys/src/lib.rt", "mod inner;\n")
+        self.edit("sys/src/inner.rs", '#[path = "other.rs"] mod m;\n')
+        self.edit("sys/src/other.rs", 'extern "C" { fn getpid(); }\n')
+        self.verdict()
+        report = self.report()
+        app = next(c for c in report["crates"] if c["name"] == "app")
+        self.assertEqual(app["state"], "proved")
+        self.assertEqual(app["functions"][0]["state"], "unproved")
+        self.assertIn("sys", app["why"])
+        self.assertEqual(report["foreign_scan_gaps"], {"sys": "incomplete"})
+        self.assertNotIn("no foreign function", cargo_rattle.status_lines(report)[1])
+        self.assertIn("foreign scan incomplete", self.status())
+
+    def test_status_requires_matching_recorded_foreign_scan_in_the_dependency(self):
+        self.stand()
+        record = self.stored_record()
+        original = record["foreign_scan"]
+        for scans in (None, {}, dict(original, base={"state": "unavailable"}), "invalid",
+                      dict(original, base=dict(original["base"], names=["base::lost"]))):
+            with self.subTest(scans=scans):
+                if scans is None:
+                    record.pop("foreign_scan")
+                else:
+                    record["foreign_scan"] = scans
+                self.keep(record)
+                report = self.report()
+                self.assertEqual(self.states()["app::main"], "unproved")
+                self.assertIn("base", report["foreign_scan_gaps"])
+                self.assertNotIn("no foreign function", cargo_rattle.status_lines(report)[1])
+        record["foreign_scan"] = dict(original, other={"state": "unavailable"})
+        self.keep(record)
+        self.assertEqual(self.states()["app::main"], "proved")
+
     def test_a_setting_that_prove_refuses_keeps_a_fresh_verdict_from_counting(self):
         write_package(self.dir, {
             "app": {"path": ".", "deps": ["std", "lib"]},
@@ -314,6 +361,9 @@ class StatusTests(ProveBase):
         self.assertEqual(report["crates"][0]["macros"], 1)
         self.assertEqual([a["name"] for a in report["assumptions"]], ["app::invoke", "app::factory"])
         self.assertEqual(report["summary"]["foreign"], 2)
+        line = cargo_rattle.status_lines(report)[1]
+        self.assertIn("foreign scan incomplete", line)
+        self.assertIn("app::invoke", line)
 
     def test_a_file_that_a_mod_names_and_is_missing_is_said(self):
         write_package(self.dir, {"app": {"path": ".", "deps": ["std"]}},

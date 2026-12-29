@@ -414,6 +414,10 @@ dependencies to observations from the source copies used by the proof steps.
 It includes libraries proved alone. It excludes unrelated workspace members.
 The scope is the union for the run, without any claim about call reachability.
 
+Like the compiler, the scanner skips one leading UTF-8 byte-order mark
+in each module source file. That rule does not change the bytes hashed
+for the proof record or the contents of files read by `include_str!`.
+
 | `state` | Meaning |
 |---|---|
 | `observed` | The scanner found no scan problems, skipped item macros, repeated qualified paths or declarations with uncertain membership. |

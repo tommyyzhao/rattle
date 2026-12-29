@@ -739,12 +739,27 @@ serves for the bot.
 
 | Word | Meaning |
 |---|---|
-| `proved` | A verdict that still stands (see below) covers the program, and the function states a contract |
+| `proved` | A current verdict covers the program, the function states a contract and the matching foreign scans below it report no declarations |
 | `proved-up-to` | The same, but a crate of the program declares foreign functions. Their contracts are axioms, and the line names them |
-| `unproved` | It states a contract (a `requires`, `ensures` or other clause, or `#[total]` or `#[never_panics]`, also as a crate's default) that no verdict covers. Every `build` ends here |
+| `unproved` | It states a contract, but status cannot confirm coverage or account for the foreign declarations it may depend on. See the function's notes and the crate's explanation |
 | `no-contract` | It states none. Where a verdict covers it, that means only that it has no undefined behavior |
 | `foreign` | Declared in an `extern` block, so it has no body here and its contract is assumed |
 | `not-compiled` | The scan finds it, the proof does not name it, and it is under a `cfg` (a `.rs` file may have one): the compiler probably never saw it, so a verdict says nothing of it |
+
+**Foreign scan gaps.** The crate's state reports verdict coverage. For a
+function to receive either positive label, the current [foreign declaration
+scan](PROVE-JSON.md#foreign-declarations) of its crate and each transitive
+dependency must be observed and match the proof record. A gap can leave the
+crate covered while its contracted functions are listed as `unproved`.
+Status still lists the declarations it found.
+
+When there are gaps, `status --json` includes `foreign_scan_gaps`, a map
+from crate name to `incomplete` or `unavailable` for the current scan,
+`record-missing` for missing evidence, or `record-mismatch` when the
+recorded observation differs. A dependency may appear here without
+`--all`. Re-run `cargo rattle prove` to refresh older records that lack
+this evidence. `watch` reports an unknown proof state while gaps remain.
+Even matching scans cannot establish whole-program purity.
 
 Every proof rests on the compiler, the proof checker and the standard library's contracts, so even `proved` is not "nothing is assumed" ([threat model](../../rattle/docs/THREAT_MODEL.md)). `proved` comes only from what the proof itself names. When every verdict exists, `prove` reads the list of functions that the compiler wrote of each crate's source (the `interface` line in `NAME.theorem.cache/Rattle-NAME-crate-src.oantt`, spelled `mod-Trait-name`, `impl-Type-name` and `impl-Trait-for-Type-name`) and writes it into the record. `status` says `proved` only for a function whose spelling is in that list, once, and that has no `cfg`, `cfg_attr`, `#[path]` or other attribute with a path on it, on its `impl`, its `trait` or any module above it or in its file; anything else that the scan finds is `unproved`, or `not-compiled` for a function under a `cfg` that the list leaves out. Where the compiler gives no list, only the second condition is left. A method in `impl Trait for Type` takes its contract from the trait, which `status` does not read: it says so, and the word is `no-contract`. The scan finds the file of `mod NAME;` as the compiler does: the children of a module are in the folder with its name (only the crate's root has them beside it), the file is `NAME.rt`, `NAME.rs` or `NAME/mod.rs`, and there is no `NAME/mod.rt`. A module with two such files is read from neither, and the crate's list names both. A `mod` with `#[path]` in a `.rs` file is not followed, and a name that is only in the folder in other case, or is a link, is no file. The compiler does not say which files it read, so this rule is the scan's own, and the name in the proof's list is all that ties a function to the proof. A file that starts with `#![cfg(test)]` holds tests. Functions that a macro writes, nested functions, files that no `mod` names and `tests/` are not listed, and the record says nothing of them. A library is `proved` only through a program whose verdict covers it, and a crate with a setting that `prove` refuses (`proved: false`, `axioms`) keeps every program above it from counting. An attribute such as `#[trusted]` is not Rattle's and changes nothing; the line says so. Today `prove` makes no verdict for a program that calls a foreign function (it refuses with ``the program needs `NAME`, which is foreign``), so `proved-up-to` shows only where a crate declares foreign functions that its proved code does not call.
 

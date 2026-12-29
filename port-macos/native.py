@@ -17,7 +17,8 @@ wrote are still the same bytes, wherever FOLDER and TREE are. NAME.STEP.key has 
 its options name, and its crate's `src`."""
 import argparse, hashlib, os, stat, subprocess, sys, tempfile, time
 from collections import deque
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from heapq import heappop, heappush
 from threading import Lock
 here = os.path.dirname(os.path.realpath(__file__))
 compiler, tree = os.path.realpath(os.environ.get("RATTLE", f"{here}/build/rattle-a64")), os.path.realpath(os.environ.get("TREE", f"{here}/build/arm64/rattle"))
@@ -84,7 +85,7 @@ if main == "rattle" and "cli" in order and "cli" not in application:
         if value := os.environ.get(key):
             application.setdefault("cli", []).extend(["--env", f"cli/{key}={value}"])
 os.makedirs(out, exist_ok=True)
-failed, done, ran = [], {}, []
+failed, ran = [], []
 
 def file_hash(path):
     with open(path, "rb") as file: return hashlib.file_digest(file, "sha256").hexdigest()
@@ -241,27 +242,50 @@ if compiler_identity() != initial_compiler:
     sys.exit("compiler or checker changed during --help, retry")
 writes_both = "--codegen-output" in usage.stdout + usage.stderr
 
-def after(name, steps, sources):
-    for d in crates[name][1:]:
-        for f in done[d]: f.result()
-    if failed: return
-    for step in steps:
-        run(name, step, *interfaces(name), *(["--baseline"] if step == "object" else []), crates[name][0],
-            sources=sources, codegen=f"{out}/{name}.codegen-interface" if step == "interface" and writes_both else None)
+def source_step(name, step):
+    run(name, step, *interfaces(name), *(["--baseline"] if step == "object" else []), crates[name][0],
+        sources=source_sets[name], codegen=f"{out}/{name}.codegen-interface" if step == "interface" and writes_both else None)
+
+def build_sources(pool):
+    # Waiting for a dependency must not take a compiler slot. Prefer the
+    # original postorder among ready steps, including on single-worker builds.
+    headers = ["interface"] if writes_both else ["interface", "codegen-interface"]
+    steps = [*headers, "bodies" if optimized else "object"]
+    waiting, consumers, ready, running = {}, {name: [] for name in order}, [], {}
+    def release(index):
+        for rank in range(len(steps)):
+            heappush(ready, (index, rank))
+    for index, name in enumerate(order):
+        deps = crates[name][1:]
+        waiting[index] = len(deps) * len(headers)
+        for dep in deps:
+            consumers[dep].append(index)
+        if not deps:
+            release(index)
+    while ready or running:
+        while ready and len(running) < jobs and not failed:
+            index, rank = heappop(ready)
+            name, step = order[index], steps[rank]
+            running[pool.submit(source_step, name, step)] = name, step
+        if not running:
+            break
+        finished, _ = wait(running, return_when=FIRST_COMPLETED)
+        for future in finished:
+            future.result()
+            name, step = running.pop(future)
+            if step in headers:
+                for index in consumers[name]:
+                    waiting[index] -= 1
+                    if not waiting[index]:
+                        release(index)
 
 started = time.time()
 source_sets = {name: Sources() for name in order}
 with ThreadPoolExecutor(jobs) as pool:
-    objects = []
-    for name in order:
-        sources = source_sets[name]
-        done[name] = [pool.submit(after, name, [step], sources) for step in ("interface", *([] if writes_both else ["codegen-interface"]))]
-        objects.append(pool.submit(after, name, ["bodies" if optimized else "object"], sources))
-    for f in objects: f.result()
-    for futures in done.values():
-        for f in futures: f.result()
+    build_sources(pool)
 if optimized and not failed:
     def optimize(index):
+        if failed: return
         name = order[index]
         threads = ["--threads", str(jobs)] if name == main else []
         needs = set(closure(name, []))

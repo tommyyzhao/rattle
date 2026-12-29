@@ -53,6 +53,33 @@ if step == os.getenv("LATE_EDIT"):
     Path("src/main.rt").write_bytes(b"other")
 '''
 
+SCHEDULE = r'''#!/usr/bin/env python3
+from pathlib import Path
+import os, sys, time
+args = sys.argv
+if "--help" in args:
+    if not os.getenv("SPLIT"): print("--codegen-output")
+    sys.exit()
+name = args[args.index("--crate-name") + 1]
+step = args[1]
+dest = Path(args[args.index("--output") + 1])
+Path(name + "." + step).touch()
+if step == "object" and name != "example" and os.getenv("STOP"):
+    if name == "part0": sys.exit(1)
+    time.sleep(0.4)
+if name == "a" and step == ("codegen-interface" if os.getenv("SPLIT") else "interface"):
+    for _ in range(300):
+        if Path("c.interface").exists(): break
+        time.sleep(0.01)
+    else: sys.exit("independent crate blocked")
+    Path("ready").touch()
+if name == "b" and not Path("ready").exists(): sys.exit("dependency not ready")
+dest.write_bytes(b"output")
+if "--codegen-output" in args:
+    Path(args[args.index("--codegen-output") + 1]).write_bytes(b"cg")
+'''
+
+
 class Cache(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -213,6 +240,35 @@ class Cache(unittest.TestCase):
         self.build(1)
         self.assertEqual(self.exe.read_text(), "second")
         self.build(0)
+
+    def schedule(self, folder, crates, **settings):
+        (self.root / "compiler").write_text(SCHEDULE)
+        args = [sys.executable, DRIVER, folder, "example", "-O3"]
+        for name, deps in crates.items():
+            args += ["--extra", f"{name}={self.src}" + "".join("," + dep for dep in deps)]
+        return subprocess.run(args, cwd=self.root, env={**self.env, **settings},
+                              capture_output=True, text=True, timeout=20)
+
+    def test_waiting_consumers_leave_a_slot_for_independent_work(self):
+        for split, jobs in (("", "2"), ("yes", "3")):
+            for marker in ("ready", "c.interface"):
+                (self.root / marker).unlink(missing_ok=True)
+            result = self.schedule("out" + jobs, {"a": [], "b": ["a"], "c": [], "example": ["b", "c"]},
+                                   RATTLE_JOBS=jobs, SPLIT=split)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertTrue((self.root / "ready").exists())
+
+    def test_failed_object_stops_queued_work_and_preserves_the_executable(self):
+        parts = {f"part{i}": [] for i in range(10)}
+        self.exe.parent.mkdir()
+        self.exe.write_bytes(b"installed")
+        result = self.schedule("out", {**parts, "example": list(parts)}, RATTLE_JOBS="3", STOP="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("part0 object: exit 1", result.stdout)
+        self.assertFalse((self.root / "part9.object").exists())
+        self.assertFalse((self.exe.parent / "part0.object.key").exists())
+        self.assertFalse((self.root / "example.link").exists())
+        self.assertEqual(self.exe.read_bytes(), b"installed")
 
     def test_two_workers_cover_odd_and_even_queues(self):
         for count in (4, 5):

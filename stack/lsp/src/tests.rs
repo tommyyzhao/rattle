@@ -1179,6 +1179,71 @@ fn a_goal_has_a_hover_and_an_action_that_adds_its_answer() {
 
 #[cfg(unix)]
 #[test]
+fn a_dependency_edit_withholds_answers_even_when_a_disk_run_finishes() {
+    let mut editor = session_with_a_goal("{}", "refused");
+    write(&editor, "proofs/Lib.antt", "");
+    write(&editor, "dep/src/lib.rt", "old");
+    editor.open("dep/src/lib.rt", "old");
+    let uri = editor.folder.uri("src/lib.rt");
+    let at = format!(r#"{{"textDocument":{{"uri":"{uri}"}},"position":{{"line":1,"character":6}}}}"#);
+    let range = format!(r#"{{"textDocument":{{"uri":"{uri}"}},"range":{{"start":{{"line":1}},"end":{{"line":1}}}}}}"#);
+    let available = |editor: &mut Editor, yes: bool| {
+        assert_eq!(editor.ask("textDocument/hover", &at).contains("Goal `overflow_add-result`"), yes);
+        assert_eq!(editor.ask("textDocument/codeAction", &range).contains("Add the answer"), yes);
+    };
+    run_ends(&mut editor);
+    available(&mut editor, true);
+    editor.change("dep/src/lib.rt", "new");
+    available(&mut editor, false);
+    assert!(last_shown(&run_ends(&mut editor)).contains("saved files"));
+    assert_eq!(lines_of(&editor, "ran"), 1, "typing must not run the prover");
+
+    // A save elsewhere cannot establish that every open buffer was proved.
+    editor.tell("textDocument/didSave", "src/lib.rt", "}");
+    assert!(last_shown(&run_ends(&mut editor)).contains("saved files"));
+    available(&mut editor, false);
+    write(&editor, "dep/src/lib.rt", "new");
+    editor.tell("textDocument/didSave", "dep/src/lib.rt", "}");
+    available(&mut editor, false);
+    run_ends(&mut editor);
+    available(&mut editor, true);
+
+    // A cancelled replacement must not leave the previous answer available.
+    editor.tell("textDocument/didSave", "dep/Rattle.json", "}");
+    editor.ask("workspace/executeCommand", r#"{"command":"rattle.goals.stop"}"#);
+    available(&mut editor, false);
+    assert!(last_shown(&run_ends(&mut editor)).contains(r#""diagnostics":[]"#));
+    editor.tell("textDocument/didSave", "dep/Rattle.json", "}");
+    run_ends(&mut editor);
+    available(&mut editor, true);
+
+    // Restored unsaved buffers can arrive already edited, with no didChange.
+    editor.open("dep/Rattle.lock.json", "unsaved");
+    available(&mut editor, false);
+    editor.tell("textDocument/didClose", "dep/Rattle.lock.json", "}");
+    available(&mut editor, true);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pending_proof_uses_saved_positions_and_cannot_offer_edits_to_changed_text() {
+    let mut editor = session_with_a_goal("{}", "refused");
+    // The proof reads a two-line file. The editor no longer has line two.
+    editor.change("src/lib.rt", "one line");
+    let run = run_ends(&mut editor);
+    let shown = last_shown(&run);
+    assert!(shown.contains("[saved files]") && shown.contains("overflow_add-result"), "{shown}");
+    editor.tell("textDocument/didClose", "src/lib.rt", "}");
+    let restored = run_ends(&mut editor);
+    let shown = last_shown(&restored);
+    assert!(shown.contains("overflow_add-result") && !shown.contains("[saved files]"), "{shown}");
+    editor.ask("workspace/executeCommand", r#"{"command":"rattle.goals.run"}"#);
+    editor.ask("workspace/executeCommand", r#"{"command":"rattle.goals.stop"}"#);
+    assert!(last_shown(&run_ends(&mut editor)).contains(r#""diagnostics":[]"#));
+}
+
+#[cfg(unix)]
+#[test]
 fn goals_and_the_problems_of_the_check_share_a_file_and_leave_each_other_alone() {
     let mut editor = Editor::started(&PROVE, &COMPILER, &[("src/lib.rt", "fine"), ("goals.jsonl", "")], "{}");
     let refused = format!("{}\n{}\n", goal_line("src/lib.rt", 1, 1, "open", "g", false), finished("refused"));

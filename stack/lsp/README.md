@@ -77,8 +77,16 @@ Put the command before the check, after `--goals`, and end it with `--` if a che
 lsp --goals cargo rattle prove --message-format json -- rattle mir ...
 ```
 
-- It runs when a file is saved (`.rt`, `.rs` or `.antt`), never while typing, in the workspace's folder, which
-  has to be the one with `Rattle.json`. It reads what is on the disk, so unsaved text is not proved.
+- It runs in the workspace folder containing `Rattle.json` when the editor reports a save of a
+  `.rt`, `.rs` or `.antt` file, `Rattle.json`, `Rattle.lock.json`, `antt-project.json`, `Cargo.toml` or
+  `Cargo.lock`. Typing starts no proof run. The command reads saved files.
+- If a proof input has unsaved edits, even in another package, the server labels proof diagnostics
+  `[saved files]` and withholds proof hovers and answer edits. Positions refer to the saved text.
+  Save or close each edited file to resume. Undo alone still counts as an edit until save or close.
+  A save or manual run clears previous goals immediately, including when the replacement run is
+  stopped or fails to start. Diagnostics from the ordinary check remain independent.
+- This depends on which files the editor reports. The server does not watch external writes or
+  certify that all dependencies are unchanged. Use a fresh project proof for a release decision.
 - One run at a time: a new save ends the run that is going, and everything that it started, and begins again.
   The command `rattle.goals.stop` (`workspace/executeCommand`) ends it and starts none, and `rattle.goals.run`
   starts one without a save. The editor extension has both as commands.

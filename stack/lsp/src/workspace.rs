@@ -59,6 +59,11 @@ impl Workspace {
         if let Some(open) = self.open.get(path) {
             return Some(Rc::clone(&open.source));
         }
+        self.saved_source(path)
+    }
+
+    /// The proof command reads saved files even when a buffer is open.
+    pub fn saved_source(&mut self, path: &Path) -> Option<Rc<Source>> {
         let about = fs::metadata(path).ok().filter(|m| m.is_file() && m.len() <= MAX_FILE)?;
         let stamp = (about.modified().ok(), about.len());
         if let Some((read, source)) = self.read.get(path)

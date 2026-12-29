@@ -3,7 +3,7 @@
 
 //! The messages of the protocol: what each asks for, and its answer.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, BufRead, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -64,6 +64,9 @@ pub struct Server {
     /// What the check found, and what the goals say, for each file that has some, as the editor has them.
     checked: HashMap<String, Vec<Value>>,
     goal_diags: HashMap<String, Vec<Value>>,
+    /// A proof reads the whole project from disk. An edit in any dependency
+    /// can make its answers unsuitable for the current editor buffers.
+    unsaved: HashSet<PathBuf>,
     /// The goals that are shown, with where.
     open_goals: Vec<Shown>,
     /// Messages that no answer carries: they leave with the next tick.
@@ -131,6 +134,7 @@ impl Server {
             goals: Goals::new(Vec::new()),
             checked: HashMap::new(),
             goal_diags: HashMap::new(),
+            unsaved: HashSet::new(),
             open_goals: Vec::new(),
             outbox: Vec::new(),
             can_create: false,
@@ -223,11 +227,18 @@ impl Server {
             return;
         };
         let version = document.and_then(|d| d.get("version")).cloned().unwrap_or(Value::Null);
+        let proof_input = self.goals.is_set() && is_proved_file(&path);
+        let was_clean = self.unsaved.is_empty();
         match method {
             "textDocument/didOpen" => {
                 let Some(text) = document.and_then(|d| d.get("text")).and_then(Value::as_str) else {
                     return;
                 };
+                if proof_input && self.workspace.holds(&path)
+                    && self.workspace.saved_source(&path).is_none_or(|disk| disk.text != text)
+                {
+                    self.unsaved.insert(path.clone());
+                }
                 self.put(path, uri, version, text);
             }
             "textDocument/didChange" => {
@@ -238,19 +249,43 @@ impl Server {
                 let Some(text) = changes.last().and_then(|c| c.get("text")).and_then(Value::as_str) else {
                     return;
                 };
+                if proof_input {
+                    self.unsaved.insert(path.clone());
+                }
                 self.put(path, uri, version, text);
             }
             "textDocument/didClose" => {
                 self.workspace.open.remove(&path);
+                self.unsaved.remove(&path);
             }
             "textDocument/didSave" => {
-                if is_proved_file(&path) {
-                    self.goals.save();
+                if proof_input {
+                    self.unsaved.remove(&path);
+                    self.request_goals();
                 }
             }
             _ => return,
         }
+        if was_clean != self.unsaved.is_empty() {
+            self.refresh_goals(self.goal_diags.keys().cloned().collect());
+        }
         self.check.change(Instant::now());
+    }
+
+    /// Retire the previous result before starting its replacement. Even if the
+    /// command fails to start or is stopped, no previous answer can be applied.
+    fn request_goals(&mut self) {
+        self.goals.save();
+        self.open_goals.clear();
+        let old = std::mem::take(&mut self.goal_diags);
+        self.refresh_goals(old.into_keys().collect());
+    }
+
+    fn refresh_goals(&mut self, mut uris: Vec<String>) {
+        uris.sort();
+        for uri in uris {
+            self.outbox.push(self.diagnostics_of(&uri));
+        }
     }
 
     fn put(&mut self, path: PathBuf, uri: &str, version: Value, text: &str) {
@@ -313,8 +348,17 @@ impl Server {
 
     /// What the editor is to show for a file: the problems of the check, and then the goals.
     fn diagnostics_of(&self, uri: &str) -> Value {
-        let list = self.checked.get(uri).into_iter().chain(self.goal_diags.get(uri)).flatten().cloned();
-        let what = object([("uri", string(uri)), ("diagnostics", Value::Array(list.collect()))]);
+        let mut list = self.checked.get(uri).cloned().unwrap_or_default();
+        for mut goal in self.goal_diags.get(uri).into_iter().flatten().cloned() {
+            if !self.unsaved.is_empty()
+                && let Value::Object(fields) = &mut goal
+                && let Some((_, Value::String(message))) = fields.iter_mut().find(|(key, _)| key == "message")
+            {
+                message.insert_str(0, "[saved files] ");
+            }
+            list.push(goal);
+        }
+        let what = object([("uri", string(uri)), ("diagnostics", Value::Array(list))]);
         notification("textDocument/publishDiagnostics", what)
     }
 
@@ -331,7 +375,7 @@ impl Server {
         }
         let (mut now, mut shown, mut said) = (HashMap::<String, Vec<Value>>::new(), Vec::new(), Vec::new());
         match verdict {
-            Some("proved") => messages.push(log(&format!("The proof run ended: everything is proved ({secs:.1}s)."))),
+            Some("proved") => messages.push(log(&format!("The proof run ended: everything is proved on disk ({secs:.1}s)."))),
             Some("refused") => {
                 for goal in &report.goals {
                     match self.place_of(&goal.file, goal.line, goal.column) {
@@ -387,7 +431,10 @@ impl Server {
     /// The file, its URI, the range and the line from 0 of a place that a run reported, if it is in the workspace.
     fn place_of(&mut self, file: &str, line: usize, column: usize) -> Option<(PathBuf, String, Value, usize)> {
         let path = plain(&self.workspace.root.join(file));
-        let source = self.asked(&path)?;
+        if !self.workspace.holds(&path) {
+            return None;
+        }
+        let source = self.workspace.saved_source(&path)?;
         let line = line.checked_sub(1).filter(|line| *line < source.text.split('\n').count())?;
         let row = source.lines.line(&source.text, line);
         // The protocol counts UTF-16 units, the run characters; the line ends where its text does.
@@ -399,6 +446,9 @@ impl Server {
 
     /// The goals on the line of a request, as texts for hover.
     fn goal_hovers(&mut self, asked: &Value) -> Vec<String> {
+        if !self.unsaved.is_empty() {
+            return Vec::new();
+        }
         let Some((path, offset)) = self.place(asked) else {
             return Vec::new();
         };
@@ -411,6 +461,9 @@ impl Server {
 
     /// For a request for actions: one for each goal in the range that has an answer, which adds the answer to `proofs/`.
     fn actions(&mut self, asked: &Value) -> Option<Value> {
+        if !self.unsaved.is_empty() {
+            return Some(Value::Array(Vec::new()));
+        }
         let path = path_of(asked.get("textDocument")?.get("uri")?.as_str()?)?;
         let at = |name: &str| asked.get("range")?.get(name)?.get("line")?.as_f64().map(|n| n.max(0.0) as usize);
         let (first, last) = (at("start")?, at("end")?);
@@ -468,7 +521,7 @@ impl Server {
     fn execute(&mut self, asked: &Value) -> Result<Value, (i32, String)> {
         match asked.get("command").and_then(Value::as_str) {
             Some(RUN_GOALS) if self.goals.is_set() => {
-                self.goals.save();
+                self.request_goals();
                 Ok(Value::Null)
             }
             Some(STOP_GOALS) => {
@@ -691,6 +744,8 @@ fn root(asked: &Value) -> PathBuf {
 /// Whether a saved file can change what is proved.
 fn is_proved_file(path: &Path) -> bool {
     path.extension().is_some_and(|e| e == "rt" || e == "rs" || e == "antt")
+        || matches!(path.file_name().and_then(|s| s.to_str()),
+            Some("Rattle.json" | "Rattle.lock.json" | "antt-project.json" | "Cargo.toml" | "Cargo.lock"))
 }
 
 fn shown_message(kind: i32, text: &str) -> Value {

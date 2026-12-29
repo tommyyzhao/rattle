@@ -47,6 +47,31 @@ to a separate file and review the differences. Keep the requested name list
 under independent review. A new declaration outside this list is not
 automatically selected.
 
+### Require the entire definition list
+
+For a closed corpus, use a separately reviewed list of **every definition**
+in the supplied core files, including helper definitions. From `antt/` with
+the same checker and tool paths as above, run
+
+```sh
+python3 "$tool/export.py" --checker "$checker" --package demo \
+  --require-all-definitions --show low --show mid --show unused \
+  --show claim --show all "$tool/example.core.antt" > definitions.json
+```
+
+The checker compares those names with the definitions it loaded from all
+input files. Both the listing and batch pass must succeed. A missing, extra
+or renamed definition fails even when the total count stays the same.
+Built-ins, data types and records are outside this list. They can still
+affect another statement through its dependencies.
+
+This mode uses `rattle.core-definitions.v1` with the same fields and digest
+algorithm as below. The schema participates in the digest, so dropping the
+flag cannot satisfy a reviewed strict digest. Use `--expect` on later runs.
+Keep the list of input files and their provenance under independent review.
+This check cannot detect a missing module if both its file and its names
+were left out of the original review.
+
 The exporter hashes inputs and processes checker output in 64 KiB chunks.
 It keeps the ordered names and digests in memory and stages the canonical
 JSON in a private temporary file. Allow temporary space for the input copies,
@@ -90,8 +115,8 @@ original core texts.
 The tool stages private copies and checks the original file digests again
 afterward. The caller must supply a consistent snapshot. An edit followed
 by a restoration can escape that check. The tool does not establish which
-source contracts produced these texts, check completeness of the theorem
-inventory, collect Rattle contract lint or certify a whole project.
+source contracts produced these texts, determine which core files a project
+should supply, collect Rattle contract lint or certify a whole project.
 
 ## Checker protocol
 

@@ -16,6 +16,7 @@ import tempfile
 
 CHUNK = 64 * 1024
 SCHEMA = "rattle.core-statements.v1"
+ALL_DEFINITIONS = "rattle.core-definitions.v1"
 
 
 def encode(value):
@@ -102,6 +103,7 @@ def batch_statements(stream, names, output):
 
 def snapshot(args, output):
     names = sorted(args.show)
+    schema = ALL_DEFINITIONS if args.require_all_definitions else SCHEMA
     if len(set(names)) != len(names) or any(not name.strip() for name in names):
         raise ValueError("each --show name must be nonempty and unique")
     if not args.package.strip():
@@ -121,6 +123,8 @@ def snapshot(args, output):
         @contextmanager
         def show(*options):
             command = [checker, "--kernel", "both", *options]
+            if args.require_all_definitions:
+                command.append("--require-all-definitions")
             for name in names:
                 command.extend(["--show", name])
             with subprocess.Popen(command + files, cwd=temp, stdout=subprocess.PIPE) as process:
@@ -135,7 +139,7 @@ def snapshot(args, output):
         with show() as report:
             if not json_text(iter(lambda: report.read(CHUNK), b""), output):
                 raise ValueError("empty statement listing")
-        output.write(b'","package":' + encode(args.package) + b',"schema":' + encode(SCHEMA))
+        output.write(b'","package":' + encode(args.package) + b',"schema":' + encode(schema))
         output.write(b',"set_sha256":"')
         position = output.tell()
         output.write(b"0" * 64 + b'","statements":')
@@ -147,7 +151,7 @@ def snapshot(args, output):
     for path, entry in zip(args.inputs, inputs):
         if file_digest(path) != entry["sha256"]:
             raise ValueError(f"input changed during export: {path}")
-    identity = {"schema": SCHEMA, "package": args.package, "statements": identities}
+    identity = {"schema": schema, "package": args.package, "statements": identities}
     set_hash = digest(encode(identity))
     if args.expect is not None and set_hash != args.expect:
         raise ValueError(f"statement set differs from the reviewed set (got {set_hash})")
@@ -160,6 +164,8 @@ def main():
     parser.add_argument("--checker", required=True, type=Path, help="path to the pinned antt-core executable")
     parser.add_argument("--package", required=True, help="stable package identity in your corpus")
     parser.add_argument("--show", action="append", required=True, help="one exact kernel definition name, repeatable")
+    parser.add_argument("--require-all-definitions", action="store_true",
+                        help="require --show to name exactly the definitions in the supplied core texts")
     parser.add_argument("--expect", help="require the reviewed set_sha256")
     parser.add_argument("inputs", nargs="+", type=Path, help="ordered core texts")
     args = parser.parse_args()

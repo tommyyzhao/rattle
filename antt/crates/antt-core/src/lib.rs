@@ -36,7 +36,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::Arc;
 
-const USAGE: &str = "usage: antt-core [--kernel proved|new|both] [-j N] [--step-limit N] [--memory-limit SIZE] [--stack-size SIZE] [--arena-nodes N] [--process-memory SIZE] [--allow-native-ext EXT,…] [--allow-axioms NAME,…] [--show NAME]… [--hashes|--batch-hashes] INPUT…; \
+const USAGE: &str = "usage: antt-core [--kernel proved|new|both] [-j N] [--step-limit N] [--memory-limit SIZE] [--stack-size SIZE] [--arena-nodes N] [--process-memory SIZE] [--allow-native-ext EXT,…] [--allow-axioms NAME,…] [--show NAME]… [--require-all-definitions] [--hashes|--batch-hashes] INPUT…; \
     an INPUT is a file X.core.antt, a folder of .oantt files or an archive X.a; exit status 0 checked, 1 refused, 2 called wrongly or a file could not be read, 3 a limit was met";
 
 /// The exit status ([`USAGE`]) and the message.
@@ -97,6 +97,7 @@ struct Asked {
     natives: Option<String>,
     allowed: String,
     shown: Vec<String>,
+    require_all_definitions: bool,
     hashes: bool,
     batch: bool,
     files: Vec<String>,
@@ -156,6 +157,7 @@ fn asked(more: More) -> Result<Asked, Failed> {
             "--allow-native-ext" => it.natives = Some(value()?),
             "--allow-axioms" => it.allowed = value()?,
             "--show" => it.shown.push(value()?),
+            "--require-all-definitions" => it.require_all_definitions = true,
             "--hashes" => it.hashes = true,
             "--batch-hashes" => it.batch = true,
             "--help" => return Err((2, USAGE.into())),
@@ -163,15 +165,23 @@ fn asked(more: More) -> Result<Asked, Failed> {
             _ => it.files.push(a),
         }
     }
+    let invalid_inventory = (it.batch || it.require_all_definitions)
+        && (it.shown.is_empty()
+            || it.shown.iter().collect::<BTreeSet<_>>().len() != it.shown.len()
+            || it.files.iter().any(|file| !file.ends_with(".core.antt")));
+    if it.require_all_definitions && invalid_inventory {
+        return Err((
+            2,
+            "--require-all-definitions needs distinct --show names and core texts".into(),
+        ));
+    }
     if it.batch {
         if it.hashes
             || it.kernel.as_deref() != Some("both")
             || !PROVED_KERNEL_RUNS_HERE
-            || it.shown.is_empty()
-            || it.shown.iter().collect::<BTreeSet<_>>().len() != it.shown.len()
+            || invalid_inventory
             || !it.allowed.is_empty()
             || it.natives.is_some()
-            || it.files.iter().any(|file| !file.ends_with(".core.antt"))
         {
             return Err((2, "--batch-hashes requires --kernel both on a supported host, distinct --show names and core texts, without --hashes or extra assumptions".into()));
         }
@@ -486,6 +496,25 @@ fn tell(
     proved: Option<Proved>,
 ) -> Result<(), Failed> {
     let (items, stack) = (held.declared().len(), g.limits().stack);
+    if asked.require_all_definitions {
+        // Only input definitions have statements that this inventory covers.
+        // In particular, a built-in that --show can resolve is not an input.
+        let mut names = BTreeSet::from_iter(asked.shown.iter().map(String::as_str));
+        for item in held.declared() {
+            if let ItemRef::Def(_) = item {
+                let name = held.name(item);
+                if !names.remove(name) {
+                    return Err((
+                        1,
+                        format!("input definition missing from --show: {}", text_name(name)),
+                    ));
+                }
+            }
+        }
+        if !names.is_empty() {
+            return Err((1, format!("not input definitions: {}", listed(names))));
+        }
+    }
     asked.report("checked", format!("checked: {}", counted(items, "item")))?;
     let absent = (asked.shown.iter()).filter(|it| held.definition(g, it).is_none());
     let absent = Vec::from_iter(absent.map(|it| &**it));

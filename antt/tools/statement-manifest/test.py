@@ -28,7 +28,8 @@ def read_batch(data, names):
 
 
 class StatementManifest(unittest.TestCase):
-    def export(self, source=SOURCE, names=("claim", "all"), package="demo", expect=None, refused=False):
+    def export(self, source=SOURCE, names=("claim", "all"), package="demo", expect=None, refused=False,
+               require_all=False):
         with tempfile.TemporaryDirectory() as temp:
             paths = []
             for i, text in enumerate([source] if isinstance(source, str) else source):
@@ -36,6 +37,8 @@ class StatementManifest(unittest.TestCase):
                 path.write_bytes(text.encode())
                 paths.append(path)
             command = [sys.executable, HERE / "export.py", "--checker", CHECKER, "--package", package]
+            if require_all:
+                command.append("--require-all-definitions")
             for name in names:
                 command.extend(["--show", name])
             if expect is not None:
@@ -99,6 +102,50 @@ class StatementManifest(unittest.TestCase):
         self.assertNotEqual(old["statements"][0]["sha256"], new["statements"][0]["sha256"])
         self.assertEqual(old["statements"][1], new["statements"][1])
         self.export([claims, base], names, refused=True)
+        inventory = (*names, "low", "mid", "unused")
+        reviewed = json.loads(self.export([base, claims], inventory, require_all=True))
+        self.export([base.replace("low = t", "low = f"), claims], inventory, require_all=True,
+                    expect=reviewed["set_sha256"], refused=True)
+
+    def test_reviewed_inventory_covers_exactly_the_input_definitions(self):
+        names = ("claim", "mid", "unused", "all", "low")
+        split = SOURCE.index("claim :")
+        parts = [SOURCE[:split], SOURCE[split:]]
+        raw = self.export(parts, names, require_all=True)
+        strict = json.loads(raw)
+        self.assertEqual(strict["schema"], "rattle.core-definitions.v1")
+        expected = strict["set_sha256"]
+        identity = {"schema": strict["schema"], "package": "demo",
+                    "statements": [[row["name"], row["sha256"]] for row in strict["statements"]]}
+        self.assertEqual(expected, hashlib.sha256(encode(identity)).hexdigest())
+        self.assertEqual(self.export(parts, names[::-1], require_all=True, expect=expected), raw)
+        selected = json.loads(self.export(parts, names))
+        self.assertEqual(strict["statements"], selected["statements"])
+        self.assertNotEqual(expected, selected["set_sha256"])
+        self.export(parts, names, expect=expected, refused=True)
+        self.export(parts, names, require_all=True, expect=selected["set_sha256"], refused=True)
+        # A change outside the selection keeps the item count and selected evidence.
+        renamed = SOURCE.replace("unused", "other")
+        self.export(renamed, expect=json.loads(self.export())["set_sha256"])
+        for source, requested in [
+            (renamed, names), (SOURCE, ("claim", "all")),
+            (SOURCE + "\nextra : B\nextra = f\n", names),
+            (SOURCE.replace("unused : B\nunused = f\n", ""), names),
+            (SOURCE, (*names, "Prim.Fiber")), (SOURCE, (*names, "B")),
+        ]:
+            with self.subTest(names=requested, length=len(source)):
+                self.export(source, requested, require_all=True, refused=True)
+
+    def test_inventory_checked_in_both_output_modes(self):
+        base = [CHECKER, "--kernel", "both", "--require-all-definitions"]
+        for flags in ([], ["--batch-hashes"]):
+            for args, code in [([], 2), (["--show", "claim"] * 2, 2), (["--show", "claim"], 1)]:
+                result = subprocess.run([*base, *flags, *args, HERE / "example.core.antt"],
+                                        capture_output=True, timeout=60)
+                self.assertEqual(result.returncode, code, result.stderr)
+                self.assertFalse(result.stdout.endswith(b"passed\n"))
+                if code == 1:
+                    self.assertIn(b"input definition missing from --show", result.stderr)
 
     def test_no_partial_manifest(self):
         self.export(names=("claim", "missing"), refused=True)

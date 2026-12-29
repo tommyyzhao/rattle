@@ -9666,6 +9666,8 @@ class Prove:
     def run_step(self, argv, cwd, what, outputs):
         """Run one step. It has to end with status 0 and leave each of `outputs`, or this stops."""
         self.planned += 1
+        if getattr(self.args, "diagnostic_context", False):
+            self.reporter.invocation = {"step": self.planned, "command": str(argv[0]), "tests": "--tests" in argv}
         # The kit's recheck recipe must run unchanged. Only project theorem
         # invocations have a selected crate and a driver-owned sidecar.
         lint = self.reporter.contract_lint if argv[0] == "theorem" and self.current_crate is not None else None
@@ -9858,7 +9860,27 @@ class Prove:
             return {}
         lib_path = crate.folder / "proofs" / "Lib.antt"
         accumulated_lib = ""
-        if lib_path.is_file() and not lib_path.is_symlink():
+        base_sha256 = None
+        context = self.json is not None and self.json.invocation is not None
+        if context:
+            # Missing and empty files need different preconditions. Never
+            # issue a byte-bound suggestion for a lossy or unreadable base.
+            try:
+                lib_path.lstat()
+            except FileNotFoundError:
+                pass
+            except OSError:
+                return {}
+            else:
+                data = read_regular(lib_path, _PROVE_CRATE_BYTES)
+                if data is None:
+                    return {}
+                try:
+                    accumulated_lib = data.decode("utf-8")
+                except UnicodeDecodeError:
+                    return {}
+                base_sha256 = hashlib.sha256(data).hexdigest()
+        elif lib_path.is_file() and not lib_path.is_symlink():
             data = read_regular(lib_path, _PROVE_CRATE_BYTES)
             if data is not None:
                 accumulated_lib = data.decode("utf-8", "replace")
@@ -9892,7 +9914,8 @@ class Prove:
                     if probe_text is None:
                         break
                     # Preserve existing line endings and the exact LF separator reported to clients.
-                    probe_lib.write_bytes(probe_text.encode("utf-8"))
+                    probe_bytes = probe_text.encode("utf-8")
+                    probe_lib.write_bytes(probe_bytes)
                     probe_argv = _unfold_probe_argv(argv, self.path(probe_lib), probe_out)
                     command = [str(self.compiler.exe)] + probe_argv
                     status, out_text, err_text = _prove_exec(
@@ -9900,6 +9923,9 @@ class Prove:
                     if _unfold_closed(status, out_text, err_text, function, goal["name"]):
                         entry = {"spec": spec["name"], "module": spec["module"], "text": paste_text}
                         if self.json is not None:
+                            if context:
+                                entry["base_sha256"] = base_sha256
+                                entry["probe_sha256"] = hashlib.sha256(probe_bytes).hexdigest()
                             goal_id = self.json.unfold_suggestion_line(
                                 function, goal["name"], entry, status, prior_goal_ids)
                             if goal_id is None:
@@ -10736,6 +10762,8 @@ class JsonReport:
         self.read_line, self.shown = read_line, shown  # a line of a source file, a path as the crate's own
         self.out = out or sys.stdout
         self.ids = self.goals = self.errors = 0
+        self.invocation = None
+        self.suggestions = 0
         self.contract_lint = None
         self.body_reports = {}
         self.theorem_resources = None
@@ -10745,6 +10773,11 @@ class JsonReport:
         self.goal_ids = {}  # (crate, function, goal_name) -> unique id in this step, or None if ambiguous
 
     def emit(self, entry):
+        if self.invocation is not None:
+            if entry["reason"] == "prove-finished":
+                entry["unfold_suggestions"] = self.suggestions
+            else:
+                entry["invocation"] = self.invocation
         entry = dict(reason=entry.pop("reason"), version=PROVE_JSON_VERSION, **entry)
         print(json.dumps(entry, ensure_ascii=True, separators=(",", ":")), file=self.out, flush=True)
 
@@ -10799,7 +10832,7 @@ class JsonReport:
         goal_id = self.goal_ids.get((self.crate, function, goal_name))
         if goal_id is None:
             return  # The probe names a goal, but cannot identify an occurrence.
-        self.emit({
+        line = {
             "reason": "unfold-suggestion",
             "provenance": {"probe": "exit_zero" if probe_status == 0 else "remaining_goals_text"},
             "goal_id": goal_id,
@@ -10811,7 +10844,11 @@ class JsonReport:
             "module": entry["module"],
             "file": "proofs/Lib.antt",
             "text": entry["text"],
-        })
+        }
+        if self.invocation is not None:
+            line.update(base_sha256=entry["base_sha256"], probe_sha256=entry["probe_sha256"])
+        self.emit(line)
+        self.suggestions += 1
         return goal_id
 
     def error_line(self, block):
@@ -11842,6 +11879,9 @@ def _prove_json_end(job, wants_json, verdict, exit_status, message=None, foreign
 
 def cmd_prove(args):
     _safe_streams()
+    if getattr(args, "diagnostic_context", False):
+        if getattr(args, "message_format", "human") != "json" or getattr(args, "check_kit", False):
+            die("--diagnostic-context requires --message-format json and project proof steps")
     step_limit = getattr(args, "step_limit", None)
     if step_limit is not None and not 0 < step_limit < 2**64:
         die("--step-limit must be a positive number below 2^64")
@@ -17431,6 +17471,8 @@ def main():
     p.add_argument("--message-format", choices=("human", "json"), default="human",
                    help="json: one JSON object per line on standard output, a line for each open goal "
                    "and a last one for the end (stack/cargo-rattle/PROVE-JSON.md); the status lines stay on stderr")
+    p.add_argument("--diagnostic-context", action="store_true",
+                   help="identify proof steps and bind unfolding suggestions to exact file bytes in JSON")
     p.add_argument("--resource-json", action="store_true",
                    help="include direct checker resource observations on a project theorem refusal in JSON")
     p.add_argument("--tactic-json", action="store_true",

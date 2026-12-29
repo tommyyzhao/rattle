@@ -70,6 +70,35 @@ The driver omits a suggestion if the crate, declaration and goal name do not ide
 one goal in the current compiler step. Omitted blocks do not enter later JSON probes.
 Goal IDs remain unique across the whole run.
 
+### Binding a suggestion to a proof step and file
+
+Use `cargo rattle prove --message-format json --diagnostic-context` for
+the following additional version 1 fields. This option requires project
+proof steps and cannot be used with `--check-kit`.
+
+* Each `goal`, `error` and `unfold-suggestion` has an `invocation` object.
+  Its `step` is a one-based ordinal in this run, including silent steps
+  and kit rechecks. The `command` is the compiler step, such as `theorem`.
+  The boolean `tests` records whether the driver passed `--tests`. Both
+  diagnostic streams share the same invocation. Probes inherit the
+  invocation of the original failed step.
+* Every suggestion has `base_sha256`, the lowercase SHA-256 of the exact
+  bytes of the original snapshot of `proofs/Lib.antt`, or null if the
+  file was absent. An empty file has its own digest. An unreadable or
+  invalid UTF-8 base yields no suggestion. The `probe_sha256` digest covers
+  the full UTF-8 file written for that probe, including earlier blocks.
+* Once a step starts, `prove-finished` includes `unfold_suggestions`, the
+  number of emitted suggestions. Zero can mean no search, no closing
+  probe or no unambiguous link. An absent field means unknown.
+
+Require a terminal line and check the counts before using a suggestion.
+Match the invocation, crate, declaration and name to the preceding goal
+with that ID. Require the earlier suggestion IDs for the same invocation
+in exactly the order listed. Check the original file against the base,
+reconstruct each probe as described above and compare the digest before
+offering an edit. Recheck after editing. These fields describe one file
+and one run. They cannot establish that other proof inputs are unchanged.
+
 An `error` line has `id`, `kind` (`"error"`), `severity` (`"error"` or `"warning"`), `code` (or `null`), `crate`,
 `message` (the first line), `file`, `line` and `column` (or `null`), and `rendered`, the compiler's whole text for it.
 For project steps, `crate` names the crate being checked. A dependency's bodies step names

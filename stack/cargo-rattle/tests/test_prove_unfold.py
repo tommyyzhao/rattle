@@ -351,12 +351,95 @@ class Suggestions(ProveBase):
         goal, sugg, end = lines
         self.assertEqual(end["verdict"], "refused")
         self.assertEqual(sugg["version"], 1)
+        self.assertNotIn("invocation", goal)
+        self.assertNotIn("base_sha256", sugg)
+        self.assertNotIn("probe_sha256", sugg)
+        self.assertNotIn("unfold_suggestions", end)
         self.assertEqual(sugg["goal_id"], goal["id"])
         self.assertEqual(sugg["provenance"], {"probe": "exit_zero"})
         self.assertEqual((sugg["crate"], sugg["declaration"], sugg["name"]), ("demo", "dbl", "returns"))
         self.assertEqual((sugg["spec"], sugg["module"], sugg["file"]),
                          ("beta_spec", "Rattle.demo.specs", "proofs/Lib.antt"))
         self.assertIn("unfolding beta_spec\ndbl-returns known = grind\n", sugg["text"])
+
+    def test_context_requires_project_json(self):
+        pkg = self.make_demo()
+        for options in ([], ["--message-format", "json", "--check-kit"]):
+            probe = ProbeExec(OPEN_SINGLE, accept_spec="beta_spec")
+            status, _, err = self.run_with_probe(pkg, probe, "--diagnostic-context", *options)
+            self.assertNotEqual(status, 0)
+            self.assertIn("--diagnostic-context requires", err)
+            self.assertFalse(probe.calls)
+
+    def test_context_identifies_test_and_normal_steps_and_counts_emitted_blocks(self):
+        pkg = self.make_demo()
+        for tests, step in [(True, 3), (False, 4)]:
+            with self.subTest(tests=tests):
+                probe = ProbeExec(OPEN_SINGLE + "\nwarning: more detail\n", accept_spec="beta_spec",
+                                  fail_tests=tests)
+                status, out, err = self.run_with_probe(pkg, probe, "--message-format", "json",
+                                                       "--diagnostic-context")
+                self.assertEqual(status, 101, err)
+                goal, warning, suggestion, end = map(json.loads, out.splitlines())
+                self.assertEqual(warning["reason"], "error")
+                self.assertEqual(suggestion["goal_id"], goal["id"])
+                for line in (goal, warning, suggestion):
+                    self.assertEqual(line["invocation"], {"step": step, "command": "theorem", "tests": tests})
+                self.assertNotIn("invocation", end)
+                self.assertEqual(end["unfold_suggestions"], 1)
+                self.assertEqual(end["verdict"], "refused")
+
+    def test_context_preserves_the_difference_between_absent_and_empty(self):
+        pkg = self.make_demo({"proofs/Lib.antt": ""})
+        path = pkg / "crates/demo/proofs/Lib.antt"
+        for original in (b"", None):
+            if original is None:
+                path.unlink()
+            probe = ProbeExec(OPEN_SINGLE, accept_spec="beta_spec")
+            status, out, err = self.run_with_probe(pkg, probe, "--message-format", "json",
+                                                   "--diagnostic-context")
+            self.assertEqual(status, 101, err)
+            goal, suggestion, end = map(json.loads, out.splitlines())
+            expected = None if original is None else hashlib.sha256(original).hexdigest()
+            self.assertEqual(suggestion["base_sha256"], expected)
+            self.assertEqual(suggestion["probe_sha256"], hashlib.sha256(suggestion["text"].encode()).hexdigest())
+            self.assertEqual(path.exists(), original is not None)
+            self.assertEqual(end["unfold_suggestions"], 1)
+
+    def test_bad_base_never_yields_a_context_for_replacement_text(self):
+        pkg = self.make_demo()
+        (pkg / "crates/demo/proofs/Lib.antt").write_bytes(b"-- invalid\xff\n")
+        probe = ProbeExec(OPEN_SINGLE, accept_spec="beta_spec")
+        status, out, err = self.run_with_probe(pkg, probe, "--message-format", "json", "--diagnostic-context")
+        self.assertEqual(status, 101, err)
+        goal, end = map(json.loads, out.splitlines())
+        self.assertEqual(goal["reason"], "goal")
+        self.assertEqual(end["unfold_suggestions"], 0)
+        self.assertEqual(probe.probes, [])
+
+    def test_context_reconstructs_each_probe_from_one_base_and_ordered_blocks(self):
+        original = b"mod proofs where\r\nfrom Rattle.demo.specs use beta_spec\r\n\r\n"
+        pkg = self.make_demo()
+        path = pkg / "crates/demo/proofs/Lib.antt"
+        path.write_bytes(original)
+        other = ONLY_OTHER.replace("delta_spec", "beta_spec")
+        probe = ProbeExec(OPEN_SINGLE + "\n" + other, accept_spec="beta_spec",
+                          remaining_err=lambda lib: "" if "other-returns known = grind" in lib else other)
+        status, out, err = self.run_with_probe(pkg, probe, "--message-format", "json", "--diagnostic-context")
+        self.assertEqual(status, 101, err)
+        rows = list(map(json.loads, out.splitlines()))
+        suggestions = [s for s in rows if s["reason"] == "unfold-suggestion"]
+        self.assertEqual(len(suggestions), 2)
+        self.assertEqual(rows[-1]["unfold_suggestions"], len(suggestions))
+        prior, data = [], original
+        for index, row in enumerate(suggestions):
+            self.assertEqual(row["requires_goal_ids"], prior)
+            self.assertEqual(row["base_sha256"], hashlib.sha256(original).hexdigest())
+            data = data.rstrip(b"\r\n") + b"\n\n" + row["text"].encode()
+            self.assertEqual(data, probe.probes[index].encode())
+            self.assertEqual(row["probe_sha256"], hashlib.sha256(data).hexdigest())
+            prior.append(row["goal_id"])
+        self.assertEqual(path.read_bytes(), original)
 
     def test_json_probe_preserves_internal_crlf_and_replaces_trailing_blank_lines(self):
         original = "mod proofs where\r\nfrom Rattle.demo.specs use beta_spec"
@@ -405,11 +488,13 @@ class Suggestions(ProveBase):
 
     def test_json_withholds_a_suggestion_for_duplicate_goal_names(self):
         probe = ProbeExec(OPEN_SINGLE + "\n" + OPEN_SINGLE, accept_spec="beta_spec")
-        status, out, _ = self.run_with_probe(self.make_demo(), probe, "--message-format", "json")
+        status, out, _ = self.run_with_probe(self.make_demo(), probe, "--message-format", "json",
+                                              "--diagnostic-context")
         self.assertEqual(status, 101)
         self.assertTrue(probe.probes)
         lines = [json.loads(line) for line in out.splitlines()]
         self.assertEqual([line["reason"] for line in lines], ["goal", "goal", "prove-finished"])
+        self.assertEqual(lines[-1]["unfold_suggestions"], 0)
         self.assertEqual([line["id"] for line in lines[:-1]], [0, 1])
 
     def test_json_different_locations_do_not_disambiguate_an_unfold_probe(self):

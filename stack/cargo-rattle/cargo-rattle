@@ -7588,8 +7588,8 @@ def _scan_crate(crate, root_folder):
             return
         seen.add(file)
         try:
-            text = file.read_text(encoding="utf-8", errors="replace")
-        except OSError as e:
+            text = file.read_text(encoding="utf-8")
+        except (OSError, UnicodeError) as e:
             scan.problems.append("%s: %s" % (file, e))
             return
         scan.files += 1
@@ -9330,7 +9330,7 @@ class Prove:
         self.older_compiler = None  # the flag that the compiler did not know (see `hint`)
         self.owns_out = False  # the lock of the target folder is held and the folder is ours (set by `run_steps`)
         self.json = None
-        self.assumed = []  # the foreign functions that a `Proved` takes on trust
+        self.foreign_scan = {}  # source observations for the selected proof snapshots
         self.alone = []  # the libraries that no program with a verdict uses: they were proved, and in no program
         self.step_failed = False  # a step ran and said no: the message above it is the compiler's
         self.reporter = JsonReport(self.source_line, self.shown)
@@ -10052,6 +10052,8 @@ class Prove:
         self.alone = [name for name in order if name not in used]
         if self.planned != self.ran or self.ran == 0:
             raise Refused("a step did not run")
+        # Collect evidence while holding the proof lock, from the same views as the steps.
+        self.foreign_scan = {name: _scan_foreign(self.items[name]["crate"]) for name in order}
         self.check_unedited()
         if not self.kit.still_whole():
             for made in results:  # the program of a proof that is refused is not left to be run
@@ -10084,7 +10086,7 @@ class Prove:
                              "features": {c: self.project.crate_features(c) for c in closure},
                              "named": None if any(v is None for v in lists.values()) else lists}
         record = {"format": RECORD_FORMAT, "compiler_sha256": self.kit.data["compiler_sha256"],
-                  "kit_sha256": self.kit.json_sha, "programs": entries}
+                  "kit_sha256": self.kit.json_sha, "programs": entries, "foreign_scan": self.foreign_scan}
         if self.cache is not None and self.cache.reused:
             record["reused"] = self.cache.reused  # steps that took what an earlier run kept (see `status`)
         tmp = self.out / (RECORD_FILE + ".tmp")
@@ -10122,14 +10124,18 @@ class Prove:
               file=sys.stderr)
         if source_dialect(self.project.folder) == "rust":
             print(RUST_DIALECT_NOTE, file=sys.stderr)
-        self.assumed = _foreign_assumed(self.project, self.args)
-        if self.assumed:
-            many = len(self.assumed) != 1
+        assumed = _observed_foreign(self.foreign_scan)
+        if assumed:
+            many = len(assumed) != 1
             print("note: proved up to assumptions: %d foreign function%s (%s) %s taken on trust, as the contract that "
                   "is stated for %s says; `cargo rattle status` lists them"
-                  % (len(self.assumed), "s" if many else "", ", ".join(self.assumed[:3])
-                     + (", ..." if len(self.assumed) > 3 else ""), "are" if many else "is", "them" if many else "it"),
+                  % (len(assumed), "s" if many else "", ", ".join(assumed[:3])
+                     + (", ..." if len(assumed) > 3 else ""), "are" if many else "is", "them" if many else "it"),
                   file=sys.stderr)
+        gaps = [name for name, scan in self.foreign_scan.items() if scan["state"] != "observed"]
+        if gaps:
+            print("warning: foreign function scan incomplete for %s. The proof may depend on additional "
+                  "assumptions." % ", ".join(gaps), file=sys.stderr)
         if self.alone:
             print("note: %s. Some checks run only on a whole program, so rely on a library's contracts through a "
                   "program that is proved." % (
@@ -10378,7 +10384,7 @@ class JsonReport:
         self.ids += 1
         self.errors += 1
 
-    def finish(self, verdict, exit_status, message=None, assumed=None, alone=None, compiler_returncode=None):
+    def finish(self, verdict, exit_status, message=None, foreign_scan=None, alone=None, compiler_returncode=None):
         line = {"reason": "prove-finished", "verdict": verdict, "exit_status": exit_status,
                 "goals": self.goals, "errors": self.errors, "message": message}
         if compiler_returncode is not None:
@@ -10390,8 +10396,11 @@ class JsonReport:
             # A compiler limit may be unrelated to the requested kernel step budget.
             line["resource_limit"] = {"source": "compiler", "cause": "unknown", "unit": None,
                                       "limit": None, "used": None}
-        if assumed:  # `proved` is up to these: their contracts are axioms (see `status`)
-            line["assumed"] = assumed
+        if foreign_scan is not None:
+            line["foreign_scan"] = foreign_scan
+            assumed = _observed_foreign(foreign_scan)
+            if assumed:
+                line["assumed"] = assumed
         if alone:  # `proved` says less of these: no program that was proved uses them
             line["alone"] = alone
         self.emit(line)
@@ -11335,24 +11344,32 @@ def _unfold_closed(status, out_text, err_text, function, goal_name):
     return saw_goal_block and (function, goal_name) not in remaining
 
 
-def _foreign_assumed(project, args):
-    """The names of the foreign functions that a proof of PROJECT takes on trust (what `status` lists as
-    `assumed, not proved`), or [] when none, or when they cannot be read."""
+def _scan_foreign(crate):
+    """Record what a source scan saw. It cannot certify the expanded program."""
     try:
-        report = status_report(project, target_dir(project, args), compiler=getattr(args, "compiler", None))
-        return [a["name"] for a in report["assumptions"]]
-    except (OSError, ValueError, KeyError, IndexError, SystemExit):
-        return []
+        scan = _scan_crate(crate, crate.folder)
+        if scan.files:
+            names = ["::".join(fn.path) for fn in sorted(scan.functions, key=lambda f: (f.file, f.line))
+                     if fn.kind == "foreign"]
+            return {"state": "incomplete" if scan.problems or scan.macros else "observed",
+                    "names": names, "macros": scan.macros, "problems": len(scan.problems)}
+    except (OSError, ValueError, KeyError, IndexError, RecursionError, SystemExit):
+        pass
+    return {"state": "unavailable", "names": None, "macros": None, "problems": None}
 
 
-def _prove_json_end(job, wants_json, verdict, exit_status, message=None, assumed=None, alone=None,
+def _observed_foreign(scans):
+    return [name for scan in scans.values() for name in (scan["names"] or [])]
+
+
+def _prove_json_end(job, wants_json, verdict, exit_status, message=None, foreign_scan=None, alone=None,
                     compiler_returncode=None):
     """The last line of `--message-format json`, whatever way `prove` ended. A command that stopped before
     its steps (no proof kit, a bad setting) has no job to count with, and still says how it ended."""
     if not wants_json:
         return
     report = job.json if job is not None and job.json is not None else JsonReport(None, str)
-    report.finish(verdict, exit_status, message, assumed, alone, compiler_returncode)
+    report.finish(verdict, exit_status, message, foreign_scan, alone, compiler_returncode)
 
 
 def cmd_prove(args):
@@ -11401,7 +11418,7 @@ def cmd_prove(args):
         if job is not None and job.lock is not None:
             job.lock.close()  # the lock is only for the steps
     job.finish(order, results)  # first: it finds out what the proof takes on trust
-    _prove_json_end(job, wants_json, "proved", 0, assumed=job.assumed, alone=job.alone)
+    _prove_json_end(job, wants_json, "proved", 0, foreign_scan=job.foreign_scan, alone=job.alone)
 
 
 def exit_text(code):

@@ -120,7 +120,37 @@ An ordinary child exit of 102 follows the usual refusal path with driver status 
 `verdict` is `"proved"`, `"refused"` (a step failed: goals or errors came before), `"timed_out"` (a step ran for
 more than an hour) or `"failed"` (`prove` could not start or was stopped: `message` says why). `exit_status` is
 the status of `cargo rattle prove`. `goals` and `errors` count the lines above. Nothing is proved unless the verdict
-is `"proved"`; a stream that ends with no `prove-finished` line was cut off. When the verdict is `"proved"` and the program declares foreign functions, the line also has `assumed`, the names of those functions: a proof is then "proved up to assumptions", as `status` says, because the contracts of foreign functions are taken on trust. Without foreign functions the key is not there. `alone` names the libraries that were proved and that no proved program uses: some checks run only on a whole program, so a yes says less of them. It is there only if there is one. `--check-kit` prints no JSON.
+is `"proved"`. A stream with no `prove-finished` line was cut off.
+`alone` names the libraries that were proved and that no proved program uses. Some
+checks run only on a whole program, so a yes says less of those libraries. The key
+is present only when there is such a library. `--check-kit` prints no JSON.
+
+### Foreign declarations
+
+On a successful run this fork includes `foreign_scan` in the final line and in
+`target/prove/record.json`. It maps each selected project crate and its project
+dependencies to observations from the source copies used by the proof steps.
+It includes libraries proved alone. It excludes unrelated workspace members.
+The scope is the union for the run, without any claim about call reachability.
+
+| `state` | Meaning |
+|---|---|
+| `observed` | The source scanner read the crate without reporting problems or skipped item macros. |
+| `incomplete` | The scanner encountered problems or macros and kept the names it could read. |
+| `unavailable` | The scanner could not read the root or failed. All three other fields are null. |
+
+`names` lists qualified foreign function names in source order by file and line.
+`problems` counts reported scan problems. `macros` counts macro definitions and
+item calls skipped by the scanner. The existing `assumed` list combines the
+observed names across crates and is omitted when no names were found. Foreign
+contracts are taken on trust. The driver warns on stderr about incomplete or
+unavailable scans without changing the proof verdict.
+
+Treat missing scan data on older version 1 streams as unknown. A consumer
+requiring a complete inventory must reject missing, incomplete or unavailable
+evidence. Even `observed` with empty `names` cannot certify purity. This lexical
+scan has no compiler-expanded inventory, configuration filtering or accounting
+for other assumptions such as axioms and builtin reads.
 
 For a whole-program check, require the expected nonempty set of program names in
 `target/prove/record.json` under `programs` from the same successful run.

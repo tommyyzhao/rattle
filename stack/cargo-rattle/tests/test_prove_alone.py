@@ -57,7 +57,11 @@ class Alone(test_prove.ProveBase):
         self.assertEqual(last["reason"], "prove-finished")
         self.assertEqual(last["verdict"], "proved")
         self.assertEqual(last["alone"], ["sift"])
-        self.assertEqual(json.loads(record.read_text())["programs"], {})
+        saved = json.loads(record.read_text())
+        self.assertEqual(saved["programs"], {})
+        self.assertEqual(saved["foreign_scan"], last["foreign_scan"])
+        self.assertEqual(set(last["foreign_scan"]), {"sift"})
+        self.assertEqual(last["foreign_scan"]["sift"]["state"], "observed")
 
 
 if __name__ == "__main__":

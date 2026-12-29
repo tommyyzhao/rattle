@@ -351,18 +351,66 @@ class Ending(JsonBase):
         self.assertEqual(status, 0, err)
         (end,) = lines_of(out)
         self.assertEqual(end, {"reason": "prove-finished", "version": 1, "verdict": "proved", "exit_status": 0,
+                               "foreign_scan": {"mid": {"state": "observed", "names": [],
+                                                        "macros": 0, "problems": 0}},
                                "goals": 0, "errors": 0, "message": None})
         self.assertIn("Proved `mid`", err)  # the status lines stay where they were
 
     def test_a_proof_of_a_program_with_foreign_functions_says_that_it_rests_on_them(self):
-        with mock.patch.object(cargo_rattle, "_foreign_assumed", lambda project, args: ["getpid", "write"]):
+        self.source('unsafe extern "C" { pub fn getpid() -> i32; pub fn write(); }\nfn main() {}\n',
+                    "crates/mid/src/main.rt")
+        status, out, err = self.json()
+        self.assertEqual(status, 0, err)
+        (end,) = lines_of(out)
+        self.assertEqual(end["verdict"], "proved")
+        self.assertEqual(end["assumed"], ["mid::getpid", "mid::write"])
+        self.assertEqual(end["foreign_scan"]["mid"]["names"], end["assumed"])
+        status, out, err = self.prove(self.pkg)
+        self.assertIn("proved up to assumptions: 2 foreign functions (mid::getpid, mid::write) are taken on trust", err)
+
+    def test_proof_scans_selected_snapshots_and_retains_partial_results(self):
+        self.pkg = self.package(self.work / "selected", {
+            "app": ("bin", ["std", "sys"], {}),
+            "sys": ("lib", ["std"], {"src/lib.rt": 'mod missing;\nunsafe extern "C" { pub fn f(); }\n'}),
+            "spare": ("lib", ["std"], {"src/lib.rt": 'unsafe extern "C" { pub fn unused(); }\n'}),
+        })
+        with mock.patch.object(cargo_rattle, "_scan_crate", wraps=cargo_rattle._scan_crate) as scan:
+            status, out, err = self.json("--bin", "app")
+        self.assertEqual(status, 0, err)
+        end = lines_of(out)[-1]
+        self.assertEqual(end["assumed"], ["sys::f"])
+        evidence = end["foreign_scan"]
+        self.assertEqual(set(evidence), {"sys", "app"})
+        self.assertEqual(evidence["sys"], {"state": "incomplete", "names": ["sys::f"],
+                                           "macros": 0, "problems": 1})
+        self.assertIn("foreign function scan incomplete", err)
+        for call in scan.call_args_list:
+            crate = call.args[0]
+            self.assertEqual(crate.folder, self.pkg / "target/prove/in" / crate.name)
+        record = json.loads((self.pkg / "target/prove/record.json").read_text())
+        self.assertEqual(record["foreign_scan"], evidence)
+
+    def test_library_scan_failure_is_not_an_empty_inventory(self):
+        self.pkg = self.package(self.work / "solo", {"solo": ("lib", ["std"], {})})
+        for exc in (OSError("read failed"), ValueError("bad input"), SystemExit(1)):
+            with self.subTest(error=exc), mock.patch.object(cargo_rattle, "_scan_crate", side_effect=exc):
+                status, out, err = self.json()
+                self.assertEqual(status, 0, err)
+                end = lines_of(out)[-1]
+                self.assertEqual(end["alone"], ["solo"])
+                self.assertEqual(end["foreign_scan"], {"solo": {"state": "unavailable", "names": None,
+                                                               "macros": None, "problems": None}})
+                self.assertIn("foreign function scan incomplete", err)
+
+    def test_macro_or_unreadable_text_cannot_report_a_clean_scan(self):
+        source = self.pkg / "crates/mid/src/main.rt"
+        for data in (b"make_items!();\nfn main() {}\n", b"fn main() {} // \xff\n"):
+            source.write_bytes(data)
             status, out, err = self.json()
             self.assertEqual(status, 0, err)
-            (end,) = lines_of(out)
-            self.assertEqual(end["verdict"], "proved")
-            self.assertEqual(end["assumed"], ["getpid", "write"])
-            status, out, err = self.prove(self.pkg)
-        self.assertIn("proved up to assumptions: 2 foreign functions (getpid, write) are taken on trust", err)
+            scan = lines_of(out)[-1]["foreign_scan"]["mid"]
+            self.assertNotEqual(scan["state"], "observed")
+            self.assertIn("foreign function scan incomplete", err)
 
     def test_a_proof_with_no_foreign_function_says_nothing_of_assumptions(self):
         status, out, err = self.json()

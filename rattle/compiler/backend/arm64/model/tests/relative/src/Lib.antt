@@ -51,7 +51,7 @@ trace (event ∷ rest) s done = elim (decode (load 4 s.registers.pc s.bytes)) [
   | none ↦ false
   | some i ↦
       is_predictable i
-      && sp_ok s.registers.sp i
+      && sp_ok s.registers i
       && matches event s.registers.pc (access_of i s.registers)
       && trace rest (execute i s) done
 ]

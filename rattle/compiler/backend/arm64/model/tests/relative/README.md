@@ -10,7 +10,9 @@ The single-template traces stop at the transfer. With displacement −4 a jump t
 
 [Alignment.antt](src/Alignment.antt) adds a premise to this test harness for runs with SP alignment checking enabled. A register-based memory operation using SP requires the incoming SP to be a multiple of 16. Scalar loads and stores using a base below 31 meet this premise for any SP. The test distinguishes SP from register 31 used for data or an index. A two-store trace shows why the premise must be checked again after writeback, even if the next effective address is aligned.
 
-This premise covers the current register-based accesses in `Arm64.Execute.access_of`. Review the classification when adding instructions. It leaves the compiler's `Chip.IsNext` and the trusted processor model unchanged. The checks fix the placement, initial registers, memory and templates. They do not establish a correspondence with every assembler output, a valid linked image, or a complete process run.
+The trace accepts an instruction without an explicit alignment rule only when `Arm64.Execute.access_of` reports no data access. A new modeled read, write or update therefore needs a rule before it can pass a trace. The PC-relative literal read has an explicit exemption because it uses the program counter. Review the existing rules when changing an instruction's operands or memory behavior.
+
+This premise leaves the compiler's `Chip.IsNext` and the trusted processor model unchanged. The checks fix the placement, initial registers, memory and templates. They do not establish a correspondence with every assembler output, a valid linked image, or a complete process run.
 
 ## Which address does a switch select?
 

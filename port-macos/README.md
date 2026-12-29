@@ -72,6 +72,9 @@ The seed came from the x86-64 bootstrap, which takes hours in Docker: `stage1.sh
 
 ## Tests
 
+- `python3 check-o3.py programs/linux/signals` waits for the fixture's exact
+  readiness line before sending TERM. Each generator must exit normally with
+  status 15. Run `python3 test-signal-runner.py` for the protocol controls.
 - `samples-mac.sh` compares the programs in `tests/first_programs` with their expected output.
 - `differ.py` compiles test programs both natively and for x86-64 Linux, runs both, and compares them. It needs Docker. Of 748 programs, 10 differ: 5 use calls or socket options that are only Linux's, 2 don't run under Rosetta, and 3 depend on the type depth, on where pages lie or on multicast.
 - `prover-mac.sh` runs the prover's own tests, in `tests/prover`.

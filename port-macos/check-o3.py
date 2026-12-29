@@ -4,6 +4,7 @@
 which isn't, runs both, and compares their output and how they end. It needs build/rattle-a64, and no other machine."""
 import glob, os, re, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
+from signal_test import run_signals
 here = os.path.dirname(os.path.realpath(__file__)); tests = os.path.realpath(f"{here}/../rattle/tests")
 args = sys.argv[1:]
 allow_skipped = "--allow-skipped" in args
@@ -21,6 +22,7 @@ if not roots:
 VARIES = re.compile(rb"0x[0-9a-f]{6,}|\d+(\.\d+)?(ns|us|ms|s)\b")
 # Two threads of it print with no lock, so its bytes come in any order.
 IN_ANY_ORDER = "programs/printers/src/main.rt"
+SIGNALS = "programs/linux/signals/src/main.rt"
 
 def one(root):
     with tempfile.TemporaryDirectory() as to:
@@ -30,7 +32,15 @@ def one(root):
             b = subprocess.run([f"{here}/compile.sh", *([level] if level else []), root, exe], capture_output=True, text=True, env=ENV)
             if b.returncode: return "skipped" if not ends else "DIFFERS", (b.stderr.strip().splitlines() or ["?"])[0]
             os.makedirs(f"{exe}.d")
-            try: r = subprocess.run([exe], capture_output=True, stdin=subprocess.DEVNULL, timeout=60, cwd=f"{exe}.d")
+            try:
+                if os.path.relpath(root, tests) == SIGNALS:
+                    # The declared test waits for TERM after printing its readiness line.
+                    with open(os.path.join(tests, "programs/linux/signals/output"), "rb") as f:
+                        r = run_signals([exe, f"{exe}.d"], f"{exe}.d", f.read())
+                else:
+                    r = subprocess.run([exe], capture_output=True, stdin=subprocess.DEVNULL, timeout=60, cwd=f"{exe}.d")
+            except ValueError as error:
+                return "DIFFERS", f"{level or '-O3'}: {error}"
             except subprocess.TimeoutExpired: return "skipped" if not ends else "DIFFERS", "takes over a minute"
             text = bytes(sorted(r.stdout)) if root.endswith(IN_ANY_ORDER) else VARIES.sub(b"", r.stdout)
             ends.append((r.returncode, text, VARIES.sub(b"", r.stderr)))

@@ -47,6 +47,14 @@ to a separate file and review the differences. Keep the requested name list
 under independent review. A new declaration outside this list is not
 automatically selected.
 
+The exporter hashes inputs and processes checker output in 64 KiB chunks.
+It keeps the ordered names and digests in memory and stages the canonical
+JSON in a private temporary file. Allow temporary space for the input copies,
+the escaped manifest and any large shared report prefix. Both checker runs,
+the final input checks and any requested digest comparison must succeed
+before the exporter copies the candidate to stdout. Check the exit status
+even when saving the output to a file. A write failure can leave a partial copy.
+
 ## Format and scope
 
 One UTF-8 JSON object, schema `rattle.core-statements.v1`, records the following.

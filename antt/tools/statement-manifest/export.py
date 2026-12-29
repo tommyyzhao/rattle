@@ -3,15 +3,18 @@
 """Capture named antt-core statements and their dependencies for review."""
 
 import argparse
+import codecs
+from contextlib import contextmanager
 import hashlib
-import io
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
 
 
+CHUNK = 64 * 1024
 SCHEMA = "rattle.core-statements.v1"
 
 
@@ -23,80 +26,133 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def batch_statements(data, names):
-    """Recover the exact standalone hash reports without parsing their text."""
-    stream = io.BytesIO(data)
-    if stream.readline() != b"antt-core.batch-hashes.v1\n":
+def file_digest(path, copy=None):
+    hasher = hashlib.sha256()
+    with path.open("rb") as source:
+        for chunk in iter(lambda: source.read(CHUNK), b""):
+            hasher.update(chunk)
+            if copy is not None:
+                copy.write(chunk)
+    return hasher.hexdigest()
+
+
+def json_text(chunks, output, hasher=None):
+    """Write the inside of a JSON string. Reject incomplete UTF-8 at the end of each field."""
+    decoder = codecs.getincrementaldecoder("utf-8")()
+    nonempty = False
+    for chunk in chunks:
+        if hasher is not None:
+            hasher.update(chunk)
+        nonempty = nonempty or bool(chunk.strip())
+        output.write(json.encoder.encode_basestring(decoder.decode(chunk))[1:-1].encode("utf-8"))
+    decoder.decode(b"", final=True)  # strict UTF-8 has no pending output at a valid boundary
+    return nonempty
+
+
+def batch_statements(stream, names, output):
+    """Write canonical statement rows to private storage and retain only the review identities."""
+    if stream.readline(64) != b"antt-core.batch-hashes.v1\n":
         raise ValueError("expected antt-core.batch-hashes.v1")
 
-    def field(kind):
+    def field(kind, expected_size=None):
         header = stream.readline(64)
         tag, _, length = header.rstrip(b"\n").partition(b" ")
         if tag != kind or not header.endswith(b"\n") or not length.isdigit():
             raise ValueError(f"expected a {kind.decode()} frame")
-        size = int(length)
-        if not 0 < size <= len(data):
+        remaining = int(length)
+        if not remaining or (expected_size is not None and remaining != expected_size):
             raise ValueError("invalid batch field size")
-        payload = stream.read(size)
-        if len(payload) != size or stream.read(1) != b"\n":
+        while remaining:
+            chunk = stream.read(min(CHUNK, remaining))
+            if not chunk:
+                raise ValueError("incomplete batch field")
+            remaining -= len(chunk)
+            yield chunk
+        if stream.read(1) != b"\n":
             raise ValueError("incomplete batch field")
-        return payload
 
-    prefix = b"".join(field(tag) + b"\n" for tag in (b"kernel", b"kernel", b"checked", b"native"))
-    statements = []
-    for name in names:
-        if field(b"name") != name.encode():
-            raise ValueError(f"expected batch evidence for {name!r}")
-        evidence = prefix + field(b"evidence") + b"\npassed\n"
-        statements.append({"name": name, "sha256": digest(evidence), "evidence": evidence.decode("utf-8")})
-    if stream.read() != b"passed\n":
-        raise ValueError("expected exactly one final batch pass")
-    return statements
+    identities = []
+    with tempfile.SpooledTemporaryFile(max_size=CHUNK) as prefix:
+        common = hashlib.sha256()
+        for tag in (b"kernel", b"kernel", b"checked", b"native"):
+            json_text(field(tag), prefix, common)
+            common.update(b"\n")
+            prefix.write(b"\\n")
+        output.write(b"[")
+        for name in names:
+            requested = name.encode()
+            if b"".join(field(b"name", len(requested))) != requested:
+                raise ValueError(f"expected batch evidence for {name!r}")
+            if identities:
+                output.write(b",")
+            output.write(b'{"evidence":"')
+            prefix.seek(0)
+            shutil.copyfileobj(prefix, output, CHUNK)
+            report = common.copy()
+            json_text(field(b"evidence"), output, report)
+            report.update(b"\npassed\n")
+            sha = report.hexdigest()
+            output.write(b'\\npassed\\n","name":' + encode(name) + b',"sha256":' + encode(sha) + b'}')
+            identities.append([name, sha])
+        if stream.read(8) != b"passed\n":
+            raise ValueError("expected exactly one final batch pass")
+        output.write(b"]")
+    return identities
 
 
-def snapshot(args):
+def snapshot(args, output):
     names = sorted(args.show)
     if len(set(names)) != len(names) or any(not name.strip() for name in names):
         raise ValueError("each --show name must be nonempty and unique")
     if not args.package.strip():
         raise ValueError("expected a nonempty package identity")
     checker = args.checker.resolve(strict=True)
-    checker_hash = digest(checker.read_bytes())
+    checker_hash = file_digest(checker)
     inputs = []
     with tempfile.TemporaryDirectory(prefix="antt-statements-") as temp:
-        # Give every invocation the same ordered bytes and stable relative paths.
         files = []
         for index, path in enumerate(args.inputs):
             if not path.name.endswith(".core.antt") or not path.is_file():
                 raise ValueError(f"expected a .core.antt file: {path}")
-            data = path.read_bytes()
             files.append(f"{index}.core.antt")
-            (Path(temp) / files[-1]).write_bytes(data)
-            inputs.append({"file": path.name, "sha256": digest(data)})
+            with (Path(temp) / files[-1]).open("wb") as copy:
+                inputs.append({"file": path.name, "sha256": file_digest(path, copy)})
 
+        @contextmanager
         def show(*options):
             command = [checker, "--kernel", "both", *options]
             for name in names:
                 command.extend(["--show", name])
-            result = subprocess.run(command + files, cwd=temp, stdout=subprocess.PIPE)
-            if result.returncode or not result.stdout.strip():
-                raise ValueError(f"antt-core did not complete the export (status {result.returncode})")
-            return result.stdout
+            with subprocess.Popen(command + files, cwd=temp, stdout=subprocess.PIPE) as process:
+                yield process.stdout
+            if process.returncode:
+                raise ValueError(f"antt-core did not complete the export (status {process.returncode})")
 
-        # Keep the full and hash-only checking policies separate. Neither
-        # process may publish a manifest on its own, even with partial output.
-        listing = show().decode("utf-8")
-        statements = batch_statements(show("--batch-hashes"), names)
-    if digest(checker.read_bytes()) != checker_hash:
+        # Canonical key order places the set digest before the rows that determine it.
+        # Reserve its fixed width in the private candidate and fill it after both checks.
+        output.write(b'{"checker_sha256":' + encode(checker_hash) + b',"inputs":' + encode(inputs))
+        output.write(b',"kernel_request":"both","listing":"')
+        with show() as report:
+            if not json_text(iter(lambda: report.read(CHUNK), b""), output):
+                raise ValueError("empty statement listing")
+        output.write(b'","package":' + encode(args.package) + b',"schema":' + encode(SCHEMA))
+        output.write(b',"set_sha256":"')
+        position = output.tell()
+        output.write(b"0" * 64 + b'","statements":')
+        with show("--batch-hashes") as report:
+            identities = batch_statements(report, names, output)
+        output.write(b"}\n")
+    if file_digest(checker) != checker_hash:
         raise ValueError("checker changed during export")
     for path, entry in zip(args.inputs, inputs):
-        if digest(path.read_bytes()) != entry["sha256"]:
+        if file_digest(path) != entry["sha256"]:
             raise ValueError(f"input changed during export: {path}")
-    identity = {"schema": SCHEMA, "package": args.package,
-                "statements": [[s["name"], s["sha256"]] for s in statements]}
-    return {"schema": SCHEMA, "package": args.package, "checker_sha256": checker_hash,
-            "inputs": inputs, "kernel_request": "both", "statements": statements,
-            "set_sha256": digest(encode(identity)), "listing": listing}
+    identity = {"schema": SCHEMA, "package": args.package, "statements": identities}
+    set_hash = digest(encode(identity))
+    if args.expect is not None and set_hash != args.expect:
+        raise ValueError(f"statement set differs from the reviewed set (got {set_hash})")
+    output.seek(position)
+    output.write(set_hash.encode("ascii"))
 
 
 def main():
@@ -108,10 +164,10 @@ def main():
     parser.add_argument("inputs", nargs="+", type=Path, help="ordered core texts")
     args = parser.parse_args()
     try:
-        manifest = snapshot(args)
-        if args.expect is not None and manifest["set_sha256"] != args.expect:
-            raise ValueError(f"statement set differs from the reviewed set (got {manifest['set_sha256']})")
-        sys.stdout.buffer.write(encode(manifest) + b"\n")
+        with tempfile.TemporaryFile() as candidate:
+            snapshot(args, candidate)
+            candidate.seek(0)
+            shutil.copyfileobj(candidate, sys.stdout.buffer, CHUNK)
     except (OSError, ValueError) as error:
         sys.exit(f"statement export failed: {error}")
 

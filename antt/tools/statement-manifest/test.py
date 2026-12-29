@@ -3,6 +3,7 @@
 """Run with a built antt-core executable as the only argument."""
 
 import hashlib
+import io
 import json
 from pathlib import Path
 import subprocess
@@ -10,11 +11,20 @@ import sys
 import tempfile
 import unittest
 
-from export import batch_statements
+from export import CHUNK, batch_statements, encode
 
 
 HERE = Path(__file__).resolve().parent
 SOURCE = (HERE / "example.core.antt").read_text(encoding="utf-8")
+
+
+def read_batch(data, names):
+    output = io.BytesIO()
+    identities = batch_statements(io.BytesIO(data), names, output)
+    rows = json.loads(output.getvalue())
+    if identities != [[row["name"], row["sha256"]] for row in rows]:
+        raise AssertionError("review identity differs from exported rows")
+    return rows
 
 
 class StatementManifest(unittest.TestCase):
@@ -41,6 +51,7 @@ class StatementManifest(unittest.TestCase):
     def test_order_and_identity(self):
         raw = self.export()
         doc = json.loads(raw)
+        self.assertEqual(raw, encode(doc) + b"\n")
         self.assertEqual(doc["schema"], "rattle.core-statements.v1")
         self.assertEqual([row["name"] for row in doc["statements"]], ["all", "claim"])
         self.assertEqual(raw, self.export(names=("all", "claim"), expect=doc["set_sha256"]))
@@ -104,7 +115,7 @@ class StatementManifest(unittest.TestCase):
             core = [CHECKER, "--kernel", "both"]
             args = [arg for name in names for arg in ("--show", name)]
             raw = subprocess.check_output([*core, "--batch-hashes", *args, path], timeout=60)
-            for item in batch_statements(raw, names):
+            for item in read_batch(raw, names):
                 separate = subprocess.check_output(
                     [*core, "--hashes", "--show", item["name"], path], timeout=60)
                 self.assertEqual(item["evidence"].encode(), separate)
@@ -119,16 +130,63 @@ class StatementManifest(unittest.TestCase):
         names = ["all", "claim"]
         raw = subprocess.check_output([CHECKER, "--kernel", "both", "--batch-hashes",
                                        "--show", "all", "--show", "claim", HERE / "example.core.antt"], timeout=60)
-        self.assertEqual(len(batch_statements(raw, names)), 2)
+        self.assertEqual(len(read_batch(raw, names)), 2)
         for end in range(len(raw)):
             with self.assertRaises(ValueError):
-                batch_statements(raw[:end], names)
+                read_batch(raw[:end], names)
         for data in (raw + b"passed\n", raw.replace(b"claim\n", b"other\n", 1),
+                     raw.replace(b"evidence ", b"evidence 999999999999999999999", 1),
                      raw.replace(b"name 3\n", b"name 4\n", 1), raw.replace(b".v1\n", b".v2\n", 1)):
             with self.assertRaises(ValueError):
-                batch_statements(data, names)
+                read_batch(data, names)
         with self.assertRaises(ValueError):
-            batch_statements(raw, names[::-1])
+            read_batch(raw, names[::-1])
+
+    def test_streaming_canonical_bytes_and_late_failures(self):
+        def frame(tag, data):
+            return tag + b" " + str(len(data)).encode() + b"\n" + data + b"\n"
+
+        name = 'a"\nθέμα'
+        # Split a four-byte character, escape control bytes, and spill the common prefix.
+        body = b"x" * (CHUNK - 1) + '🌐∀\x00\t\n"\\'.encode()
+        common = [(b"kernel", body), (b"kernel", b"k"), (b"checked", b"c"), (b"native", b"n")]
+        prefix = b"antt-core.batch-hashes.v1\n" + b"".join(frame(*pair) for pair in common)
+        prefix += frame(b"name", name.encode())
+        batch = prefix + frame(b"evidence", body) + b"passed\n"
+        evidence = b"".join(value + b"\n" for _, value in common) + body + b"\npassed\n"
+        sha = hashlib.sha256(evidence).hexdigest()
+        identity = {"schema": "rattle.core-statements.v1", "package": "demo", "statements": [[name, sha]]}
+        with tempfile.TemporaryDirectory() as folder:
+            checker = Path(folder) / "checker"
+            checker.write_text("""#!/bin/sh
+cd "$(dirname "$0")" || exit 1
+case "$3" in
+    --batch-hashes) cat batch || exit 1; exit "$(cat status)";;
+    *) cat listing || exit 1; exit "$(cat listing_status)";;
+esac
+""")
+            checker.chmod(0o700)
+            source = HERE / "example.core.antt"
+            command = [sys.executable, HERE / "export.py", "--checker", checker, "--package", "demo",
+                       "--show", name, source]
+            expected = dict(identity, inputs=[{"file": source.name, "sha256": hashlib.sha256(source.read_bytes()).hexdigest()}],
+                            checker_sha256=hashlib.sha256(checker.read_bytes()).hexdigest(), kernel_request="both",
+                            set_sha256=hashlib.sha256(encode(identity)).hexdigest(), listing=body.decode(),
+                            statements=[{"name": name, "sha256": sha, "evidence": evidence.decode()}])
+            for listing, data, status in [(body, batch, 0), (body, batch, 1), (body, batch, -1), (body, batch + b"!", 0),
+                                          (b" \t\n", batch, 0), (body + b"\xf0", batch, 0),
+                                          (body, prefix + frame(b"evidence", body + b"\xf0") + b"passed\n", 0)]:
+                (Path(folder) / "listing").write_bytes(listing)
+                (Path(folder) / "batch").write_bytes(data)
+                (Path(folder) / "status").write_text(str(int(status > 0)))
+                (Path(folder) / "listing_status").write_text(str(int(status < 0)))
+                result = subprocess.run(command, capture_output=True, timeout=20)
+                if listing == body and data == batch and status == 0:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout, encode(expected) + b"\n")
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(result.stdout, b"")
 
 
 if __name__ == "__main__":

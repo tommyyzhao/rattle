@@ -4,6 +4,9 @@ import hashlib
 import json
 from pathlib import Path
 import runpy
+import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -60,6 +63,91 @@ class ExportTests(unittest.TestCase):
             for kind in ("interface", "codegen-interface"):
                 (build / f"{crate}.{kind}").write_bytes(crate.encode())
         return build
+
+    def snapshot(self, build, name):
+        folder = self.root / name
+        folder.mkdir()
+        for source in self.root.glob("*.jsonl"):
+            shutil.copyfile(source, folder / source.name)
+        with mock.patch("subprocess.check_output", return_value="rattle"), mock.patch("subprocess.run"):
+            contracts["export"](build, folder)
+        return folder
+
+    def test_trait_change_reaches_unchanged_implementation(self):
+        build = self.build_inputs()
+        old = self.snapshot(build, "old")
+        self.write("core", dict(self.method, clauses=[dict(inherited=False, text="changed")]))
+        new = self.snapshot(build, "new")
+        self.assertEqual((old / "std.jsonl").read_bytes(), (new / "std.jsonl").read_bytes())
+        diff = contracts["compare"](old, new)
+        self.assertEqual(diff["changed_streams"], ["core"])
+        self.assertEqual([(r["path"], r["change"], r["changed_declarations"]) for r in diff["records"]],
+                         [(self.method["path"], "modified", []),
+                          (self.impl["path"], "inherited", [self.method["path"]])])
+        for label, folder in [("old", old), ("new", new)]:
+            self.assertEqual(diff[label + "_manifest_sha256"],
+                             hashlib.sha256((folder / "manifest.json").read_bytes()).hexdigest())
+
+    def test_replacement_and_reordering(self):
+        build = self.build_inputs()
+        other = dict(self.impl, path="std::other::check")
+        self.write("std", self.impl, other)
+        old = self.snapshot(build, "old")
+        self.write("std", other, self.impl)
+        reordered = contracts["compare"](old, self.snapshot(build, "reordered"))
+        self.assertEqual(reordered["records"], [])
+        self.assertEqual(reordered["changed_streams"], ["std"])
+        self.assertTrue(reordered["review_required"])
+        self.write("std", self.impl, dict(other, path="std::second::check"))
+        replaced = contracts["compare"](old, self.snapshot(build, "replaced"))
+        self.assertEqual([(r["path"], r["change"]) for r in replaced["records"]],
+                         [("std::other::check", "removed"), ("std::second::check", "added")])
+
+    def test_comparison_exit_status_and_stale_manifest(self):
+        build = self.build_inputs()
+        old = self.snapshot(build, "old")
+        (build / "rattle").write_bytes(b"changed tool")
+        new = self.snapshot(build, "new")
+
+        def run(folder):
+            return subprocess.run([sys.executable, contracts["__file__"], "--compare", old, folder],
+                                  capture_output=True, timeout=10)
+
+        equal = run(old)
+        self.assertEqual(equal.returncode, 0, equal.stderr)
+        self.assertFalse(json.loads(equal.stdout)["review_required"])
+        changed = run(new)
+        self.assertEqual(changed.returncode, 1, changed.stderr)
+        self.assertEqual(json.loads(changed.stdout)["changed_streams"], [])
+        self.assertTrue(json.loads(changed.stdout)["review_required"])
+        stream = new / "core.jsonl"
+        stream.write_bytes(stream.read_bytes().replace(b'"ok"', b'"no"'))
+        invalid = run(new)
+        self.assertEqual(invalid.returncode, 2)
+        self.assertIn(b"manifest does not match", invalid.stderr)
+        self.assertEqual(invalid.stdout, b"")
+
+    def test_invalid_manifest_never_compares_equal_to_itself(self):
+        folder = self.snapshot(self.build_inputs(), "old")
+        manifest = folder / "manifest.json"
+        original = manifest.read_bytes()
+        for bad in (original.replace(b'"version": 1', b'"version": 1, "version": 1'),
+                    original.replace(b'"functions": 1', b'"functions": true'),
+                    original.replace(b'"functions": 1', b'"functions": NaN'),
+                    original.replace(b'"compiler_version": "rattle"', b'"compiler_version": ""')):
+            self.assertNotEqual(bad, original)
+            manifest.write_bytes(bad)
+            with self.assertRaises(ValueError):
+                contracts["compare"](folder, folder)
+
+    def test_repeated_foreign_type_is_scoped_to_its_stream(self):
+        build = self.build_inputs()
+        old = self.snapshot(build, "old")
+        stream = self.root / "access.jsonl"
+        stream.write_bytes(stream.read_bytes().replace(b'"type"', b'"type", "hidden_fields": true'))
+        diff = contracts["compare"](old, self.snapshot(build, "new"))
+        self.assertEqual(diff["records"], [dict(crate="access", reason="type", path="core::Option",
+                                                change="modified", changed_declarations=[])])
 
     def test_manifest_covers_exactly_the_interfaces_passed_to_the_compiler(self):
         build = self.build_inputs()

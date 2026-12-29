@@ -9,6 +9,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 
@@ -16,6 +17,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 TARGET = "aarch64-macos"
 LIBRARY = "core,os,access,heap,global,alloc,std"
+FLAGS = ["--threads", "2", "--target", TARGET, "--library-crates", LIBRARY]
 
 
 def digest(path):
@@ -30,6 +32,14 @@ def unique_object(pairs):
             raise ValueError(f"duplicate JSON key {key!r}")
         result[key] = value
     return result
+
+
+def invalid_constant(token):
+    raise ValueError(f"non-JSON number {token}")
+
+
+def decode(data):
+    return json.loads(data.decode("utf-8"), object_pairs_hook=unique_object, parse_constant=invalid_constant)
 
 
 def index_method(row, declarations, implementations):
@@ -59,7 +69,7 @@ def index_method(row, declarations, implementations):
         declarations[name] = (arity, [dict(c, inherited=True) for c in row["clauses"]])
 
 
-def inspect(path, crate, declarations, implementations):
+def inspect(path, crate, declarations, implementations, records):
     counts = dict(types=0, functions=0, clauses=0)
     seen = set()
     checksum = hashlib.sha256()
@@ -70,7 +80,7 @@ def inspect(path, crate, declarations, implementations):
             checksum.update(line)
             if not line.endswith(b"\n"):
                 raise ValueError(f"{crate}: unterminated contract record")
-            row = json.loads(line.decode("utf-8"), object_pairs_hook=unique_object)
+            row = decode(line)
             reason = row["reason"]
             if finished or type(row["version"]) is not int or row["version"] != 1:
                 raise ValueError(f"{crate}: extra data or unsupported contract version")
@@ -79,10 +89,16 @@ def inspect(path, crate, declarations, implementations):
                         or row["tests"] is not False):
                     raise ValueError(f"{crate}: unexpected contract header or target")
             elif reason in ("type", "function"):
+                if not isinstance(row["path"], str) or not row["path"]:
+                    raise ValueError(f"{crate}: invalid {reason} path")
                 key = (reason, row["path"])
                 if key in seen:
                     raise ValueError(f"{crate}: duplicate {reason} {row['path']}")
                 seen.add(key)
+                if records is not None:
+                    # A foreign type can occur in several streams with different fields.
+                    source = row["contract_from"] if reason == "function" else None
+                    records[crate, reason, row["path"]] = (hashlib.sha256(line).digest(), source)
                 if reason == "type":
                     counts["types"] += 1
                     continue
@@ -104,9 +120,9 @@ def inspect(path, crate, declarations, implementations):
     return {**counts, "incomplete_functions": incomplete, "sha256": checksum.hexdigest()}
 
 
-def inspect_library(folder):
+def inspect_library(folder, records=None):
     declarations, implementations = {}, []
-    exports = {name: inspect(folder / f"{name}.jsonl", name, declarations, implementations)
+    exports = {name: inspect(folder / f"{name}.jsonl", name, declarations, implementations, records)
                for name in LIBRARY.split(",")}
     for name, source, arity, inherited in implementations:
         if source not in declarations:
@@ -117,6 +133,54 @@ def inspect_library(folder):
     return exports
 
 
+def review_input(folder):
+    raw = (folder / "manifest.json").read_bytes()
+    manifest = decode(raw)
+    if (type(manifest["version"]) is not int or manifest["version"] != 1
+            or manifest["kind"] != "source-contracts" or manifest["target"] != TARGET
+            or manifest["flags"] != FLAGS or not isinstance(manifest["compiler_version"], str)
+            or not manifest["compiler_version"].strip()):
+        raise ValueError(f"{folder}: incompatible contract manifest")
+    interfaces = manifest["interfaces_sha256"]
+    if not isinstance(interfaces, dict) or not interfaces:
+        raise ValueError(f"{folder}: missing interface hashes")
+    for value in [manifest["compiler_sha256"], manifest["checker_library_sha256"],
+                  manifest["crate_list_sha256"], *interfaces.values()]:
+        if not isinstance(value, str) or not re.fullmatch("[0-9a-f]{64}", value):
+            raise ValueError(f"{folder}: invalid input hash")
+    records = {}
+    streams = inspect_library(folder, records)
+    # Compare JSON types too. Python equality alone accepts true for 1.
+    if json.dumps(manifest["crates"], sort_keys=True) != json.dumps(streams, sort_keys=True):
+        raise ValueError(f"{folder}: manifest does not match contract streams")
+    return hashlib.sha256(raw).hexdigest(), streams, records
+
+
+def compare(before, after):
+    old_hash, old_streams, old = review_input(before)
+    new_hash, new_streams, new = review_input(after)
+    streams = sorted(name for name in old_streams if old_streams[name] != new_streams[name])
+    keys = old.keys() | new.keys()
+    direct = {key for key in keys if old.get(key) != new.get(key)}
+    functions = {path for _, reason, path in direct if reason == "function"}
+    changes = []
+    for key in sorted(keys):
+        # A trait method can supply all clauses of a byte-identical implementation.
+        # A validated contract_from always names a declaration, never another impl.
+        inherited = sorted({index[key][1] for index in (old, new)
+                            if key in index and index[key][1] in functions})
+        if key not in direct and not inherited:
+            continue
+        crate, reason, path = key
+        change = ("added" if key not in old else "removed" if key not in new
+                  else "modified" if key in direct else "inherited")
+        changes.append(dict(crate=crate, reason=reason, path=path, change=change,
+                            changed_declarations=inherited))
+    return dict(schema="rattle.stdlib-contract-diff.v1", old_manifest_sha256=old_hash,
+                new_manifest_sha256=new_hash, changed_streams=streams, records=changes,
+                review_required=old_hash != new_hash)
+
+
 def export(build, destination):
     compiler = build / "rattle"
     tree = HERE / "build/arm64/rattle"
@@ -124,7 +188,6 @@ def export(build, destination):
     seed = crate_list.read_bytes()
     roots = {name: (root, deps) for name, root, *deps in
              (line.split() for line in seed.decode("utf-8").splitlines())}
-    flags = ["--threads", "2", "--target", TARGET, "--library-crates", LIBRARY]
     commands = []
     inputs = set()
     for name in LIBRARY.split(","):
@@ -136,7 +199,7 @@ def export(build, destination):
                 interface = build / f"{dep}.{kind}"
                 inputs.add(interface)
                 interfaces.extend(["--" + kind, interface])
-        commands.append([compiler, "contract-list", *flags, "--crate-name", name, "--output", path,
+        commands.append([compiler, "contract-list", *FLAGS, "--crate-name", name, "--output", path,
                          *interfaces, root])
 
     def fingerprints():
@@ -149,7 +212,7 @@ def export(build, destination):
         subprocess.run(command, cwd=tree, check=True, timeout=120)
     exports = inspect_library(destination)
     manifest = {
-        "version": 1, "kind": "source-contracts", "target": TARGET, "flags": flags,
+        "version": 1, "kind": "source-contracts", "target": TARGET, "flags": FLAGS,
         "compiler_version": subprocess.check_output([compiler, "--version"], text=True).strip(),
         **before, "crate_list_sha256": hashlib.sha256(seed).hexdigest(), "crates": exports,
     }
@@ -160,9 +223,17 @@ def export(build, destination):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("build", type=Path)
-    parser.add_argument("output", type=Path)
+    parser.add_argument("--compare", action="store_true", help="compare two existing export directories")
+    parser.add_argument("build", type=Path, metavar="BUILD_OR_OLD")
+    parser.add_argument("output", type=Path, metavar="OUTPUT_OR_NEW")
     args = parser.parse_args()
+    if args.compare:
+        try:
+            report = compare(args.build, args.output)
+        except (OSError, KeyError, TypeError, ValueError, AttributeError) as error:
+            parser.error(f"invalid export: {error}")
+        print(json.dumps(report, sort_keys=True))
+        return int(report["review_required"])
     if args.output.exists() or args.output.is_symlink():
         parser.error("use a fresh output directory")
     with tempfile.TemporaryDirectory(dir=args.output.parent) as temp:
@@ -173,4 +244,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

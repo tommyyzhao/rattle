@@ -167,6 +167,27 @@ valid. Run `python3 test-stdlib-contracts.py` to exercise the validator.
 These are source contracts, so matching exports establish
 neither proof status nor equality of final theorem statements.
 
+### Reviewing a standard library upgrade
+
+Run `python3 stdlib-contracts.py --compare OLD NEW` on two fixed export
+directories. The command revalidates the seven streams and checks their
+counts and byte hashes against each manifest. Exit 2 means invalid input.
+On success it prints one JSON object (`rattle.stdlib-contract-diff.v1`).
+Exit 0 means identical manifest and stream bytes. Exit 1 means review is
+required, even for a tool change with identical exports or a reordered stream
+with identical records. Keep the report with both pin identifiers, the
+reviewer's name and the decision. Bind the decision to both manifest hashes.
+
+`changed_streams` lists crates with different stream bytes. Inspect those
+files alongside `records`, which lists added, removed and modified type and
+function lines by stream, kind and path. A change in a trait declaration can
+also affect a byte-identical implementation in a different crate. Look for
+`change: inherited` and `changed_declarations` even when the implementing
+crate is absent from `changed_streams`. Positions and spelling count as
+changes. The report follows explicit `contract_from` links only. It cannot
+recover [omitted methods](../rattle/docs/CONTRACTS-JSON.md#what-isnt-in-the-list)
+or establish semantic equivalence. Verify the tool inputs separately.
+
 ## Tests
 
 - On Apple Silicon, `python3 test-launcher.py` checks a call table edit with

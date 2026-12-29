@@ -17,6 +17,7 @@ import tempfile
 CHUNK = 64 * 1024
 SCHEMA = "rattle.core-statements.v1"
 ALL_DEFINITIONS = "rattle.core-definitions.v1"
+REVIEWED_ORIGINS = "rattle.reviewed-origins.v1"
 SHOW_HEADER = b"antt-core.show-names.v1\n"
 MAX_INVENTORY = 128 << 20
 
@@ -52,7 +53,7 @@ def json_text(chunks, output, hasher=None):
     return nonempty
 
 
-def batch_statements(stream, names, output, package, schema):
+def batch_statements(stream, names, output, package, schema, origins=None):
     """Stage the rows and hash the canonical review identity in the same pass."""
     if stream.readline(64) != b"antt-core.batch-hashes.v1\n":
         raise ValueError("expected antt-core.batch-hashes.v1")
@@ -75,7 +76,7 @@ def batch_statements(stream, names, output, package, schema):
             raise ValueError("incomplete batch field")
 
     # The reviewed object has sorted keys and no trailing newline. Its rows
-    # are [name, sha256] pairs, even though the manifest also carries evidence.
+    # are [name, sha256] pairs with a reviewed origin between them if supplied.
     identity = hashlib.sha256(b'{"package":' + encode(package) + b',"schema":' + encode(schema)
                               + b',"statements":[')
     with tempfile.SpooledTemporaryFile(max_size=CHUNK) as prefix:
@@ -99,8 +100,14 @@ def batch_statements(stream, names, output, package, schema):
             json_text(field(b"evidence"), output, report)
             report.update(b"\npassed\n")
             key, sha = encode(name), encode(report.hexdigest())
-            output.write(b'\\npassed\\n","name":' + key + b',"sha256":' + sha + b'}')
-            identity.update(b"[" + key + b"," + sha + b"]")
+            output.write(b'\\npassed\\n","name":' + key)
+            identity.update(b"[" + key)
+            if origins is not None:
+                origin = encode(origins[name])
+                output.write(b',"origin":' + origin)
+                identity.update(b"," + origin)
+            output.write(b',"sha256":' + sha + b'}')
+            identity.update(b"," + sha + b"]")
         if stream.read(8) != b"passed\n":
             raise ValueError("expected exactly one final batch pass")
         output.write(b"]")
@@ -108,13 +115,13 @@ def batch_statements(stream, names, output, package, schema):
     return identity.hexdigest()
 
 
-def inventory_bytes(path):
+def inventory_bytes(path, option="--show-file"):
     if not path.is_file() or path.stat().st_size > MAX_INVENTORY:
-        raise ValueError("expected a regular --show-file of at most 128 MiB")
+        raise ValueError(f"expected a regular {option} of at most 128 MiB")
     with path.open("rb") as source:
         data = source.read(MAX_INVENTORY + 1)
     if len(data) > MAX_INVENTORY:
-        raise ValueError("--show-file exceeds 128 MiB")
+        raise ValueError(f"{option} exceeds 128 MiB")
     return data
 
 
@@ -135,13 +142,52 @@ def read_inventory(path):
     return names, digest(data)
 
 
+def read_origins(path, package):
+    """Read a reviewer's assignments. Only the kernel names are checked by antt-core."""
+    data = inventory_bytes(path, "--reviewed-origins")
+    doc = json.loads(data.decode("utf-8"))
+    if not isinstance(doc, list) or len(doc) != 3 or doc[:2] != [REVIEWED_ORIGINS, package]:
+        raise ValueError("expected the reviewed origins schema and package")
+    rows = doc[2]
+    if not isinstance(rows, list) or not 1 <= len(rows) <= 1_000_000:
+        raise ValueError("expected 1 to 1000000 origin rows")
+
+    def label(value):
+        return isinstance(value, str) and value.strip() and "\0" not in value and len(value.encode()) <= 1 << 20
+
+    origins, seen = {}, set()
+    for row in rows:
+        if not isinstance(row, list) or len(row) != 2 or not label(row[0]):
+            raise ValueError("expected a kernel name and its reviewed origin")
+        name, origin = row
+        if name in origins:
+            raise ValueError(f"duplicate kernel name: {name!r}")
+        if origin is not None:
+            if not isinstance(origin, list) or len(origin) != 3 or not all(map(label, origin)):
+                raise ValueError("expected [module, item, obligation] or null for a helper")
+            key = tuple(origin)
+            if key in seen:
+                raise ValueError(f"duplicate source obligation: {key!r}")
+            seen.add(key)
+        origins[name] = origin
+    return origins, digest(data)
+
+
 def snapshot(args, output):
-    if args.show_file is not None:
+    origins = None
+    schema = ALL_DEFINITIONS if args.require_all_definitions else SCHEMA
+    inventory = args.show_file or args.reviewed_origins
+    if args.reviewed_origins is not None:
+        if not args.require_all_definitions:
+            raise ValueError("--reviewed-origins requires --require-all-definitions")
+        origins, inventory_hash = read_origins(inventory, args.package)
+        names = list(origins)
+        schema = REVIEWED_ORIGINS
+    elif args.show_file is not None:
         names, inventory_hash = read_inventory(args.show_file)
     else:
         names = args.show
     names.sort()
-    schema = ALL_DEFINITIONS if args.require_all_definitions else SCHEMA
     if len(set(names)) != len(names) or any(not name.strip() for name in names):
         raise ValueError("each requested name must be nonempty and unique")
     if not args.package.strip():
@@ -150,7 +196,7 @@ def snapshot(args, output):
     checker_hash = file_digest(checker)
     inputs = []
     with tempfile.TemporaryDirectory(prefix="antt-statements-") as temp:
-        if args.show_file is not None:
+        if inventory is not None:
             with (Path(temp) / "names").open("wb") as target:
                 target.write(SHOW_HEADER + str(len(names)).encode() + b"\n")
                 for name in names:
@@ -168,7 +214,7 @@ def snapshot(args, output):
             command = [checker, "--kernel", "both", *options]
             if args.require_all_definitions:
                 command.append("--require-all-definitions")
-            if args.show_file is not None:
+            if inventory is not None:
                 command.extend(["--show-file", "names"])
             else:
                 for name in names:
@@ -190,12 +236,14 @@ def snapshot(args, output):
         position = output.tell()
         output.write(b"0" * 64 + b'","statements":')
         with show("--batch-hashes") as report:
-            set_hash = batch_statements(report, names, output, args.package, schema)
+            set_hash = batch_statements(report, names, output, args.package, schema, origins)
         output.write(b"}\n")
     if file_digest(checker) != checker_hash:
         raise ValueError("checker changed during export")
-    if args.show_file is not None and digest(inventory_bytes(args.show_file)) != inventory_hash:
-        raise ValueError("--show-file changed during export")
+    if inventory is not None:
+        option = "--show-file" if origins is None else "--reviewed-origins"
+        if digest(inventory_bytes(inventory, option)) != inventory_hash:
+            raise ValueError(f"{option} changed during export")
     for path, entry in zip(args.inputs, inputs):
         if file_digest(path) != entry["sha256"]:
             raise ValueError(f"input changed during export: {path}")
@@ -212,6 +260,7 @@ def main():
     names = parser.add_mutually_exclusive_group(required=True)
     names.add_argument("--show", action="append", help="one exact kernel definition name, repeatable")
     names.add_argument("--show-file", type=Path, help="reviewed antt-core.show-names.v1 inventory")
+    names.add_argument("--reviewed-origins", type=Path, help="reviewed source obligations for every definition")
     parser.add_argument("--require-all-definitions", action="store_true",
                         help="require exactly the definitions in the supplied core texts")
     parser.add_argument("--expect", help="require the reviewed set_sha256")

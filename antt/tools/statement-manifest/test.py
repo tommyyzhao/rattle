@@ -11,7 +11,7 @@ import sys
 import tempfile
 import unittest
 
-from export import CHUNK, SHOW_HEADER, batch_statements, encode
+from export import CHUNK, SHOW_HEADER, batch_statements, encode, read_origins
 
 
 HERE = Path(__file__).resolve().parent
@@ -31,7 +31,7 @@ def read_batch(data, names, package="demo", schema="rattle.core-statements.v1"):
 
 class StatementManifest(unittest.TestCase):
     def export(self, source=SOURCE, names=("claim", "all"), package="demo", expect=None, refused=False,
-               require_all=False, inventory=None):
+               require_all=False, inventory=None, origins=None):
         with tempfile.TemporaryDirectory() as temp:
             paths = []
             for i, text in enumerate([source] if isinstance(source, str) else source):
@@ -41,6 +41,10 @@ class StatementManifest(unittest.TestCase):
             command = [sys.executable, HERE / "export.py", "--checker", CHECKER, "--package", package]
             if require_all:
                 command.append("--require-all-definitions")
+            if origins is not None:
+                review = Path(temp) / "reviewed origins"
+                review.write_bytes(encode(["rattle.reviewed-origins.v1", package, origins]))
+                command.extend(["--reviewed-origins", review])
             if inventory is not None:
                 review = Path(temp) / "reviewed names"
                 review.write_bytes(inventory)
@@ -112,6 +116,54 @@ class StatementManifest(unittest.TestCase):
         reviewed = json.loads(self.export([base, claims], inventory, require_all=True))
         self.export([base.replace("low = t", "low = f"), claims], inventory, require_all=True,
                     expect=reviewed["set_sha256"], refused=True)
+
+    def test_origin_inventory_validation(self):
+        left = ["left", "f", "plain"]
+        row = ["claim", left]
+        rows = [row, ["second", ["left", "f", "io"]], ["other", ["right", "f", "plain"]], ["h", None]]
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "origins"
+            def data(items):
+                return encode(["rattle.reviewed-origins.v1", "demo", items])
+            path.write_bytes(data(rows))
+            self.assertEqual(read_origins(path, "demo"), (dict(rows), hashlib.sha256(data(rows)).hexdigest()))
+            with self.assertRaises(ValueError):
+                read_origins(path, "other")
+            for bad in (b"{}", b"\xff", data(rows).replace(b".v1", b".v2"), data([]),
+                        data([row, ["other", left]]), data([row, ["claim", None]]),
+                        data([["claim", ["left", "f"]]]), data([["claim", ["left", "f", 1]]]),
+                        data([["claim", ["left", " ", "io"]]]), data([["a\0b", None]])):
+                path.write_bytes(bad)
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    read_origins(path, "demo")
+
+    def test_reviewed_origins_bind_names_obligations_and_evidence(self):
+        left, right = ["left", "f", "ensures"], ["right", "f", "ensures"]
+        helpers = [["low", None], ["mid", None], ["unused", None]]
+        rows = [["claim", left], ["all", right], *helpers]
+        raw = self.export(names=(), origins=rows, require_all=True)
+        doc = json.loads(raw)
+        self.assertEqual(raw, encode(doc) + b"\n")
+        self.assertEqual(doc["schema"], "rattle.reviewed-origins.v1")
+        pairs = [[r["name"], r["origin"], r["sha256"]] for r in doc["statements"]]
+        self.assertEqual([r[:2] for r in pairs], sorted(rows))
+        identity = {"schema": doc["schema"], "package": "demo", "statements": pairs}
+        expected = hashlib.sha256(encode(identity)).hexdigest()
+        self.assertEqual(doc["set_sha256"], expected)
+        self.assertEqual(self.export(names=(), origins=rows[::-1], require_all=True, expect=expected), raw)
+        self.export(names=(), origins=rows, refused=True)
+        self.export(names=(), origins=rows[:-1], require_all=True, refused=True)
+        self.export(names=tuple(dict(rows)), require_all=True, expect=expected, refused=True)
+        for changed in ([["claim", right], ["all", left], *helpers],
+                        [["claim", None], *rows[1:]]):
+            self.export(names=(), origins=changed, require_all=True, expect=expected, refused=True)
+        self.export(SOURCE.replace("low = t", "low = f"), names=(), origins=rows,
+                    require_all=True, expect=expected, refused=True)
+        # The smaller file and inventory agree with one another, but omit an approved definition.
+        shorter = SOURCE.split("all :", 1)[0]
+        remaining = [rows[0], *helpers]
+        self.export(shorter, names=(), origins=remaining, require_all=True)
+        self.export(shorter, names=(), origins=remaining, require_all=True, expect=expected, refused=True)
 
     def test_reviewed_inventory_covers_exactly_the_input_definitions(self):
         names = ("claim", "mid", "unused", "all", "low")
@@ -265,13 +317,16 @@ class StatementManifest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             checker = Path(folder) / "checker"
             checker.write_text("""#!/bin/sh
+mode=$3
 if test -f "$(dirname "$0")/inventory"; then
-    if test "$3" = --batch-hashes; then file=$5; else file=$4; fi
-    test "$file" = names && test -f "$file" || exit 2
+    shift 2
+    if test "$1" = --batch-hashes; then shift; fi
+    if test "$1" = --require-all-definitions; then shift; fi
+    test "$1" = --show-file && test "$2" = names && test -f names || exit 2
 fi
 cd "$(dirname "$0")" || exit 1
 if test -f change; then printf x >> inventory; fi
-case "$3" in
+case "$mode" in
     --batch-hashes) cat batch || exit 1; exit "$(cat status)";;
     *) cat listing || exit 1; exit "$(cat listing_status)";;
 esac
@@ -303,6 +358,12 @@ esac
                     changed = subprocess.run(from_file, capture_output=True, timeout=20)
                     self.assertNotEqual(changed.returncode, 0)
                     self.assertIn(b"--show-file changed", changed.stderr)
+                    self.assertEqual(changed.stdout, b"")
+                    inventory.write_bytes(encode(["rattle.reviewed-origins.v1", "demo", [[name, ["m", "f", "io"]]]]))
+                    origin_command = command[:-3] + ["--require-all-definitions", "--reviewed-origins", inventory, source]
+                    changed = subprocess.run(origin_command, capture_output=True, timeout=20)
+                    self.assertNotEqual(changed.returncode, 0)
+                    self.assertIn(b"--reviewed-origins changed", changed.stderr)
                     self.assertEqual(changed.stdout, b"")
                     (Path(folder) / "change").unlink()
                     inventory.unlink()

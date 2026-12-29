@@ -72,6 +72,46 @@ Keep the list of input files and their provenance under independent review.
 This check cannot detect a missing module if both its file and its names
 were left out of the original review.
 
+### Bind reviewed source obligations to definitions
+
+Use `--reviewed-origins` instead of `--show` or `--show-file` to include
+the reviewer's assignments in the digest. This requires
+`--require-all-definitions`. For example, suppose two modules contain
+functions named `f`. Here is an illustrative assignment for the demo core text.
+
+```sh
+cat > origins.json <<'JSON'
+["rattle.reviewed-origins.v1", "demo", [
+  ["claim", ["left", "f", "ensures"]],
+  ["all", ["right", "f", "ensures"]],
+  ["low", null], ["mid", null], ["unused", null]
+]]
+JSON
+python3 "$tool/export.py" --checker "$checker" --package demo \
+  --require-all-definitions --reviewed-origins origins.json \
+  "$tool/example.core.antt" > mapped.json
+```
+
+Use one UTF-8 JSON array per package, with the schema, the exact package
+identity and 1 to 1,000,000 rows. Each row pairs a unique kernel name
+with a unique `[module, item, obligation]` triple or `null` for a helper.
+Use a qualified module and item and distinct obligation labels for multiple
+goals of one item. Each label and name must contain a non-whitespace
+character, contain no NUL and fit in 1 MiB. The regular file limit is
+128 MiB. The exporter holds this map in memory and sorts by kernel name.
+
+The manifest uses schema `rattle.reviewed-origins.v1` and adds `origin`
+to each statement. For this schema the digest below uses triples
+`[name, origin, sha256]`. Keep the approved digest separately and pass
+it to `--expect` on later exports. Swapping assignments, relabeling a goal
+as a helper, or deleting a definition and its row together then fails review.
+Reordering rows leaves the output unchanged.
+
+The checker checks the core definitions. A reviewer must establish that
+the assignments are correct and complete at the initial pin. A compiler
+change that silently reassigns identical core output while the supplied
+map stays unchanged is invisible here.
+
 The exporter hashes inputs and processes checker output in 64 KiB chunks.
 It sorts the requested names in memory and stages the canonical JSON in a
 private temporary file. It hashes each name and digest as it writes the

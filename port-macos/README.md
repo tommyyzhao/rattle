@@ -258,8 +258,9 @@ current limits of the command-line report, see
   a restored timestamp, unchanged output, stale output and a failed rebuild.
 - `python3 test-handles.py` runs the [handle ledger](examples/handles/README.md)
   and [transferable reservation](examples/reservations.rt) with both ARM64
-  generators. Seven invalid programs check that handles are consumed once
-  and that a receipt or observer cannot spend a reservation.
+  generators. It commits with two live observers and checks both close
+  orders. Nine invalid programs check that handles and observers are
+  consumed once and that a receipt or observer cannot spend a reservation.
 - `python3 test-build-antt.py` uses a small offline Cargo project on
   macOS to check dependency edits, redirected output, Clang timestamps,
   independent checkout paths and a missing lockfile.

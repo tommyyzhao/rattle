@@ -100,7 +100,7 @@ mod account {
     }
 }
 
-use account::{Account, Permit};
+use account::{Account, Observer, Permit};
 
 fn refused(request: Option<Permit>) {
     match request {
@@ -114,6 +114,80 @@ fn settle(book: &mut Account, permit: Permit, spend: bool) {
         Ok(()) => {}
         Err(_original) => panic!("expected a live permit"),
     }
+}
+
+fn close(book: &mut Account, observer: Observer) {
+    match book.close(observer) {
+        Ok(()) => {}
+        Err(_original) => panic!("expected a live observer"),
+    }
+}
+
+// Spending consumes the permit. The last observer controls when the
+// account can open another generation, even if it still has funds.
+fn commit_with_observers(slot: u64, reverse: bool) -> u64 {
+    let mut book = Account::new(slot, u64::MAX);
+    let mut other = Account::new(slot + 1, 1);
+    let permit = book.reserve(0, u64::MAX - 1, 1).unwrap();
+    let old = permit.receipt();
+    let separate = other.reserve(0, 1, 1).unwrap();
+    // Both permits have the same owner, generation and ticket. The other
+    // ledger still has room to issue tickets, so only the slot excludes us.
+    match other.observe(&permit) {
+        None => {}
+        Some(_unexpected) => panic!("observed another account's permit"),
+    }
+    let permit = match other.transfer(permit, 2) {
+        Err(original) => original,
+        Ok(_unexpected) => panic!("transferred another account's permit"),
+    };
+    let independent = other.observe(&separate).unwrap();
+    let first = book.observe(&permit).unwrap();
+    let second = book.observe(&permit).unwrap();
+    let permit = match book.transfer(permit, 2) {
+        Err(original) => original,
+        Ok(_unexpected) => panic!("issued a fourth share"),
+    };
+    assert!(book.live(old) && permit.owner() == 1);
+    settle(&mut book, permit, true);
+    assert!(!book.live(old) && book.snapshot() == [1, 0, u64::MAX - 1, 2, u64::MAX - 1, 0, 0]);
+    refused(book.reserve(1, 1, 1));
+
+    // The other account even has a matching live observer ticket.
+    let first = match other.close(first) {
+        Err(original) => original,
+        Ok(()) => panic!("closed another account's observer"),
+    };
+    assert!(other.live(independent.receipt()));
+    close(&mut other, independent);
+    settle(&mut other, separate, false);
+    let (early, late) = if reverse { (second, first) } else { (first, second) };
+    let a = early.receipt();
+    let b = late.receipt();
+    assert!(book.live(a) && book.live(b));
+    close(&mut book, early);
+    assert!(!book.live(a) && book.live(b));
+    refused(book.reserve(1, 1, 1));
+    close(&mut book, late);
+
+    let fresh = book.reserve(1, 1, 1).unwrap();
+    // Reissue both observer tickets to the same owner before checking
+    // that neither receipt from the previous generation has revived.
+    let left = book.observe(&fresh).unwrap();
+    let right = book.observe(&fresh).unwrap();
+    assert!(!book.live(old) && !book.live(a) && !book.live(b));
+    assert!(book.live(left.receipt()) && book.live(right.receipt()));
+    close(&mut book, left);
+    close(&mut book, right);
+    // Releasing observers does not refund issued tickets.
+    match book.observe(&fresh) {
+        None => {}
+        Some(_unexpected) => panic!("reused a spent ticket"),
+    }
+    settle(&mut book, fresh, true);
+    let done = book.snapshot();
+    assert!(done == [0, 0, u64::MAX, 2, u64::MAX - 1, 2, 1]);
+    done[2]
 }
 
 #[unconfined]
@@ -162,10 +236,7 @@ fn main() {
         Ok(()) => panic!("closed another account's observer"),
     };
     assert!(book.live(retained));
-    match book.close(watch) {
-        Ok(()) => {}
-        Err(_original) => panic!("expected a live observer"),
-    }
+    close(&mut book, watch);
     assert!(!book.live(retained));
     refused(book.reserve(0, 1, 1));
     let fresh = book.reserve(1, 1, 1).unwrap();
@@ -174,4 +245,7 @@ fn main() {
     let done = book.snapshot();
     assert!(done[0] == u64::MAX - 1 && done[1] == 0 && done[2] == 1);
     println!("{} {} {}", done[0], done[1], done[2]);
+    for reverse in [false, true] {
+        println!("reverse={} spent={}", reverse, commit_with_observers(if reverse { 11 } else { 9 }, reverse));
+    }
 }

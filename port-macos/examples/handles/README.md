@@ -77,7 +77,24 @@ The first account starts at capacity M = 2⁶⁴ − 1.
 | Commit the fresh permit | M − 1 | 0 | 1 | None |
 
 Cancellation restores funds and permanently consumes budget ticket 0.
-Closing the last observer allows a fresh generation. Generation reuse is
-bounded here because every successful open consumes one of the two budget
-tickets. This example checks linear use and runtime assertions. It has
-no AnTT proof of conservation, crash recovery or concurrency guarantees.
+Closing the last observer allows a fresh generation.
+
+### Commit with two observers
+
+The next two runs each reserve M − 1 and retain two observers. A transfer
+would need a fourth share ticket, so the caller gets its permit back and
+uses it to commit. One unit is free. The account still refuses to reserve
+that unit until **both** observers close. The runs close the observers in
+opposite orders. Each also checks that a different account with the same
+owner, generation and ticket numbers refuses to act on these handles.
+
+The final unit opens generation 2. After issuing tickets 0, 1 and 2 to
+the same owner again, the example checks all three old receipts. None
+may become live again. Closing both new observers leaves just the permit,
+but all three tickets have been issued, so retaining another share still
+fails. Committing the permit brings total spending to M in both runs.
+
+Each successful open consumes one of the two budget tickets. This bounds
+the number of generations per account. The example checks linear use and
+runtime assertions. It has no AnTT proof of conservation, crash recovery
+or concurrency guarantees.

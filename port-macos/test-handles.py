@@ -37,6 +37,16 @@ BAD = {
     """),
 }
 BAD_RESERVATIONS = {
+    "double_close": ("error[moved-value]", """
+        let watch = book.observe(&permit).unwrap();
+        settle(&mut book, permit, true);
+        close(&mut book, watch);
+        close(&mut book, watch);
+    """),
+    "lost_observer": ("error[lost-value]", """
+        let _watch = book.observe(&permit).unwrap();
+        settle(&mut book, permit, true);
+    """),
     "observer_spend": ("error: expected `Permit`, found `Observer`", """
         let observer = book.observe(&permit).unwrap();
         settle(&mut book, permit, false);
@@ -82,7 +92,9 @@ def reject(folder, main, setup, cases):
 def check(folder):
     main = EXAMPLE / "main.rt"
     run_both(folder, main, b"255 generations, 0 live handles\n")
-    run_both(folder, RESERVATIONS, b"18446744073709551614 0 1\n")
+    run_both(folder, RESERVATIONS, b"18446744073709551614 0 1\n"
+             b"reverse=false spent=18446744073709551615\n"
+             b"reverse=true spent=18446744073709551615\n")
     shutil.copyfile(EXAMPLE / "ledger.rt", folder / "ledger.rt")
     reject(folder, main, "let mut book = Ledger::new(7);", BAD)
     for module in ("handles/ledger.rt", "budget/budget.rt"):

@@ -54,12 +54,20 @@ An `unfold-suggestion` line is emitted after the `goal` lines of a failed `theor
 immediately before unfolding probes run), one line per goal closed by unfolding one of the top 3 `unfoldable pub`
 specs of the crate. It has `goal_id` (the `id` of the preceding `goal` line), `crate`, `declaration`, `name`,
 `spec` (the spec function unfolded), `module` (its AnTT module), `file` (`"proofs/Lib.antt"`), and `text`
-(the exact pasteable proof block checked by the compiler).
+(the block appended by this probe).
+`requires_goal_ids` lists, in application order, the goal IDs of all earlier suggestions
+included in this probe's copy of the same crate's file. Start with the original file and
+apply those blocks once, then this block. For each append, strip trailing newlines from the
+current text and, if it is nonempty, add two newlines before the block. Later blocks can
+reuse earlier imports and declarations. This list describes the checked context, which may
+include more than the minimum needed. An empty list means no earlier blocks were used.
+Older producers can omit the field, in which case the prerequisites are unknown.
 On this line, `provenance.probe` is `exit_zero` when the probe succeeded or `remaining_goals_text`
 when the probe failed with other open goals and the target disappeared from the parsed diagnostics.
 Neither changes the original run's verdict.
 The driver omits a suggestion if the crate, declaration and goal name do not identify exactly
-one goal in the current compiler step. Goal IDs remain unique across the whole run.
+one goal in the current compiler step. Omitted blocks do not enter later JSON probes.
+Goal IDs remain unique across the whole run.
 
 An `error` line has `id`, `kind` (`"error"`), `severity` (`"error"` or `"warning"`), `code` (or `null`), `crate`,
 `message` (the first line), `file`, `line` and `column` (or `null`), and `rendered`, the compiler's whole text for it.

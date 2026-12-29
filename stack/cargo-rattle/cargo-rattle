@@ -9518,6 +9518,7 @@ class Prove:
         started = time.monotonic()
         probe_dir = guard(self.project, pc.folder / "_unfold")
         suggestions = {}
+        prior_goal_ids = []
         timed_out_goals = 0
         try:
             probe_dir.mkdir(parents=True, exist_ok=True)
@@ -9546,15 +9547,20 @@ class Prove:
                         command, cwd, self.env(), "unfolding suggestion for %s" % what)
                     if _unfold_closed(status, out_text, err_text, function, goal["name"]):
                         entry = {"spec": spec["name"], "module": spec["module"], "text": paste_text}
-                        suggestions[(function, goal["name"])] = entry
-                        accumulated_lib = probe_text
                         if self.json is not None:
-                            self.json.unfold_suggestion_line(function, goal["name"], entry, status)
+                            goal_id = self.json.unfold_suggestion_line(
+                                function, goal["name"], entry, status, prior_goal_ids)
+                            if goal_id is None:
+                                # Later probes must not rely on imports or proofs the client never saw.
+                                break
+                            prior_goal_ids.append(goal_id)
                         else:
                             print("help: `%s-%s` closes by unfolding `%s` — paste this into proofs/Lib.antt:"
                                   % (function, goal["name"], entry["spec"]), file=sys.stderr)
                             for ln in entry["text"].rstrip("\n").splitlines():
                                 print("  " + ln, file=sys.stderr)
+                        suggestions[(function, goal["name"])] = entry
+                        accumulated_lib = probe_text
                         break
                 if timed_out_goals:
                     break
@@ -10331,8 +10337,8 @@ class JsonReport:
             self.ids += 1
             self.goals += 1
 
-    def unfold_suggestion_line(self, function, goal_name, entry, probe_status):
-        """Emit a verified unfolding suggestion after its `goal` line, referencing that goal's `id`."""
+    def unfold_suggestion_line(self, function, goal_name, entry, probe_status, prior_goal_ids=()):
+        """Return the goal ID if emitted, or None if the probe cannot identify a unique goal."""
         goal_id = self.goal_ids.get((self.crate, function, goal_name))
         if goal_id is None:
             return  # The probe names a goal, but cannot identify an occurrence.
@@ -10340,6 +10346,7 @@ class JsonReport:
             "reason": "unfold-suggestion",
             "provenance": {"probe": "exit_zero" if probe_status == 0 else "remaining_goals_text"},
             "goal_id": goal_id,
+            "requires_goal_ids": list(prior_goal_ids),
             "crate": self.crate,
             "declaration": function,
             "name": goal_name,
@@ -10348,6 +10355,7 @@ class JsonReport:
             "file": "proofs/Lib.antt",
             "text": entry["text"],
         })
+        return goal_id
 
     def error_line(self, block):
         file, line, column = self.place(block)

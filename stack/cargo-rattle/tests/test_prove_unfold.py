@@ -356,6 +356,36 @@ class Suggestions(ProveBase):
                          ("beta_spec", "Rattle.demo.specs", "proofs/Lib.antt"))
         self.assertIn("unfolding beta_spec\ndbl-returns known = grind\n", sugg["text"])
 
+    def test_json_suggestions_reconstruct_the_ordered_probe(self):
+        other = ONLY_OTHER.replace("delta_spec", "beta_spec")
+        probe = ProbeExec(OPEN_SINGLE + "\n" + other, accept_spec="beta_spec",
+                          remaining_err=lambda lib: "" if "other-returns known = grind" in lib else other)
+        pkg = self.make_demo({"proofs/Lib.antt": ""})
+        status, out, _ = self.run_with_probe(pkg, probe, "--message-format", "json")
+        self.assertEqual(status, 101)
+        rows = [json.loads(line) for line in out.splitlines()]
+        first, second = [row for row in rows if row["reason"] == "unfold-suggestion"]
+        self.assertNotIn("mod proofs", second["text"])
+        self.assertEqual(first["text"] + "\n" + second["text"], probe.probes[-1])
+        self.assertEqual(first["requires_goal_ids"], [])
+        self.assertEqual(second["requires_goal_ids"], [first["goal_id"]])
+        self.assertEqual(rows[-1]["verdict"], "refused")
+
+    def test_json_suggestion_does_not_rely_on_a_withheld_block(self):
+        other = ONLY_OTHER.replace("delta_spec", "beta_spec")
+        duplicate = OPEN_SINGLE + "\n" + OPEN_SINGLE
+        probe = ProbeExec(duplicate + "\n" + other, accept_spec="beta_spec",
+                          remaining_err=lambda lib: duplicate if "other-returns known = grind" in lib else other)
+        pkg = self.make_demo({"proofs/Lib.antt": ""})
+        status, out, _ = self.run_with_probe(pkg, probe, "--message-format", "json")
+        self.assertEqual(status, 101)
+        rows = [json.loads(line) for line in out.splitlines()]
+        suggestion, = [row for row in rows if row["reason"] == "unfold-suggestion"]
+        self.assertEqual(suggestion["declaration"], "other")
+        self.assertIn("mod proofs", suggestion["text"])
+        self.assertEqual(suggestion["text"], probe.probes[-1])
+        self.assertEqual(suggestion["requires_goal_ids"], [])
+
     def test_json_withholds_a_suggestion_for_duplicate_goal_names(self):
         probe = ProbeExec(OPEN_SINGLE + "\n" + OPEN_SINGLE, accept_spec="beta_spec")
         status, out, _ = self.run_with_probe(self.make_demo(), probe, "--message-format", "json")

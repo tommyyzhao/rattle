@@ -241,6 +241,28 @@ or establish semantic equivalence. Verify the tool inputs separately.
   This checks the observed exit status. A program that exits with 15 on its
   own just as TERM arrives could also pass. Run `python3 test-signal-runner.py`
   for the protocol controls.
+- To check coverage across separate `check-o3.py` runs, use a fresh directory
+  for each run and the same Git checkout and build on every shard.
+
+  ```sh
+  receipts=$(mktemp -d)
+  for shard in 0 1 2; do
+    python3 check-o3.py first_programs "$shard/3" --record "$receipts" || exit 1
+  done
+  python3 check-o3.py first_programs --verify "$receipts" 3
+  ```
+
+  Verification recomputes the sorted round-robin assignments and checks the
+  exact program names and outcomes for every shard. Receipts bind the Git
+  revision, substring, root source hashes, runner and build scripts, compiler
+  and seven standard library artifact sets. The adjacent checker library,
+  when present, and the signals fixture's expected output, when selected,
+  are also hashed. An empty shard, skip, difference,
+  duplicate receipt or changed plan fails. Diagnostic `--allow-skipped` runs
+  cannot record results. Use a clean, stable checkout. This check assumes
+  trusted workers and does not snapshot transitive inputs, prove correctness
+  or detect reuse of a complete prior run with identical inputs.
+  Run `python3 test-o3-shards.py` for the accounting tests.
 - `samples-mac.sh` compares the programs in `tests/first_programs` with their expected output.
 - `python3 differ.py [SUBSTRING]` compares the macOS and Linux builds from
   `build.sh`. It requires Docker and a `rattle-builder-amd64` image with

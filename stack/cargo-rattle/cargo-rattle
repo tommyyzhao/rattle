@@ -5851,21 +5851,32 @@ def cargo_dependency_help(folder, text):
             % (", ".join("`%s`" % n for n in listed), "is listed" if len(listed) == 1 else "are listed"))
 
 
+def _signal_name(number):
+    """Use the host's signal table for both the exit description and the hint."""
+    try:
+        import signal
+        return signal.Signals(number).name
+    except (ValueError, ImportError):
+        return None
+
+
 def exit_hint(code):
     """One note for the ways that a Rattle program ends that look like a crash and are not one: a panic
     is an illegal instruction, a division by zero a floating-point trap. None for any other end."""
-    names = {-4: "ill", 0xC000001D: "ill", -8: "fpe", 0xC0000094: "fpe", -11: "segv", 0xC0000005: "segv",
-             -7: "segv"}
-    kind = names.get(code if code < 0 else code & 0xFFFFFFFF)
-    if kind == "ill":
+    exceptions = {0xC000001D: "SIGILL", 0xC0000094: "SIGFPE", 0xC0000005: "SIGSEGV"}
+    kind = _signal_name(-code) if code < 0 else exceptions.get(code & 0xFFFFFFFF)
+    if kind == "SIGILL":
         return ("note: a Rattle program stops with an illegal instruction when it panics: the line above "
                 "that starts with `panicked` says why")
-    if kind == "fpe":
+    if kind == "SIGFPE":
         return ("note: an integer division or remainder by zero ends the program like this when the checks are "
                 "left out (`--unchecked`, or code of the standard library, which is never checked). A build "
                 "with its checks panics with a message instead; `cargo rattle prove` asks you to show that a "
                 "divisor is not zero")
-    if kind == "segv":
+    if kind == "SIGBUS":
+        return ("note: a bus error can indicate a problem accessing memory. The signal alone does not "
+                "identify the cause")
+    if kind == "SIGSEGV":
         return ("note: the program used memory that is not its own, or its stack ran out. A build checks each "
                 "index as the program runs, so an index past the end panics with a message; a fault like this "
                 "comes from `--unchecked`, from `unsafe` or foreign code, or from a function that calls itself "
@@ -11632,11 +11643,8 @@ def cmd_prove(args):
 def exit_text(code):
     """How Cargo words the end of a program: (exit status: 3), (signal: 11, SIGSEGV), 0xc0000005."""
     if code < 0:
-        try:
-            import signal
-            return "signal: %d, %s" % (-code, signal.Signals(-code).name)
-        except (ValueError, ImportError):
-            return "signal: %d" % -code
+        name = _signal_name(-code)
+        return "signal: %d, %s" % (-code, name) if name else "signal: %d" % -code
     if code > 255 and IS_WINDOWS:
         return "exit code: 0x%08x" % (code & 0xFFFFFFFF)
     return "exit status: %d" % code

@@ -8,7 +8,9 @@ in a package, a folder with a Cargo.toml and no Rattle.json, a crate from crates
 Run: python3 -m unittest discover -s tests -v
 """
 
+import enum
 import json
+import signal
 import unittest
 from unittest import mock
 
@@ -50,13 +52,38 @@ class ExitHint(unittest.TestCase):
         self.assertIn("index", cargo_rattle.exit_hint(-11))
         self.assertIn("panics", cargo_rattle.exit_hint(0xC000001D))
         self.assertIn("by zero", cargo_rattle.exit_hint(0xC0000094))
+        self.assertIn("index", cargo_rattle.exit_hint(0xC0000005))
 
     def test_an_ordinary_end_gets_none(self):
-        for code in (1, 2, 101, -9, -15, 0xC00000FD):
+        for code in (*range(256), -9, -15, -999, 0xC00000FD):
             self.assertIsNone(cargo_rattle.exit_hint(code), code)
+        self.assertEqual(cargo_rattle.exit_text(-999), "signal: 999")
+
+    def test_bus_error_hint_follows_the_host_signal_table(self):
+        for table in ({"SIGBUS": 7, "SIGUSR1": 10}, {"SIGEMT": 7, "SIGBUS": 10}, {"SIGEMT": 7}):
+            with self.subTest(table=table), mock.patch.object(signal, "Signals", enum.IntEnum("Signals", table)):
+                for name, number in table.items():
+                    self.assertEqual(cargo_rattle.exit_text(-number), f"signal: {number}, {name}")
+                    hint = cargo_rattle.exit_hint(-number)
+                    if name == "SIGBUS":
+                        self.assertIn("bus error", hint or "")
+                        self.assertNotIn("stack ran out", hint)
+                    else:
+                        self.assertIsNone(hint)
 
 
 class RunEnd(Base):
+    @unittest.skipUnless(hasattr(signal, "SIGBUS"), "host has no SIGBUS")
+    def test_run_reports_the_host_bus_error_with_its_memory_hint(self):
+        folder = self.project()
+        self.build(folder)
+        with mock.patch.object(cargo_rattle.subprocess, "Popen") as start:
+            start.return_value.wait.return_value = -signal.SIGBUS
+            code, _, err = self.run_in(folder, "run", "--compiler", str(self.compiler))
+        self.assertEqual(code, cargo_rattle.FAILED)
+        self.assertIn(f"(signal: {int(signal.SIGBUS)}, SIGBUS)", err)
+        self.assertIn("bus error", err)
+
     def test_run_explains_a_signal(self):
         folder = self.project()
         self.build(folder)

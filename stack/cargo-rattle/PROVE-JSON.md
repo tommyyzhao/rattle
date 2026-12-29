@@ -113,6 +113,11 @@ more than an hour) or `"failed"` (`prove` could not start or was stopped: `messa
 the status of `cargo rattle prove`. `goals` and `errors` count the lines above. Nothing is proved unless the verdict
 is `"proved"`; a stream that ends with no `prove-finished` line was cut off. When the verdict is `"proved"` and the program declares foreign functions, the line also has `assumed`, the names of those functions: a proof is then "proved up to assumptions", as `status` says, because the contracts of foreign functions are taken on trust. Without foreign functions the key is not there. `alone` names the libraries that were proved and that no proved program uses: some checks run only on a whole program, so a yes says less of them. It is there only if there is one. `--check-kit` prints no JSON.
 
+For a whole-program check, require the expected nonempty set of program names in
+`target/prove/record.json` under `programs` from the same successful run.
+A library-only `--recheck` can end with `"proved"` and zero open goals.
+It lists the library in `alone` and replaces any previous program entries with an empty map.
+
 ## Example
 
 `src/main.rt`:

@@ -44,6 +44,21 @@ class Alone(test_prove.ProveBase):
         out, _ = self.said("--message-format", "json", deps=["std", "used", "spare"])
         self.assertNotIn("alone", json.loads(out.strip().splitlines()[-1]))
 
+    def test_library_recheck_replaces_the_previous_program_record(self):
+        pkg = self.package(self.work / "p", {"sift": ("lib", ["std"], {}), "app": ("bin", ["sift"], {})})
+        record = pkg / "target/prove/record.json"
+        status, _, err = self.prove(pkg, "--bin", "app")
+        self.assertEqual(status, 0, err)
+        self.assertEqual(set(json.loads(record.read_text())["programs"]), {"app"})
+
+        status, out, err = self.prove(pkg, "--lib", "--recheck", "--message-format", "json")
+        self.assertEqual(status, 0, err)
+        last = json.loads(out.splitlines()[-1])
+        self.assertEqual(last["reason"], "prove-finished")
+        self.assertEqual(last["verdict"], "proved")
+        self.assertEqual(last["alone"], ["sift"])
+        self.assertEqual(json.loads(record.read_text())["programs"], {})
+
 
 if __name__ == "__main__":
     unittest.main()

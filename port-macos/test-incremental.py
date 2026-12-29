@@ -19,6 +19,15 @@ broken = original.replace(completion, 'out.push_str(123)')
 sample = b"S1S2S3\nS1F2\nC1\n"
 
 
+def overwrite_preserving_metadata(path, text):
+    """Keep the file identity, length and modification time fixed across an edit."""
+    old = path.stat()
+    path.write_text(text)
+    os.utime(path, ns=(old.st_atime_ns, old.st_mtime_ns))
+    current = path.stat()
+    assert (current.st_ino, current.st_size, current.st_mtime_ns) == (old.st_ino, old.st_size, old.st_mtime_ns)
+
+
 def edits(src):
     """Change files between rebuilds and yield the expected first line, or None on failure."""
     yield b"completed"
@@ -55,10 +64,7 @@ def edits(src):
 
     # Same inode, size and mtime, but the selected child does not exist yet.
     old = parent.stat()
-    parent.write_text("mod bravo; pub use bravo::value;")
-    os.utime(parent, ns=(old.st_atime_ns, old.st_mtime_ns))
-    current = parent.stat()
-    assert (current.st_ino, current.st_size, current.st_mtime_ns) == (old.st_ino, old.st_size, old.st_mtime_ns)
+    overwrite_preserving_metadata(parent, "mod bravo; pub use bravo::value;")
     yield None
     bravo.write_text("pub fn value() -> u8 { 51 }")
     yield b"51"
@@ -78,6 +84,37 @@ def edits(src):
     assert current.st_ino != old.st_ino
     assert (current.st_size, current.st_mtime_ns) == (old.st_size, old.st_mtime_ns)
     yield b"55"
+
+    # Switch between identical exports. Only the next edit reveals whether
+    # the daemon now follows bravo. A broken, unselected alpha must be ignored.
+    bravo.write_bytes(alpha.read_bytes())
+    yield b"55"
+    overwrite_preserving_metadata(parent, "mod bravo; pub use bravo::value;")
+    yield b"55"
+    overwrite_preserving_metadata(bravo, "pub fn value() -> u8 { 56 }")
+    yield b"56"
+    alpha.write_text("pub fn value() -> u8 { false }")
+    yield b"56"
+
+    # Rename the selected file without changing its bytes. A failed edit at
+    # the new path must withdraw the executable even if repair restores 56.
+    gamma = children / "gamma.rt"
+    bravo.rename(gamma)
+    overwrite_preserving_metadata(parent, "mod gamma; pub use gamma::value;")
+    yield b"56"
+    overwrite_preserving_metadata(gamma, "pub fn value() -> u8 { () }")
+    yield None
+    overwrite_preserving_metadata(gamma, "pub fn value() -> u8 { 56 }")
+    yield b"56"
+
+    # Keep the value once more while adding a level to the dependency tree.
+    leaf = children / "gamma" / "leaf.rt"
+    leaf.parent.mkdir()
+    leaf.write_bytes(gamma.read_bytes())
+    gamma.write_text("mod leaf; pub use leaf::value;")
+    yield b"56"
+    overwrite_preserving_metadata(leaf, "pub fn value() -> u8 { 57 }")
+    yield b"57"
 
 
 # Inspired by DeeStiz/rattle-macos 380ea295e. Two values suit the same
@@ -157,7 +194,8 @@ def run(folder, flags, name, source, changes, dependencies=()):
                 fresh.check_returncode()
                 expected = subprocess.check_output([clean], input=sample, timeout=10)
                 assert expected.splitlines()[0] == first, (i, expected)
-                assert subprocess.check_output([exe], input=sample, timeout=10) == expected
+                actual = subprocess.check_output([exe], input=sample, timeout=10)
+                assert actual == expected, (name, flags, i, actual, expected)
             daemon.stdin.close()
             assert daemon.wait(timeout=10) == 0
             assert not list(folder.glob("*.partial"))

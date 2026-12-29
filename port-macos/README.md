@@ -374,7 +374,11 @@ Send EOF (Ctrl-D on an empty line) to finish.
 After running `compile.sh` once to populate `build/std`, run
 `python3 test-incremental.py` to check the native compiler's `build --incremental`
 mode. The test compares signed executables with clean builds after an edit,
-a failed build, repair and revert. It also builds the compiler's `memo` crate
+a failed build, repair and revert. It switches and renames modules with
+identical output, then edits the newly selected file or a nested child
+while preserving file size and modification time. A broken inactive module
+must leave the program working. A broken active one must remove it.
+The test also builds the compiler's `memo` crate
 with a client that offers two different values for one key. Both sequential
 fills and a final read must return the first value. The compiler keeps
 compiled batches between edits and relinks the full Mach-O file on each

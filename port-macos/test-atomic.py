@@ -31,11 +31,12 @@ def code_words(binary):
         return struct.unpack(f"<{size // 4}I", f.read(size))
 
 
-def check(binary, optimized):
+def check(binary, layout):
     run("codesign", "-v", binary)
     # Anchor on the second distinctive immediate in helper::probe. Refuse an
     # ambiguous site or changed register allocation rather than inspecting std.
     words = code_words(binary)
+    optimized = layout == "optimized"
     anchor, = [i for i, word in enumerate(words) if word == 0xD2800006 | (23451 << 5)]
     start = anchor - (3 if optimized else 6)
     if start < 0 or words[start] != 0xD2800006 | (137 << 5):
@@ -45,12 +46,21 @@ def check(binary, optimized):
     bases = [0, 8, 2, 1] if optimized else [7] * 4
     stores = [0x089FFCE6 | (size << 30) for size in range(4)]
     loads = [0x08DFFC00 | (base << 5) | (size << 30) for size, base in enumerate(bases)]
-    pos = start
-    for word in stores + loads:
-        try:
-            pos = words.index(word, pos, start + 176) + 1
-        except ValueError:
-            raise ValueError(f"{binary}: missing ordered access {word:#010x} in probe") from None
+    # Never satisfy a missing access with an unrelated instruction in the
+    # next function. These offsets are relative to the first immediate.
+    offsets = {
+        "baseline": [4, 10, 16, 22, 26, 34, 47, 60],
+        "specialized": [4, 10, 16, 22, 24, 30, 41, 52],
+        "optimized": [1, 4, 8, 13, 14, 16, 19, 22],
+    }[layout]
+    for offset, word in zip(offsets, stores + loads):
+        if words[start + offset] != word:
+            raise ValueError(f"{binary}: expected {word:#010x} at probe word {offset}, "
+                             f"got {words[start + offset]:#010x}")
+    for word in words[start:start + offsets[-1]]:
+        # B/BL, BR/BLR/RET. Conditional overflow checks can branch to a panic.
+        if word & 0x7C000000 == 0x14000000 or word & 0xFE000000 == 0xD6000000:
+            raise ValueError(f"{binary}: unexpected control transfer in probe")
     output = run(binary, timeout=20)
     if output != b"7777801475\n10000\n":
         raise ValueError(f"{binary}: unexpected output {output!r}")
@@ -78,7 +88,7 @@ def link_helper(fast, helper, binary):
     run(compiler, "link", *common, "--unproved", "--crate-name", "demo", "--output", binary,
         *(fast / (name + ".object") for name in library), helper, fast / "demo.object")
     binary.chmod(0o700)
-    check(binary, False)
+    check(binary, "specialized")
 
 
 def main(root):
@@ -87,7 +97,7 @@ def main(root):
         run(sys.executable, here / "native.py", out, "demo",
             "--extra", f"helper={here}/atomic/helper/lib.rt,core,std",
             "--extra", f"demo={here}/atomic/demo/main.rt,core,std,helper", *flags)
-        check(out / "demo", out == fast)
+        check(out / "demo", out.name)
 
     # Hold caller and std fixed and swap only the helper generator. A source
     # baseline helper would have an incompatible version. Use identical MIR.

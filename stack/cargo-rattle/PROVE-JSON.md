@@ -135,13 +135,28 @@ The scope is the union for the run, without any claim about call reachability.
 
 | `state` | Meaning |
 |---|---|
-| `observed` | The source scanner read the crate without reporting problems or skipped item macros. |
-| `incomplete` | The scanner encountered problems or macros and kept the names it could read. |
-| `unavailable` | The scanner could not read the root or failed. All three other fields are null. |
+| `observed` | The scanner found no scan problems, skipped item macros or declarations with uncertain membership. |
+| `incomplete` | The scanner encountered problems, macros or uncertain declarations and kept the names it could read. |
+| `unavailable` | The scanner could not read the root or failed. `names`, `macros` and `problems` are null. |
 
 `names` lists qualified foreign function names in source order by file and line.
 For example, `fn apply(cb: extern "C" fn(u64));` in a foreign block contributes
 only `apply`. A callback type does not declare a second function.
+
+When `names` is nonempty, this fork also emits `declarations` in the same order.
+Each entry has the qualified source `name`, crate-relative `file`, one-based
+`line` of the identifier, the declared `abi` (default `C`) and a boolean
+`uncertain`. Names retain source spelling, including raw identifiers.
+A `link_name` does not replace the source name. Two modules can declare
+the same local name on the same line. Keep the full paths and all entries.
+Treat absent declaration details in older version 1 reports as unknown.
+
+The scanner sets `uncertain` when it detects attributes that may affect a
+declaration, its block or its enclosing modules, including `cfg(test)` and
+`cfg_attr`. It keeps those declarations in `names` and marks the crate
+`incomplete` even when both counters are zero. A false flag only describes
+the scan. It cannot establish that the compiler selected that declaration.
+
 `problems` counts reported scan problems. `macros` counts macro definitions and
 item calls skipped by the scanner, including qualified calls such as
 `dep::declare!()` inside or outside a foreign block. The existing `assumed` list combines the

@@ -7463,7 +7463,12 @@ def _blank(text):
             while j < n and text[j] != '"':
                 j += 2 if text[j] == "\\" else 1
             j = min(j + 1, n)
-            if re.search(r"\bextern\s*$", "".join(out[-14:])):
+            # A line break, indentation or comments can separate extern from
+            # its ABI. Skip the gap before looking for the six-letter keyword.
+            end = len(out)
+            while end and out[end - 1].isspace():
+                end -= 1
+            if re.search(r"\bextern$", "".join(out[max(0, end - 7):end])):
                 out.append(text[i:j])  # the ABI of an extern block or function
             else:
                 out.append('"' + gap(i + 1, j - 1) + '"' if j - i >= 2 else gap(i, j))
@@ -7489,6 +7494,7 @@ class _Function:
         self.name, self.path, self.file, self.line = name, path, file, line
         self.kind = "fn"  # "fn", "foreign" or "test"
         self.abi = None
+        self.uncertain = False  # an attribute may change a foreign declaration or leave it out
         self.contract = []  # the clauses and marks that state one
         self.notes = []
         self.has_body = True
@@ -7745,7 +7751,7 @@ def _scan_text(scan, file, folder, text, path, defaults, root_folder, read, in_t
                     abi, j = lexemes[j][0].strip('"'), j + 1
                 if j < n and lexemes[j][0] == "{":
                     # An extern block declares functions defined elsewhere.
-                    i = foreign_block(j, path, abi)
+                    i = foreign_block(j, path, abi, bool(in_test or cfg_test or doubt or here))
                     continue
                 i = j  # `extern "C" fn name() {..}` is defined here, so it reads as a fn
                 word = lexemes[i][0] if i < n else ""
@@ -7806,12 +7812,18 @@ def _scan_text(scan, file, folder, text, path, defaults, root_folder, read, in_t
             i = skip_item(i)
         return i
 
-    def foreign_block(i, path, abi):
+    def foreign_block(i, path, abi, uncertain):
         """Read only declarations, skipping callback types and unexpanded macro arguments."""
+        def may_change(attrs):
+            # Unlike a test function, a foreign declaration under cfg(test)
+            # still appears in the inventory. We cannot decide its membership.
+            return any(body[:1] == ["cfg"] or _doubt_of(body) for body in attrs)
+
         end = skip_balanced(i)
         j = i + 1
         while j < end - 1:
-            _, _, j = attributes(j)
+            outer, inner, j = attributes(j)
+            uncertain = uncertain or may_change(inner)
             if macro_item(j):
                 scan.macros += 1
                 j = skip_item(j)
@@ -7827,6 +7839,7 @@ def _scan_text(scan, file, folder, text, path, defaults, root_folder, read, in_t
                     name, line = lexemes[j + 1]
                     fn = _Function(name, path + [name], rel, line)
                     fn.kind, fn.abi, fn.has_body = "foreign", abi, False
+                    fn.uncertain = uncertain or may_change(outer)
                     if abi not in _NOT_FOREIGN:  # `extern "Rattle"` is defined in a crate below
                         scan.functions.append(fn)
                 j += 1
@@ -11375,10 +11388,17 @@ def _scan_foreign(crate):
     try:
         scan = _scan_crate(crate, crate.folder)
         if scan.files:
-            names = ["::".join(fn.path) for fn in sorted(scan.functions, key=lambda f: (f.file, f.line))
-                     if fn.kind == "foreign"]
-            return {"state": "incomplete" if scan.problems or scan.macros else "observed",
-                    "names": names, "macros": scan.macros, "problems": len(scan.problems)}
+            declarations = [{"name": "::".join(fn.path), "file": fn.file, "line": fn.line,
+                             "abi": fn.abi, "uncertain": fn.uncertain}
+                            for fn in sorted(scan.functions, key=lambda f: (f.file, f.line))
+                            if fn.kind == "foreign"]
+            incomplete = scan.problems or scan.macros or any(d["uncertain"] for d in declarations)
+            result = {"state": "incomplete" if incomplete else "observed",
+                      "names": [d["name"] for d in declarations], "macros": scan.macros,
+                      "problems": len(scan.problems)}
+            if declarations:
+                result["declarations"] = declarations
+            return result
     except (OSError, ValueError, KeyError, IndexError, RecursionError, SystemExit):
         pass
     return {"state": "unavailable", "names": None, "macros": None, "problems": None}

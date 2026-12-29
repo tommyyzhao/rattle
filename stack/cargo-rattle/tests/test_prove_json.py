@@ -368,6 +368,46 @@ class Ending(JsonBase):
         status, out, err = self.prove(self.pkg)
         self.assertIn("proved up to assumptions: 2 foreign functions (mid::getpid, mid::write) are taken on trust", err)
 
+    def test_foreign_declarations_keep_paths_and_abis_even_on_the_same_line(self):
+        self.source('mod a { extern "C" { #[link_name = "native"] fn f(); } } '
+                    'mod b { extern /* abi */          "Rust" { fn f(); } }\n'
+                    'extern\n            "Rattle" { fn linked(); }\nfn main() {}\n', "crates/mid/src/main.rt")
+        status, out, err = self.json()
+        self.assertEqual(status, 0, err)
+        end = lines_of(out)[-1]
+        scan = end["foreign_scan"]["mid"]
+        self.assertEqual(scan["state"], "observed")
+        self.assertEqual(scan["names"], ["mid::a::f", "mid::b::f"])
+        self.assertEqual(scan["declarations"], [
+            {"name": "mid::a::f", "file": "src/main.rt", "line": 1, "abi": "C", "uncertain": False},
+            {"name": "mid::b::f", "file": "src/main.rt", "line": 1, "abi": "Rust", "uncertain": False}])
+        record = json.loads((self.pkg / "target/prove/record.json").read_text())
+        self.assertEqual(record["foreign_scan"], end["foreign_scan"])
+
+    def test_conditional_foreign_declarations_are_observations_with_uncertain_membership(self):
+        self.source('mod sys;\nfn main() {}\n', "crates/mid/src/main.rt")
+        self.source('extern "C" { #[cfg(any())] fn maybe(); fn always(); }\n'
+                    '#[cfg(test)] extern "C" { fn test_only(); }\n'
+                    '#[cfg_attr(any(), path = "other.rs")] mod child;\n'
+                    'mod nested { #![cfg(any())] extern "C" { fn inside(); } }\n',
+                    "crates/mid/src/sys.rs")
+        self.source('extern "C" { fn moved(); }\n', "crates/mid/src/sys/child.rs")
+        status, out, err = self.json()
+        self.assertEqual(status, 0, err)
+        end = lines_of(out)[-1]
+        scan = end["foreign_scan"]["mid"]
+        self.assertEqual(scan["state"], "incomplete")
+        self.assertEqual((scan["macros"], scan["problems"]), (0, 0))
+        self.assertIn("foreign function scan incomplete", err)
+        self.assertEqual(end["assumed"], scan["names"])
+        self.assertEqual(scan["names"], [d["name"] for d in scan["declarations"]])
+        self.assertEqual([(d["name"], d["file"], d["line"], d["uncertain"]) for d in scan["declarations"]], [
+            ("mid::sys::maybe", "src/sys.rs", 1, True),
+            ("mid::sys::always", "src/sys.rs", 1, False),
+            ("mid::sys::test_only", "src/sys.rs", 2, True),
+            ("mid::sys::nested::inside", "src/sys.rs", 4, True),
+            ("mid::sys::child::moved", "src/sys/child.rs", 1, True)])
+
     def test_proof_scans_selected_snapshots_and_retains_partial_results(self):
         self.pkg = self.package(self.work / "selected", {
             "app": ("bin", ["std", "sys"], {}),
@@ -381,8 +421,10 @@ class Ending(JsonBase):
         self.assertEqual(end["assumed"], ["sys::f"])
         evidence = end["foreign_scan"]
         self.assertEqual(set(evidence), {"sys", "app"})
-        self.assertEqual(evidence["sys"], {"state": "incomplete", "names": ["sys::f"],
-                                           "macros": 0, "problems": 1})
+        self.assertEqual(evidence["sys"], {
+            "state": "incomplete", "names": ["sys::f"], "macros": 0, "problems": 1,
+            "declarations": [{"name": "sys::f", "file": "src/lib.rt", "line": 2,
+                              "abi": "C", "uncertain": False}]})
         self.assertIn("foreign function scan incomplete", err)
         for call in scan.call_args_list:
             crate = call.args[0]
@@ -421,7 +463,9 @@ class Ending(JsonBase):
         self.assertEqual(status, 0, err)
         end = lines_of(out)[-1]
         self.assertEqual(end["foreign_scan"]["mid"], {
-            "state": "incomplete", "names": ["mid::known"], "macros": 3, "problems": 0})
+            "state": "incomplete", "names": ["mid::known"], "macros": 3, "problems": 0,
+            "declarations": [{"name": "mid::known", "file": "src/main.rt", "line": 3,
+                              "abi": "C", "uncertain": False}]})
         self.assertIn("foreign function scan incomplete", err)
         record = json.loads((self.pkg / "target/prove/record.json").read_text())
         self.assertEqual(record["foreign_scan"], end["foreign_scan"])
@@ -437,7 +481,10 @@ class Ending(JsonBase):
         end = lines_of(out)[-1]
         self.assertEqual(end["assumed"], ["mid::apply", "mid::factory", "mid::last"])
         self.assertEqual(end["foreign_scan"]["mid"], {
-            "state": "observed", "names": end["assumed"], "macros": 0, "problems": 0})
+            "state": "observed", "names": end["assumed"], "macros": 0, "problems": 0,
+            "declarations": [{"name": name, "file": "src/main.rt", "line": line,
+                              "abi": "C", "uncertain": False}
+                             for line, name in enumerate(end["assumed"], 2)]})
 
     def test_a_proof_with_no_foreign_function_says_nothing_of_assumptions(self):
         status, out, err = self.json()

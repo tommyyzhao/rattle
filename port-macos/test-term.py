@@ -114,6 +114,8 @@ def index_cases():
 
 
 def check(work, lines, expected):
+    from replay_checks import check_stream
+
     data = ("\n".join(lines) + "\n").encode()
     wanted = "".join(f"{value}\n" for value in expected).encode()
 
@@ -135,7 +137,8 @@ def check(work, lines, expected):
                 if got != want:
                     raise ValueError(f"{name}: case {i} {lines[i][:100]!r}: {got[:80]!r} != {want!r}")
             raise ValueError(f"{name}: missing or extra output")
-        print(f"{name}: {len(lines)} cases matched")
+        check_stream(binary, b"1 7", b"2 3 5 +", b"1 9", b"7\n8\n9\n")
+        print(f"{name}: {len(lines)} cases and streaming checks matched")
 
 
 if __name__ == "__main__":

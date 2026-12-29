@@ -1,18 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 mod term;
-use std::io::{self, Read};
+use std::io::{self, BufRead};
 use term::Fault;
 
 #[unconfined]
 fn main() {
-    let mut input = String::new();
-    io::stdin().read_to_string(&mut input).unwrap();
-    for line in input.lines() {
-        match term::evaluate(line) {
+    let mut input = io::stdin().lock();
+    let mut line = String::new();
+    while input.read_line(&mut line).unwrap() != 0 {
+        match term::evaluate(&line) {
             Ok(n) => println!("{}", n),
             Err(Fault::Invalid) => println!("invalid"),
             Err(Fault::Exhausted) => println!("exhausted"),
             Err(Fault::Overflow) => println!("overflow"),
         }
+        line.clear();
     }
 }

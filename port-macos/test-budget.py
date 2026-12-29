@@ -107,6 +107,8 @@ def corpus(generate=histories):
 
 
 def check(folder, data, expected):
+    from replay_checks import check_stream
+
     # Only Rattle needs the Drop derive and the unconfined I/O attribute.
     for name, attribute in [("budget", "#[derive(Drop)]"), ("main", "#[unconfined]")]:
         source = (EXAMPLE / (name + ".rt")).read_text()
@@ -126,7 +128,9 @@ def check(folder, data, expected):
                 if got != want:
                     raise ValueError(f"{label}: operation {i} got {got!r}, expected {want!r}")
             raise ValueError(f"{label}: missing or extra output")
-        print(f"{label}: all snapshots matched")
+        check_stream(binary, b"1 R 0 1", b"1 R 1 1", b"1 R 0 1",
+                     b"1 0 1 0 1 1 0 0\n1 0 1 0 0 0 1 1\n1 0 1 0 1 1 0 0\n")
+        print(f"{label}: all snapshots and streaming checks matched")
 
 
 if __name__ == "__main__":

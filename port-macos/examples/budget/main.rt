@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 mod budget;
 use budget::Build;
-use std::io::{self, Read};
+use std::io::{self, BufRead};
 
 #[unconfined]
 fn main() {
-    let mut input = String::new();
-    io::stdin().read_to_string(&mut input).unwrap();
-    for line in input.lines() {
+    let mut input = io::stdin().lock();
+    let mut line = String::new();
+    while input.read_line(&mut line).unwrap() != 0 {
         let mut fields = line.split_ascii_whitespace();
         let mut book = Build::new(fields.next().unwrap().parse().unwrap());
         while let Some(op) = fields.next() {
@@ -24,5 +24,6 @@ fn main() {
             println!("{} {} {} {} {} {} {} {}", if ok { 1 } else { 0 },
                      s[0], s[1], s[2], s[3], s[4], s[5], s[6]);
         }
+        line.clear();
     }
 }

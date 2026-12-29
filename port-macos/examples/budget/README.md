@@ -33,7 +33,10 @@ Run `python3 test-budget.py --emit-corpus DIR` with a new directory name.
 The generator checks both file hashes before writing. Each line of
 `histories.txt` starts a new build with the given capacity, followed by
 commands `R id amount`, `C id` or `X id` for reserve, commit and release.
-The [batch adapter](main.rt) expects well-formed input. Each operation
+The [batch adapter](main.rt) expects well-formed UTF-8 input. It processes
+one history at a time, reusing its buffer. It accepts LF, CRLF and a final
+line without a newline. The longest line determines input buffer size, with
+no byte cap. A later input error can leave earlier results on stdout. Each operation
 produces a line of `snapshots.txt` in the following order.
 
 ```text

@@ -42,4 +42,7 @@ The parser checks the node count before assigning each index. Counts use
 `usize` and indices use `u16` because even the last index is at most 8,191.
 If the input limit changes, check that the index type still covers it.
 Addition reports the first error from left to right. The depth budget is
-per path. It does not limit the input bytes read by the batch adapter.
+per path. The adapter processes one UTF-8 line at a time, reusing its buffer.
+It accepts LF, CRLF and a final line without a newline. The longest line
+determines input buffer size, with no byte cap. An input error on a later
+line can occur after earlier results have been printed.

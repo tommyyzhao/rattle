@@ -12,16 +12,12 @@ namespace A64
 
 /-! Execution: one instruction applied to the state.
 
-Choices of this cut, all deliberate: a load reads an unmapped byte
-as zero, and a store always writes its map, because no faults are modelled
-yet; `step` yields `none` when the fetch misses or the word does not
-decode. Register 31 is XZR or SP by field (see `State`): SP is the base of
+On a successful step a load reads an unmapped byte as zero and a store
+writes its map. Register 31 is XZR or SP by field (see `State`): SP is the base of
 LDR, STR, LDP and STP, `rd` of AND, ORR and EOR immediate, `rd` and `rn` of ADD and
 SUB immediate and extended register,
 and `rn` of ADDS and SUBS immediate and extended register, whose
-destination 31 is XZR. Misaligned SP is not
-checked: real hardware faults on a load or store through an SP that is not
-16-byte aligned, and this model has no faults yet. The flag-setting forms
+destination 31 is XZR. Only `step` checks SP alignment. The flag-setting forms
 write all of NZCV, and only `B.cond` reads it. -/
 
 /-- Branch target: PC plus a sign-extended 26-bit imm26, in units of 4
@@ -183,14 +179,26 @@ def exec (s : State) (i : Instr) : State :=
     let addr := readRegSP s rn + BitVec.ofNat 64 (imm * 8)
     writeMem (nextPc s) addr (readReg s rt)
 
-/-- Fetch, decode and run the instruction at the PC. `none` means the fetch
-missed or the word does not decode in this cut. -/
+/-- The base register of every memory instruction in this model. -/
+def baseOf : Instr → Option (Fin 32)
+  | .ldr _ rn _ | .str _ rn _ | .ldp _ _ rn _ _ | .stp _ _ rn _ _ => some rn
+  | _ => none
+
+/-- Assume SP alignment checking is enabled. Check the incoming stack
+pointer before adding the offset or writing back the new base. -/
+def spFault (s : State) (i : Instr) : Bool :=
+  match baseOf i with
+  | some rn => rn.val == 31 && s.sp.toNat % 16 != 0
+  | none => false
+
+/-- Fetch, decode and run the instruction at the PC. A fetch miss, an
+undecodable word or a failed SP alignment check gives no successor. -/
 def step (s : State) : Option State :=
   match s.code s.pc.toNat with
   | none => none
   | some w => match decode w with
     | none => none
-    | some i => some (exec s i)
+    | some i => if spFault s i then none else some (exec s i)
 
 end A64
 

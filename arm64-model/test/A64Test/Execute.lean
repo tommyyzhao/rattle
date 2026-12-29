@@ -34,8 +34,7 @@ lowest byte first. Also written out, without `readMem`. -/
 def memIs (s : State) (addr : Nat) (w : Word) : Bool :=
   (List.range 8).all fun i => s.mem (addr + i) == some (BitVec.ofNat 8 (w.toNat >>> (8 * i)))
 
-/-- Run `n` steps; `false` if any step yields `none` (fetch miss or
-undecodable word). -/
+/-- Check the state after a run. A missing successor fails the check. -/
 def check (r : Option State) (f : State → Bool) : Bool :=
   match r with
   | none => false
@@ -93,8 +92,7 @@ theorem ldrThenStr :
       (fun s => (readReg s 0 == 0xDEADBEEFCAFEBABE)
         && memIs s 0x20 0xDEADBEEFCAFEBABE && (s.pc == 12)) = true := by decide
 
--- LDR X2, [X1, #800] from an unmapped address reads as zero (this cut's
--- stated choice; no faults are modelled yet).
+-- LDR X2, [X1, #800] from an unmapped address reads as zero.
 def s5 : State :=
   (initSt 0)
   |> withCode 0 (encode (.movZ 1 0x10 0))

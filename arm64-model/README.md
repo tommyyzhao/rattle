@@ -32,22 +32,28 @@ State: NZCV, 31 general-purpose registers, SP, PC, and two partial maps:
 `code`, keyed by 4-aligned instruction addresses, and `mem`, one byte per
 address. A load or store of 64 bits reads or writes eight bytes,
 little-endian, at any address, so accesses that overlap see each other.
-`step` yields `none` on a fetch miss or an undecodable word; no faults are
-modelled. A load reads an unmapped byte as zero.
+`step` yields `none` on a fetch miss, an undecodable word or an SP
+alignment fault. A load reads an unmapped byte as zero.
 
 Register 31 means what real A64 says for each field. It is SP as the base
 of `LDR`/`STR`/`LDP`/`STP`, as `Rd` or `Rn` of `ADD`/`SUB` immediate or extended
 register (so `MOV` to and from SP), as `Rn` of `ADDS`/`SUBS` immediate or
 extended register (so `CMP SP, #n`), and as `Rd` of `AND`/`ORR`/`EOR`
 immediate (so `and sp, x1, #0xfffffffffffffff0`). Everywhere else it is XZR: reads
-yield zero and writes are discarded. An SP that is not 16-byte aligned is
-not checked; hardware faults on a load or store through one.
+yield zero and writes are discarded.
+
+The model assumes SP alignment checking is enabled. For a load or store
+through SP, `step` checks the incoming SP for 16-byte alignment before
+adding an offset or updating SP. A misaligned SP stops that step even if
+the effective address is aligned. Other base registers are unrestricted.
+The raw `exec` function computes the instruction effects without checking
+the premise. This check applies to the Lean model only.
 
 Out of scope: 32-bit variants, shifted-register
 forms beyond LSL, the inverted logical forms (`BIC`, `ORN`, `EON`, `BICS`),
 other loads and stores (`LDNP`/`STNP`, 32-bit and byte forms, register
 offsets, `LDUR`/`STUR`, pre- and post-index `LDR`/`STR`), the system and
-SIMD instruction spaces, and faults, including the SP alignment fault.
+SIMD instruction spaces, exception handling and other faults.
 
 ## Encodings
 

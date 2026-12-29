@@ -112,10 +112,14 @@ The caller adds 7, restores the frame and returns 29. This is a test in
 
 [Calls.lean](../test/A64Test/Calls.lean) proves `A64Test.Functions.correct`
 by induction on the operations. Given the emitted words at the program
-counter and enough space below SP, fetching and decoding them with
+counter, enough space below SP and a 16-byte aligned entry SP if there
+is a call, fetching and decoding them with
 `A64.step` returns the specified result in X0 at the original return address.
 All other registers, SP, flags, code and memory outside the frames are
-preserved. `loadedImage` proves the array lookup used by the harness meets
+preserved. `misalignedCall` proves that a program with a call and
+misaligned entry SP stops at the first frame store. Leaf programs need
+no alignment premise. The native harness always requires aligned SP.
+`loadedImage` proves the array lookup used by the harness meets
 the load condition for every aligned base at which the words fit.
 
 ### What the chip tests

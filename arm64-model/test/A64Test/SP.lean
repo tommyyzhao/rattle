@@ -83,4 +83,33 @@ theorem addsRegIgnoresSp :
     check (runN 1 (spSt 5 |> withCode 0 (encode (.addsReg 0 31 31 0))))
       (fun s => readReg s 0 == 0 && flagsAre s false true false false) = true := by decide
 
+-- The incoming SP determines whether a memory step exists. An offset
+-- can turn an unaligned base into an aligned address, or vice versa.
+theorem alignedAddressCannotRepairSp :
+    (step (spSt 0x1008 |> withCode 0 0xF94007E0)).isNone = true := by decide
+
+theorem offsetFromAlignedSp :
+    check (step (spSt 0x1000 |> withMem 0x1008 42 |> withCode 0 0xF94007E0))
+      (fun s => readReg s 0 == 42) = true := by decide
+
+theorem storeXzrStillChecksSp :
+    (step (spSt 0x1001 |> withCode 0 0xF9000BFF)).isNone = true := by decide
+
+theorem preIndexCannotRepairSp :
+    (step (spSt 0x1008 |> withCode 0 (encode (.ldp 0 1 31 3 1)))).isNone = true := by decide
+
+theorem postIndexCannotRepairSp :
+    (step (spSt 0x1008 |> withCode 0 (encode (.stp 0 1 31 1 1)))).isNone = true := by decide
+
+-- Post-index writeback can leave SP misaligned. Only the next access stops.
+theorem writebackThenAccess :
+    let s := spSt 0x1000 |> withCode 0 (encode (.stp 0 1 31 1 1)) |> withCode 4 0xF94007E0
+    check (step s) (fun t => t.sp == 0x1008 && (step t).isNone) = true := by decide
+
+-- The compiler can use X4 as a logical stack. It remains a general register.
+theorem x4IsNotSp :
+    check (step (spSt 5 |> withReg 4 0x1008 |> withMem 0x1008 42
+      |> withCode 0 (encode (.ldr 1 4 0))))
+      (fun s => readReg s 1 == 42 && s.sp == 5) = true := by decide
+
 end A64Test

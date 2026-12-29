@@ -15,7 +15,7 @@ other address is unmapped. The output line is
     WORD PCAFTER NZCV X0 ... X29 BYTES | MODEL'S VIEW OF THE WORD
 
 with `BYTES` the 256 bytes at `DATA` after the step, in 512 hex digits.
-A word that does not decode prints `WORD none`. -/
+An undecodable word or failed SP alignment check prints `WORD none`. -/
 
 open A64
 

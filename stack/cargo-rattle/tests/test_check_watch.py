@@ -290,7 +290,7 @@ class WarningTests(Case):
         self.assertEqual(end["verdict"], "failed")
         self.assertEqual(row, {"state": "failed", "cached": False, "exit_status": None, "warnings": None})
 
-    def test_a_package_in_a_folder_of_yours_is_looked_at_and_a_downloaded_one_is_not(self):
+    def extra_packages(self):
         source = self.work / "extra"
         write(source / "Rattle.json", json.dumps({"name": "extra", "version": "1.2.3", "crates": {
             "extra": {"path": ".", "deps": ["std"]}}}))
@@ -300,6 +300,49 @@ class WarningTests(Case):
         near = {"version": "1.2.3", "path": "../extra"}
         far = {"version": "1.2.3", "url": "file:///" + archive.resolve().as_posix().lstrip("/"),
                "sha256": cargo_rattle.sha256_file(archive)}
+        return near, far
+
+    def test_quiet_watch_reports_partial_lint_failure_and_reuse_per_cycle(self):
+        _, far = self.extra_packages()
+        self.edit("fn main() {}\n")
+        source = self.folder / "crates/helper/src/lib.rt"
+        write(source, "UNUSED\nUNUSED\n")
+        manifest = self.folder / "Rattle.json"
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        data["packages"] = {"extra": far}
+        data["crates"]["hello"]["deps"] = ["std", "helper"]
+        data["crates"]["helper"] = {"path": "crates/helper", "deps": ["std", "extra"]}
+        write(manifest, json.dumps(data))
+
+        def partial():
+            self.fake.refuses = warning(2) + "error: later failure\n"
+            self.edit("fn changed() {}\n", source)
+
+        _, out, _ = self.watch([partial, lambda: self.edit("BAD\n")], message_format="json", quiet=True)
+        rows = [json.loads(line) for line in out.splitlines()]
+        ends = [row for row in rows if row["reason"] == "check-finished"]
+        self.assertEqual([(e["cycle"], e["verdict"]) for e in ends],
+                         [(1, "checks"), (2, "checks"), (3, "refused")])
+        self.assertTrue(all(e["proved"] is False for e in ends))
+        self.assertEqual([c[c.index("--crate-name") + 1] for c in self.fake.commands("lint")],
+                         ["helper", "hello", "helper"])
+
+        def row(state, cached=False, status=None, warnings=None):
+            return {"state": state, "cached": cached, "exit_status": status, "warnings": warnings}
+
+        for end in ends[:2]:
+            self.assertEqual((end["exit_status"], end["warnings"], end["errors"]), (0, 0, 0))
+        self.assertEqual(ends[0]["source_lint"], {"policy": "warn", "crates": {
+            "extra": row("excluded"), "helper": row("ok", status=0, warnings=2),
+            "hello": row("ok", status=0, warnings=0)}})
+        self.assertEqual(ends[1]["source_lint"], {"policy": "warn", "crates": {
+            "extra": row("excluded"), "helper": row("failed", status=1, warnings=1),
+            "hello": row("ok", cached=True, warnings=0)}})
+        self.assertEqual(ends[2]["source_lint"]["crates"],
+                         {name: row("not-run") for name in ("extra", "helper", "hello")})
+
+    def test_a_package_in_a_folder_of_yours_is_looked_at_and_a_downloaded_one_is_not(self):
+        near, far = self.extra_packages()
         for entry, looked_at in ((near, ["extra", "hello"]), (far, ["hello"])):
             manifest = json.loads((self.folder / "Rattle.json").read_text(encoding="utf-8"))
             manifest["packages"] = {"extra": entry}

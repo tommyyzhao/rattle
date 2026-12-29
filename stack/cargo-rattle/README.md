@@ -429,6 +429,13 @@ A best-effort lint failure can still yield `verdict: checks`. Zero warnings
 alone cannot establish coverage. The driver parses diagnostic text and
 does not certify cache freshness, proof status or contract linting here.
 
+For an editor that requires a fresh, warning-free lint run on every local
+crate, compare the current cycle's crate names with the selected dependency
+graph. Require `state: ok`, `cached: false`, `exit_status: 0` and `warnings: 0`
+on each local row. A quiet cycle can reuse the application's clean result
+while a dependency reports a partial failure. Discard the previous cycle's
+rows even when both cycles show zero warnings.
+
 ## Print the contracts
 
 `cargo rattle contracts` prints each function of the package with its header and its clauses, as the compiler

@@ -360,6 +360,32 @@ class LibraryAndProgram(ProveBase):
         self.assertIn("changed while the proof ran", err)
         self.assertNotIn("Proved", err)
 
+    def test_shared_sources_must_match_between_library_and_program_copies(self):
+        original = cargo_rattle.Prove.snapshot
+        for action in ("edit", "add", "remove"):
+            with self.subTest(action=action):
+                pkg = self.package(self.work / action, {"sift": ("lib", ["std"], {
+                    "src/main.rt": "fn main() {}\n", "src/helper.rt": "fn f() {}\n"})})
+                src = pkg / "crates/sift/src"
+
+                def snapshot(job, crate):
+                    view = original(job, crate)
+                    if crate.name == "sift":
+                        if action == "remove":
+                            (src / "helper.rt").unlink()
+                        else:
+                            write(src / ("new.rt" if action == "add" else "lib.rt"), "fn g() {}\n")
+                    return view
+
+                with mock.patch.object(cargo_rattle.Prove, "snapshot", snapshot):
+                    got, out, err = self.prove(pkg, "--message-format", "json")
+                self.assertEqual(got, 4, err)
+                self.assertIn("changed while the proof ran", err)
+                self.assertFalse(self.exec.calls)
+                self.assertEqual(json.loads(out.splitlines()[-1])["verdict"], "refused")
+                self.assertFalse((pkg / "target/prove/record.json").exists())
+                self.assertFalse((pkg / "target/prove/bin/sift_main").exists())
+
     def test_a_crate_that_is_already_called_like_the_program_is_refused(self):
         pkg = self.both()
         data = json.loads((pkg / "Rattle.json").read_text())

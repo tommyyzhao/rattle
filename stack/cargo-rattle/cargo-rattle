@@ -9362,9 +9362,8 @@ class Prove:
                                    may_run=bool(getattr(args, "run_values", False)))
             self.reporter.broken_by = self.broken_by_goal
         self.lines = {}
-        # the hash of each source file as the steps read it (of its copy), and the crates' folders
+        # For each source directory, the inventory and hashes of its first copy.
         self.read_sums = {}
-        self.read_folders = []
 
     # --- running the compiler
     def say(self, verb, text):
@@ -9691,11 +9690,10 @@ class Prove:
         files = total = 0
         for folder in (("src",) if crate.program_of else ("specs", "lemmas", "proofs", "src")):
             base = crate.folder / folder
+            sums = {}
             if base.is_symlink():
                 die("%s is a symbolic link, which a crate cannot have" % base)
-            if not base.exists():
-                continue
-            if not base.is_dir():
+            if base.exists() and not base.is_dir():
                 die("%s is not a folder" % base)
             for dirpath, dirnames, names in os.walk(base):
                 for name in dirnames + names:
@@ -9721,8 +9719,13 @@ class Prove:
                     copy = target / path.relative_to(crate.folder)
                     copy.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copyfile(path, copy)
-                    self.read_sums[str(path)] = sha256_file(copy)
-        self.read_folders.append(crate.folder)
+                    sums[str(path)] = sha256_file(copy)
+            # A library and its implicit program each copy the same src/.
+            # Keep the first view so the second cannot replace evidence of an edit.
+            if base in self.read_sums:
+                self.check_inventory(self.read_sums[base], sums)
+            else:
+                self.read_sums[base] = sums
         if crate.program_of:
             # The proofs of the folder are the library's. The program gets the default tactic, which can only
             # find proofs (the checker still checks each one), and no spec: it is proved, and has no contract.
@@ -9738,21 +9741,25 @@ class Prove:
                                not in ("", ".") else ""))
         return view
 
+    def check_inventory(self, first, now):
+        if first == now:
+            return
+        for path in sorted(first.keys() | now.keys()):
+            if first.get(path) != now.get(path):
+                raise Refused("%s changed while the proof ran (the source copies must agree)"
+                              % self.path(Path(path)), _EXIT_EDITED)
+
     def check_unedited(self):
         """The steps read copies. If a file of a crate is another now (or is new, or gone), the verdict
         would be about text that is no longer there, so there is none."""
-        now = {}
-        for crate_folder in self.read_folders:
-            for folder in ("specs", "lemmas", "proofs", "src"):
-                for dirpath, _, names in os.walk(crate_folder / folder):
-                    for name in names:
-                        path = Path(dirpath) / name
-                        if name.endswith(_PROVE_SOURCES) and path.is_file() and not path.is_symlink():
-                            now[str(path)] = sha256_file(path)
-        for path in sorted(set(now) | set(self.read_sums)):
-            if now.get(path) != self.read_sums.get(path):
-                raise Refused("%s changed while the proof ran (the steps read its earlier text)"
-                              % self.path(Path(path)), _EXIT_EDITED)
+        for base, first in self.read_sums.items():
+            now = {}
+            for dirpath, _, names in os.walk(base):
+                for name in names:
+                    path = Path(dirpath) / name
+                    if name.endswith(_PROVE_SOURCES) and path.is_file() and not path.is_symlink():
+                        now[str(path)] = sha256_file(path)
+            self.check_inventory(first, now)
 
     def shown(self, text):
         """What a step printed, with the paths of the copies as the crate's own."""

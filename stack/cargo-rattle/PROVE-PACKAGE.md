@@ -14,8 +14,12 @@ A crate is a folder with `src/lib.rt` (or `src/main.rt` for a program), `specs/`
 
     {"name": "sift", "version": "0.1.0", "crates": {"sift": {"path": ".", "deps": ["std"]}}}
 
-`prove` copies your crate's files before the first step and reads only the copies, so saving a file while it runs changes
-nothing. It says `Proved` only after every step has run and passed. A wrong body, a loop invariant that is too weak
+`prove` copies the package sources before proving the crates. When a library and its program share
+`src/`, both copies must contain the same file names and bytes. The driver also compares the copied
+inputs with the live files before recording a verdict. A difference at either check gives exit status 4
+and no verdict record. An edit reverted between observations can go undetected.
+
+It says `Proved` only after every step has run and passed. A wrong body, a loop invariant that is too weak
 and a hole each give the compiler's message, no `Proved`, and exit status 101.
 
 ## What a yes rests on

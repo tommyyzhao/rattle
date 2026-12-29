@@ -382,6 +382,11 @@ class DoctorCheckProveKitTests(unittest.TestCase):
 class DoctorCheckAvx2Tests(unittest.TestCase):
     """_doctor_check_avx2: AVX2 on Linux."""
 
+    def setUp(self):
+        machine = mock.patch.object(cargo_rattle._platform, "machine", return_value="x86_64")
+        machine.start()
+        self.addCleanup(machine.stop)
+
     def test_not_linux_skips(self):
         with mock.patch.object(cargo_rattle._platform, "system", return_value="Darwin"):
             status, _, _, _ = cargo_rattle._doctor_check_avx2()
@@ -407,8 +412,9 @@ class DoctorCheckAvx2Tests(unittest.TestCase):
     def test_cpuinfo_unreadable(self):
         with mock.patch.object(cargo_rattle._platform, "system", return_value="Linux"):
             with mock.patch.object(Path, "read_text", side_effect=OSError("gone")):
-                status, _, _, _ = cargo_rattle._doctor_check_avx2()
+                status, _, detail, _ = cargo_rattle._doctor_check_avx2()
         self.assertEqual(status, "skip")
+        self.assertIn("cannot read /proc/cpuinfo", detail)
 
 
 class DoctorCheckCCompilerTests(unittest.TestCase):

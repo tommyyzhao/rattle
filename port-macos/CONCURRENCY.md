@@ -15,17 +15,40 @@ that lets another worker monopolize a processor can invalidate the fairness prem
 There is no deadline bound. Running out of resources can count as an end even when no useful
 work completed.
 
+The [compiler refinement statement](../rattle/compiler/backend/refinement/README.md)
+and the machine's fairness assumptions answer different questions. Scheduling every runnable
+thread cannot force a reply from a call allowed to hang. Conversely, if the environment owes
+a reply and withholds it forever, the fairness premise fails even when the scheduler gives
+every worker CPU time. The machine also assumes that stores eventually reach memory.
+None of these premises supplies a maximum wait or a lock-free progress guarantee.
+
 The [backend model](../rattle/compiler/backend/refinement/DETAILS.md) includes store buffers.
 Do not assume that every access across threads takes effect in one global source order.
 The claim excludes executions outside the model and does not extend to another instruction set.
 
 ## macOS arm64
 
-Treat the native executable as tested code. A MIR proof, when present, stops before the native
-code generator. This port makes no machine-level totality, scheduling fairness or weak-memory
-refinement claim. In a spinning handoff we assume both workers keep getting CPU time, their
-stores become visible and neither exits while the other is waiting. A stalled run alone cannot
-distinguish starvation, a delayed store, a lost wake or a protocol bug.
+The threaded examples here run outside the formal model. The
+[ARM64 process model](../rattle/compiler/backend/arm64/process/src/Process.antt)
+describes one thread. Starting another thread takes the model to an undefined state.
+The [theorem statement](../rattle/compiler/backend/arm64/process/src/Theorem.antt)
+excludes foreign code and specifies what a proof for a supported executable would
+establish under its source safety, launch and stack assumptions. These include
+a 16 KiB bound on stack use below SP by
+libSystem functions. A MIR proof alone does not establish this executable-level claim.
+
+* For each reachable state, `RunsAs` requires a defined execution and a snapshot explained
+  by a MIR run, even if the process is killed.
+* For a whole run, `RunsAs.is_allowed` additionally requires both
+  [`IsFair` and `IsNeverKilled`](../rattle/compiler/backend/arm64/process/src/Runs.antt).
+  At each abstract step, a waiting call may remain unchanged only when its name and
+  arguments permit a hang. A stuck process may remain stuck. This rule imposes no
+  wall-clock deadline and says nothing about scheduling multiple threads.
+
+In a spinning handoff we assume both workers keep getting CPU time, their stores become
+visible and neither exits while the other is waiting. A stalled run alone cannot
+distinguish starvation, a delayed store, a lost wake or a protocol bug. This
+single-thread model gives no weak-memory guarantee for a threaded Apple Silicon program.
 
 ## Atomic operations on both targets
 

@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 """Run with python3 test-body-env.py BUILD after a native.py rattle build."""
-import json
 from pathlib import Path
-import subprocess
 import sys
-import tempfile
 import unittest
+
+from body_report import BodyReportTests
 
 
 SOURCE = """pub fn first() -> &'static str { env!("MODE") }
@@ -17,42 +16,11 @@ macro_rules! read { ($m:ident) => { $m!("EMPTY") }; }
 pub fn third() -> Option<&'static str> { read!(option_env) }
 """
 FLAGS = ["--env", "app/MODE=opaque_sentinel", "--env", "app/EMPTY="]
-LIBS = "core,os,access,global,alloc,heap,std"
 
 
-class BodyEnvironmentTests(unittest.TestCase):
-    def setUp(self):
-        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.source = root / "lib.rt"
-        self.output = root / "test.rtb"
-        self.side = root / "test.rtb.env.json"
-
-    def compile(self, source, flags=(), threads=1, enabled=True, step="bodies", error=None):
-        self.source.write_text(source)
-        self.side.unlink(missing_ok=True)
-        self.output.unlink(missing_ok=True)
-        args = [build / "rattle", step, "--target", "aarch64-macos",
-                "--library-crates", LIBS, "--crate-name", "app",
-                "--threads", str(threads), "--output", self.output, *flags]
-        for crate in LIBS.split(","):
-            for ext in ("interface", "codegen-interface"):
-                args.extend(["--" + ext, build / f"{crate}.{ext}"])
-        if enabled:
-            args.append("--body-env-json")
-            if step == "bodies":
-                self.side.write_text("stale")
-        proc = subprocess.run([*args, self.source], capture_output=True, timeout=60)
-        if error:
-            self.assertNotEqual(proc.returncode, 0)
-            self.assertIn(error, proc.stderr)
-            self.assertFalse(self.side.exists())
-            return
-        self.assertEqual(proc.returncode, 0, proc.stderr[:500])
-        self.assertEqual(self.side.exists(), enabled)
-        if enabled:
-            data = self.side.read_bytes()
-            self.assertNotIn(b"opaque_sentinel", data)
-            return json.loads(data)
+class BodyEnvironmentTests(BodyReportTests):
+    report = "env"
+    private = (b"opaque_sentinel",)
 
     def test_phases_and_workers(self):
         self.compile(SOURCE, FLAGS, enabled=False)
@@ -98,5 +66,5 @@ class BodyEnvironmentTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    build = Path(sys.argv.pop(1)).resolve()
+    BodyEnvironmentTests.build = Path(sys.argv.pop(1)).resolve()
     unittest.main()

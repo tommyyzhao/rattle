@@ -78,6 +78,8 @@ class TheoremResources(unittest.TestCase):
         for ceiling in (1, 2, 1):
             tactic.write_text(f"{claim} steps {ceiling}\n")
             plain = self.run_step("theorem", "app", out / "plain", args, 1)
+            side.write_text("stale")
+            calls.write_text("stale")
             self.assertEqual(self.run_step("theorem", "app", dest, reports, 1), plain)
             report = json.loads(calls.read_bytes())
             self.assertEqual(report, dict(

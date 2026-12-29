@@ -5,11 +5,11 @@ import json
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import unittest
 
+from body_report import BodyReportTests, LIBS
 
-LIBS = "core,os,access,global,alloc,heap,std"
+
 SOURCE = """
 pub fn text() -> &'static str { include_str!("opaque.txt") }
 pub fn both() -> (&'static [u8], &'static [u8]) {
@@ -18,49 +18,25 @@ pub fn both() -> (&'static [u8], &'static [u8]) {
 """
 
 
-class FileExpansions(unittest.TestCase):
+class FileExpansions(BodyReportTests):
+    report = "files"
+
     def setUp(self):
-        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.source = root / "lib.rt"
-        self.output = root / "test.rtb"
-        self.side = root / "test.rtb.files.json"
+        super().setUp()
+        root = self.source.parent
         (root / "opaque.txt").write_text("hidden_text")
         (root / "private.bin").write_bytes(b"hidden_bytes\xff")
-
-    def compile(self, source, *, threads=1, enabled=True, step="bodies", error=None, flags=()):
-        self.source.write_text(source)
-        args = [build / "rattle", step, "--target", "aarch64-macos",
-                "--library-crates", LIBS, "--crate-name", "app",
-                "--threads", str(threads), "--output", self.output, *flags]
-        for crate in LIBS.split(","):
-            for ext in ("interface", "codegen-interface"):
-                args.extend(["--" + ext, build / f"{crate}.{ext}"])
-        if enabled:
-            args.append("--body-files-json")
-            if step == "bodies":
-                self.side.write_text("stale")
-        proc = subprocess.run([*args, self.source], capture_output=True, timeout=60)
-        if error:
-            self.assertNotEqual(proc.returncode, 0)
-            self.assertIn(error, proc.stderr)
-            self.assertFalse(self.side.exists())
-            return
-        self.assertEqual(proc.returncode, 0, proc.stderr[:600])
-        self.assertEqual(self.side.exists(), enabled)
-        if enabled:
-            data = self.side.read_bytes()
-            for private in (b"hidden_text", b"hidden_bytes", b"opaque.txt", b"private.bin",
-                            str(self.source.parent).encode()):
-                self.assertNotIn(private, data)
-            return json.loads(data)
+        self.private = (b"hidden_text", b"hidden_bytes", b"opaque.txt", b"private.bin", str(root).encode())
 
     def test_reads(self):
         self.compile(SOURCE, enabled=False)
         baseline = self.output.read_bytes()
         for workers in (1, 2, 4):
+            env = self.output.with_suffix(".rtb.env.json")
+            env.write_text("stale")
             report = self.compile(SOURCE, threads=workers, flags=("--body-env-json",))
             self.assertEqual(self.output.read_bytes(), baseline)
-            self.assertEqual(json.loads(self.output.with_suffix(".rtb.env.json").read_bytes())["count"], 0)
+            self.assertEqual(json.loads(env.read_bytes())["count"], 0)
             self.assertEqual(report, dict(
                 version=1, scope="retained-header-expansions",
                 crate="app", target="aarch64-macos", tests=False, count=3,
@@ -129,11 +105,11 @@ class FileExpansions(unittest.TestCase):
             for dep in deps:
                 flags.extend(["--interface", root / f"{dep}.rti",
                               "--codegen-interface", root / f"{dep}.rtc"])
-            subprocess.run([build / "rattle", "interface", *flags, "--output", root / f"{name}.rti",
+            subprocess.run([self.build / "rattle", "interface", *flags, "--output", root / f"{name}.rti",
                             "--codegen-output", root / f"{name}.rtc", source], check=True, timeout=60)
             if name == "core":
                 continue
-            subprocess.run([build / "rattle", "bodies", *flags, "--body-files-json",
+            subprocess.run([self.build / "rattle", "bodies", *flags, "--body-files-json",
                             "--output", root / f"{name}.rtb", source], check=True, timeout=60)
             report = json.loads((root / f"{name}.rtb.files.json").read_bytes())
             self.assertEqual((report["crate"], report["target"]), (name, "x86_64-linux"))
@@ -160,5 +136,5 @@ class FileExpansions(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    build = Path(sys.argv.pop(1)).resolve()
+    FileExpansions.build = Path(sys.argv.pop(1)).resolve()
     unittest.main()

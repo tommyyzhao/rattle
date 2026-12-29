@@ -97,6 +97,33 @@ class StatementManifest(unittest.TestCase):
         self.export(stronger, expect=weak, refused=True)
         self.export(expect=strong, refused=True)
 
+    def test_same_binders_different_conclusion_requires_review(self):
+        # The quantifier count, names and types stay the same. Either
+        # conclusion is provable, but they refer to different arguments.
+        base = SOURCE.split("claim :", 1)[0]
+        def statement(result, witness):
+            return (base + f"claim : (x : B) → (y : B) → Is {result}\n"
+                    f"claim = λ x. λ y. yes {witness}\n")
+        first = statement("x", "x")
+        second = statement("y", "y")
+        left = json.loads(self.export(first, names=("claim",)))
+        right = json.loads(self.export(second, names=("claim",)))
+        self.assertNotEqual(left["set_sha256"], right["set_sha256"])
+        for text, reviewed in [(first, right), (second, left)]:
+            error = self.export(text, names=("claim",), expect=reviewed["set_sha256"], refused=True)
+            self.assertIn(b"differs from the reviewed set", error)
+        # The right statement with the wrong witness must fail checking
+        # even if its statement digest was already reviewed.
+        error = self.export(statement("y", "x"), names=("claim",), expect=right["set_sha256"], refused=True)
+        self.assertIn(b"antt-core did not complete the export", error)
+
+    def test_new_proof_of_same_statement_changes_only_input_identity(self):
+        reviewed = json.loads(self.export())
+        alternate = SOURCE.replace("claim = yes mid", "claim = yes low")
+        candidate = json.loads(self.export(alternate, expect=reviewed["set_sha256"]))
+        self.assertEqual(candidate["statements"], reviewed["statements"])
+        self.assertNotEqual(candidate["inputs"], reviewed["inputs"])
+
     def test_cross_file_dependencies_with_repeated_short_names(self):
         base, _ = SOURCE.split("claim :", 1)
         claims = '''"left.claim" : Is mid

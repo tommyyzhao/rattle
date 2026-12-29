@@ -154,6 +154,13 @@ theorem means the same thing. The listing does not include the theorem's
 own proof body. Use the listing for review. The checker still needs the
 original core texts.
 
+For example, `example.core.antt` defines `mid = low`. Replacing the proof
+`yes mid` with `yes low` changes the input digest and preserves the statement
+listing. By contrast, changing the conclusion of `(x : B) → (y : B) → Is x`
+to `Is y` changes the reviewed set even though both statements have proofs.
+Keeping the old proof after that edit fails checking before a manifest
+can be published. The tests exercise all three outcomes.
+
 The tool stages private copies and checks the original file digests again
 afterward. The caller must supply a consistent snapshot. An edit followed
 by a restoration can escape that check. The tool does not establish which

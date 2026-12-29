@@ -5,7 +5,8 @@ rattle/bootstrap/steps.sh does: an interface and an object for each crate, then 
 calls the functions of that library, which macOS's loader finds where its header says. The executable is
 FOLDER/MAIN. RATTLE names another compiler than build/rattle-a64, TARGET another target than aarch64-macos, and TREE other
 sources than build/arm64/rattle. RATTLE_JOBS bounds concurrent compiler processes and the main crate's threads. A crate waits only for the interfaces of those
-that it depends on.
+that it depends on. Crates supplied with --extra use the runtime checks and integer cast
+semantics of rattle build. Seed crates retain the bootstrap compiler's settings.
 
 Objects are built with --baseline, from source, unless -O3 is given: then each crate's bodies are optimized with
 those of all the crates below it, and the code is that of `rattle build -O3`, which has no proof. --proved takes the
@@ -34,9 +35,11 @@ if "--proved" in arguments: arguments.remove("--proved"); generator = []
 if "--image" in arguments:
     at = arguments.index("--image"); image = os.path.realpath(arguments[at + 1]); del arguments[at:at + 2]
 crates = {line.split()[0]: line.split()[1:] for line in open(f"{here}/seed/crates.txt")}
+application = set()
 while "--extra" in arguments:
     at = arguments.index("--extra"); name, rest = arguments[at + 1].split("=", 1); del arguments[at:at + 2]
     root, *needs = rest.split(","); crates[name] = [os.path.realpath(root), *needs]
+    application.add(name)
 out, main = os.path.realpath(arguments[0]), arguments[1]
 os.makedirs(out, exist_ok=True)
 
@@ -109,7 +112,10 @@ def run(name, step, *options, codegen=None, sources=None):
         # never a leftover staging file from an interrupted link.
         made = [f"{out}/{name}"]
     reads = [os.path.join(tree, os.path.dirname(o) if o == root else o) for o in options]
-    words = [target, [o.replace(out, "") for o in options], bool(codegen)]
+    # Source steps default to proof assumptions. Extra crates have no verdict.
+    # Include the flags in the key without treating crate names as input paths.
+    mode = ["--checks", name, "--lossy-casts", name] if sources is not None and name in application else []
+    words = [target, mode + [o.replace(out, "") for o in options], bool(codegen)]
     def inputs(scan=None):
         files = [digest for p in reads if (digest := input_hash(p, optional=True, sources=scan)) is not None]
         return hashlib.sha256(repr([words, input_hash(compiler), files]).encode()).hexdigest()
@@ -137,7 +143,7 @@ def run(name, step, *options, codegen=None, sources=None):
     ran.append(to)
     def compile_step(output, *extra):
         result = subprocess.run([compiler, step, "--library-crates", "core,os,access,heap,global,alloc,std",
-            "--crate-name", name, "--output", output, *target, *options, *extra], cwd=tree, capture_output=True, text=True)
+            "--crate-name", name, "--output", output, *target, *mode, *options, *extra], cwd=tree, capture_output=True, text=True)
         if result.returncode or result.stderr.strip():
             print(f"{name} {step}: exit {result.returncode}\n{result.stderr[-2000:]}", flush=True)
         if result.returncode:

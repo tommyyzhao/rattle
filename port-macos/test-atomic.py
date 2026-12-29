@@ -66,9 +66,9 @@ def check(binary, layout):
     # Never satisfy a missing access with an unrelated instruction in the
     # next function. These offsets are relative to the first immediate.
     offsets = {
-        "baseline": [4, 10, 16, 22, 26, 34, 47, 60],
-        "specialized": [4, 10, 16, 22, 24, 30, 41, 52],
-        "optimized": [1, 4, 8, 13, 14, 16, 19, 22],
+        "baseline": [4, 10, 16, 22, 26, 34, 42, 50],
+        "specialized": [4, 10, 16, 22, 24, 30, 36, 42],
+        "optimized": [1, 4, 8, 13, 14, 16, 18, 20],
     }[layout]
     for offset, word in zip(offsets, stores + loads):
         if words[start + offset] != word:

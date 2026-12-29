@@ -10,10 +10,12 @@ pub unsafe fn probe(a: *mut u8, b: *mut u16, c: *mut u32, d: *mut u64) -> u64 {
         atomic_store(b, 23451u16);
         atomic_store(c, 123456789u32);
         atomic_store(d, 7654321098u64);
-        atomic_load(a as *const u8) as u64
-            + atomic_load(b as *const u16) as u64
-            + atomic_load(c as *const u32) as u64
-            + atomic_load(d as *const u64)
+        // Finish the instruction window before any checked addition can panic.
+        let first = atomic_load(a as *const u8) as u64;
+        let second = atomic_load(b as *const u16) as u64;
+        let third = atomic_load(c as *const u32) as u64;
+        let fourth = atomic_load(d as *const u64);
+        first + second + third + fourth
     }
 }
 

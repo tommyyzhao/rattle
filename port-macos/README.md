@@ -113,6 +113,14 @@ For release builds use an immutable checkout and a private output
 directory. The checks cannot prevent an edit after the final scan.
 Run `python3 test-native.py` for the cache regression tests.
 
+`native.py --extra` treats each supplied crate as application code. Its source
+steps enable runtime checks and Rust-style narrowing casts, as in `rattle build`.
+This also applies to extra dependencies and when selecting the proved generator.
+Generator selection alone gives no application verdict. The seed manifest's
+bootstrap settings are unchanged. With a current native compiler, run
+`python3 test-native-extra.py` to check both generators against a narrowing
+cast, sign extension and a deliberate overflow in a dependency.
+
 `compile.sh` uses Python 3 to check the standard library cache. Its stamp
 tracks the compiler, crate list, target flags, cache helper, library source
 paths and all five outputs per crate. It checks file identity, size and

@@ -3,8 +3,9 @@
 """edges.py: builds each program of edges/ with rustc and with compile.sh, runs each of its cases with both, and compares
 what they print, and where and why they panic. Arguments name programs, or else all are run. It needs rustc, and
 build/rattle-a64."""
-import glob, itertools, os, re, subprocess, sys, tempfile
+import glob, itertools, os, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
+from edge_outcome import outcome
 here = os.path.dirname(os.path.realpath(__file__)); COUNTS = {"signs": 120, "guards": 9 * 60, "adapters": 20 * 12, "divides": 7 * 40, "rounds": 11 * 8, "found": 10 * 8, "ways": 4 * 43 * 8, "main": 3 + 12 * 8, "searches": 8 * 3, "checks": 8 * 15 * 12, "blocks": 8 * 32 * 14, "pages": 6 * 11, "held": 17 * 120, "floats": 240, "finds": 480, "lanes": 240, "states": 360, "ranges": 26 * 150, "nests": 43 * 150, "narrows": 1600, "falls": 7 * 24 * 10, "rows": (7 * 52 + 2 * 20 + 30 + 24) * 6, "quotients": 23, "sums": 23 * 160, "dots": 5 * 22 + 6, "slots": 11 * 7, "descent": sum(range(2, 15))}
 COUNTS["equality"] = 8
 disk_programs = {os.path.splitext(os.path.basename(p))[0] for p in glob.glob(f"{here}/edges/*.rs")}
@@ -34,24 +35,28 @@ with tempfile.TemporaryDirectory() as to, ThreadPoolExecutor(4) as pool:
             sys.exit(f"compile.sh failed for {name} (exit {r.returncode}):\n{r.stderr[-2000:]}")
     list(pool.map(build, COUNTS))
     subprocess.run(["clang", "-dynamiclib", "-x", "c", "-", "-o", f"{to}/pages.dylib"], input=PAGES.encode(), check=True)
-    def run(name, case):
-        r = subprocess.run([f"{to}/{name}", str(case)], capture_output=True, timeout=60,
-            env={**os.environ, **({"DYLD_INSERT_LIBRARIES": f"{to}/pages.dylib"} if name.startswith("pages") else {})})
-        # Both say where they panicked, and why. Rattle names another column where a `Vec` in a `Vec` is indexed.
-        ends = 2 if name.startswith("guards") else 3
-        return r.returncode == 0, r.stdout + b"\n".join(b":".join(m[1].split(b":")[:ends]) + b" " + m[2] for m in re.finditer(rb"panicked at .*?(:\d+:\d+):\n(.*)", r.stderr))
-    def one(case): return run(f"{case[0]}-rust", case[1]), run(f"{case[0]}-rattle", case[1])
+    def run(program, case, runtime):
+        env = {**os.environ, "RUST_BACKTRACE": "0"}
+        if program == "pages":
+            env["DYLD_INSERT_LIBRARIES"] = f"{to}/pages.dylib"
+        try:
+            r = subprocess.run([f"{to}/{program}-{runtime}", str(case)], capture_output=True,
+                               timeout=60, env=env)
+            return outcome(r, runtime, program)
+        except (ValueError, subprocess.TimeoutExpired) as error:
+            sys.exit(f"{program} case {case} ({runtime}): {error}")
+    def one(case): return run(*case, "rust"), run(*case, "rattle")
     # Executor.map eagerly queues the iterable on older Python versions.
     # Keep a small batch and only the first five diagnostics.
     bad, panics = 0, 0
     while batch := list(itertools.islice(CASES, 64)):
         for case, (a, b) in zip(batch, pool.map(one, batch)):
-            panics += not a[0]
+            panics += a[1] is not None
             if a == b: continue
             bad += 1
             if bad > 5: continue
-            x, y = a[1].splitlines(), b[1].splitlines()
+            x, y = a[0].splitlines(), b[0].splitlines()
             at = next((i for i in range(min(len(x), len(y))) if x[i] != y[i]), min(len(x), len(y)))
-            print(f"{case}: ends well {a[0]} {b[0]}, line {at}:\n  rustc  {x[at:at+1]}\n  rattle {y[at:at+1]}"[:900])
+            print(f"{case}: panic {a[1]!r} vs {b[1]!r}, stdout line {at}:\n  rustc  {x[at:at+1]}\n  rattle {y[at:at+1]}"[:900])
 print(f"{sum(COUNTS.values()) - bad} cases agree, {bad} differ; {panics} panic")
 sys.exit(bool(bad))

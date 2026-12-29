@@ -886,6 +886,13 @@ fn node(folder: &Path, words: &[&str]) {
 
 #[cfg(unix)]
 #[test]
+fn the_editor_reports_proof_inputs_only_when_requested() {
+    let folder = Folder::new(&[]);
+    node(&folder.0, &["inputs"]);
+}
+
+#[cfg(unix)]
+#[test]
 fn the_editor_extension_shows_what_the_server_says() {
     let folder = Folder::new(&[("src/lib.rt", "")]);
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

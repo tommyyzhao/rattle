@@ -132,8 +132,8 @@ program, so they belong in your own settings and not in a project's.
 [editor/](editor) is an extension without dependencies. It gives `.rt` files
 highlighting, and starts the program for errors, hover, go to definition,
 completion and open proof goals. It does not offer references, document
-symbols, rename or the action that adds a goal's answer. It tells the program
-about `.rt` files only, so saving a `.rs` or `.antt` file starts no proof run.
+symbols, rename or the action that adds a goal's answer. By default it tells
+the program only about files in Rattle language mode (normally `.rt`).
 It is not published anywhere; start the editor with it:
 
 ```
@@ -152,7 +152,16 @@ In your user settings:
 Leave it out to show none. The command **Rattle language server: Show the open
 proof goals now** runs it, and **Stop the proof run** ends it.
 
-A workspace's settings can't change these three, and the program doesn't start in
+With a goals command, set `"rattle-lsp.proofInputs": true` to report edits and
+saves of all the [proof inputs](#open-proof-goals) listed above. This sends
+their unsaved text to the server and makes it available to the ordinary
+check command too. The proof command still reads saved files. This option
+limits document reporting to the first local workspace folder. Files outside
+that folder, links leading outside it and paths that cannot be resolved are
+excluded. Open the whole project in that folder. Without a local first
+folder or a goals command, the default behavior applies.
+
+A workspace's settings can't change these options, and the program doesn't start in
 a workspace that you have not trusted. Without a path there is only
 highlighting. The command **Rattle language server: Restart** starts the program
 again after you have built it, and its messages are in the output **Rattle

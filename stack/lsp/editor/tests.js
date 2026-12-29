@@ -4,6 +4,7 @@
 // Runs the extension without an editor, with a stand-in for the part of the
 // editor's interface that it uses. src/tests.rs starts it and is the server:
 //     node tests.js session PORT    in the workspace's folder
+//     node tests.js inputs          in an empty temporary folder
 //     node tests.js grammar WORD...
 "use strict";
 
@@ -79,6 +80,7 @@ async function session(port) {
     };
     const load = Module._load;
     Module._load = (name, ...rest) => name === "vscode" ? vscode : load(name, ...rest);
+    if (port === null) return proofInputs(vscode.workspace, user, evil, events, seen);
     const extension = require("./main.js");
     const until = async (is, what) => {
         for (let left = 3000; !is(); left--) {
@@ -178,6 +180,75 @@ async function session(port) {
     assert.equal(seen.errors.length, 2);
 }
 
+// Exercise the extension's routing independently of the server's proof tests.
+async function proofInputs(workspace, user, evil, events, seen) {
+    const sent = [], clients = [];
+    require("./client.js").Client = class {
+        constructor(program, args, hooks) { clients.push(hooks); }
+        async ask(method, params) { return {}; }
+        tell(method, params) { if (params.textDocument) sent.push([method, params]); }
+        async stop() {}
+    };
+    const extension = require("./main.js");
+    const uri = (file) => pathToFileURL(path.resolve(file));
+    const doc = (file, languageId) => ({
+        uri: {scheme: "file", fsPath: path.resolve(file), toString: () => uri(file).href},
+        languageId, version: 7, getText: () => "unsaved",
+    });
+    fs.mkdirSync("a");
+    fs.mkdirSync("ab");
+    workspace.workspaceFolders = ["a", "ab"].map((name) => ({name, uri: doc(name).uri}));
+    workspace.isTrusted = true;
+    Object.assign(user, {path: "server", goals: ["prove"]});
+    evil.proofInputs = true;
+    const inputs = ["dep.rs", "Lib.antt", "Rattle.json", "Rattle.lock.json", "antt-project.json", "Cargo.toml", "Cargo.lock"];
+    for (const file of [...inputs, "main.rt", "Cargo.lock.bak"]) fs.writeFileSync("a/" + file, "saved");
+    fs.writeFileSync("ab/out.rs", "");
+    fs.symlinkSync("../ab/out.rs", "a/alias.rs");
+    const dependency = doc("a/dep.rs", "rust");
+    workspace.textDocuments.push(doc("a/main.rt", "rattle"), dependency);
+    await extension.activate({subscriptions: []});
+    assert.deepEqual(sent.map(([, p]) => p.textDocument.languageId), ["rattle"]);
+    sent.length = 0;
+    user.proofInputs = true;
+    await seen.commands["rattle-lsp.restart"]();
+    assert.deepEqual(sent.map(([, p]) => p.textDocument.languageId), ["rattle", "rust"]);
+    assert.equal(sent[1][1].textDocument.text, "unsaved");
+    clients[0].onNotice("textDocument/publishDiagnostics", {uri: dependency.uri.toString(), diagnostics: []});
+    assert.equal(seen.problems.size, 0);
+    const lifecycle = (document) => {
+        sent.length = 0;
+        events.OpenTextDocument.fire(document);
+        events.ChangeTextDocument.fire({document});
+        events.SaveTextDocument.fire(document);
+        events.CloseTextDocument.fire(document);
+        return sent.map(([method]) => method.split("/")[1]);
+    };
+    for (const file of inputs) {
+        assert.deepEqual(lifecycle(doc("a/" + file, "plaintext")), ["didOpen", "didChange", "didSave", "didClose"]);
+    }
+    for (const file of ["ab/out.rs", "a/alias.rs", "a/Cargo.lock.bak"]) assert.deepEqual(lifecycle(doc(file, "rust")), []);
+    assert.deepEqual(lifecycle(doc("ab/out.rs", "rattle")), []);
+    const virtual = doc("a/dep.rs", "rust");
+    virtual.uri.scheme = "untitled";
+    assert.deepEqual(lifecycle(virtual), []);
+    const created = doc("a/added.rs", "rust");
+    events.OpenTextDocument.fire(created);
+    assert.equal(sent.length, 0);
+    fs.writeFileSync("a/added.rs", "");
+    events.SaveTextDocument.fire(created);
+    assert.deepEqual(sent.map(([method]) => method), ["textDocument/didOpen", "textDocument/didSave"]);
+    const deleted = doc("a/Lib.antt", "antt");
+    events.OpenTextDocument.fire(deleted);
+    fs.unlinkSync("a/Lib.antt");
+    events.CloseTextDocument.fire(deleted);
+    assert.equal(sent.at(-1)[0], "textDocument/didClose");
+    user.goals = [];
+    await seen.commands["rattle-lsp.restart"]();
+    assert.deepEqual(lifecycle(dependency), []);
+    await extension.deactivate();
+}
+
 // The scopes that a TextMate grammar gives each part of a text, innermost last.
 function scopes(grammar, text) {
     const named = (rule) => rule.include ? named(grammar.repository[rule.include.slice(1)]) : rule;
@@ -270,7 +341,7 @@ const fail = (error) => {
 };
 setTimeout(fail, 120000, "the extension did not finish").unref();
 const [, , what, ...words] = process.argv;
-Promise.resolve({session, grammar}[what](...words)).then(
+Promise.resolve({session, grammar, inputs: () => session(null)}[what](...words)).then(
     () => { process.exitCode = 0; },
     fail,
 );

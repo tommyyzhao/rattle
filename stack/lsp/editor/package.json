@@ -84,6 +84,12 @@
           "scope": "machine",
           "description": "The command that finds errors, one word for each entry. Empty: no errors are shown."
         },
+        "rattle-lsp.proofInputs": {
+          "type": "boolean",
+          "default": false,
+          "scope": "machine",
+          "description": "With a goals command, share unsaved proof inputs and their saves with the server. Limit reporting to the first local workspace folder, including Rust and AnTT files, manifests and lockfiles."
+        },
         "rattle-lsp.goals": {
           "type": "array",
           "items": {

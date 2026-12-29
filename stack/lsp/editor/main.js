@@ -8,12 +8,16 @@
 
 const vscode = require("vscode");
 const {Client} = require("./client.js");
+const fs = require("node:fs");
+const path = require("node:path");
 
 const FILES = {language: "rattle", scheme: "file"};
 
 let log, problems;
 // The server that runs now, and whether it knows the open files.
 let client = null, isReady = false;
+let proofRoot = null;
+const openedFiles = new Set();
 // The end of the last start or stop, so that two never overlap.
 let last = Promise.resolve();
 
@@ -31,10 +35,7 @@ function activate(context) {
         workspace.onDidChangeWorkspaceFolders(restart),
         workspace.onDidGrantWorkspaceTrust(restart),
         workspace.onDidOpenTextDocument(opened),
-        workspace.onDidChangeTextDocument(({document}) => tell("didChange", document, {
-            textDocument: {uri: document.uri.toString(), version: document.version},
-            contentChanges: [{text: document.getText()}],
-        })),
+        workspace.onDidChangeTextDocument(({document}) => tell("didChange", document)),
         workspace.onDidSaveTextDocument((document) => tell("didSave", document)),
         workspace.onDidCloseTextDocument((document) => tell("didClose", document)),
         languages.registerHoverProvider(FILES, {provideHover: hover}),
@@ -72,6 +73,7 @@ async function stop() {
     const old = client;
     client = null;
     isReady = false;
+    openedFiles.clear();
     problems.clear();
     await old?.stop();
 }
@@ -95,12 +97,25 @@ async function start() {
     }
     const args = [...(goals.length ? ["--goals", ...goals] : []), ...(check.length ? ["--", ...check] : [])];
     const started = new Client(program, args, {
-        onNotice: notice,
+        onNotice: (method, params) => {
+            if (client === started) notice(method, params);
+        },
         onText: (text) => log.append(text),
         onEnd: (why) => ended(started, why),
     });
     client = started;
-    const folders = (vscode.workspace.workspaceFolders ?? []).map(({uri, name}) => ({uri: uri.toString(), name}));
+    const workspace = vscode.workspace.workspaceFolders ?? [];
+    const folders = workspace.map(({uri, name}) => ({uri: uri.toString(), name}));
+    const root = workspace[0]?.uri;
+    proofRoot = null;
+    if (goals.length && setting("proofInputs") === true && root?.scheme === "file") {
+        proofRoot = {path: root.fsPath, real: null};
+        try {
+            proofRoot.real = fs.realpathSync.native(root.fsPath);
+        } catch {
+            log.appendLine("Cannot resolve the proof workspace. Restart after the folder becomes available.");
+        }
+    }
     const answer = await started.ask("initialize", {
         processId: process.pid,
         rootUri: folders[0]?.uri ?? null,
@@ -117,24 +132,59 @@ function ended(which, why) {
     if (client !== which) return;
     client = null;
     isReady = false;
+    openedFiles.clear();
     problems.clear();
     vscode.window.showErrorMessage(`The Rattle language server stopped: ${why}`, "Restart")
         .then((pressed) => pressed && restart());
 }
 
 function opened(document) {
-    tell("didOpen", document, {textDocument: {
-        uri: document.uri.toString(),
-        languageId: document.languageId,
-        version: document.version,
-        text: document.getText(),
-    }});
+    tell("didOpen", document);
 }
 
-function tell(what, document, params = {textDocument: {uri: document.uri.toString()}}) {
-    if (isReady && document.languageId === FILES.language && document.uri.scheme === FILES.scheme) {
-        client.tell(`textDocument/${what}`, params);
+function inside(root, file) {
+    const relative = path.relative(root, file);
+    return relative !== "" && !path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(".." + path.sep);
+}
+
+function reports(document) {
+    const rattle = document.languageId === FILES.language;
+    if (!proofRoot) return rattle;
+    // Match is_proved_file in server.rs. Only the first folder runs the proof.
+    const file = document.uri.fsPath;
+    if (!rattle && ![".rt", ".rs", ".antt"].includes(path.extname(file)) &&
+        !["Rattle.json", "Rattle.lock.json", "antt-project.json", "Cargo.toml", "Cargo.lock"].includes(path.basename(file))) {
+        return false;
     }
+    try {
+        return proofRoot.real && inside(proofRoot.path, file) && inside(proofRoot.real, fs.realpathSync.native(file));
+    } catch {
+        return false;
+    }
+}
+
+function tell(what, document) {
+    if (!isReady || document.uri.scheme !== FILES.scheme) return;
+    const uri = document.uri.toString();
+    // Closing must still clear the server's unsaved state after a deletion.
+    if (what === "didClose") {
+        if (!openedFiles.delete(uri)) return;
+    } else if (!reports(document)) {
+        return;
+    } else if (what !== "didOpen" && !openedFiles.has(uri)) {
+        // A newly created file may first become resolvable at save.
+        opened(document);
+        if (!openedFiles.has(uri)) return;
+    }
+    const params = {textDocument: {uri}};
+    if (what === "didOpen") {
+        openedFiles.add(uri);
+        Object.assign(params.textDocument, {languageId: document.languageId, version: document.version, text: document.getText()});
+    } else if (what === "didChange") {
+        params.textDocument.version = document.version;
+        params.contentChanges = [{text: document.getText()}];
+    }
+    client.tell(`textDocument/${what}`, params);
 }
 
 // Runs the command for goals now, or stops it. It also runs on each save.
@@ -143,7 +193,7 @@ function proof(command) {
 }
 
 function ask(what, document, {line, character}) {
-    if (!isReady) return null;
+    if (!isReady || !reports(document)) return null;
     return client.ask(`textDocument/${what}`, {textDocument: {uri: document.uri.toString()}, position: {line, character}});
 }
 

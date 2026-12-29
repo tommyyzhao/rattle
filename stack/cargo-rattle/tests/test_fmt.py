@@ -509,6 +509,33 @@ class RealFormatter(unittest.TestCase):
         return subprocess.run([sys.executable, str(cargo_rattle_path()), "fmt", "--compiler", FOLDER, *argv],
                               cwd=folder, input=data, capture_output=True)
 
+    def test_contract_text_and_comment_attachment_survive_formatting(self):
+        clause = "ensures { result ≡ x  {- keep, this -} }"
+        source = ("#[total]\npub fn  a(x:u8)->u8\n    " + clause +
+                  "\n{ x } // note for a\n// note for b\npub fn b( ){}\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "a.rt"
+            for newline in (b"\n", b"\r\n"):
+                with self.subTest(newline=newline):
+                    original = source.encode().replace(b"\n", newline)
+                    path.write_bytes(original)
+                    done = self.cargo(tmp, "a.rt")
+                    self.assertEqual(done.returncode, 0, done.stderr)
+                    once = path.read_bytes()
+                    self.assertNotEqual(once, original)
+                    lines = once.decode().splitlines()
+                    self.assertEqual(once, newline.join(line.encode() for line in lines) + newline)
+                    self.assertIn(clause, once.decode())
+                    self.assertEqual(lines[:2], ["#[total]", "pub fn a(x: u8) -> u8"])
+                    self.assertEqual(lines[-3:], ["} // note for a", "// note for b", "pub fn b() {}"])
+                    check = self.cargo(tmp, "--check", "a.rt")
+                    self.assertEqual(check.returncode, 0, check.stderr)
+                    again = self.cargo(tmp, "a.rt")
+                    self.assertEqual(again.returncode, 0, again.stderr)
+                    self.assertEqual(path.read_bytes(), once)
+                    piped = self.cargo(tmp, "--stdin", data=original)
+                    self.assertEqual((piped.returncode, piped.stdout), (0, once), piped.stderr)
+
     def test_messy_neat_crlf_and_broken(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)

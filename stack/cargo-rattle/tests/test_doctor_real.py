@@ -229,6 +229,65 @@ class ProofKitTests(unittest.TestCase):
 
 
 class MemoryTests(unittest.TestCase):
+    def hierarchy(self, groups, membership="0::/team/job\n", host=(8, 6)):
+        files = {"/proc/meminfo": self.info(*host), "/proc/self/cgroup": membership}
+        for group, (limit, current, stats) in groups.items():
+            for key, value in (("max", limit), ("current", current), ("stat", stats)):
+                if value is not None:
+                    files[f"/sys/fs/cgroup{group}/memory.{key}"] = str(value)
+
+        def read(path, *args, **kwargs):
+            name = path.as_posix()
+            if name not in files:
+                raise FileNotFoundError(name)
+            return files[name]
+
+        a, b = Machine.linux()
+        with a, b, mock.patch.object(Path, "read_text", autospec=True, side_effect=read):
+            return cargo_rattle._doctor_check_memory()
+
+    def test_shared_parent_can_have_less_room_than_a_smaller_leaf(self):
+        status, _, detail, _ = self.hierarchy({"": ("max", None, None),
+                                              "/team": (8 << 30, 7 << 30, None),
+                                              "/team/job": (4 << 30, 1 << 30, None)})
+        self.assertEqual(status, "warning")
+        self.assertIn("1.0GiB free of 4.0GiB", detail)
+
+    def test_root_limit_equal_to_host_still_counts(self):
+        for short, expected in ((1, "warning"), (0, "ok")):
+            current = (8 << 30) - (1536 << 20) + short
+            self.assertEqual(self.check(self.info(8, 6), (str(8 << 30), str(current)))[0], expected)
+
+    def test_file_cache_belongs_to_its_own_group(self):
+        groups = {"/team": (4 << 30, 3 << 30, "active_file %d\n" % (2 << 30)),
+                  "/team/job": (3 << 30, 2 << 30, "inactive_file %d\n" % (2 << 30))}
+        self.assertEqual(self.hierarchy(groups)[0], "warning")
+        groups["/team"] = (4 << 30, 3 << 30, "inactive_file %d\n" % (512 << 20))
+        status, _, detail, _ = self.hierarchy(groups)
+        self.assertEqual(status, "ok")
+        self.assertIn("1.5GiB free of 3.0GiB", detail)
+        self.assertIn("1.0GiB before", detail)
+
+    def test_racing_or_missing_counters(self):
+        status, _, detail, _ = self.hierarchy({"/team": (2 << 30, 3 << 30, "bad")})
+        self.assertEqual(status, "warning")
+        self.assertIn("0B free of 2.0GiB", detail)
+        for used in (None, "bad", "-1"):
+            status, _, detail, _ = self.hierarchy({"/team": (2 << 30, used, None)})
+            self.assertEqual(status, "warning")
+            self.assertIn("memory.current", detail)
+
+    def test_non_memory_membership_cannot_select_an_unrelated_group(self):
+        for line in ("3:cpu:/team/job", "0::/../team/job", "0::relative/team/job"):
+            self.assertEqual(self.hierarchy({"/team": (1 << 30, 0, None)}, line)[0], "ok")
+
+    def test_cache_estimate_stays_inside_the_host_and_group_bounds(self):
+        groups = {"/team": (2 << 30, 1 << 30, "inactive_file %d\n" % (5 << 30))}
+        self.assertIn("2.0GiB free of 2.0GiB", self.hierarchy(groups)[2])
+        self.assertEqual(self.hierarchy(groups, host=(8, 1))[0], "warning")
+        groups["/team"] = (2 << 30, 1 << 30, "inactive_file -1000\n")
+        self.assertIn("1.0GiB free of 2.0GiB", self.hierarchy(groups)[2])
+
     def check(self, meminfo, cgroup=None):
         def read(path, *a, **k):
             if str(path).replace("\\", "/") == "/proc/meminfo":
@@ -262,19 +321,12 @@ class MemoryTests(unittest.TestCase):
         self.assertEqual(status, "warning")
         self.assertIn("412.0MiB free of 512.0MiB", detail)
 
-    def test_the_file_cache_of_a_container_is_not_used_memory(self):
-        """memory.current counts the cache of files that were read, which a program can take back."""
-        def read(path, *a, **k):
-            name = str(path).replace("\\", "/")
-            return {"/proc/meminfo": self.info(64, 60), "/sys/fs/cgroup/memory.max": str(4 << 30),
-                    "/sys/fs/cgroup/memory.current": str(3 << 30),
-                    "/sys/fs/cgroup/memory.stat": "anon %d\ninactive_file %d\nactive_file %d\n"
-                    % (1 << 29, 2 << 30, 1 << 29)}[name]
-        a, b = Machine.linux()
-        with a, b, mock.patch.object(Path, "read_text", autospec=True, side_effect=read):
-            status, _, detail, _ = cargo_rattle._doctor_check_memory()
+    def test_only_inactive_file_cache_contributes_to_the_estimate(self):
+        stats = "anon %d\ninactive_file %d\nactive_file %d\n" % (1 << 29, 2 << 30, 1 << 29)
+        status, _, detail, _ = self.hierarchy({"": (4 << 30, 3 << 30, stats)}, host=(64, 60))
         self.assertEqual(status, "ok")
-        self.assertIn("3.5GiB free of 4.0GiB", detail)
+        self.assertIn("3.0GiB free of 4.0GiB", detail)
+        self.assertIn("1.0GiB before", detail)
 
     def test_no_limit_is_written_max(self):
         status, _, _, _ = self.check(self.info(8, 6), cgroup=("max\n", "0\n"))

@@ -12982,6 +12982,57 @@ def _doctor_check_home_dir():
             "chmod u+w %s, or run as the user who owns it" % home)
 
 
+def _memory_groups():
+    """Visible cgroup v2 ancestors, including the mount root even if membership is unavailable."""
+    root = Path("/sys/fs/cgroup")
+    yield root
+    try:
+        lines = Path("/proc/self/cgroup").read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError):
+        return
+    for line in lines:
+        if line.startswith("0::/"):
+            parts = line[4:].split("/")
+            if ".." in parts or "\0" in line:
+                return
+            group = root
+            for part in parts:
+                if part and part != ".":
+                    group = group / part
+                    yield group
+            return
+
+
+def _memory_estimate(free, total):
+    """Pair each finite cap with usage and inactive file cache from that same group."""
+    hard = free
+    incomplete = False
+    for group in _memory_groups():
+        try:
+            limit = (group / "memory.max").read_text().strip()
+            if not limit.isdecimal():
+                continue
+            cap = int(limit)
+        except (OSError, ValueError):
+            continue
+        total = min(total, cap)
+        try:
+            used = int((group / "memory.current").read_text())
+            if used < 0:
+                raise ValueError
+        except (OSError, ValueError):
+            incomplete = True
+            continue
+        try:
+            stat = dict(line.split() for line in (group / "memory.stat").read_text().splitlines())
+            inactive = min(used, max(0, int(stat.get("inactive_file", 0))))
+        except (OSError, ValueError):
+            inactive = 0
+        hard = min(hard, max(0, cap - used))
+        free = min(free, max(0, cap - used + inactive))
+    return free, total, hard, incomplete
+
+
 def _doctor_check_memory():
     """Free memory, where it can be read (Linux, also inside a container with a limit)."""
     if _platform.system() != "Linux":
@@ -12992,22 +13043,15 @@ def _doctor_check_memory():
             name, _, rest = line.partition(":")
             info[name] = int(rest.split()[0]) << 10 if rest.split() else 0
         free, total = info["MemAvailable"], info["MemTotal"]
-        try:  # a container's limit counts, when it is lower
-            limit = Path("/sys/fs/cgroup/memory.max").read_text().strip()
-            if limit.isdigit() and int(limit) < total:
-                total = int(limit)
-                used = int(Path("/sys/fs/cgroup/memory.current").read_text().strip())
-                try:  # file cache is counted as used, and is given back when a program asks for memory
-                    stat = dict(l.split() for l in Path("/sys/fs/cgroup/memory.stat").read_text().splitlines())
-                    used -= int(stat.get("inactive_file", 0)) + int(stat.get("active_file", 0))
-                except (OSError, ValueError):
-                    pass
-                free = min(free, total - used)
-        except (OSError, ValueError):
-            pass
     except (OSError, KeyError, ValueError):
         return "skip", "Memory", "cannot read /proc/meminfo", None
+    free, total, hard, incomplete = _memory_estimate(free, total)
+    if incomplete:
+        return ("warning", "Memory", "cannot determine free memory under a %s limit (missing or invalid memory.current)"
+                % _bytes(total), "check memory.current for each visible cgroup with a memory limit")
     detail = "%s free of %s" % (_bytes(free), _bytes(total))
+    if hard < free:
+        detail += " (estimated with inactive file cache, %s before reclaim)" % _bytes(hard)
     if free < _MIN_FREE_MEMORY:
         return ("warning", "Memory", detail,
                 "the proof of the smallest package needs about 1.2 GiB, and a bigger one more: "

@@ -319,6 +319,16 @@ The exit status is 0 when there is no error, so a machine that passes can build,
 a new package; a warning (no C compiler, little memory) does not stop that. It is 101 otherwise.
 `--quick` leaves the trial package out, and `--json` prints the same lines for a tool.
 
+On Linux the memory check starts with `MemAvailable`. Under the standard
+`/sys/fs/cgroup` mount it also checks each visible cgroup v2 limit from the
+root to the current process. A shared parent can have less room than a
+smaller child. For each finite limit the estimate counts up to that group's
+`inactive_file` bytes as potentially reclaimable. When this changes the
+answer the report also shows the amount before reclaim. Missing cache
+statistics give no credit. An unreadable usage counter under a known cap
+or an estimate below 1,536 MiB gives a warning. Hidden limits, concurrent
+allocations and actual cache reclamation can change what a proof can use.
+
 ## Check and watch
 
 `cargo rattle check` reads the package and checks its names, types and borrows, and writes no program.

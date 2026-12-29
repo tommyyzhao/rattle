@@ -41,6 +41,8 @@ elif step == "interface":
 else:
     source = Path(args[-1])
     to.write_bytes(source.read_bytes())
+    if step == "bodies" and os.getenv("EMBED_LAUNCHER"):
+        to.write_bytes(source.read_bytes() + source.with_name("launcher.hex").read_bytes())
     if step == "object" and os.getenv("EDIT_BODY"):
         old = source.stat()
         source.write_bytes(b"other")
@@ -129,6 +131,22 @@ class Cache(unittest.TestCase):
         self.assertEqual((out / "example.interface").read_bytes(), b"second")
         self.assertEqual((out / "example.codegen-interface").read_bytes(), b"cg:second")
         self.build(0)
+
+    def test_replaced_launcher_updates_embedded_bytes(self):
+        launcher = self.root / "launcher.hex"
+        launcher.write_bytes(b"first")
+        (self.src.parent / launcher.name).symlink_to(launcher)
+        self.build(4, EMBED_LAUNCHER="yes")
+        self.assertEqual(self.exe.read_bytes(), b"firstfirst")
+        self.build(0, EMBED_LAUNCHER="yes")
+        old = launcher.stat()
+        candidate = launcher.with_suffix(".new")
+        candidate.write_bytes(b"other")
+        os.utime(candidate, ns=(old.st_atime_ns, old.st_mtime_ns))
+        candidate.replace(launcher)
+        self.build(4, EMBED_LAUNCHER="yes")
+        self.assertEqual(self.exe.read_bytes(), b"firstother")
+        self.build(0, EMBED_LAUNCHER="yes")
 
     def test_compiler_checker_is_a_step_input(self):
         checker = self.root / "libantt_link.dylib"

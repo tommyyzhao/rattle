@@ -42,8 +42,10 @@ the compiler embeds has readable AnTT sources. If you prepare the tree
 yourself for a compiler build with `native.py`, first run
 `python3 ../rattle/compiler/backend/arm64/layer.py --for-compiler`
 from this directory. This regenerates the embedded launcher with the current
-call table even if source timestamps were restored. It replaces `build/launcher.hex`
-only after a successful build with different bytes. Without that flag a
+call table even if source timestamps were restored. It writes each of
+`build/launcher.hex` and `build/logic-hashes.rt` to a temporary file and
+installs changed bytes by atomic rename. The two files are updated
+separately. Finish preparation before starting a build. Without that flag a
 partial tree is allowed for building applications with an existing compiler.
 
 The native compiler in `build/rattle-a64` builds and links arm64 Mach-O

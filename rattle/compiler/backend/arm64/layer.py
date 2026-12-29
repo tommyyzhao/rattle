@@ -73,6 +73,7 @@ def lay_out(to=None, target=logic.TARGET, *, for_compiler=False):
     """Changes only the links that differ, so that whoever goes by a file's time sees what is new."""
     to = to or f"{repo}/port-macos/build/{FOLDERS[target]}"
     links = wanted(target, for_compiler=for_compiler)
+    hashes_path = Path(links[f"rattle/{HASHES}"])
     for at, folders, names in os.walk(to, topdown=False):
         for name in folders + names:
             path = os.path.join(at, name); rel = os.path.relpath(path, to)
@@ -84,9 +85,13 @@ def lay_out(to=None, target=logic.TARGET, *, for_compiler=False):
             else: sys.exit(f"{path} is not a link, and is not from here")
     for rel, target in links.items():
         os.makedirs(os.path.dirname(f"{to}/{rel}"), exist_ok=True); os.symlink(target, f"{to}/{rel}")
-    # Written only when it differs, as the links are.
-    hashes = logic.built(f"{to}/rattle", required=for_compiler); at = os.path.realpath(f"{to}/rattle/{HASHES}")
-    if not os.path.exists(at) or open(at).read() != hashes: open(at, "w").write(hashes)
+    # Readers of the old crate must see its complete contents until they reopen it.
+    hashes = logic.built(f"{to}/rattle", required=for_compiler).encode()
+    if hashes_path.is_symlink() or not hashes_path.exists() or hashes_path.read_bytes() != hashes:
+        with tempfile.TemporaryDirectory(dir=hashes_path.parent) as work:
+            candidate = Path(work, hashes_path.name)
+            candidate.write_bytes(hashes)
+            os.replace(candidate, hashes_path)
     return f"{to}/rattle"
 
 if __name__ == "__main__":

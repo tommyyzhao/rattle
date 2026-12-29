@@ -104,7 +104,7 @@ class TestFunctions(unittest.TestCase):
         # Even if two operations produce the same number at (0, 0),
         # the linked instruction has to match the source.
         header, _ = self.sample.splitlines()
-        data = header.replace("cta ", "csa ") + "\n" + " ".join(["0"] * 12) + "\n"
+        data = header.replace("cta ", "csa ") + "\n" + " ".join(["0"] * 20) + "\n"
         self.check_rejected(data, "linked words differ")
 
     def test_observations(self):
@@ -114,6 +114,18 @@ class TestFunctions(unittest.TestCase):
                 row = data.split()
                 row[i] = str(int(row[i]) ^ 1)
                 self.check_rejected(header + "\n" + " ".join(row) + "\n", field + ": spec=")
+
+    def test_preserved_registers(self):
+        header, data = self.sample.splitlines()
+        fields = data.split()
+        self.assertEqual(list(map(int, fields[12:])), [(r << 48) + r for r in range(21, 29)])
+        for r in range(21, 29):
+            with self.subTest(register=r):
+                row = fields.copy()
+                row[12 + r - 21] = str(r)  # Only the low half survived.
+                self.check_rejected(header + "\n" + " ".join(row) + "\n", f"x{r}: spec=")
+        for row in (fields[:12], fields[:-1], fields + ["0"]):
+            self.check_rejected(header + "\n" + " ".join(row) + "\n", "invalid observation")
 
 
 # A successful build is required. A type error or missing tool cannot count

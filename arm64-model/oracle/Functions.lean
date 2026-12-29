@@ -22,9 +22,12 @@ def numbers (fields : List String) : IO (Array Nat) := do
 
 def fields (line : String) := line.trimAscii.toString.splitOn " "
 
+/-- X21–X28 at entry, independently of what the processor reports on return. -/
+def sentinel (i : Nat) : Nat := (i <<< 48) + i
+
 def verify (name : String) (ops : List Op) (pc : Nat) (words : Array (BitVec 32))
     (row : Array Nat) : IO Unit := do
-  unless row.size == 12 && row.all (· < 2^64) && row[2]! < 16 do
+  unless row.size == 20 && row.all (· < 2^64) && row[2]! < 16 do
     throw (IO.userError "invalid observation")
   let x := row[0]!
   let y := row[1]!
@@ -33,7 +36,8 @@ def verify (name : String) (ops : List Op) (pc : Nat) (words : Array (BitVec 32)
   unless sp % 16 == 0 && stackBytes ops ≤ sp do throw (IO.userError "invalid stack")
   let s : State := {
     regs := fun i => BitVec.ofNat 64 (match i.val with
-      | 0 => x | 1 => y | 29 => row[4]! | 30 => row[5]! | _ => 0)
+      | 0 => x | 1 => y | 29 => row[4]! | 30 => row[5]!
+      | r => if 21 ≤ r ∧ r ≤ 28 then sentinel r else 0)
     pc := BitVec.ofNat 64 pc
     sp := BitVec.ofNat 64 sp
     flags := { n := f &&& 8 != 0, z := f &&& 4 != 0, c := f &&& 2 != 0, v := f &&& 1 != 0 }
@@ -51,6 +55,12 @@ def verify (name : String) (ops : List Op) (pc : Nat) (words : Array (BitVec 32)
   for i in [:names.size] do
     unless model[i]! == chip[i]! && model[i]! == spec[i]! do
       throw (IO.userError s!"DIFFERENCE {tag} {names[i]!}: spec={spec[i]!} model={model[i]!} chip={chip[i]!}")
+  for r in [21:29] do
+    let expected := sentinel r
+    let actual := row[12 + (r - 21)]!
+    let modeled := (t.regs ⟨r % 32, Nat.mod_lt _ (by decide)⟩).toNat
+    unless actual == expected && modeled == expected do
+      throw (IO.userError s!"DIFFERENCE {tag} x{r}: spec={expected} model={modeled} chip={actual}")
 
 def main : IO Unit := do
   let input ← IO.getStdin

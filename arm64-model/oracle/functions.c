@@ -32,12 +32,12 @@ int main(void) {
         }
         putchar('\n');
         for (size_t i = 0; i < count; ++i) {
-            uint64_t x, y, flags, record[9];
+            uint64_t x, y, flags, record[17] = {0};
             if (scanf("%" SCNu64 "%" SCNu64 "%" SCNu64, &x, &y, &flags) != 3 || flags > 15)
                 return 2;
             observe(x, y, record, p.start, flags << 28);
             printf("%" PRIu64 " %" PRIu64 " %" PRIu64, x, y, flags);
-            for (size_t j = 0; j < 9; ++j) printf(" %" PRIu64, record[j]);
+            for (size_t j = 0; j < sizeof record / sizeof *record; ++j) printf(" %" PRIu64, record[j]);
             putchar('\n');
         }
     }

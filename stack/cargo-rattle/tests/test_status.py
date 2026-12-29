@@ -52,11 +52,11 @@ mod tests {
 '''
 
 
-def write_package(folder, crates, files):
+def write_package(folder, crates, files, name="app"):
     """A package: CRATES is {name: entry}, FILES {path: text}."""
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "Rattle.json").write_text(json.dumps(
-        {"name": "app", "version": "0.1.0", "crates": crates}), encoding="utf-8")
+        {"name": name, "version": "0.1.0", "crates": crates}), encoding="utf-8")
     for path, text in files.items():
         file = folder / path
         file.parent.mkdir(parents=True, exist_ok=True)
@@ -695,6 +695,68 @@ class StatusTests(ProveBase):
         sums = self.stored_record()["programs"]["app"]["manifests"]
         self.assertEqual(sums["manifest:Rattle.json"], hashlib.sha256(read).hexdigest())
         self.assert_unproved("`Rattle.json` changed after the proof")
+
+    def test_fresh_proof_refuses_a_manifest_edit_before_publication(self):
+        self.exec.exports = {"app": ["main"]}
+        for flag in ("--no-cache", "--recheck"):
+            for change in ("rewrite", "remove", "replace-with-directory"):
+                with self.subTest(flag=flag, change=change):
+                    shutil.rmtree(self.dir)
+                    self.exec.calls.clear()
+                    write_package(self.dir, {"app": {"path": ".", "deps": ["std"]}},
+                                  {"src/main.rt": "#[total]\nfn main() {}\n"})
+                    manifest = self.dir / "Rattle.json"
+
+                    def save(n):
+                        if n != 1:
+                            return
+                        if change == "rewrite":
+                            old = manifest.stat()
+                            manifest.write_bytes(manifest.read_bytes().replace(b"0.1.0", b"0.1.1"))
+                            os.utime(manifest, ns=(old.st_atime_ns, old.st_mtime_ns))
+                        else:
+                            manifest.unlink()
+                            if change == "replace-with-directory":
+                                manifest.mkdir()
+
+                    self.exec.after = save
+                    code, _, err = self.prove(self.dir, flag)
+                    self.assertEqual(code, 4, err)
+                    self.assertIn("Rattle.json changed while the proof ran", err)
+                    stored = self.stored()
+                    self.assertFalse(stored and stored.exists())
+                    self.assertFalse((self.dir / "target/prove/record.json").exists())
+                    self.assertFalse((self.dir / "target/prove/bin").exists())
+
+    def test_fresh_proof_checks_a_dependency_manifest_even_before_the_first_step(self):
+        write_package(self.dir, {"app": {"path": ".", "deps": ["std", "extra"]}},
+                      {"src/main.rt": "#[total]\nfn main() {}\n"})
+        root = self.dir / "Rattle.json"
+        project = json.loads(root.read_bytes())
+        project["packages"] = {"extra": {"version": "0.1.0", "path": "../extra"}}
+        root.write_text(json.dumps(project), encoding="utf-8")
+        dep = self.work / "extra"
+        write_package(dep, {"extra": {"path": ".", "deps": ["std"]}}, {"src/lib.rt": "pub fn f() {}\n"},
+                      name="extra")
+        manifest = dep / "Rattle.json"
+        self.exec.exports = {"app": ["main"], "extra": ["f"]}
+        code, _, err = self.prove(self.dir, "--no-cache")
+        self.assertEqual(code, 0, err)
+        sums = self.stored_record()["programs"]["app"]["manifests"]
+        self.assertEqual(sums["manifest:" + manifest.as_posix()], hashlib.sha256(manifest.read_bytes()).hexdigest())
+        forget = cargo_rattle._forget_record
+
+        def remove(project):
+            forget(project)
+            manifest.unlink()
+
+        with mock.patch.object(cargo_rattle, "_forget_record", remove):
+            code, _, err = self.prove(self.dir, "--no-cache")
+        self.assertEqual(code, 4, err)
+        self.assertIn("extra/Rattle.json changed while the proof ran", err)
+        self.assertFalse(self.stored().exists())
+        self.assertFalse((self.dir / "target/prove/record.json").exists())
+        self.assertFalse((self.dir / "target/prove/bin").exists())
 
     def test_without_a_home_folder_the_proof_stands_and_status_says_why(self):
         with mock.patch.object(Path, "home", side_effect=RuntimeError("Could not determine home directory.")):

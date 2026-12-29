@@ -58,6 +58,13 @@ the next run after a fix is fast. `cargo rattle prove --no-cache` (or `CARGO_RAT
 none, `--recheck` uses none, and `cargo rattle clean` removes it. A cache can be as large as the proofs of the
 crate: about 130 KB for each function.
 
+With either explicit flag `--no-cache` or `--recheck`, the driver also compares every project and dependency
+manifest it read with the file on disk just before writing the record. A different digest, a missing or unreadable
+file, or a symbolic link at that path gives exit code 4 and removes the program. The default incremental mode
+records the original manifest digests for `status` to compare later. Disabling the cache through the environment
+alone does not request the extra check. Use a fixed input tree throughout the run. A change followed by a
+restoration between reads, or a change after the last comparison, can escape detection.
+
 The folder is trusted, as AnTT's own cache is: do not use one that comes from somebody else or from a CI cache that
 is shared, and make a verdict that others rely on with `cargo rattle prove --no-cache`. When a run took results
 from an earlier one, its last lines and `cargo rattle status` say how many steps did. The entries live in

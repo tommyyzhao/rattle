@@ -327,7 +327,7 @@ def _read_manifest(file):
     """The text of a manifest. Its SHA-256 is noted, the first time since `Prove` began: the record of a proof
     holds the sum of what was read, never of what a later look at the file finds."""
     raw = manifest_bytes(file)
-    _MANIFEST_READS.setdefault(str(Path(file).resolve()), hashlib.sha256(raw).hexdigest())
+    _MANIFEST_READS.setdefault(Path(file).absolute(), hashlib.sha256(raw).hexdigest())
     return raw.decode("utf-8-sig")  # PowerShell and some editors on Windows put a byte order mark in front
 
 
@@ -7990,16 +7990,20 @@ def _proof_input_files(name, folder, program=False):
     return found
 
 
-def _manifest_files(project, names):
+def _manifest_paths(project, names):
     """{slot: path}: the manifests that say which crates there are, what they need and how they are set,
     for the crates NAMES: the manifest of each one's package and of the project."""
     folders = [project.package.folder] + [project.crates[n].package.folder for n in names]
     found = {}
     for folder in folders:
         path = Path(folder) / MANIFEST
-        if path.is_file() and not path.is_symlink():
-            found["manifest:" + _shown(path, project.folder)] = path
+        found["manifest:" + _shown(path, project.folder)] = path
     return found
+
+
+def _manifest_files(project, names):
+    """The live inventory for status. A proof records the paths it read even if they have since gone."""
+    return {k: p for k, p in _manifest_paths(project, names).items() if p.is_file() and not p.is_symlink()}
 
 
 def _named_functions(theorem):
@@ -9338,13 +9342,15 @@ class Prove:
         self.verbose = getattr(args, "verbose", False)
         _MANIFEST_READS.clear()
         self.project = load_project(args)
+        # Keep the actual reads, including paths that may disappear before the first step.
+        self.manifest_reads = _MANIFEST_READS.copy()
         self.compiler = compiler_or_die(getattr(args, "compiler", None))
         if getattr(args, "release", False):
             die("--release makes no difference to a proof; leave it out")
         say("Checking", "the proof kit of %s" % self.compiler.exe.parent, self.quiet)
         # --no-cache and --recheck do everything: the kit is read and hashed whole, as it always was
-        self.kit = Kit.load(self.compiler, project=self.project,
-                            sealed=not (getattr(args, "no_cache", False) or getattr(args, "recheck", False)))
+        self.fresh = getattr(args, "no_cache", False) or getattr(args, "recheck", False)
+        self.kit = Kit.load(self.compiler, project=self.project, sealed=not self.fresh)
         self.target = target_dir(self.project, args)
         self.out = self.target / "prove"
         guard(self.project, self.out)
@@ -9774,6 +9780,16 @@ class Prove:
                         now[str(path)] = sha256_file(path)
             self.check_inventory(first, now)
 
+    def check_manifests(self):
+        """Fresh checks must still describe the manifests that selected the project."""
+        for path, expected in self.manifest_reads.items():
+            try:
+                if not path.is_symlink() and hashlib.sha256(manifest_bytes(path)).hexdigest() == expected:
+                    continue
+            except (OSError, ValueError):
+                pass  # missing, unreadable, no longer a file or over the manifest size limit
+            raise Refused("%s changed while the proof ran" % self.path(path), _EXIT_EDITED)
+
     def shown(self, text):
         """What a step printed, with the paths of the copies as the crate's own."""
         for copy, own in self.unsnapped:
@@ -10062,12 +10078,6 @@ class Prove:
             shutil.rmtree(self.out)  # antt trusts a cache that is beside an output, so none is left
         _forget_record(self.project)
         self.out.mkdir(parents=True)
-        # the manifests as the proof reads them, before anything else is done (they are not copied)
-        # (the sums of the bytes that were read when the project was loaded; a manifest that was not read by
-        # then has none, and `status` takes it for one that was added)
-        self.manifest_sums = {k: _MANIFEST_READS[str(Path(p).resolve())] for k, p in
-                              _manifest_files(self.project, list(self.project.crates)).items()
-                              if str(Path(p).resolve()) in _MANIFEST_READS}
         if getattr(self.args, "recheck", False):
             self.recheck_library()
         for name in order:
@@ -10117,8 +10127,8 @@ class Prove:
                 for key, path in _proof_input_files(c, self.items[c]["crate"].folder,
                                                     self.items[c]["crate"].program_of is not None).items():
                     files[key] = _hash_file(path)
-            manifests = {k: self.manifest_sums[k]
-                         for k in _manifest_files(self.project, closure) if k in self.manifest_sums}
+            manifests = {k: self.manifest_reads[p.absolute()] for k, p in
+                         _manifest_paths(self.project, closure).items() if p.absolute() in self.manifest_reads}
             lists = {c: _named_functions(self.items[c]["pc"].theorem) for c in closure}
             entries[name] = {"verdict": _hash_file(verdict), "crates": closure, "files": files,
                              "manifests": manifests,
@@ -10128,6 +10138,8 @@ class Prove:
                   "kit_sha256": self.kit.json_sha, "programs": entries, "foreign_scan": self.foreign_scan}
         if self.cache is not None and self.cache.reused:
             record["reused"] = self.cache.reused  # steps that took what an earlier run kept (see `status`)
+        if self.fresh:
+            self.check_manifests()
         tmp = self.out / (RECORD_FILE + ".tmp")
         tmp.write_text(json.dumps(record, indent=1, sort_keys=True), encoding="utf-8")
         os.replace(tmp, self.out / RECORD_FILE)

@@ -292,7 +292,10 @@ current limits of the command-line report, see
   scripts use their own fixtures and require Python assertions enabled.
   They test execution and leave the shared standard library cache in place.
 - `python3 test-replay-checks.py` checks that the replay harness rejects
-  workers that hold back a reply until the next record or EOF.
+  workers that hold back a reply until the next record or EOF, or reply
+  while request bytes remain unsent. Each exchange limits output to the
+  expected reply and waits at most ten seconds by default. The final
+  exchange also checks both pipes reach EOF and the worker exits cleanly.
 - `python3 test-budget.py` compares [Build accounting](examples/budget/README.md)
   after every reservation, commit, release and refusal with a Python ticket model.
 - `python3 test-term.py` compares the [bounded expression evaluator](examples/term/README.md)

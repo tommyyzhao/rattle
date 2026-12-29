@@ -19,24 +19,39 @@ def builds(folder, rust, rattle):
         yield binary
 
 
-def exchange(child, request, reply, timeout):
-    # A long record can fill the pipe. Bound both the write and every partial
-    # read by one deadline. No part of the next reply is due yet.
+def exchange(child, request, reply, timeout, *, final=False):
+    # Drain both pipes while writing a record that may exceed pipe capacity.
     deadline = time.monotonic() + timeout
     pending = memoryview(request)
     got = b""
-    while pending or got != reply:
-        readers, writers, _ = select.select(
-            [child.stdout], [child.stdin] if pending else [], [], max(0, deadline - time.monotonic()))
-        if not readers and not writers:
-            raise TimeoutError(f"{child.args[0]}: incomplete reply before EOF: {got!r}")
-        if readers:
-            block = os.read(child.stdout.fileno(), len(reply) + 1)
-            got += block
-            if not block or not reply.startswith(got):
-                raise ValueError(f"{child.args[0]}: got {got!r}, expected {reply!r}")
+    streams = [child.stdout, child.stderr]
+    while streams or pending:
+        if final and not pending and not child.stdin.closed:
+            child.stdin.close()
+        remaining = deadline - time.monotonic()
+        readers, writers, _ = select.select(streams, [child.stdin] if pending else [], [], max(0, remaining))
+        if not (readers or writers) or time.monotonic() >= deadline:
+            raise TimeoutError(f"{child.args[0]}: incomplete exchange: {got!r}")
+        for stream in readers:
+            block = os.read(stream.fileno(), 1 if stream is child.stderr else len(reply) - len(got) + 1)
+            if not block:
+                streams.remove(stream)
+                if stream is child.stdout and (not final or got != reply):
+                    raise ValueError(f"{child.args[0]}: early EOF after {got!r}")
+            elif stream is child.stderr:
+                raise ValueError(f"{child.args[0]}: unexpected stderr")
+            elif pending:
+                raise ValueError(f"{child.args[0]}: reply before request complete")
+            else:
+                got += block
+                if not reply.startswith(got):
+                    raise ValueError(f"{child.args[0]}: got {got!r}, expected {reply!r}")
         if writers:
             pending = pending[os.write(child.stdin.fileno(), pending[:select.PIPE_BUF]):]
+        if not final and got == reply:
+            return
+    if child.wait(timeout=max(0, deadline - time.monotonic())):
+        raise ValueError(f"{child.args[0]}: exit {child.returncode}")
 
 
 def check_stream(binary, first, middle, last, expected, *, timeout=10):
@@ -48,9 +63,7 @@ def check_stream(binary, first, middle, last, expected, *, timeout=10):
         try:
             exchange(child, first + b"\r\n", one + b"\n", timeout)
             exchange(child, middle.ljust(65537) + b"\r\n", two + b"\n", timeout)
-            out, err = child.communicate(last, timeout=timeout)
+            exchange(child, last, final + b"\n", timeout, final=True)
         finally:
             if child.poll() is None:
                 child.kill()
-        if child.returncode or err or out != final + b"\n":
-            raise ValueError(f"{binary.name} stream: exit {child.returncode}, stdout {out[:120]!r}, stderr {err[:120]!r}")

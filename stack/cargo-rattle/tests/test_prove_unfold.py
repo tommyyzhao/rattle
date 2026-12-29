@@ -387,6 +387,7 @@ class Suggestions(ProveBase):
                     self.assertEqual(line["invocation"], {"step": step, "command": "theorem", "tests": tests})
                 self.assertNotIn("invocation", end)
                 self.assertEqual(end["unfold_suggestions"], 1)
+                self.assertEqual(len(end["step_settings"]["steps"]), step)
                 self.assertEqual(end["verdict"], "refused")
 
     def test_context_preserves_the_difference_between_absent_and_empty(self):

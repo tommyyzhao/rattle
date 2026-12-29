@@ -9723,6 +9723,16 @@ def _body_report(kind, path, name, target, closure):
     return data
 
 
+def _proof_step_options(command, flag):
+    """Numeric option tokens in order, without copying unrelated argv values into the report."""
+    values = []
+    for i, word in enumerate(command):
+        if word == flag:
+            value = command[i + 1] if i + 1 < len(command) else ""
+            values.append(value if re.fullmatch(r"[+]?[0-9]+", value) else None)
+    return values
+
+
 class Prove:
     def __init__(self, args):
         if IS_WINDOWS:  # first, so that no one is asked for a package or a compiler to no end
@@ -9789,13 +9799,18 @@ class Prove:
         Nothing of the caller's is passed on, so no variable of theirs can change what is checked."""
         return {"GLIBC_TUNABLES": _PROVE_TUNING}
 
-    def run_step(self, argv, cwd, what, outputs):
+    def run_step(self, argv, cwd, what, outputs, *, recipe=False):
         """Run one step. It has to end with status 0 and leave each of `outputs`, or this stops."""
         self.planned += 1
+        event = None
         if getattr(self.args, "diagnostic_context", False):
             self.reporter.invocation = {"step": self.planned, "command": str(argv[0]), "tests": "--tests" in argv}
-        # The kit's recheck recipe must run unchanged. Only project theorem
-        # invocations have a selected crate and a driver-owned sidecar.
+            event = dict(self.reporter.invocation, scope="recipe" if recipe else "project",
+                         crate=None if recipe else self.current_crate,
+                         state="preparing", threads_args=None, step_limit_args=None, returncode=None)
+            self.reporter.step_settings.append(event)
+        # Only project theorems have a selected crate and driver-owned sidecars.
+        # A driver step limit can still be appended to a recipe command.
         lint = self.reporter.contract_lint if argv[0] == "theorem" and self.current_crate is not None else None
         reports = {}
         if argv[0] == "theorem" and self.current_crate is not None:
@@ -9826,7 +9841,13 @@ class Prove:
         if self.verbose:
             print("     Running `%s`" % " ".join(command), file=sys.stderr)
         kept = self.cache_before(argv, cwd)
-        status, out_text, err_text = _prove_exec(command, cwd, self.env(), what)
+        env = self.env()
+        if event is not None:
+            event.update(state="attempted", threads_args=_proof_step_options(command, "--threads"),
+                         step_limit_args=_proof_step_options(command, "--step-limit"))
+        status, out_text, err_text = _prove_exec(command, cwd, env, what)
+        if event is not None:
+            event.update(state="returned", returncode=status)
         if kept is not None:
             if status < 0 or status >= 128:
                 self.cache.drop(self.cache.entry(kept[0], kept[1]))  # cut off: its files may be half written
@@ -9875,6 +9896,8 @@ class Prove:
             if not Path(path).exists():
                 raise Refused("the %s ended with status 0 and made no %s" % (what, Path(path).name))
         self.ran += 1
+        if event is not None:
+            event["state"] = "completed"
 
     def cache_before(self, argv, cwd):
         """For a step that antt keeps a cache for: puts the kept cache beside its output, if there is one
@@ -10124,7 +10147,7 @@ class Prove:
                     for n in dirs + names:
                         os.chmod(os.path.join(base, n), 0o755 if n in dirs else 0o644)
             self.run_step(step["args"], work, "%s of %s" % (step["mnemonic"][6:].lower(), step["label"]),
-                          [work / p for p in step["writes"] if not p.endswith(".cache")])
+                          [work / p for p in step["writes"] if not p.endswith(".cache")], recipe=True)
         self.library_base = bin_dir / "library"
         self.checked = {False: bin_dir / "bazel" / "checked_logic", True: bin_dir / "bazel" / "checked_linux_logic"}
         self.recheck_dir = work
@@ -10682,6 +10705,8 @@ class Prove:
         }
         if self.reporter.contract_lint is not None:
             record["contract_lint"] = self.reporter.contract_lint
+        if self.reporter.step_settings:
+            record["step_settings"] = self.reporter.settings_report()
         for kind, evidence in self.reporter.body_reports.items():
             record["body_" + kind] = evidence
         if self.cache is not None and self.cache.reused:
@@ -10901,6 +10926,7 @@ class JsonReport:
         self.out = out or sys.stdout
         self.ids = self.goals = self.errors = 0
         self.invocation = None
+        self.step_settings = []
         self.suggestions = 0
         self.proof_validation = None
         self.contract_lint = None
@@ -10911,10 +10937,16 @@ class JsonReport:
         self.broken_by = None  # (function, how, goal, block) -> the entry of `broken by`, or None
         self.goal_ids = {}  # (crate, function, goal_name) -> unique id in this step, or None if ambiguous
 
+    def settings_report(self):
+        return {"version": 1, "steps": self.step_settings, "wall_seconds_per_step": _BUILD_SECONDS,
+                "started": len(self.step_settings),
+                "completed": sum(s["state"] == "completed" for s in self.step_settings)}
+
     def emit(self, entry):
         if self.invocation is not None:
             if entry["reason"] == "prove-finished":
                 entry["unfold_suggestions"] = self.suggestions
+                entry["step_settings"] = self.settings_report()
             else:
                 entry["invocation"] = self.invocation
         entry = dict(reason=entry.pop("reason"), version=PROVE_JSON_VERSION, **entry)

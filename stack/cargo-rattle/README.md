@@ -527,6 +527,8 @@ not used. Never use a shared cache or one somebody else made. AnTT trusts its co
 `clean` removes the project cache. Both `--no-cache` and `--recheck` disable it and hash the compiler and kit
 files again. `--no-cache` still uses the prebuilt library. Use `--recheck` to replay the library and logic recipe too.
 The [proof validation fields](PROVE-JSON.md#validation-performed-by-the-proof-driver) record what the run did.
+Add `--message-format json --diagnostic-context` to see the thread and step-limit arguments sent
+to each compiler step, including the last attempt if the proof stops early.
 
 `--message-format json` prints the open goals as data for an editor or a script: one JSON object per line on standard
 output, with each goal's place, facts and the text to paste. [PROVE-JSON.md](PROVE-JSON.md) says what each line holds.

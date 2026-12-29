@@ -90,6 +90,36 @@ proof steps and cannot be used with `--check-kit`.
 * Once a step starts, `prove-finished` includes `unfold_suggestions`, the
   number of emitted suggestions. Zero can mean no search, no closing
   probe or no unambiguous link. An absent field means unknown.
+* The same terminal line includes `step_settings`, also saved in the
+  successful proof record. This version 1 object lists the main driver
+  steps reached in order, including silent steps and library rechecks.
+  It excludes auxiliary probes. A missing report means unknown.
+
+For `step_settings.version == 1`, check that `started` equals the length of
+`steps`, the one-based `step` ordinals are consecutive, and `completed`
+equals the number of completed rows. `started` counts entries into the
+driver's step handler, including preparation. `wall_seconds_per_step` is
+the configured timeout for each compiler process. The list ends at the
+last step reached, including when a proof fails or is interrupted.
+
+Each row carries the same `step`, `command` and `tests` as an invocation,
+plus `scope` (`recipe` or `project`) and `crate` (project crate name or
+null for recipe entries). Its `state` records how far it got.
+
+| State | Evidence |
+| --- | --- |
+| `preparing` | The driver entered the step. Argument arrays and `returncode` are null. |
+| `attempted` | The driver attempted execution. Process launch or termination is unconfirmed. `returncode` is null. |
+| `returned` | The compiler returned the recorded `returncode`. Even zero can be followed by a missing output or a refused diagnostic report. |
+| `completed` | The process returned zero and the driver's step checks passed. Later steps or final checks can still fail. |
+
+`threads_args` and `step_limit_args` list the numeric argument tokens
+following `--threads` and `--step-limit` in the final command, as decimal
+strings in order. A missing or nonnumeric value gives a null element.
+An empty array means the flag was absent. A recipe can supply its own
+arguments, and the driver can append a limit. Retain repeated values.
+These fields describe requested settings. They do not measure resource
+use or establish which limit caused a failure.
 
 Require a terminal line and check the counts before using a suggestion.
 Match the invocation, crate, declaration and name to the preceding goal
@@ -237,7 +267,7 @@ remain readable. Consumers must check `version` before interpreting the fields.
 | `library` | `prebuilt` uses the checked files in the kit. `replayed` means the library and logic recipe completed during this run. |
 | `step_cache`, `reused_steps` | `enabled` or `disabled` for the project step cache, and the number of steps that restored cached files. An enabled cache can have zero hits. |
 | `threads` | Driver thread setting for steps that take `--threads`. Individual steps may use fewer threads. |
-| `step_limit` | Explicit kernel step budget, or `null` when the compiler default applies. |
+| `step_limit` | Explicit driver kernel step budget, or `null` when the driver supplied none. A recipe can still specify its own limit. |
 | `wall_seconds_per_step` | Driver timeout in seconds for one compiler process. |
 
 Both `--no-cache` and `--recheck` read the compiler and kit payload bytes

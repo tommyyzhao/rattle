@@ -20,7 +20,7 @@ from unittest import mock
 
 from test_build import write
 from test_cargo_rattle import SCRIPT, cargo_rattle
-from test_prove import Exec, ProveBase
+from test_prove import Exec, ProveBase, seal
 
 PAGE = SCRIPT.parent / "PROVE-JSON.md"
 
@@ -839,6 +839,83 @@ class Other(JsonBase):
         self.assertIn("has goals that proofs/ doesn't answer", err)  # without the flag, as it was
 
 
+class StepSettings(JsonBase):
+    def test_recipe_and_project_options_match_the_actual_commands(self):
+        path = self.kit / "recipe.json"
+        recipe = json.loads(path.read_text())
+        logic = next(step for step in recipe if step["args"][0] == "logic")
+        logic["args"].extend(["--threads", "8", "--step-limit", "99"])
+        path.write_text(json.dumps(recipe))
+        seal(self.compiler)
+        status, out, err = self.json("--diagnostic-context", "--recheck", "-j", "6", "--step-limit", "123")
+        self.assertEqual(status, 0, err)
+        end = lines_of(out)[-1]
+        report = end["step_settings"]
+        self.assertEqual(report["version"], 1)
+        self.assertEqual(report["started"], report["completed"])
+        self.assertEqual(report["wall_seconds_per_step"], cargo_rattle._BUILD_SECONDS)
+        saved = json.loads((self.pkg / "target/prove/record.json").read_text())
+        self.assertEqual(report, saved["step_settings"])
+        steps = report["steps"]
+        self.assertEqual(len(steps), len(self.exec.calls))
+        self.assertEqual(len(steps), report["started"])
+        for i, step in enumerate(steps):
+            self.assertEqual(step["step"], i + 1)
+            self.assertEqual(step["scope"], "recipe" if i < len(recipe) else "project")
+            self.assertEqual(step["crate"], None if i < len(recipe) else "mid")
+            self.assertEqual(step["command"], self.exec.calls[i][0][1])
+            self.assertEqual(step["threads_args"], self.exec.words(i, "--threads"))
+            self.assertEqual(step["step_limit_args"], self.exec.words(i, "--step-limit"))
+            self.assertEqual((step["state"], step["returncode"]), ("completed", 0))
+        self.assertEqual(steps[recipe.index(logic)]["step_limit_args"], ["99", "123"])
+        self.assertEqual(steps[0]["threads_args"], [])
+        self.assertEqual(steps[len(recipe)]["threads_args"], ["1"])
+        self.assertEqual(steps[-1]["threads_args"], ["6"])
+
+    def test_shared_library_bodies_belong_to_the_library_and_run_once(self):
+        pkg = self.package(self.work / "several", {
+            "shared": ("lib", ["std"], {}),
+            "first": ("bin", ["shared"], {}),
+            "second": ("bin", ["shared"], {}),
+        })
+        code, out, err = self.prove(pkg, "--message-format", "json", "--diagnostic-context")
+        self.assertEqual(code, 0, err)
+        steps = lines_of(out)[-1]["step_settings"]["steps"]
+        self.assertEqual(len(steps), len(self.exec.calls))
+        for i, step in enumerate(steps):
+            self.assertEqual([step["crate"]], self.exec.words(i, "--crate-name"))
+        self.assertCountEqual([s["crate"] for s in steps if s["command"] == "bodies"], ["first", "second", "shared"])
+        self.assertCountEqual([s["crate"] for s in steps if s["command"] == "verdict"], ["first", "second"])
+
+    def test_nonzero_return_and_missing_output_cannot_count_as_completed(self):
+        for status in (0, 1):
+            self.exec.calls.clear()
+            self.exec.silent_on = "theorem" if status == 0 else None
+            self.exec.fail_on = "theorem" if status == 1 else None
+            code, out, err = self.json("--diagnostic-context")
+            self.assertNotEqual(code, 0, err)
+            end = lines_of(out)[-1]
+            self.assertNotIn("proof_validation", end)
+            report = end["step_settings"]
+            self.assertEqual((report["started"], report["completed"]), (3, 2))
+            last = report["steps"][-1]
+            self.assertEqual((last["state"], last["returncode"]), ("returned", status))
+            self.assertTrue(last["tests"])
+            self.assertEqual(last["step_limit_args"], [])
+
+    def test_interruption_retains_only_the_attempted_prefix(self):
+        def interrupt(number):
+            if number == 3:
+                raise KeyboardInterrupt
+        self.exec.after = interrupt
+        code, out, err = self.json("--diagnostic-context")
+        self.assertNotEqual(code, 0, err)
+        report = lines_of(out)[-1]["step_settings"]
+        self.assertEqual((report["started"], report["completed"]), (3, 2))
+        last = report["steps"][-1]
+        self.assertEqual((last["state"], last["returncode"]), ("attempted", None))
+
+
 class Ending(JsonBase):
     def fail_step(self, step, crate):
         def fail(i):
@@ -880,6 +957,7 @@ class Ending(JsonBase):
         self.assertEqual(status, 0, err)
         (end,) = lines_of(out)
         self.assertEqual(end.pop("proof_validation")["version"], 1)
+        self.assertNotIn("step_settings", end)
         self.assertEqual(end, {"reason": "prove-finished", "version": 1, "verdict": "proved", "exit_status": 0,
                                "foreign_scan": {"mid": {"state": "observed", "names": [],
                                                         "macros": 0, "problems": 0}},

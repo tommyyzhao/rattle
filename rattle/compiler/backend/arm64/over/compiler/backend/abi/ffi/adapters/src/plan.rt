@@ -14,8 +14,8 @@
 //! | A result of up to 56 bytes | X0, X2, X1, X6, X7, X8 and X9 | In memory at X8, past 16 bytes |
 //! | A larger result | Its address, in X11 | In memory at X8 |
 //!
-//! Once a value goes on C's stack, no later one goes in a register of its kind. On the stack a number takes its own
-//! size and alignment, and anything else a multiple of 8 bytes.
+//! Once a value goes on C's stack, no later one goes in a register of its kind. Numbers and homogeneous float
+//! aggregates keep their size and alignment on Apple's stack. Other aggregates occupy whole words.
 
 use crate::classes::Value;
 use foreign::{Crossing, Role};
@@ -242,10 +242,8 @@ impl C {
             return None;
         }
         let wanted: u8 = if value.size > 8 { 2 } else { 1 };
-        let mut first = self.words;
-        if wanted == 2 && value.align == 16 {
-            first = first.saturating_add(first % 2);
-        }
+        // Apple allows a 16-byte argument to start in an odd register.
+        let first = self.words;
         if first <= C_WORD_REGISTERS - wanted {
             self.words = first.saturating_add(wanted);
             return Some(Place::Words(first, wanted));
@@ -255,11 +253,7 @@ impl C {
     }
 
     fn on_stack(&mut self, value: Value) -> Place {
-        let (size, align) = if value.is_scalar {
-            (value.size, value.align.max(1))
-        } else {
-            (value.size.saturating_add(7) & !7, value.align.max(8))
-        };
+        let (size, align) = value.stack_layout();
         let offset = round_up(self.stack, align);
         self.stack = offset.saturating_add(size);
         Place::Stack(offset)

@@ -268,8 +268,7 @@ impl Out {
             }
             Place::Stack(offset) => {
                 self.point(X17, SP, offset);
-                let size = if value.is_scalar { value.size } else { value.size.saturating_add(7) & !7 };
-                self.move_bytes(size);
+                self.move_bytes(value.stack_layout().0);
             }
         }
         Some(())

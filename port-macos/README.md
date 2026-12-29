@@ -80,6 +80,14 @@ The seed came from the x86-64 bootstrap, which takes hours in Docker: `stage1.sh
 
 ## Tests
 
+- On Apple Silicon, `python3 test-ffi.py` uses the native compiler in
+  `build/rattle-a64`, rustc with edition 2024 and Apple Clang. It compiles
+  the same caller with rustc and Rattle against a shared C library. The
+  baseline callers use optimized C and the optimized callers use unoptimized
+  C. Each checks eleven results, including 128-bit arguments starting in
+  odd registers, float aggregates on the stack and a 17-byte result.
+  This covers fixed-arity imports. Callbacks and variadic calls remain
+  outside the native port's supported scope.
 - `python3 check-o3.py programs/linux/signals` waits for the fixture's exact
   readiness line before sending TERM. Each generator must exit normally with
   status 15. Run `python3 test-signal-runner.py` for the protocol controls.

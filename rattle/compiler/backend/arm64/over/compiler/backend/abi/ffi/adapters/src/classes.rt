@@ -107,6 +107,15 @@ impl Value {
         self.size > MAX_IN_REGISTERS
     }
 
+    /// The storage reserved and copied for an argument passed on Apple's stack.
+    pub(crate) fn stack_layout(self) -> (u64, u64) {
+        if self.is_scalar || self.homogeneous().is_some() {
+            (self.size, self.align.max(1))
+        } else {
+            (self.size.saturating_add(7) & !7, self.align.max(8))
+        }
+    }
+
     /// An enum is a union of its variants, each of which starts with the tag.
     #[partial]
     fn classify(&mut self, types: &mut Types<'_>, whole: Concrete) -> Option<()> {

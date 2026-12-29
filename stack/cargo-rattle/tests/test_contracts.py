@@ -118,14 +118,69 @@ class ContractsTests(Case):
         self.assertEqual([line["crate"] for line in lines if line["reason"] == "crate"], ["app"])
         self.assertEqual(["--tests" in c for c in self.fake.commands("contract-list")], [False, False, True])
 
+    def test_source_reads_cover_dependencies_even_when_only_the_binary_is_listed(self):
+        folder = self.two_crates()
+        for name in ("app_a", "app_b", "app"):
+            self.fake.lists[name] = listed(crate=name)
+            self.fake.lists[name][0].update(built_in_reads=[], included_files=[])
+        call = {"macro": "option_env", "text": 'option_env!("INTERNAL_KEY")',
+                "in_rules_of": "mode", "at": None}
+        self.fake.lists["app_a"][0].update(built_in_reads=[call, call], included_files=["src/foo.txt"])
+        code, lines, err = self.json(folder, "--bin", "app")
+        self.assertEqual(code, 0, err)
+        self.assertEqual([row["crate"] for row in lines[:-1]], ["app"])
+        scan = lines[-1]["read_scan"]
+        self.assertEqual(scan["scope"], "contract-list-source")
+        self.assertIs(scan["complete"], False)
+        a, b, app = scan["crates"]
+        self.assertEqual([row["crate"] for row in (a, b, app)], ["app_a", "app_b", "app"])
+        self.assertEqual(a["calls"], [{"macro": "option_env", "in_rules_of": "mode", "at": None}] * 2)
+        self.assertEqual(a["included_files"], ["src/foo.txt"])
+        self.assertEqual(app["calls"], [])
+        self.assertNotIn("INTERNAL_KEY", json.dumps(lines))
+
+    def test_empty_and_unavailable_source_reads_are_distinct(self):
+        folder = self.project()
+        self.fake.lists["hello"] = listed()
+        header = self.fake.lists["hello"][0]
+        for reads, expected in (([], []), (None, None), ([{}], None)):
+            header["built_in_reads"] = reads
+            code, lines, err = self.json(folder)
+            self.assertEqual(code, 0, err)
+            scan = lines[-1]["read_scan"]
+            self.assertIs(scan["complete"], False)
+            self.assertEqual(scan["crates"][0]["calls"], expected)
+
+    def test_missing_duplicate_or_wrong_crate_boundary_cannot_finish_the_package(self):
+        folder = self.two_crates()
+        header, end = listed(crate="app_a")
+        for rows in ([], [header], [header, end, end], [header, header, end],
+                     [header, dict(end, crate="app_b")], [dict(header, crate="app_b"), end]):
+            self.fake.lists["app_a"] = rows
+            code, lines, err = self.json(folder, "--bin", "app")
+            self.assertNotEqual(code, 0, err)
+            self.assertIsNone(lines[-1]["read_scan"])
+            self.assertIn("app_a", lines[-1]["message"])
+
+    def test_malformed_dependency_records_do_not_produce_a_scan(self):
+        folder = self.two_crates()
+        for row in (None, {}, {"version": True, "reason": "function"}, {"version": 1, "reason": "error"}):
+            self.fake.lists["app_a"] = listed(crate="app_a")
+            self.fake.lists["app_a"].insert(1, row)
+            code, lines, err = self.json(folder, "--bin", "app")
+            self.assertNotEqual(code, 0, err)
+            self.assertIsNone(lines[-1]["read_scan"])
+
     def test_the_clauses_of_a_trait_in_another_crate_of_the_package(self):
         folder = self.two_crates()
         line = copy.deepcopy(BY_PATH["one_of_each::impl-Score-for-Range::add_to"])
         line.update(clauses=[], clauses_complete=False, contract_from="app_a::Scale::by")
         line["parameters"][1]["name"] = "own_name"
-        self.fake.lists["app_a"] = listed(crate="app_a")[:1] + [
-            trait_method("app_a::Scale::by", ("ensures", "result ≡ factor"), parameters=("self", "factor"))]
-        self.fake.lists["app"] = listed(crate="app")[:1] + [line]
+        self.fake.lists["app_a"] = listed(crate="app_a")
+        self.fake.lists["app_a"].insert(1, trait_method("app_a::Scale::by", ("ensures", "result ≡ factor"),
+                                                       parameters=("self", "factor")))
+        self.fake.lists["app"] = listed(crate="app")
+        self.fake.lists["app"].insert(1, line)
         code, lines, err = self.json(folder, "--bin", "app")
         self.assertEqual(code, 0, err)
         (made,) = [it for it in lines if it["reason"] == "function"]

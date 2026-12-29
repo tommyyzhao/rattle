@@ -49,6 +49,32 @@ a literal `env!` call. Moving the rule into a dependency can leave both
 crates' lists empty. Tools that require complete read accounting need
 evidence from macro expansion as well.
 
+### Dependency inventory in cargo-rattle
+
+This fork adds `read_scan` to the final `contracts-finished` record from
+`cargo rattle contracts --message-format json`. Its `scope` is
+`contract-list-source`. Its `complete` flag is always false because the
+compiler can consult inputs during expansion that do not appear in the
+written calls. A missing or null scan means the inventory is unavailable.
+
+`read_scan.crates` follows dependency order and includes every crate for
+which the driver ran `contract-list`, even when `--bin` selects only one
+crate for display. The ordinary `crates` count still counts selected crates.
+Prebuilt standard library interfaces are outside this scan. Each entry
+identifies the `crate`, `target` and `tests` mode reported by the compiler.
+
+- `calls` preserves the order and multiplicity of `built_in_reads`, with
+  `macro`, `in_rules_of` and `at`. The summary omits the source text.
+- `included_files` preserves the compiler's file inventory separately.
+  Preloading a file does not show which expansions consumed its contents.
+
+Either list can be null when the data is unavailable. An empty list means
+the source inventory reported no entries. An unused rule can contribute a
+call, and an expanded call can be absent. Neither case settles purity.
+Check the final status before using any data. The driver rejects a missing,
+repeated or mismatched crate header or terminator even for a dependency
+whose declarations were omitted from the selected output.
+
 ## `function`
 
 | Key | Holds |

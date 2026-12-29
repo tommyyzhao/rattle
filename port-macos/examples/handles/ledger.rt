@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: Apache-2.0
+//! One reusable slot. Each issue within a generation gets a fresh ticket.
+//! A receipt can be copied for auditing, but only a linear Handle can act.
+
+#[derive(Clone, Copy)]
+pub struct Receipt {
+    slot: u64,
+    generation: u8,
+    ticket: usize,
+    owner: u8,
+}
+
+pub struct Handle(Receipt);
+
+impl Handle {
+    pub fn receipt(&self) -> Receipt {
+        self.0
+    }
+
+    pub fn owner(&self) -> u8 {
+        self.0.owner
+    }
+}
+
+#[derive(Drop)]
+pub struct Ledger {
+    slot: u64,
+    generation: u8,
+    issued: usize,
+    owners: [u8; 3], // zero marks an unused or spent ticket
+}
+
+impl Ledger {
+    /// The caller assigns a distinct slot to each ledger, including after restart.
+    pub fn new(slot: u64) -> Self {
+        Self { slot, generation: 0, issued: 0, owners: [0; 3] }
+    }
+
+    pub fn count(&self) -> usize {
+        self.owners.iter().filter(|owner| **owner != 0).count()
+    }
+
+    pub fn live(&self, receipt: Receipt) -> bool {
+        receipt.slot == self.slot && receipt.generation == self.generation
+            && receipt.ticket < self.issued && receipt.owner != 0
+            && self.owners[receipt.ticket] == receipt.owner
+    }
+
+    fn issue(&mut self, owner: u8) -> Handle {
+        let ticket = self.issued;
+        self.owners[ticket] = owner;
+        self.issued += 1;
+        Handle(Receipt { slot: self.slot, generation: self.generation, ticket, owner })
+    }
+
+    pub fn open(&mut self, owner: u8) -> Option<Handle> {
+        if owner == 0 || self.count() != 0 || self.generation == u8::MAX {
+            return None;
+        }
+        self.generation += 1;
+        self.issued = 0;
+        Some(self.issue(owner))
+    }
+
+    pub fn retain(&mut self, handle: &Handle) -> Option<Handle> {
+        if !self.live(handle.0) || self.issued == self.owners.len() {
+            return None;
+        }
+        Some(self.issue(handle.0.owner))
+    }
+
+    pub fn transfer(&mut self, handle: Handle, to: u8) -> Result<Handle, Handle> {
+        if !self.live(handle.0) || to == 0 || to == handle.0.owner || self.issued == self.owners.len() {
+            return Err(handle);
+        }
+        let Handle(old) = handle;
+        self.owners[old.ticket] = 0;
+        Ok(self.issue(to))
+    }
+
+    pub fn release(&mut self, handle: Handle) -> Result<(), Handle> {
+        if !self.live(handle.0) {
+            return Err(handle);
+        }
+        let Handle(old) = handle;
+        self.owners[old.ticket] = 0;
+        Ok(())
+    }
+}

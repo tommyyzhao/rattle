@@ -11,7 +11,7 @@ use json::Value;
 
 use crate::check::PAUSE;
 use crate::commands;
-use crate::goals::{answer, hover, read, Insert, Status, Verdict};
+use crate::goals::{answer, hover, read_report, Insert, Report, Status, Verdict};
 use crate::lexer::{lex, Kind};
 use crate::lookup::{completions, definitions, Found};
 use crate::place::{path_of, uri_of, Lines};
@@ -978,6 +978,10 @@ fn hover_over_a_declaration_with_wide_blanks_does_not_cut_one() {
 
 // Open goals.
 
+fn read(report: &str) -> Report {
+    read_report(report.as_bytes()).unwrap()
+}
+
 /// The line of a run that says that a goal is not proved.
 fn goal_line(file: &str, line: usize, column: usize, status: &str, name: &str, answer: bool) -> String {
     let paste = "from RattleGenerated.Prelude use ThisTarget\nmod proofs ⦃this_target : ThisTarget⦄ where\nfrom Rattle.c.crate.needs use f-NAME-goal\npub f-NAME {𝓁} : f-NAME-goal {𝓁}\nf-NAME known = grind_qf\n".replace("NAME", name);
@@ -1318,6 +1322,26 @@ fn a_proof_that_is_done_or_that_did_not_say_clears_the_goals_and_says_why() {
         assert!(said.iter().any(|m| m.contains("showMessage") && m.contains("did not tell what is proved") && m.contains(why)), "{why}: {said:?}");
         assert!(last_shown(&said).contains(r#""diagnostics":[]"#), "{why}: {said:?}");
     }
+}
+
+#[test]
+fn the_report_limit_counts_every_byte_before_publishing() {
+    // Exercise the reader even when there is no file length to check first.
+    let footer = finished("refused");
+    let goal = goal_line("src/lib.rt", 2, 5, "open", "g", true);
+    let mut bytes = format!("\r\n{goal}\r\n{footer}").into_bytes();
+    bytes.resize(8 << 20, b' ');
+    let report = read_report(bytes.as_slice()).unwrap();
+    assert_eq!(report.verdict(Some(101)), Ok(Verdict::Refused));
+    assert_eq!(report.goals[0].paste.len(), 1);
+    bytes.push(b'\n');
+    assert_eq!(read_report(bytes.as_slice()).unwrap_err().kind(), io::ErrorKind::InvalidData);
+
+    let mut late = format!("{goal}\n{footer}\n").into_bytes();
+    late.push(0xff);
+    assert_eq!(read_report(late.as_slice()).unwrap_err().kind(), io::ErrorKind::InvalidData);
+    let repeated = footer.replace(r#""goals":1"#, r#""goals":0,"goals":1"#);
+    assert!(read(&format!("{goal}\n{repeated}")).verdict(Some(101)).is_err());
 }
 
 #[cfg(unix)]

@@ -311,7 +311,7 @@ impl Server {
         }
         match self.goals.start(&self.workspace.root).and_then(|()| self.goals.end()) {
             Ok(None) => {}
-            Ok(Some(ended)) => messages.extend(self.publish_goals(&ended)),
+            Ok(Some(ended)) => messages.extend(self.publish_goals(ended)),
             Err(e) => messages.push(shown_message(1, &format!("The proof run could not be completed: {e}"))),
         }
         messages
@@ -363,8 +363,8 @@ impl Server {
     }
 
     /// The goals and errors that a run of the goals' command printed, as problems.
-    fn publish_goals(&mut self, ended: &Proved) -> Vec<Value> {
-        let report = goals::read(&ended.report);
+    fn publish_goals(&mut self, ended: Proved) -> Vec<Value> {
+        let report = ended.report;
         let secs = ended.took.as_secs_f64();
         let log = |text: &str| notification("window/logMessage", object([("type", number(3)), ("message", string(text))]));
         let mut messages = Vec::new();
@@ -376,14 +376,15 @@ impl Server {
         match report.verdict(ended.code) {
             Ok(goals::Verdict::Proved) => messages.push(log(&format!("The proof command reported success for the saved inputs ({secs:.1}s)."))),
             Ok(goals::Verdict::Refused) => {
-                for goal in &report.goals {
+                let count = report.goals.len();
+                for goal in report.goals {
                     match self.place_of(&goal.file, goal.line, goal.column) {
                         Some((path, uri, range, line)) => {
                             let words = format!("{}: the goal {} is {}\n{}", goal.declaration, goal.name, goal.status.words(), goal.message);
                             let entries = [("range", range), ("severity", number(1)), ("source", string("rattle")), ("code", string(&goal.name)), ("message", string(&words))];
                             let diagnostic = object(entries);
                             now.entry(uri).or_default().push(diagnostic.clone());
-                            shown.push(Shown { path, line, goal: goal.clone(), diagnostic });
+                            shown.push(Shown { path, line, goal, diagnostic });
                         }
                         None => said.push(format!("{} in {}: the place is not in the workspace or not in the file", goal.name, goal.file)),
                     }
@@ -401,7 +402,7 @@ impl Server {
                         None => said.push(other.message.clone()),
                     }
                 }
-                messages.push(log(&format!("The proof run ended: {} open goals ({secs:.1}s).", report.goals.len())));
+                messages.push(log(&format!("The proof run ended: {count} open goals ({secs:.1}s).")));
             }
             Err(why) => {
                 // It did not say what is proved or not, so what was shown is gone and says nothing.

@@ -6,8 +6,8 @@
 //! a time, and it can be stopped. What it prints on standard output is read as
 //! the lines that `stack/cargo-rattle/PROVE-JSON.md` describes.
 
-use std::fs::{self, File};
-use std::io::{self, Read};
+use std::fs::File;
+use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -120,17 +120,36 @@ impl Report {
     }
 }
 
-/// Unknown version-1 events can be skipped. A broken record or a different
-/// protocol version leaves no reliable verdict, even if a footer follows.
-pub fn read(report: &str) -> Report {
+fn too_large() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "the proof report exceeds the size limit")
+}
+
+/// Stage the whole verdict before publishing any diagnostics. Count bytes,
+/// including line endings and blank lines, even if the file grew after stat.
+pub fn read_report(input: impl Read) -> io::Result<Report> {
+    let mut input = BufReader::new(input.take(MAX_REPORT + 1));
+    let mut buffer = String::new();
+    let mut bytes = 0;
     let mut read = Report::default();
     let mut previews = Previews::default();
-    for line in report.lines().filter(|line| !line.trim().is_empty()) {
+    loop {
+        buffer.clear();
+        let count = input.read_line(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        bytes += count as u64;
+        if bytes > MAX_REPORT {
+            return Err(too_large());
+        }
+        if buffer.trim().is_empty() {
+            continue;
+        }
         if read.end.is_some() {
             read.problem = Some("more output followed the final proof verdict");
             break;
         }
-        let Ok(line) = json::decode(line) else {
+        let Ok(line) = json::decode(&buffer) else {
             read.skipped += 1;
             read.problem = Some("the proof report contains invalid JSON");
             continue;
@@ -192,7 +211,7 @@ pub fn read(report: &str) -> Report {
             goal.unfolding = None;
         }
     }
-    read
+    Ok(read)
 }
 
 /// IDs count goals and diagnostics together, from zero. Each theorem step
@@ -281,10 +300,10 @@ fn number(line: &Value, name: &str) -> Option<usize> {
     line.get(name).and_then(Value::as_f64).filter(|n| *n >= 1.0 && n.fract() == 0.0).map(|n| n as usize)
 }
 
-fn list(line: &Value, name: &str) -> Vec<Value> {
+fn list<'a>(line: &'a Value, name: &str) -> &'a [Value] {
     match line.get(name) {
-        Some(Value::Array(all)) => all.clone(),
-        _ => Vec::new(),
+        Some(Value::Array(all)) => all,
+        _ => &[],
     }
 }
 
@@ -449,7 +468,7 @@ fn in_own_group(_: &mut Command) {}
 
 /// A run that ended, with what it printed.
 pub struct Ended {
-    pub report: String,
+    pub report: Report,
     pub code: Option<i32>,
     /// The end of what it said on standard error.
     pub said: String,
@@ -530,28 +549,24 @@ impl Goals {
             return Ok(None);
         };
         let code = status?.and_then(|s| s.code());
-        let report = text_of(&scratch.file("out"), MAX_REPORT, false)?;
-        let said = text_of(&scratch.file("said"), MAX_SAID, true)?;
+        let out = File::open(scratch.file("out"))?;
+        if out.metadata()?.len() > MAX_REPORT {
+            return Err(too_large());
+        }
+        let report = read_report(out)?;
+        let said = stderr_tail(&scratch.file("said"))?;
         Ok(Some(Ended { report, code, said, took: began.elapsed() }))
     }
 }
 
-/// Read the whole proof report or fail. Only the stderr tail may be lossy.
-fn text_of(path: &Path, most: u64, end: bool) -> io::Result<String> {
+/// Only the stderr tail may be lossy.
+fn stderr_tail(path: &Path) -> io::Result<String> {
     let mut bytes = Vec::new();
     let mut file = File::open(path)?;
-    if end {
-        let length = fs::metadata(path)?.len();
-        if length > most {
-            io::Seek::seek(&mut file, io::SeekFrom::Start(length - most))?;
-        }
+    let length = file.metadata()?.len();
+    if length > MAX_SAID {
+        io::Seek::seek(&mut file, io::SeekFrom::Start(length - MAX_SAID))?;
     }
-    file.take(most + 1).read_to_end(&mut bytes)?;
-    if end {
-        return Ok(String::from_utf8_lossy(&bytes).into_owned());
-    }
-    if bytes.len() as u64 > most {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "the proof report exceeds the size limit"));
-    }
-    String::from_utf8(bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+    file.take(MAX_SAID).read_to_end(&mut bytes)?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }

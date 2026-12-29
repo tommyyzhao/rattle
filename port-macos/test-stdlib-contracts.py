@@ -74,6 +74,29 @@ class ExportTests(unittest.TestCase):
         self.write("core", dict(self.method, clauses=[]))
         self.inspect()
 
+    def test_complete_method_before_and_after_its_declaration(self):
+        complete = dict(self.impl, path="core::impl::check", clauses_complete=True,
+                        clauses=[dict(inherited=True, text="ok")])
+        for first in (True, False):
+            def pair(impl):
+                return (impl, self.method) if first else (self.method, impl)
+
+            self.write("core", *pair(complete))
+            self.assertEqual(self.inspect()["core"]["functions"], 2)
+            for changed in (dict(complete, parameters=[]),
+                            dict(complete, clauses=[dict(inherited=True, text="different")])):
+                self.write("core", *pair(changed))
+                with self.assertRaisesRegex(ValueError, "contract differs"):
+                    self.inspect()
+                # Even an earlier mismatch must not mask a malformed later stream.
+                self.write("std", self.impl, self.impl)
+                with self.assertRaisesRegex(ValueError, "duplicate function"):
+                    self.inspect()
+                self.write("std", self.impl)
+        self.write("core", self.method, complete, self.method)
+        with self.assertRaisesRegex(ValueError, "duplicate function"):
+            self.inspect()
+
     def build_inputs(self):
         build = self.root / "build"
         build.mkdir()

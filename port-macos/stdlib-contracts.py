@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 
 
@@ -113,6 +114,12 @@ def index_method(row, declarations, implementations):
         trait = owner["trait"].partition("<")[0]
         if source != trait + "::" + row["name"] or (not complete and inherited):
             raise ValueError(f"{name}: inconsistent inherited contract")
+        # A declaration's path is unique in its crate. Once matched, release
+        # the parsed clauses. Defer forward references and mismatches so a
+        # malformed stream still takes precedence over cross-record errors.
+        expected = declarations.get(source)
+        if expected is not None and arity == expected[0] and (not complete or inherited == expected[1]):
+            return
         implementations.append((name, source, arity, inherited if complete else None))
     elif source is not None or inherited or not complete:
         raise ValueError(f"{name}: unexpected inherited contract")
@@ -146,6 +153,12 @@ def inspect(path, crate, declarations, implementations, records, metadata=None):
             elif reason in ("type", "function"):
                 if not isinstance(row["path"], str) or not row["path"]:
                     raise ValueError(f"{crate}: invalid {reason} path")
+                if records is not None:
+                    # The two indices usually have most paths in common. Only
+                    # share strings, never the per-stream record or its digest.
+                    row["path"] = sys.intern(row["path"])
+                    if reason == "function" and isinstance(row.get("contract_from"), str):
+                        row["contract_from"] = sys.intern(row["contract_from"])
                 key = (reason, row["path"])
                 if key in seen:
                     raise ValueError(f"{crate}: duplicate {reason} {row['path']}")

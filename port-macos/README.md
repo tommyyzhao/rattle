@@ -84,7 +84,16 @@ The seed came from the x86-64 bootstrap, which takes hours in Docker: `stage1.sh
   readiness line before sending TERM. Each generator must exit normally with
   status 15. Run `python3 test-signal-runner.py` for the protocol controls.
 - `samples-mac.sh` compares the programs in `tests/first_programs` with their expected output.
-- `differ.py` compiles test programs both natively and for x86-64 Linux, runs both, and compares them. It needs Docker. Of 748 programs, 10 differ: 5 use calls or socket options that are only Linux's, 2 don't run under Rosetta, and 3 depend on the type depth, on where pages lie or on multicast.
+- `python3 differ.py [SUBSTRING]` compares the macOS and Linux builds from
+  `build.sh`. It requires Docker and a `rattle-builder-amd64` image with
+  Python 3. Rebuild older images with
+  `docker build --platform linux/amd64 -t rattle-builder-amd64 .`.
+  The Linux side on Apple Silicon is an emulated compatibility check.
+  Ordinary exits must agree in status, stdout and stderr. Matching nonzero
+  exits show agreement only. The six documented first-program panics
+  require matching SIGILL, panic diagnostics and the checked-in stdout.
+  Other signals, timeouts, skips, missing results and empty runs fail.
+  Run `python3 test-differ.py` for local controls without Docker.
 - `prover-mac.sh` runs the prover's own tests, in `tests/prover`.
 - `bash elf.sh build/rattle` uses the separate ELF-producing compiler and
   source tree from `build.sh`. It checks the x86-64 ELF headers of all the

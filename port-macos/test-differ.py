@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Exercise process results and suite accounting without needing Docker or a compiler."""
+import json
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import differ
+import differ_run
+from differ_run import Result, read, run
+
+
+def python(code, **options):
+    return run([sys.executable, "-c", code], **options)
+
+
+class Differential(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.folder = Path(temp.name)
+
+    def test_signal_and_shell_exit(self):
+        killed = python("import os, signal; os.kill(os.getpid(), signal.SIGTERM)")
+        exited = python("raise SystemExit(143)")
+        self.assertEqual((killed.returncode, exited.returncode), (-15, 143))
+        self.assertFalse(differ.agree("test", killed, exited))
+        self.assertFalse(differ.agree("test", killed, killed))
+
+    def test_timeout_and_exit(self):
+        late = python("import time; time.sleep(20)", timeout=0.25)
+        exited = python("raise SystemExit(124)")
+        self.assertIsNone(late.returncode)
+        self.assertFalse(differ.agree("test", exited, late))
+        self.assertFalse(differ.agree("test", late, late))
+        self.assertTrue(differ.agree("test", exited, exited))
+
+    def test_declared_panic(self):
+        root = next(iter(differ.PANICS))
+        marker = Result(-signal.SIGILL, b"before\n", b"panicked at main.rt:4:5:\nmessage\n")
+        expected = (self.folder / root).parents[1] / "expected.txt"
+        expected.parent.mkdir(parents=True)
+        expected.write_bytes(marker.stdout)
+        with patch.object(differ, "TREE", self.folder):
+            self.assertTrue(differ.agree(root, marker, marker))
+            self.assertFalse(differ.agree("other", marker, marker))
+            for bad in (marker._replace(returncode=132), marker._replace(stderr=b""),
+                        marker._replace(stdout=b""), Result(0, marker.stdout, b"")):
+                self.assertFalse(differ.agree(root, bad, bad))
+
+    def test_guest_protocol(self):
+        script = self.folder / "t7"
+        script.write_text("#!/bin/sh\nprintf 'ok\\n'\nprintf 'warning\\n' >&2\nexit 124\n")
+        script.chmod(0o755)
+        subprocess.run([sys.executable, differ_run.__file__, self.folder, self.folder],
+                       input=b'{"t7": null}', check=True, timeout=10)
+        result = read(self.folder, "t7")
+        self.assertEqual(result, Result(124, b"ok\n", b"warning\n"))
+        self.assertFalse(differ.agree("test", result, result._replace(stderr=b"")))
+        self.assertFalse(differ.agree("test", result, result._replace(stdout=b"")))
+        script.write_text("#!/bin/sh\nkill -TERM $$\n")
+        differ_run.collect(self.folder, self.folder, {"t7": None})
+        self.assertEqual(read(self.folder, "t7"), Result(-signal.SIGTERM, b"", b""))
+        with patch.object(differ_run, "run", return_value=Result(None, b"partial", b"")):
+            differ_run.collect(self.folder, self.folder, {"t7": None})
+        self.assertEqual(read(self.folder, "t7"), Result(None, b"partial", b""))
+        for name, status in [("t6", 124), ("t7", False), ("t7", 256)]:
+            (self.folder / "t7.json").write_text(json.dumps({"case": name, "returncode": status}))
+            with self.assertRaises(ValueError):
+                read(self.folder, "t7")
+
+    def test_guest_ready_and_term(self):
+        script = self.folder / "t0"
+        script.write_text(f"#!{sys.executable}\nimport signal, sys\n"
+                          "signal.signal(signal.SIGTERM, lambda number, frame: sys.exit(number))\n"
+                          "print('ready', flush=True)\nsignal.pause()\n")
+        script.chmod(0o755)
+        subprocess.run([sys.executable, differ_run.__file__, self.folder, self.folder],
+                       input=json.dumps({"t0": "ready\n"}).encode(), check=True, timeout=10)
+        self.assertEqual(read(self.folder, "t0"), Result(15, b"ready\n", b""))
+
+    def test_missing_executable_or_result(self):
+        with self.assertRaises(FileNotFoundError):
+            run([self.folder / "absent"])
+        with self.assertRaises(FileNotFoundError):
+            read(self.folder, "t0")
+
+    def test_no_coverage(self):
+        with patch.object(differ, "linux") as guest, patch.object(differ, "compile_pair", return_value="rejected"):
+            for roots in ([], ["test"]):
+                with self.assertRaises(SystemExit) as error:
+                    differ.compare(roots, self.folder)
+                self.assertNotEqual(error.exception.code, 0)
+            guest.assert_not_called()
+
+    def test_suite_status(self):
+        def compile_pair(root, name, out):
+            if root == "skip":
+                return "rejected"
+            for side in ("mac", "x86"):
+                path = out / side / name
+                path.write_text("#!/bin/sh\necho ok\n" + ("echo error >&2\n" if root == "diff" and side == "x86" else ""))
+                path.chmod(0o755)
+
+        def guest(out, cases):
+            self.assertEqual(list(cases), ["t0"])
+            differ_run.collect(out / "x86", out / "results", cases)
+
+        with patch.object(differ, "compile_pair", compile_pair), patch.object(differ, "linux", guest):
+            for roots, status in [(["ok"], 0), (["diff"], 1), (["ok", "skip"], 1)]:
+                with tempfile.TemporaryDirectory() as folder:
+                    self.assertEqual(differ.compare(roots, Path(folder)), status)
+
+    def test_container_failure(self):
+        error = subprocess.CalledProcessError(125, ["docker"])
+        with patch.object(subprocess, "run", side_effect=error) as child:
+            with self.assertRaises(subprocess.CalledProcessError):
+                differ.linux(self.folder, {"t0": None})
+            self.assertTrue(child.call_args.kwargs["check"])
+
+
+if __name__ == "__main__":
+    unittest.main()

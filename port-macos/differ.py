@@ -1,44 +1,127 @@
 #!/usr/bin/env python3
-"""Compiles test programs natively and for x86-64 Linux, runs both, and compares their output and exit codes.
-
-differ.py [TEST_ROOT_SUBSTRING]   Only programs that need no crate but the standard library's."""
-import glob, os, re, subprocess, sys, shutil
+# SPDX-License-Identifier: Apache-2.0
+"""differ.py [TEST_ROOT_SUBSTRING]: compare macOS execution against Linux/amd64 in Docker."""
 from concurrent.futures import ThreadPoolExecutor
-sys.stdout.reconfigure(line_buffering=True)
-P = os.path.dirname(os.path.realpath(__file__)); tree = f"{P}/build/tree"; out = f"{P}/build/differ"
-shutil.rmtree(out, ignore_errors=True); os.makedirs(out + "/x86"); os.makedirs(out + "/mac")
-want = sys.argv[1] if len(sys.argv) > 1 else ""
-L = "core,os,access,heap,global,alloc,std"
-lib = {"core": "", "os": ",core", "access": ",core,os", "heap": ",core,access,os", "global": ",core", "alloc": ",core,global", "std": ",core,access,alloc,global,heap,os"}
-roots = []
-for pattern in ("library", "language", "programs", "dialect", "panic", "main", "first_programs", "random", "unproved"):
-    for f in glob.glob(f"{P}/../rattle/tests/{pattern}/**/*.r[ts]", recursive=True):
-        f = os.path.relpath(f, f"{P}/../rattle"); text = open(f"{tree}/{f}", errors="replace").read()
-        if want in f and re.search(r"^(pub )?(total )?fn main\(\)", text, re.M): roots.append(f)
-roots.sort()
-def run(args, **k):
-    try: return subprocess.run(args, capture_output=True, stdin=subprocess.DEVNULL, **k)
-    except subprocess.TimeoutExpired: return None
-def one(i):
-    f = roots[i]; name = "t%d" % i
-    b = run([f"{P}/dist/bin/rattlec", f, "--name", name, "-o", f"{out}/mac/{name}"], cwd=tree)
-    if b.returncode: return "no", b.stderr.decode(errors="replace")[:300]
-    x = run([f"{P}/build/rattle", "build", "--unproved", "--crate-name", name, "--output", f"{out}/x86/{name}", "--library-crates", L, "--threads", "2",
-        *[f"{c}=library/{c}/src/lib.rt{d}" for c, d in lib.items()], f"{name}={f},core,std"], cwd=tree)
-    if x.returncode: return "no", "x86: " + x.stderr.decode(errors="replace")[:300]
-    os.makedirs(f"{out}/cwd/{name}")
-    r = run([f"{out}/mac/{name}"], timeout=60, cwd=f"{out}/cwd/{name}")
-    return "ran", (None if r is None else (r.returncode % 256 if r.returncode >= 0 else 128 - r.returncode, r.stdout, r.stderr), b.stderr.decode())
-with ThreadPoolExecutor(8) as pool: mac = list(pool.map(one, range(len(roots))))
-script = 'cd /o; mkdir -p /tmp/w; for p in x86/*; do n=${p#x86/}; mkdir /tmp/w/$n; (cd /tmp/w/$n; timeout 60 /o/$p < /dev/null > /o/r/$n.out 2> /o/r/$n.err; echo $? > /o/r/$n.code); done 2>/dev/null'
-os.makedirs(out + "/r")
-subprocess.run(["docker", "run", "--rm", "--network", "none", "--platform", "linux/amd64", "-v", f"{out}:/o", "rattle-builder-amd64", "bash", "-c", script])
-same = differ = skipped = 0
-for i, f in enumerate(roots):
-    kind, result = mac[i]
-    if kind == "no": skipped += 1; print(f"skip  {f}: {result.strip().splitlines()[0] if result.strip() else ''}"); continue
-    r, notes = result; n = f"{out}/r/t{i}"
-    x = (int(open(n + ".code").read()), open(n + ".out", "rb").read(), open(n + ".err", "rb").read())
-    if r and r[0] == x[0] and r[1] == x[1]: same += 1
-    else: differ += 1; print(f"DIFF  t{i} {f}: mac {r and (r[0], r[1][-150:], r[2][-200:])} x86 {(x[0], x[1][-150:], x[2][-200:])} {notes.strip()[:300]}")
-print(f"{same} same, {differ} differ, {skipped} skipped")
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+
+from check_elf import check_elf
+from differ_run import read, run
+from edge_outcome import outcome
+
+P = Path(__file__).resolve().parent
+TREE = P / "build/tree"
+LIB = {"core": "", "os": ",core", "access": ",core,os", "heap": ",core,access,os",
+       "global": ",core", "alloc": ",core,global", "std": ",core,access,alloc,global,heap,os"}
+SIGNALS = "tests/programs/linux/signals/src/main.rt"
+# The six documented exceptions in tests/first_programs/README.md.
+PANICS = {f"tests/first_programs/{name}/src/main.rt" for name in (
+    "bowling_night", "dungeon_crawl", "grocery_receipt", "matrix_product", "meter_ring_buffer", "weekly_timesheet")}
+
+
+def discover(want):
+    for kind in ("library", "language", "programs", "dialect", "panic", "main", "first_programs", "random", "unproved"):
+        for path in (P.parent / "rattle/tests" / kind).rglob("*.r[ts]"):
+            root = str(path.relative_to(P.parent / "rattle"))
+            if want in root and re.search(r"^(pub )?(total )?fn main\(\)", (TREE / root).read_text(errors="replace"), re.M):
+                yield root
+
+
+def compile_pair(root, name, out):
+    commands = {
+        "mac": [P / "dist/bin/rattlec", root, "--name", name, "-o", out / "mac" / name],
+        "x86": [P / "build/rattle", "build", "--unproved", "--target", "x86_64-linux",
+                "--crate-name", name, "--output", out / "x86" / name,
+                "--library-crates", ",".join(LIB), "--threads", "2",
+                *[f"{c}=library/{c}/src/lib.rt{d}" for c, d in LIB.items()], f"{name}={root},core,std"],
+    }
+    for side, args in commands.items():
+        child = subprocess.run(args, cwd=TREE, capture_output=True, stdin=subprocess.DEVNULL, timeout=300)
+        if child.returncode:
+            reason = child.stderr.decode(errors="replace").splitlines()
+            return f"{side} compiler status {child.returncode}: {reason[0] if reason else ''}"
+    check_elf(out / "x86" / name)
+    return None
+
+
+def linux(out, cases):
+    # Only completed pairs are admitted, never a partial file left by a failed compiler.
+    subprocess.run(["docker", "run", "--rm", "-i", "--network", "none", "--platform", "linux/amd64",
+                    "-v", f"{out}/x86:/programs:ro", "-v", f"{out}/results:/results",
+                    "-v", f"{P}/differ_run.py:/runner/differ_run.py:ro",
+                    "-v", f"{P}/signal_test.py:/runner/signal_test.py:ro",
+                    "rattle-builder-amd64", "python3", "/runner/differ_run.py", "/programs", "/results"],
+                   input=json.dumps(cases).encode(), check=True)
+
+
+def agree(root, mac, x86):
+    if mac.returncode is None or mac != x86:
+        return False
+    if root in PANICS:
+        if mac.returncode != -signal.SIGILL:
+            return False
+        try:
+            outcome(mac, "rattle", root)
+        except ValueError:
+            return False
+        return mac.stdout == (TREE / root).parents[1].joinpath("expected.txt").read_bytes()
+    # A pair of crashes is never evidence of agreement.
+    return mac.returncode >= 0
+
+
+def describe(result):
+    code = result.returncode
+    status = "timeout" if code is None else f"signal {-code}" if code < 0 else f"exit {code}"
+    return f"{status} stdout={result.stdout[-150:]!r} stderr={result.stderr[-200:]!r}"
+
+
+def compare(roots, out):
+    if not roots:
+        sys.exit("no matching test programs")
+    for folder in ("mac", "x86", "results"):
+        (out / folder).mkdir()
+
+    def one(pair):
+        name, root = pair
+        failure = compile_pair(root, name, out)
+        if failure:
+            return failure, None, None
+        ready = (TREE / SIGNALS).parents[1].joinpath("output").read_bytes() if root == SIGNALS else None
+        return None, run([out / "mac" / name], ready), ready
+
+    names = {f"t{i}": root for i, root in enumerate(roots)}
+    cases, mac = {}, {}
+    with ThreadPoolExecutor(int(os.environ.get("RATTLE_JOBS", "8"))) as pool:
+        for name, (failure, result, ready) in zip(names, pool.map(one, names.items())):
+            if failure:
+                print(f"skip  {names[name]}: {failure}")
+                continue
+            cases[name] = ready.decode() if ready is not None else None
+            mac[name] = result
+    if not cases:
+        sys.exit(f"all {len(roots)} programs skipped")
+    linux(out, cases)
+    different = 0
+    for name in cases:
+        x86 = read(out / "results", name)
+        if not agree(names[name], mac[name], x86):
+            different += 1
+            print(f"DIFF  {name} {names[name]}: mac {describe(mac[name])} x86 {describe(x86)}")
+    skipped = len(roots) - len(cases)
+    print(f"{len(cases) - different} same, {different} differ, {skipped} skipped (Linux/amd64 via Docker)")
+    return int(bool(different or skipped))
+
+
+if __name__ == "__main__":
+    sys.stdout.reconfigure(line_buffering=True)
+    if len(sys.argv) > 2:
+        sys.exit(__doc__)
+    selected = sorted(discover(sys.argv[1] if len(sys.argv) > 1 else ""))
+    with tempfile.TemporaryDirectory(prefix="differ-", dir=P / "build") as folder:
+        sys.exit(compare(selected, Path(folder)))

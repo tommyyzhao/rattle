@@ -43,7 +43,50 @@ fn count(pattern: &[u8]) -> Result<u64, &'static str> {
             }
         }
         if used < 128 || hits >= 16 {
-            for &byte in &buf[..used] {
+            let mut rest = &buf[..used];
+            // A common first byte can still have a rare last byte. Try
+            // the other end, falling back if four searches in a row
+            // would each skip fewer than 24 bytes.
+            let last = pattern[pattern.len() - 1];
+            let mut short = 0;
+            while rest.len() >= 128 && rest.len() > pattern.len() && pattern[0] != last {
+                if matched == pattern.len() {
+                    let Some(i) = core::slice::words::find_byte(b'\n', rest) else {
+                        rest = &[];
+                        break;
+                    };
+                    rest = &rest[i + 1..];
+                    matched = 0;
+                    continue;
+                }
+                let end = match core::slice::words::find_byte(last, rest) {
+                    Some(i) => i + 1,
+                    None => rest.len(),
+                };
+                let start = end.saturating_sub(pattern.len());
+                if start < 24 {
+                    short += 1;
+                    if short == 4 {
+                        break;
+                    }
+                } else {
+                    short = 0;
+                }
+                // No match can end before this window's last byte. When
+                // the whole window fits, any older prefix expires. Run KMP
+                // even without a hit to carry a suffix into the next read.
+                if start > 0 {
+                    matched = 0;
+                }
+                for &byte in &rest[start..end] {
+                    matched = advance(pattern, &prefix, matched, byte);
+                }
+                if matched == pattern.len() {
+                    lines += 1;
+                }
+                rest = &rest[end..];
+            }
+            for &byte in rest {
                 if byte == b'\n' {
                     matched = 0;
                 } else if matched < pattern.len() {

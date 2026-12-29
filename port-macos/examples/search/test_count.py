@@ -32,6 +32,18 @@ def cases():
         yield "ab", left * 65535 + b"ab" + right * 256 + b"ab"
         yield "ab", b"ab" + left * 65534 + right * 256 + b"ab"
         yield "ab", left * 65535 + b"a\n" + right * 256 + b"b"
+    # Many starts, rare ends. The last byte can also occur inside the
+    # pattern. Keep the suffix after a miss and through a scalar fallback.
+    for pattern in ("needle", "aaaaab", "ababab", "aéé"):
+        raw = pattern.encode()
+        for split in range(1, len(raw)):
+            head = raw[:1] * (65536 - split) + raw[:split]
+            tail = raw[split:] + raw[:1] * 512
+            yield pattern, head + tail + raw + b"\n" + raw
+            yield pattern, head + b"\n" + tail
+    yield "needle", b"n" * 128 + b"e" * 65536 + b"needle\nneedle"
+    yield "ab", b"a" * 4096 + b"b" + b"a" * 131072 + b"b\nab"
+    yield "aaab", b"a" * 300 + b"\n" + b"aab" + b"ba" * 70 + b"aaab"
     rng = random.Random(11)
     for _ in range(40):
         yield "".join(rng.choices("ab", k=rng.randrange(1, 12))), bytes(rng.choices(b"ab\n", k=2048))

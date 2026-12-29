@@ -78,6 +78,34 @@ What to know before you use it:
 
 The seed came from the x86-64 bootstrap, which takes hours in Docker: `stage1.sh` (native, in an arm64 container), `stage3.sh` and `bodies.sh` (under Rosetta). Once there is a native compiler, `self.py` writes the same files in seconds. `seed/generated` has the three sources that Rattle's own build computes with AnTT. After a change to the compiler's source it needs making again, as `generate_sources` in `rattle/bootstrap/steps.sh` does.
 
+## Comparing native standard-library contracts
+
+For a compiler build, `native.py` passes nonempty `RATTLE_VERSION` and
+`RATTLE_COMMIT` to the compiler's own `cli` crate. Both enter its cache
+keys. Set them explicitly from a clean checkout and record their values.
+Without them the corresponding fields in `--version` remain unknown.
+
+Use two separate clean checkouts of one commit with the same seed,
+AnTT library, target and worker count. In each prepared arm64 tree run
+the following from `port-macos` with Python 3.11 or later.
+
+```sh
+export RATTLE_VERSION=contract-check-v1 RATTLE_COMMIT="$(git rev-parse HEAD)"
+export TARGET=aarch64-macos RATTLE_JOBS=2
+python3 native.py build/pin rattle --image build/libantt_link.dylib -O3
+cp build/libantt_link.dylib build/pin/
+build/pin/rattle --version
+python3 stdlib-contracts.py build/pin build/contracts
+```
+
+Compare both executables and checker libraries with `cmp`, then compare
+the two contracts directories with `diff -ru`. Keep the manifests and raw
+JSONL. Require a named review of each changed crate on upgrade. A fresh
+output directory prevents partial reruns from mixing old and new streams.
+The manifest counts functions whose inherited clauses could not be
+fully listed. These are source contracts, so matching exports establish
+neither proof status nor equality of final theorem statements.
+
 ## Tests
 
 - On Apple Silicon, `python3 test-ffi.py` uses the native compiler in

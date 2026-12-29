@@ -71,6 +71,12 @@ for flag, form in settings.items():
         if name not in application or name not in order:
             parser.error(f"{flag} requires an --extra crate in this build: {name}")
         application[name].extend([flag, value])
+# Match bootstrap/steps.sh for explicit compiler identity inputs. Only the
+# compiler's own cli crate reads them. Keep them in its source step keys.
+if main == "rattle" and "cli" in order and "cli" not in application:
+    for key in ("RATTLE_VERSION", "RATTLE_COMMIT"):
+        if value := os.environ.get(key):
+            application.setdefault("cli", []).extend(["--env", f"cli/{key}={value}"])
 os.makedirs(out, exist_ok=True)
 failed, done, ran = [], {}, []
 

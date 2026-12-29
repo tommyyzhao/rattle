@@ -126,6 +126,14 @@ class Reading(unittest.TestCase):
                      "Prim.Native.Nat.max known.args.a known.args.b", "known.this-call", "known.args"):
             self.assertIsNone(name(term), term)
 
+    def test_distinct_steps_can_share_a_display_name(self):
+        values, _, _ = cargo_rattle._bb_read([
+            "The hypotheses hold, and the goal fails",
+            "at `known.if-check.x` = 3, `known.match-result.x` = 4, `known.if-check.x` = 3",
+        ])
+        self.assertEqual(values, [("known.if-check.x", "x", "step", 3),
+                                  ("known.match-result.x", "x", "step", 4)])
+
     def test_numbers_that_are_not_whole_numbers_are_dropped_and_signed_ones_are_read(self):
         value = cargo_rattle._bb_value
         self.assertEqual(value("`RattleIntegers.Integer.negsuc 2147483647`"), -2147483648)
@@ -401,6 +409,23 @@ class Runs(Setup):
 
 
 class Json(Setup):
+    def test_replay_uses_the_argument_even_when_a_step_has_the_same_name(self):
+        arg = "`known.args.a` = `1`"
+        step = "`known.if-check.a` = `7`"
+        for pair in (step + ", " + arg, arg + ", " + step):
+            with self.subTest(pair=pair):
+                text = text_of("c06-sum3").replace(arg, pair + ", " + step)
+                text = text.replace("`known.args.c` = `0`", "`known.args.c` = `0`, 0 for every other atom")
+                self.lib("c06-sum3", text)
+                self.probe("2\n")
+                status, out, err = self.json()
+                self.assertEqual(status, 101, err)
+                goal, = [g for g in lines_of(out) if g["reason"] == "goal"]
+                by = goal["broken_by"]
+                self.assertEqual(by["ran"]["call"], "sum3(1, 0, 0)")
+                self.assertEqual([(v["group"], v["prover"], v["value"]) for v in by["values"] if v["name"] == "a"],
+                                 [("arg", "known.args.a", "1"), ("step", "known.if-check.a", "7")])
+
     def goals(self, case, *extra):
         self.lib(case)
         status, out, err = self.json(*extra)

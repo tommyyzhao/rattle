@@ -10481,11 +10481,14 @@ def _bb_read(notes):
         tail = tail.split(": the hypotheses hold")[0]
     seen, out = set(), []
     for term, value in _BB_PAIR.findall(tail):
+        # The same display name can denote an argument and a later step.
+        # Losing the argument here can make replay default it to zero.
+        term = term.strip()
         number, named = _bb_value(value), _bb_name(term)
-        if number is None or named is None or named[1] in seen:
+        if number is None or named is None or term in seen:
             continue
-        seen.add(named[1])
-        out.append((term.strip(), named[1], named[0], number))
+        seen.add(term)
+        out.append((term, named[1], named[0], number))
     caveat = next((why for words, why in _BB_CAVEAT if any(words in n for n in notes[start:])), None)
     zero = "0 for every other atom" in tail or "at 0 for every atom" in tail
     return out, caveat, zero

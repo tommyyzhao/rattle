@@ -79,9 +79,21 @@ def histories():
         yield capacity, ops
 
 
-def corpus():
+def width_histories():
+    # These invalid IDs become valid if narrowed to 32, 16 or 8 bits.
+    # Exercise the guards both before reservation and while a ticket is held.
+    for ticket in (0, 1):
+        alias = (1 << 63) + ticket
+        for finish in ("C", "X"):
+            yield MAX, (("R", alias, 1), ("R", ticket, (1 << 32) + 1),
+                        ("C", alias, 0), ("X", alias, 0), (finish, ticket, 0))
+        # A signed comparison or a truncated amount could admit this request.
+        yield 1, (("R", ticket, (1 << 63) + 1), ("R", ticket, 1))
+
+
+def corpus(generate=histories):
     inputs, answers = bytearray(), bytearray()
-    for capacity, operations in histories():
+    for capacity, operations in generate():
         words = [str(capacity)]
         state = EMPTY
         for op in operations:
@@ -125,6 +137,11 @@ if __name__ == "__main__":
     if (hashlib.sha256(data).hexdigest() != "7c8bc05e5ad81e1a46a51d5a4f98cc835b4a5aa4edf37a3ab70521f05a3ff30b"
             or hashlib.sha256(expected).hexdigest() != "87682dd13596b5ba497a97cb6fc616e4b1cbb0c2f3ac9b03b326c3f973d8131f"):
         raise ValueError("budget histories or expected snapshots changed")
+    if output is None:
+        # Preserve the published replay hashes while exercising new regressions.
+        extra, snapshots = corpus(width_histories)
+        data += extra
+        expected += snapshots
     print(f"{len(data.splitlines())} histories, {len(expected.splitlines())} operations")
     if output is not None:
         output.mkdir()

@@ -20,6 +20,13 @@ snapshot with Rust and both native Rattle generators. The Rust build omits
 Rattle's Drop derive and the I/O attribute. This synthetic example has no
 AnTT proof and does not meter actual compiler resource use.
 
+The native run adds six histories (24 operations) to the replay corpus below.
+For each ticket, an invalid ID with bit 63 set has the same low 32 bits as
+the valid ID. A reservation, commit or release with that ID must fail without
+changing either ticket. The valid operations must retain the full amount
+of 2³² + 1. Two short histories also check that a request for 2⁶³ + 1 units
+against a capacity of one leaves the ticket available for a valid request.
+
 ## Independent replay
 
 Run `python3 test-budget.py --emit-corpus DIR` with a new directory name.

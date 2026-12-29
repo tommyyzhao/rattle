@@ -37,7 +37,12 @@ These are tests, and no proof.
 - **Scalar atomics on Apple Silicon.** After building the native compiler and its source layer, run
   `RATTLE="$PWD/port-macos/build/native-o3/rattle" python3 port-macos/test-atomic.py` from the repository root.
   The test checks a signed helper in baseline, optimized, specialized and mixed builds. It looks for
-  the eight ordered accesses inside the final executable. Separate same-width helpers write four
+  the eight ordered accesses inside the final executable. The window from the first distinctive
+  constant through the fourth load must be straight-line code. Only immediate loads, register
+  moves, stack accesses and widening instructions from the supported layouts can appear between
+  ordered accesses. In-memory controls check truncation, a displaced load, an extra ordered load,
+  a conditional branch and a duplicate anchor. This check does not recover function boundaries
+  or establish pointer provenance. Separate same-width helpers write four
   distinct values, including a high bit, and return each load widened to u64. The driver checks the
   ordered results, the caller's independent readback of the slots and adjacent guard words, and the
   result of a bounded two-thread message exchange.

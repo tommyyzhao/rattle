@@ -49,36 +49,71 @@ def check_output(binary):
             raise ValueError(f"{binary}: {label} expected {value}, got {line!r}")
 
 
-def check(binary, layout):
-    run("codesign", "-v", binary)
+def probe_window(words, layout):
+    """Check the straight-line part of helper::probe up to its fourth load."""
     # Anchor on the second distinctive immediate in helper::probe. Refuse an
     # ambiguous site or changed register allocation rather than inspecting std.
-    words = code_words(binary)
     optimized = layout == "optimized"
-    anchor, = [i for i, word in enumerate(words) if word == 0xD2800006 | (23451 << 5)]
-    start = anchor - (3 if optimized else 6)
+    anchors = [i for i, word in enumerate(words) if word == 0xD2800006 | (23451 << 5)]
+    if len(anchors) != 1:
+        raise ValueError(f"expected one probe anchor, got {len(anchors)}")
+    start = anchors[0] - (3 if optimized else 6)
     if start < 0 or words[start] != 0xD2800006 | (137 << 5):
-        raise ValueError(f"{binary}: unexpected probe layout")
+        raise ValueError("unexpected probe layout")
     # STLR[B/H] W6/X6,[X7] and LDAR[B/H] W0/X0,[base]. The optimized
     # generator keeps separate pointer registers across the four stores.
     bases = [0, 8, 2, 1] if optimized else [7] * 4
     stores = [0x089FFCE6 | (size << 30) for size in range(4)]
     loads = [0x08DFFC00 | (base << 5) | (size << 30) for size, base in enumerate(bases)]
-    # Never satisfy a missing access with an unrelated instruction in the
-    # next function. These offsets are relative to the first immediate.
+    # These offsets are relative to the first immediate.
     offsets = {
         "baseline": [4, 10, 16, 22, 26, 34, 42, 50],
         "specialized": [4, 10, 16, 22, 24, 30, 36, 42],
         "optimized": [1, 4, 8, 13, 14, 16, 18, 20],
     }[layout]
-    for offset, word in zip(offsets, stores + loads):
-        if words[start + offset] != word:
-            raise ValueError(f"{binary}: expected {word:#010x} at probe word {offset}, "
-                             f"got {words[start + offset]:#010x}")
-    for word in words[start:start + offsets[-1]]:
-        # B/BL, BR/BLR/RET. Conditional overflow checks can branch to a panic.
-        if word & 0x7C000000 == 0x14000000 or word & 0xFE000000 == 0xD6000000:
-            raise ValueError(f"{binary}: unexpected control transfer in probe")
+    if start + offsets[-1] >= len(words):
+        raise ValueError("truncated probe")
+    expected = dict(zip(offsets, stores + loads))
+    window = words[start:start + offsets[-1] + 1]
+    for offset, word in enumerate(window):
+        if offset in expected:
+            if word != expected[offset]:
+                raise ValueError(f"expected {expected[offset]:#010x} at probe word {offset}, got {word:#010x}")
+            continue
+        # All checked additions come after the fourth load. No branch or
+        # extra atomic belongs between the accesses, even on a panic path.
+        if word & 0xFF80001F in (0xD2800006, 0xF2800006):  # MOVZ/MOVK X6
+            continue
+        if optimized and word & 0xFFE0FFE0 == 0xAA0003E0:  # MOV Xd, Xm
+            continue
+        if not optimized:
+            if word & 0xFFE00FFF in (0xF84000A7, 0xF84000A0, 0xF80000A0):  # LDUR/STUR via X5
+                continue
+            if word in (0xD3401C00, 0xD3403C00, 0xD3407C00):  # widen X0
+                continue
+        raise ValueError(f"unexpected instruction {word:#010x} at probe word {offset}")
+    return window
+
+
+def check(binary, layout):
+    run("codesign", "-v", binary)
+    try:
+        window = probe_window(code_words(binary), layout)
+    except ValueError as error:
+        raise ValueError(f"{binary}: {error}") from error
+    # Negative controls use copies of the actual words, never executable files.
+    for change, sample in (
+        ("truncated", window[:-1]),
+        ("displaced final load", window[:-1] + (0xD503201F, window[-1])),
+        ("extra ordered load", window[:2] + (window[-1],) + window[3:]),
+        ("conditional branch", window[:2] + (0x54000040,) + window[3:]),
+        ("duplicate anchor", window + window),
+    ):
+        try:
+            probe_window(sample, layout)
+        except ValueError:
+            continue
+        raise ValueError(f"{binary}: accepted {change} in {layout} probe")
     check_output(binary)
     print(f"{binary.name} in {binary.parent.name}: eight ordered accesses, four tag checks, 10000 messages each with u64 and u8 tags")
 

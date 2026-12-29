@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -104,7 +105,7 @@ class TestFunctions(unittest.TestCase):
         # Even if two operations produce the same number at (0, 0),
         # the linked instruction has to match the source.
         header, _ = self.sample.splitlines()
-        data = header.replace("cta ", "csa ") + "\n" + " ".join(["0"] * 20) + "\n"
+        data = header.replace("cta ", "csa ") + "\n" + " ".join(["0"] * 22) + "\n"
         self.check_rejected(data, "linked words differ")
 
     def test_observations(self):
@@ -118,14 +119,33 @@ class TestFunctions(unittest.TestCase):
     def test_preserved_registers(self):
         header, data = self.sample.splitlines()
         fields = data.split()
-        self.assertEqual(list(map(int, fields[12:])), [(r << 48) + r for r in range(21, 29)])
-        for r in range(21, 29):
+        self.assertEqual(list(map(int, fields[12:])), [(r << 48) + r for r in range(19, 29)])
+        for r in range(19, 29):
             with self.subTest(register=r):
                 row = fields.copy()
-                row[12 + r - 21] = str(r)  # Only the low half survived.
+                row[12 + r - 19] = str(r)  # Only the low half survived.
                 self.check_rejected(header + "\n" + " ".join(row) + "\n", f"x{r}: spec=")
-        for row in (fields[:12], fields[:-1], fields + ["0"]):
+        for row in (fields[:12], fields[:12] + fields[14:], fields[:-1], fields + ["0"]):
             self.check_rejected(header + "\n" + " ".join(row) + "\n", "invalid observation")
+
+    def test_runner_rejects_unrecognized_templates_before_observation(self):
+        # Harmless substitutions outside the allowed integer and call templates.
+        for op, asm in (("a", "nop"), ("c", functions.ASM["c"].replace("add x0, x0, x1", "nop"))):
+            with self.subTest(op=op), tempfile.TemporaryDirectory() as tmp, mock.patch.dict(functions.ASM, {op: asm}):
+                app = functions.build(Path(tmp), [op])
+                r = subprocess.run([app], input="0 1\n3 7 9\n", text=True, capture_output=True)
+                self.assertEqual(r.returncode, 2)
+                self.assertIn("unsupported observer instruction sequence", r.stderr)
+                self.assertEqual(r.stdout, "")
+
+    def test_swapped_registers(self):
+        header, data = self.sample.splitlines()
+        for a, b in itertools.combinations(range(19, 29), 2):
+            with self.subTest(a=a, b=b):
+                row = data.split()
+                i, j = 12 + a - 19, 12 + b - 19
+                row[i], row[j] = row[j], row[i]
+                self.check_rejected(header + "\n" + " ".join(row) + "\n", f"x{a}: spec=")
 
 
 # A successful build is required. A type error or missing tool cannot count

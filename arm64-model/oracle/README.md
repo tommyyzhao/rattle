@@ -133,11 +133,16 @@ request, so a repeated result cannot stand in for a different case.
 [The checker](Functions.lean) rejects
 any difference from the Lean encoder before replaying the linked words at
 their actual addresses. It compares the result, X1, SP, FP, LR, flags and
-return destination to the model and the source calculation. X21 through
+return destination to the model and the source calculation. X19 through
 X28 start with distinct 64-bit values and must retain them in both the
 model and the native run. The observer saves and restores the caller's
-registers. It relies on X19 and X20 for the record pointer and stack
-recovery, so those two registers are outside this comparison. Returning
+registers. It uses X9 and X10 for the record pointer and stack recovery.
+These are caller-saved registers. This works only for the fixed instruction
+templates in `functions.py`, which use X0, X1, FP, LR and SP and branch
+only to local labels or back to the caller. Before calling a function,
+the C runner checks its linked words against the permitted arithmetic,
+complete call templates and final return. Never pass arbitrary functions
+to this observer. A failed native run yields no comparison. Returning
 to the observation site is how the runner observes the final PC. It does
 not sample intermediate states or read memory below SP after a return.
 

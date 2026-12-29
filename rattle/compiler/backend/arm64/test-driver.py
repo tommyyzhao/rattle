@@ -20,24 +20,30 @@ class Driver(unittest.TestCase):
 import os, sys
 from pathlib import Path
 out = Path(sys.argv[sys.argv.index("--output") + 1])
+library = Path(sys.argv[-1]).name in ("lib.rt", "lib.rs")
+if sys.argv[1] == "theorem" and library and "--then-typing" not in sys.argv:
+    sys.exit("library theorem requires --then-typing")
 if os.environ["FAIL"] == "edit":
     Path("library/core/src/lib.rt").write_bytes(b"updated")
 elif sys.argv[1] == os.environ["FAIL"]:
     out.write_bytes(b"partial")
     sys.exit(1)
-out.write_bytes(b"complete")
+if sys.argv[1] == "typing" and Path(sys.argv[-1]).read_bytes() != b"untyped":
+    sys.exit("expected staged library theorem")
+out.write_bytes(b"untyped" if "--then-typing" in sys.argv else b"complete")
 """)
             compiler.chmod(0o755)
             os.utime(compiler, (1, 1))
             out = root / "proof outputs"
-            script = """import layer, os, runpy
+            script = """import layer, os, runpy, sys
 layer.lay_out = lambda: os.environ["TREE"]
-runpy.run_path("prove.py", run_name="__main__")
+runpy.run_path(sys.argv.pop(1), run_name="__main__")
 """
             def invoke(step, fail=""):
                 env = dict(os.environ, RATTLE=str(compiler), TREE=tmp, OUT=str(out),
                            TARGET="aarch64-macos", FAIL=fail, RATTLE_JOBS="1")
-                result = subprocess.run([sys.executable, "-c", script, step, "core"],
+                args = ["verdict.py", str(root / "demo.rt")] if step == "verdict" else ["prove.py", step, "core"]
+                result = subprocess.run([sys.executable, "-c", script, *args],
                                         cwd=Path(__file__).parent, env=env, capture_output=True)
                 self.assertEqual(result.returncode, int(bool(fail)), result)
                 if fail == "edit":
@@ -47,6 +53,32 @@ runpy.run_path("prove.py", run_name="__main__")
 
                 return result.stdout
             yield core, out, invoke
+
+    def test_verdict_recovers_typed_libraries(self):
+        with self.fixture() as (core, out, invoke):
+            libraries = ("core", "os", "access", "heap", "global", "alloc", "std")
+            out.mkdir()
+            for name in libraries:
+                folder = core.parent / name
+                folder.mkdir(exist_ok=True)
+                (folder / "BUILD.bazel").touch()
+                (out / f"{name}.contracts").touch()
+
+            cold = invoke("verdict")
+            for name in libraries:
+                self.assertIn(f"{name} typing exit 0".encode(), cold)
+                self.assertEqual((out / f"{name}.theorem").read_bytes(), b"complete")
+            self.assertIn(b"demo verdict exit 0", cold)
+            self.assertNotIn(b" typing exit ", invoke("verdict"))
+
+            missing = out / "core.theorem"
+            missing.unlink()
+            self.assertNotIn(b"demo verdict exit", invoke("verdict", "typing"))
+            self.assertFalse(missing.exists())
+            repair = invoke("verdict")
+            self.assertEqual(repair.count(b" typing exit "), 1)
+            self.assertIn(b"core typing exit 0", repair)
+            self.assertIn(b"demo verdict exit 0", repair)
 
     def test_contract_input_changes(self):
         with self.fixture() as (core, out, invoke):

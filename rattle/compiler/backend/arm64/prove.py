@@ -5,7 +5,8 @@ from concurrent.futures import ThreadPoolExecutor
 S=os.path.realpath(os.path.dirname(os.path.abspath(__file__))+'/../../../..'); P=S+'/port-macos'; R=os.environ.get('RATTLE',P+'/build/rattle-a64')
 from layer import lay_out
 import logic
-step,*names=sys.argv[1:]
+# verdict.py imports the same locked driver to recover missing library proofs.
+step,*names=sys.argv[1:] if __name__ == '__main__' else ['none']
 out=os.environ.get('OUT',P+('/build/proved' if logic.TARGET=='aarch64-macos' else '/build/proved-x86'))
 os.makedirs(out, exist_ok=True)
 # Two drivers can otherwise delete the same prerequisite cache while one

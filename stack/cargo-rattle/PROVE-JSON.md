@@ -57,8 +57,9 @@ specs of the crate. It has `goal_id` (the `id` of the preceding `goal` line), `c
 (the block appended by this probe).
 `requires_goal_ids` lists, in application order, the goal IDs of all earlier suggestions
 included in this probe's copy of the same crate's file. Start with the original file and
-apply those blocks once, then this block. For each append, strip trailing newlines from the
-current text and, if it is nonempty, add two newlines before the block. Later blocks can
+apply those blocks once, then this block. For each append, remove all trailing CR and LF
+characters from the current text, preserving internal line endings. If any text remains,
+append two LF characters before the block. Use the block's UTF-8 bytes as given. Later blocks can
 reuse earlier imports and declarations. This list describes the checked context, which may
 include more than the minimum needed. An empty list means no earlier blocks were used.
 Older producers can omit the field, in which case the prerequisites are unknown.

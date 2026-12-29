@@ -9540,7 +9540,8 @@ class Prove:
                     probe_text, paste_text = _unfold_snippet(accumulated_lib, answer, needs, spec)
                     if probe_text is None:
                         break
-                    probe_lib.write_text(probe_text, encoding="utf-8")
+                    # Preserve existing line endings and the exact LF separator reported to clients.
+                    probe_lib.write_bytes(probe_text.encode("utf-8"))
                     probe_argv = _unfold_probe_argv(argv, self.path(probe_lib), probe_out)
                     command = [str(self.compiler.exe)] + probe_argv
                     status, out_text, err_text = _prove_exec(
@@ -11229,7 +11230,7 @@ def _unfold_snippet(existing_lib, answer, needs_module, spec):
     goal_ident = "%s-goal" % answer
     spec_name, spec_mod = spec["name"], spec["module"]
     mod_match = _UNFOLD_MOD_HEADER.search(existing_lib)
-    base = existing_lib.rstrip("\n")
+    base = existing_lib.rstrip("\r\n")
     sep = "\n\n" if base else ""
     if mod_match is None:
         paste_lines = [

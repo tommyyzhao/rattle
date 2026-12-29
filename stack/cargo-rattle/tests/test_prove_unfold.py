@@ -138,7 +138,7 @@ class ProbeExec(Exec):
         for i, w in enumerate(command):
             if w == "--antt" and i + 1 < len(command) and command[i + 1].startswith("Lib.antt="):
                 lib_file = Path(cwd) / command[i + 1].split("=", 1)[1]
-                lib_text = lib_file.read_text(encoding="utf-8")
+                lib_text = lib_file.read_bytes().decode("utf-8")
                 break
         self.probes.append(lib_text)
         if self.probe_error is not None:
@@ -355,6 +355,21 @@ class Suggestions(ProveBase):
         self.assertEqual((sugg["spec"], sugg["module"], sugg["file"]),
                          ("beta_spec", "Rattle.demo.specs", "proofs/Lib.antt"))
         self.assertIn("unfolding beta_spec\ndbl-returns known = grind\n", sugg["text"])
+
+    def test_json_probe_preserves_internal_crlf_and_replaces_trailing_blank_lines(self):
+        original = "mod proofs where\r\nfrom Rattle.demo.specs use beta_spec"
+        pkg = self.make_demo()
+        source = pkg / "crates/demo/proofs/Lib.antt"
+        before = (original + "\r\n\r\n").encode("utf-8")
+        source.write_bytes(before)
+        probe = ProbeExec(OPEN_SINGLE, accept_spec="beta_spec")
+        status, out, _ = self.run_with_probe(pkg, probe, "--message-format", "json")
+        self.assertEqual(status, 101)
+        rows = [json.loads(line) for line in out.splitlines()]
+        suggestion, = [row for row in rows if row["reason"] == "unfold-suggestion"]
+        self.assertNotIn("from Rattle.demo.specs use beta_spec", suggestion["text"])
+        self.assertEqual(probe.probes[-1], original + "\n\n" + suggestion["text"])
+        self.assertEqual(source.read_bytes(), before)
 
     def test_json_suggestions_reconstruct_the_ordered_probe(self):
         other = ONLY_OTHER.replace("delta_spec", "beta_spec")

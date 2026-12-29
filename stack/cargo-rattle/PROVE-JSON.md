@@ -135,8 +135,8 @@ The scope is the union for the run, without any claim about call reachability.
 
 | `state` | Meaning |
 |---|---|
-| `observed` | The scanner found no scan problems, skipped item macros or declarations with uncertain membership. |
-| `incomplete` | The scanner encountered problems, macros or uncertain declarations and kept the names it could read. |
+| `observed` | The scanner found no scan problems, skipped item macros, repeated qualified paths or declarations with uncertain membership. |
+| `incomplete` | The scanner encountered problems, macros, repeated qualified paths or uncertain declarations and kept the names it could read. |
 | `unavailable` | The scanner could not read the root or failed. `names`, `macros` and `problems` are null. |
 
 `names` lists qualified foreign function names in source order by file and line.
@@ -150,6 +150,13 @@ Each entry has the qualified source `name`, crate-relative `file`, one-based
 A `link_name` does not replace the source name. Two modules can declare
 the same local name on the same line. Keep the full paths and all entries.
 Treat absent declaration details in older version 1 reports as unknown.
+
+Within one crate, repeated qualified paths make the scan `incomplete` even
+when the entries are identical. Both counters can still be zero. A consumer
+comparing the scan with expanded contracts must check for duplicates on
+both sides, including with older reports. Keep different crates, targets
+and proof runs separate. The entries are in source order, so a merge by
+qualified path requires sorting first.
 
 The scanner sets `uncertain` when it detects attributes that may affect a
 declaration, its block or its enclosing modules, including `cfg(test)` and

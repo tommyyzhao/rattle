@@ -11392,9 +11392,12 @@ def _scan_foreign(crate):
                              "abi": fn.abi, "uncertain": fn.uncertain}
                             for fn in sorted(scan.functions, key=lambda f: (f.file, f.line))
                             if fn.kind == "foreign"]
-            incomplete = scan.problems or scan.macros or any(d["uncertain"] for d in declarations)
+            names = [d["name"] for d in declarations]
+            # Repeated paths cannot be paired uniquely with expanded contracts.
+            incomplete = (scan.problems or scan.macros or len(set(names)) != len(names)
+                          or any(d["uncertain"] for d in declarations))
             result = {"state": "incomplete" if incomplete else "observed",
-                      "names": [d["name"] for d in declarations], "macros": scan.macros,
+                      "names": names, "macros": scan.macros,
                       "problems": len(scan.problems)}
             if declarations:
                 result["declarations"] = declarations

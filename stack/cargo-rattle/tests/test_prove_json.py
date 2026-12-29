@@ -384,6 +384,24 @@ class Ending(JsonBase):
         record = json.loads((self.pkg / "target/prove/record.json").read_text())
         self.assertEqual(record["foreign_scan"], end["foreign_scan"])
 
+    def test_repeated_foreign_paths_cannot_identify_one_declaration(self):
+        # The stand-in accepts even duplicate declarations. Never infer which one
+        # an expanded contract describes, even when both observations are identical.
+        self.source('extern "C" { fn f(); fn f(); fn g(); } extern "Rust" { fn g(); }\nfn main() {}\n',
+                    "crates/mid/src/main.rt")
+        status, out, err = self.json()
+        self.assertEqual(status, 0, err)
+        end = lines_of(out)[-1]
+        scan = end["foreign_scan"]["mid"]
+        self.assertEqual(scan["state"], "incomplete")
+        self.assertIn("foreign function scan incomplete", err)
+        self.assertEqual(scan["names"], ["mid::f", "mid::f", "mid::g", "mid::g"])
+        self.assertEqual(end["assumed"], scan["names"])
+        self.assertEqual([d["abi"] for d in scan["declarations"]], ["C", "C", "C", "Rust"])
+        self.assertEqual(scan["declarations"][0], scan["declarations"][1])
+        record = json.loads((self.pkg / "target/prove/record.json").read_text())
+        self.assertEqual(record["foreign_scan"], end["foreign_scan"])
+
     def test_conditional_foreign_declarations_are_observations_with_uncertain_membership(self):
         self.source('mod sys;\nfn main() {}\n', "crates/mid/src/main.rt")
         self.source('extern "C" { #[cfg(any())] fn maybe(); fn always(); }\n'

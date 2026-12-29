@@ -22,7 +22,8 @@ class ExportTests(unittest.TestCase):
         self.root = Path(temp.name)
         trait = "core::Check"
         self.method = dict(reason="function", path=trait + "::check", name="check",
-                           owner=dict(kind="trait", trait=trait), parameters=["self"],
+                           owner=dict(kind="trait", trait=trait),
+                           parameters=[dict(name="self", pattern="self", mode="value", type={})],
                            clauses=[dict(inherited=False, text="ok")],
                            contract_from=None, clauses_complete=True)
         self.impl = dict(self.method, path="std::impl::check", clauses=[],
@@ -35,8 +36,8 @@ class ExportTests(unittest.TestCase):
 
     def write(self, crate, *functions):
         # A single type can be mentioned in multiple streams.
-        rows = [dict(reason="crate", crate=crate, target="aarch64-macos", tests=False),
-                dict(reason="type", path="core::Option"), *functions,
+        rows = [dict(reason="crate", crate=crate, target="aarch64-macos", tests=False, unconfined=False),
+                dict(reason="type", path="core::Option", hidden_fields=False), *functions,
                 dict(reason="contracts-finished", crate=crate, types=1, functions=len(functions),
                      clauses=sum(c["inherited"] is False for f in functions for c in f["clauses"]))]
         path = self.root / (crate + ".jsonl")
@@ -140,11 +141,22 @@ class ExportTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 contracts["compare"](folder, folder)
 
+    def test_missing_or_substituted_dependency_interface(self):
+        folder = self.snapshot(self.build_inputs(), "old")
+        manifest = folder / "manifest.json"
+        data = json.loads(manifest.read_bytes())
+        hashes = data["interfaces_sha256"]
+        missing = hashes.pop("core.codegen-interface")
+        for invalid in (hashes, {**hashes, "extra.codegen-interface": missing}):
+            manifest.write_text(json.dumps(dict(data, interfaces_sha256=invalid)))
+            with self.assertRaisesRegex(ValueError, "interface inventory"):
+                contracts["compare"](folder, folder)
+
     def test_repeated_foreign_type_is_scoped_to_its_stream(self):
         build = self.build_inputs()
         old = self.snapshot(build, "old")
         stream = self.root / "access.jsonl"
-        stream.write_bytes(stream.read_bytes().replace(b'"type"', b'"type", "hidden_fields": true'))
+        stream.write_bytes(stream.read_bytes().replace(b'"hidden_fields": false', b'"hidden_fields": true'))
         diff = contracts["compare"](old, self.snapshot(build, "new"))
         self.assertEqual(diff["records"], [dict(crate="access", reason="type", path="core::Option",
                                                 change="modified", changed_declarations=[])])
@@ -198,7 +210,8 @@ class ExportTests(unittest.TestCase):
             self.inspect()
 
     def test_inconsistent_records(self):
-        for changes in (dict(parameters=[]), dict(contract_from=None), dict(clauses_complete=0),
+        for changes in (dict(parameters=[]), dict(parameters=[None]), dict(contract_from=None),
+                        dict(clauses=[dict(inherited=False, text=[])]), dict(clauses_complete=0),
                         dict(contract_from="core::Other::check"), dict(owner=None),
                         dict(clauses=[dict(inherited=True)]), dict(clauses=[dict(inherited=0)])):
             self.write("std", dict(self.impl, **changes))
@@ -210,7 +223,9 @@ class ExportTests(unittest.TestCase):
         data = path.read_bytes()
         for invalid in (data[:-1], data.replace(b'"kind":', b'"kind": "impl", "kind":'),
                         data.replace(b"aarch64-macos", b"x86_64-linux"),
-                        data.replace(b'"functions": 1', b'"functions": true')):
+                        data.replace(b'"functions": 1', b'"functions": true'),
+                        data.replace(b'"hidden_fields": false', b'"hidden_fields": "no"'),
+                        data.replace(b'"unconfined": false', b'"unconfined": "no"')):
             path.write_bytes(invalid)
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 self.inspect()

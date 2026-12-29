@@ -155,6 +155,9 @@ output directory prevents partial reruns from mixing old and new streams.
 The v1 manifest's `interfaces_sha256` maps the file names passed with
 `--interface` and `--codegen-interface` to their SHA-256 digests. Earlier
 manifests without this field have unknown interface inputs. The exporter
+and reviewer require exactly the twelve dependency interface names in this
+family, one pair for each library crate except `std`. A changed dependency
+layout requires updating that inventory before comparing exports. The exporter
 compares these files, the compiler, checker library and crate list before
 and after export. Keep the layered source tree and build directory fixed
 throughout the run. These checks cannot detect an edit that is reverted

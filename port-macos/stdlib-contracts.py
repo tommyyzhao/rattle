@@ -18,6 +18,10 @@ HERE = Path(__file__).resolve().parent
 TARGET = "aarch64-macos"
 LIBRARY = "core,os,access,heap,global,alloc,std"
 FLAGS = ["--threads", "2", "--target", TARGET, "--library-crates", LIBRARY]
+# In this export family every library crate except the final std supplies
+# both kinds of interface. A dependency layout change needs explicit review.
+INTERFACES = {f"{name}.{kind}" for name in LIBRARY.split(",") if name != "std"
+              for kind in ("interface", "codegen-interface")}
 
 
 def digest(path):
@@ -49,7 +53,11 @@ def index_method(row, declarations, implementations):
     complete = row["clauses_complete"]
     if (type(complete) is not bool or not isinstance(row["parameters"], list)
             or not isinstance(row["clauses"], list)
-            or any(type(c["inherited"]) is not bool for c in row["clauses"])):
+            or any(not isinstance(p, dict) or not isinstance(p.get("pattern"), str)
+                   or not isinstance(p.get("mode"), str) or not isinstance(p.get("type"), dict)
+                   for p in row["parameters"])
+            or any(not isinstance(c, dict) or type(c.get("inherited")) is not bool
+                   or not isinstance(c.get("text"), str) for c in row["clauses"])):
         raise ValueError(f"{name}: malformed function contract")
     inherited = [c for c in row["clauses"] if c["inherited"]]
     arity = len(row["parameters"])
@@ -86,7 +94,7 @@ def inspect(path, crate, declarations, implementations, records):
                 raise ValueError(f"{crate}: extra data or unsupported contract version")
             if index == 0:
                 if (reason != "crate" or row["crate"] != crate or row["target"] != TARGET
-                        or row["tests"] is not False):
+                        or row["tests"] is not False or type(row.get("unconfined")) is not bool):
                     raise ValueError(f"{crate}: unexpected contract header or target")
             elif reason in ("type", "function"):
                 if not isinstance(row["path"], str) or not row["path"]:
@@ -100,6 +108,8 @@ def inspect(path, crate, declarations, implementations, records):
                     source = row["contract_from"] if reason == "function" else None
                     records[crate, reason, row["path"]] = (hashlib.sha256(line).digest(), source)
                 if reason == "type":
+                    if type(row.get("hidden_fields")) is not bool:
+                        raise ValueError(f"{crate}: invalid hidden_fields for {row['path']}")
                     counts["types"] += 1
                     continue
                 if not row["path"].startswith(crate + "::"):
@@ -142,8 +152,8 @@ def review_input(folder):
             or not manifest["compiler_version"].strip()):
         raise ValueError(f"{folder}: incompatible contract manifest")
     interfaces = manifest["interfaces_sha256"]
-    if not isinstance(interfaces, dict) or not interfaces:
-        raise ValueError(f"{folder}: missing interface hashes")
+    if not isinstance(interfaces, dict) or set(interfaces) != INTERFACES:
+        raise ValueError(f"{folder}: unexpected dependency interface inventory")
     for value in [manifest["compiler_sha256"], manifest["checker_library_sha256"],
                   manifest["crate_list_sha256"], *interfaces.values()]:
         if not isinstance(value, str) or not re.fullmatch("[0-9a-f]{64}", value):
@@ -207,6 +217,8 @@ def export(build, destination):
                 "checker_library_sha256": digest(build / "libantt_link.dylib"),
                 "interfaces_sha256": {p.name: digest(p) for p in sorted(inputs)}}
 
+    if {p.name for p in inputs} != INTERFACES:
+        raise ValueError("unexpected dependency interface inventory in crate list")
     before = fingerprints()
     for command in commands:
         subprocess.run(command, cwd=tree, check=True, timeout=120)

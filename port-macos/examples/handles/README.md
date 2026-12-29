@@ -31,7 +31,8 @@ original handle in `Err`, so the caller can recover without losing it.
 Two different checks prevent replay. A spent ticket stays spent until the
 slot reopens. Reopening advances the generation, so the old receipt fails
 even when the ticket and owner match again. Generation 255 is the last one.
-The next open fails instead of wrapping. The three-ticket limit is per
+Retain, transfer and release still work in that generation. The next open
+fails instead of wrapping. The three-ticket limit is per
 generation, including transfers, to make exhaustion easy to test.
 
 This is a single-threaded, in-memory example. Owner zero is reserved.

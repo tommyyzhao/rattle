@@ -157,7 +157,8 @@ neither proof status nor equality of final theorem statements.
   a restored timestamp, unchanged output, stale output and a failed rebuild.
 - `python3 test-handles.py` runs the [handle ledger](examples/handles/README.md)
   with both ARM64 generators and checks that the compiler rejects a lost
-  handle, a double release and a second transfer of the same handle.
+  handle, a receipt used as a handle, a double release and a second transfer
+  of the same handle.
 - `python3 test-build-antt.py` uses a small offline Cargo project on
   macOS to check dependency edits, redirected output, Clang timestamps,
   independent checkout paths and a missing lockfile.

@@ -10,13 +10,19 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 EXAMPLE = HERE / "examples/handles"
 BAD = {
-    "lost": ("lost-value", "let _handle = book.open(1).unwrap();"),
-    "double_release": ("moved-value", """
+    "lost": ("error[lost-value]", "let _handle = book.open(1).unwrap();"),
+    "receipt": ("error: expected `Handle`, found `Receipt`", """
+        let handle = book.open(1).unwrap();
+        let receipt = handle.receipt();
+        release(&mut book, handle);
+        release(&mut book, receipt);
+    """),
+    "double_release": ("error[moved-value]", """
         let handle = book.open(1).unwrap();
         release(&mut book, handle);
         release(&mut book, handle);
     """),
-    "double_transfer": ("moved-value", """
+    "double_transfer": ("error[moved-value]", """
         let handle = book.open(1).unwrap();
         let next = match book.transfer(handle, 2) {
             Ok(next) => next,
@@ -45,14 +51,14 @@ def check(folder):
     if not marker:
         raise ValueError("example entry point missing")
     shutil.copyfile(EXAMPLE / "ledger.rt", folder / "ledger.rt")
-    for name, (code, body) in BAD.items():
+    for name, (diagnostic, body) in BAD.items():
         source = folder / f"{name}.rt"
         source.write_text(prefix + marker + "\n    let mut book = Ledger::new(7);\n" + body + "\n}\n")
         result = subprocess.run([HERE / "compile.sh", source, folder / name],
                                 capture_output=True, text=True, timeout=180)
-        if result.returncode != 1 or f"error[{code}]" not in result.stderr or (folder / name).exists():
-            raise ValueError(f"{name}: expected {code}, got {result.returncode}: {result.stderr}")
-    print("ledger passed both generators, lost handle and both repeated moves rejected")
+        if result.returncode != 1 or diagnostic not in result.stderr or (folder / name).exists():
+            raise ValueError(f"{name}: expected {diagnostic}, got {result.returncode}: {result.stderr}")
+    print(f"ledger passed both generators, {len(BAD)} invalid programs rejected")
 
 
 if __name__ == "__main__":

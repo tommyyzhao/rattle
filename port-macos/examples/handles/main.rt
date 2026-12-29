@@ -16,6 +16,17 @@ fn expect_none(result: Option<Handle>) {
     }
 }
 
+fn refused_transfer(book: &mut Ledger, handle: Handle, owner: u8) -> Handle {
+    let before = book.count();
+    match book.transfer(handle, owner) {
+        Err(original) => {
+            assert!(book.count() == before);
+            original
+        }
+        Ok(_unexpected) => panic!("expected transfer refusal"),
+    }
+}
+
 #[unconfined]
 fn main() {
     let mut book = Ledger::new(7);
@@ -25,6 +36,11 @@ fn main() {
     expect_none(book.open(2));
     let other_first = other.open(1).unwrap();
     let old = first.receipt();
+    // Both slots have ticket zero for owner 1. Only the slot ID differs.
+    expect_none(other.retain(&first));
+    let first = refused_transfer(&mut other, first, 2);
+    let first = refused_transfer(&mut book, first, 0);
+    assert!(book.live(old) && book.live(first.receipt()) && book.count() == 1);
     let alias = book.retain(&first).unwrap();
     let retained = alias.receipt();
     assert!(book.count() == 2 && !other.live(old));
@@ -33,10 +49,7 @@ fn main() {
         Ok(()) => panic!("wrong slot accepted"),
     };
     release(&mut other, other_first);
-    let first = match book.transfer(first, 1) {
-        Err(original) => original,
-        Ok(_unexpected) => panic!("self-transfer accepted"),
-    };
+    let first = refused_transfer(&mut book, first, 1);
     let moved = match book.transfer(first, 2) {
         Ok(next) => next,
         Err(_original) => panic!("transfer failed"),
@@ -49,20 +62,28 @@ fn main() {
 
     // Even a released ticket cannot be reissued in the same generation.
     expect_none(book.retain(&moved));
-    let moved = match book.transfer(moved, 1) {
-        Err(original) => original,
-        Ok(_unexpected) => panic!("ticket overflow"),
-    };
+    let moved = refused_transfer(&mut book, moved, 1);
     assert!(book.live(moved.receipt()) && book.count() == 1);
     release(&mut book, moved);
     assert!(book.count() == 0);
 
     // Reuse ticket zero for the same owner, without reviving the old receipt.
-    for _ in 1..255 {
+    for _ in 2..255 {
         let fresh = book.open(1).unwrap();
         assert!(book.live(fresh.receipt()) && !book.live(old));
         release(&mut book, fresh);
     }
+    // The generation limit blocks reopening, not operations on live shares.
+    let last = book.open(1).unwrap();
+    assert!(!book.live(old));
+    let kept = book.retain(&last).unwrap();
+    let next = match book.transfer(last, 2) {
+        Ok(next) => next,
+        Err(_original) => panic!("last generation transfer failed"),
+    };
+    assert!(book.count() == 2 && kept.owner() == 1 && next.owner() == 2);
+    release(&mut book, kept);
+    release(&mut book, next);
     expect_none(book.open(1));
     assert!(book.count() == 0);
     println!("255 generations, 0 live handles");

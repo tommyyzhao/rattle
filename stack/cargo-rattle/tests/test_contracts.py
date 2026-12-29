@@ -11,6 +11,7 @@ Run: python3 -m unittest discover -s tests -v
 """
 
 import copy
+import hashlib
 import json
 import unittest
 from pathlib import Path
@@ -388,13 +389,77 @@ class ContractsTests(Case):
         self.fake.lists["hello"] = listed(path)
         code, lines, _ = self.json(folder)
         self.assertEqual((code, lines[1]["clauses_complete"], lines[1]["contract_from"]), (0, False, NEXT))
+        missing = lines[-1]["implementation_scan"]["library_export"]
+        self.assertEqual(missing["status"], "missing")
+        self.assertIsNone(missing["sha256"])
+        self.assertEqual(missing["unresolved"], [NEXT])
         library = self.compiler / "std/contracts.jsonl"
         library.write_text(json.dumps(trait_method(NEXT, ("ensures", "next_gives self.old result self.new"),
                                                    parameters=("self",))) + "\n", encoding="utf-8")
         code, lines, _ = self.json(folder)
         self.assertEqual((code, lines[1]["clauses_complete"]), (0, True))
+        scan = lines[-1]["implementation_scan"]
+        export = scan["library_export"]
+        self.assertEqual(export["status"], "unverified")
+        self.assertEqual(export["sha256"], hashlib.sha256(library.read_bytes()).hexdigest())
+        self.assertEqual((export["trait_methods"], export["used"], export["unresolved"]), (1, [NEXT], []))
+        self.assertIn("core", export["interfaces"])
+        self.assertIs(scan["complete"], False)
+        self.assertFalse(scan["crates"][0]["functions"][0]["clauses_complete"])
         self.assertEqual([(c["text"], c["at"]) for c in lines[1]["clauses"]],
                          [("next_gives self.old result self.new", None)])
+
+    def test_library_export_without_a_lookup(self):
+        folder = self.project()
+        self.fake.lists["hello"] = listed("one_of_each::midpoint")
+        library = self.compiler / "std/contracts.jsonl"
+        for data, status in [(None, "missing"), (b"", "unverified"), (b"\xff", "invalid-utf8")]:
+            if data is not None:
+                library.write_bytes(data)
+            code, lines, err = self.json(folder)
+            self.assertEqual(code, 0, err)
+            export = lines[-1]["implementation_scan"]["library_export"]
+            self.assertEqual((export["status"], export["used"], export["unresolved"]), (status, [], []))
+            self.assertEqual(export["sha256"], None if data is None else hashlib.sha256(data).hexdigest())
+        library.unlink()
+        library.mkdir()
+        code, lines, err = self.json(folder)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(lines[-1]["implementation_scan"]["library_export"]["status"], "unreadable")
+
+    def test_library_trait_ambiguity_is_not_resolved_by_row_order(self):
+        folder = self.project()
+        self.fake.lists["hello"] = listed("one_of_each::impl-Iterator-for-Countdown::next")
+        library = self.compiler / "std/contracts.jsonl"
+        first = trait_method(NEXT, ("ensures", "first"), parameters=("self",))
+        second = trait_method(NEXT, ("ensures", "second"), parameters=("self",))
+        for pair in ((first, second), (second, first), (first, first)):
+            library.write_text("".join(json.dumps(r) + "\n" for r in pair), encoding="utf-8")
+            code, lines, err = self.json(folder)
+            self.assertEqual(code, 1, err)
+            self.assertIn("duplicate library trait", lines[-1]["message"])
+            self.assertIsNone(lines[-1]["implementation_scan"])
+
+    def test_library_trait_resolution_uses_the_whole_path_and_arity(self):
+        folder = self.project()
+        self.fake.lists["hello"] = listed("one_of_each::impl-Iterator-for-Countdown::next")
+        library = self.compiler / "std/contracts.jsonl"
+        other = trait_method("other::Iterator::next", parameters=("self",))
+        data = json.dumps(other).encode() + b"\r\n"
+        library.write_bytes(data)
+        code, lines, err = self.json(folder)
+        self.assertEqual(code, 0, err)
+        export = lines[-1]["implementation_scan"]["library_export"]
+        self.assertEqual((export["trait_methods"], export["used"], export["unresolved"]), (1, [], [NEXT]))
+        self.assertEqual(export["sha256"], hashlib.sha256(data).hexdigest())
+        self.assertFalse(lines[1]["clauses_complete"])
+        for wrong in (trait_method(NEXT), trait_method(NEXT, parameters=("self", "extra")),
+                      dict(trait_method(NEXT, parameters=("self",)), clauses_complete=False)):
+            library.write_text(json.dumps(wrong) + "\n", encoding="utf-8")
+            code, lines, err = self.json(folder)
+            self.assertEqual(code, 1, err)
+            self.assertIn(NEXT, lines[-1]["message"])
+            self.assertIsNone(lines[-1]["implementation_scan"])
 
     def test_the_settings_of_a_crate_say_what_is_left_unproved(self):
         folder = self.project(extra={"crates": {"hello": {"path": ".", "deps": ["std"], "unproved": ["io-error"]}}})

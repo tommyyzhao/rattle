@@ -8580,21 +8580,59 @@ def _trait_methods(lines):
             if line["reason"] == "function" and (line["owner"] or {}).get("kind") == "trait"}
 
 
-def _library_traits(compiler):
-    """The methods of the standard library's traits, by path, if the compiler package has their contracts."""
+def _library_traits(compiler, requested):
+    """Read the packaged trait extract once. Its rows do not identify a target or certify an interface."""
+    export = {"scope": "prebuilt-trait-methods", "interfaces": compiler.libraries(),
+              "status": "missing", "sha256": None, "trait_methods": None,
+              "used": [], "unresolved": sorted(requested)}
+    file = compiler.std / _LIBRARY_CONTRACTS
     try:
-        text = (compiler.std / _LIBRARY_CONTRACTS).read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return {}
-    methods = _trait_methods(_contract_lines(text))
-    for line in methods.values():
+        if not stat.S_ISREG(file.stat().st_mode):
+            export["status"] = "unreadable"
+            return {}, export
+        data = file.read_bytes()
+    except FileNotFoundError:
+        return {}, export
+    except OSError:
+        export["status"] = "unreadable"
+        return {}, export
+    export["sha256"] = hashlib.sha256(data).hexdigest()
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        export["status"] = "invalid-utf8"
+        return {}, export
+    export["status"] = "unverified"
+    if not requested:
+        return {}, export
+    methods = {}
+    for line in _contract_lines(text):
+        owner = line.get("owner")
+        if line["reason"] != "function" or not isinstance(owner, dict) or owner.get("kind") != "trait":
+            die("expected a library trait method in std/contracts.jsonl")
+        path = line.get("path")
+        if not isinstance(path, str) or not path:
+            die("missing library trait method path in std/contracts.jsonl")
+        if path in methods:
+            die("duplicate library trait method in std/contracts.jsonl: %s" % path)
+        if (line.get("clauses_complete") is not True
+                or not isinstance(line.get("clauses"), list)
+                or not all(isinstance(c, dict) and type(c.get("inherited")) is bool for c in line["clauses"])
+                or not isinstance(line.get("parameters"), list)
+                or not all(isinstance(p, dict) and "name" in p for p in line["parameters"])):
+            die("invalid library trait method in std/contracts.jsonl: %s" % path)
+        methods[path] = line
         for clause in line["clauses"]:
             clause["at"] = None  # it is in a file of the library's source, which the package does not have
-    return methods
+    export.update(trait_methods=len(methods), used=sorted(requested.intersection(methods)),
+                  unresolved=sorted(requested.difference(methods)))
+    return methods, export
 
 
 def _take_over(line, method):
     """Add the clauses of the trait's `method` to the line of a method of an `impl`, and the names that they use."""
+    if len(line["parameters"]) != len(method["parameters"]):
+        die("wrong parameter count for inherited contract `%s` of `%s`" % (method["path"], line["path"]))
     line["clauses"] += [dict(clause, inherited=True) for clause in method["clauses"]]
     for own, declared in zip(line["parameters"], method["parameters"]):
         own["name"] = declared["name"]
@@ -8683,7 +8721,7 @@ def contract_lists(args):
         implementations = {"scope": "contract-list-headers", "complete": False,
                            "crates": [_contract_implementations(project.crates[name], lists[name]) for name in order]}
 
-    methods, has_library = {}, False
+    methods = {}
     functions = set()
     for name, lines in lists.items():
         for row in lines:
@@ -8692,6 +8730,15 @@ def contract_lists(args):
                     die("duplicate function path in the contract list for crate `%s`: %s" % (name, row["path"]))
                 functions.add(row["path"])
         methods.update(_trait_methods(lines))
+    requested = {line["contract_from"] for name in wanted for line in lists[name]
+                 if line["reason"] == "function" and not line["clauses_complete"] and line["contract_from"]}
+    requested.difference_update(methods)
+    if requested or implementations is not None:
+        library, export = _library_traits(job.compiler, requested)
+        # A declaration from the project takes precedence over the package extract.
+        methods.update((path, library[path]) for path in requested if path in library)
+        if implementations is not None:
+            implementations["library_export"] = export
     chosen = []
     for name in order:
         if name not in wanted:
@@ -8699,8 +8746,6 @@ def contract_lists(args):
         crate = project.crates[name]
         for line in lists[name]:
             if line["reason"] == "function" and not line["clauses_complete"]:
-                if not has_library:
-                    methods, has_library = dict(_library_traits(job.compiler), **methods), True
                 if line["contract_from"] in methods:
                     _take_over(line, methods[line["contract_from"]])
             elif line["reason"] == "crate":

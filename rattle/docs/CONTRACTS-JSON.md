@@ -192,9 +192,27 @@ evidence of its provider. An `intrinsic` or `system_call` declaration
 does not establish that the program uses it. Keep crate defaults and
 function marks separate. A mark states what the author requested.
 This scan cannot establish reachability, proof success, host effects or
-purity. It excludes prebuilt dependencies, including standard library
-interfaces. The source-based `foreign_scan` in the proof report has a
-different scope.
+purity. Its declaration inventory excludes prebuilt dependencies.
+The source-based `foreign_scan` in the proof report has a different scope.
+
+`implementation_scan.library_export` describes the separate trait extract
+in the compiler package's `std/contracts.jsonl`. A missing field in an
+older report means the driver did not report this information.
+
+- `scope` is `prebuilt-trait-methods`. `interfaces` lists the standard
+  library crates with installed interface files, independently of the
+  extract. It makes no claim that the extract covers those crates.
+- `status` is `missing`, `unreadable`, `invalid-utf8`, or `unverified`.
+  `sha256` hashes the exact bytes read, or is null when none could be read.
+  Even a readable extract has no binding to a target, test mode or
+  interface revision. Its digest alone cannot supply that binding.
+- `trait_methods` counts the methods in a parsed extract, or is null if
+  the driver could not read it or needed no lookup. `used` and `unresolved`
+  are sorted, distinct, fully qualified trait method paths requested by
+  selected declarations after project methods were resolved. Only `used`
+  supplied clauses. A missing method leaves `clauses_complete` false.
+  Duplicate paths in a consulted extract, incomplete method declarations
+  and parameter count mismatches fail the command.
 
 ## `function`
 

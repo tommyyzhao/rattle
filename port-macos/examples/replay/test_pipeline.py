@@ -1,11 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
 """Restart native transit workers at each output and journal boundary."""
+from contextlib import nullcontext
+import errno
 import gzip
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 import tempfile
+from unittest.mock import patch
 
 from test_journal import encode
 from test_replay import histories
@@ -16,6 +20,21 @@ sys.path.insert(0, str(here.parent / "gtfs"))
 from test_gtfs import oracle
 
 valid = histories()
+
+
+class PublishedButUnsynced(OSError):
+    """The new name is visible, but directory sync did not complete."""
+
+
+def sync_parent(target):
+    try:
+        fd = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError as error:
+        raise PublishedButUnsynced(f"{target} published, durability unknown") from error
 
 
 def build(dest, baseline):
@@ -47,7 +66,7 @@ def read_feed(source):
     return (source / "routes.txt").read_bytes(), data
 
 
-def check(bins, folder, restart=None, fault=None, inputs=None):
+def check(bins, folder, restart=None, fault=None, inputs=None, existing=False):
     log = folder / "events"
     archive = folder / "trips.txt.gz"
     trips = folder / "trips.txt"
@@ -104,6 +123,8 @@ def check(bins, folder, restart=None, fault=None, inputs=None):
         except Exception:
             stage.unlink(missing_ok=True)
             raise
+        # A failed directory sync cannot undo a successful replacement.
+        sync_parent(target)
         assert target.read_bytes() == data
         return data
 
@@ -177,6 +198,40 @@ sys.stderr.buffer.write(b"!")
         marker.unlink()
         totals.rmdir()
 
+    def retry_sync(history, attempt, directory):
+        sentinel = b"previous result"
+        if existing:
+            totals.write_bytes(sentinel)
+        real_sync = os.fsync
+
+        def fail_sync(fd):
+            if stat.S_ISDIR(os.fstat(fd).st_mode) == directory:
+                raise OSError(errno.EIO, "injected sync failure")
+            real_sync(fd)
+
+        prior = totals.open("rb") if existing else nullcontext()
+        with prior as reader, patch.object(os, "fsync", fail_sync):
+            try:
+                work("aggregate")
+            except PublishedButUnsynced as error:
+                assert directory and error.__cause__.errno == errno.EIO
+            except OSError as error:
+                assert not directory and error.errno == errno.EIO
+            else:
+                raise AssertionError("sync failure did not stop publication or acknowledgement")
+            if reader is not None:
+                assert reader.read() == sentinel
+        assert not list(folder.glob("*.pending"))
+        assert state(history) == ["run", "aggregate", attempt]
+        if directory:
+            assert totals.read_bytes() == oracle(folder)
+            return totals.read_bytes()
+        if existing:
+            assert totals.read_bytes() == sentinel
+        else:
+            assert not totals.exists()
+        return None
+
     history = ""
     failed_step = {"crc": "ingest", "truncated": "ingest", "route": "aggregate",
                    "extra member": "ingest", "short feed": "ingest", "unexpected stderr": "ingest"}
@@ -188,6 +243,8 @@ sys.stderr.buffer.write(b"!")
         if step == "aggregate" and fault == "publish":
             retry_publish(history, attempt)
         previous = None
+        if step == "aggregate" and fault in ("file sync", "directory sync"):
+            previous = retry_sync(history, attempt, fault == "directory sync")
         if restart and step == restart[0] and restart[1] != "recorded":
             previous = work(step, stop=restart[1])
             assert state(history) == ["run", step, attempt]
@@ -225,7 +282,11 @@ if __name__ == "__main__":
                 with tempfile.TemporaryDirectory() as folder:
                     check(bins, Path(folder), fault=fault)
             mode = "baseline" if baseline else "optimized"
-            print(mode, "nine restarts and seven failure cases passed")
+            for fault in ("file sync", "directory sync"):
+                for existing in (False, True):
+                    with tempfile.TemporaryDirectory() as folder:
+                        check(bins, Path(folder), fault=fault, existing=existing)
+            print(mode, "nine restarts and eleven failure cases passed")
             for source in map(Path, sys.argv[1:]):
                 inputs = read_feed(source)
                 for case in [None, *cases]:

@@ -125,6 +125,13 @@ publication after the worker succeeds, the journal must still request
 the same attempt. The test removes the obstruction and retries without
 advancing the attempt number.
 
+The coordinator syncs the staged file before replacement and the parent
+directory after it. The test injects errors at each sync, with and without
+an existing result. A file sync error leaves the old name unchanged. After
+a directory sync error, new readers see the replacement but its durability
+is unknown. A reader holding the old file still sees the old bytes. In
+both cases the journal stays on the same attempt until a successful retry.
+
 Each read of the journal and each replay starts a new process. This tests interruptions
 between operations with one coordinator. It does not simulate power loss
 or competing workers publishing the same file.

@@ -121,6 +121,7 @@ linux_package() {
   echo "std for Linux (round $round)" >&2
   RATTLE=$compiler bash bootstrap/release/make-std.sh "$here" "$pkg/std" 2> "$work/round$round/make-std.log" ||
     { cat "$work/round$round/make-std.log" >&2; fail "make-std.sh failed"; }
+  [ -s "$pkg/std/contracts.jsonl" ] || fail "missing or empty Linux std/contracts.jsonl"
   copy_licenses "$pkg/licenses"
   write_info "$pkg" "Rattle compiler for Linux x86-64" "bash rattle/bootstrap/bootstrap.sh              # the compiler, build/rattle
 bash rattle/bootstrap/notices.sh                  # build/notices
@@ -136,6 +137,8 @@ windows_package() {
   RATTLE=$compiler OUT=$w bash bootstrap/windows.sh "$dll" > "$work/round$round/windows.log" 2>&1 ||
     { cat "$work/round$round/windows.log" >&2; fail "windows.sh failed"; }
   cp "$w/rattle.exe" "$w/rattle_host.dll" "$pkg/"
+  [ -s "$w/std/contracts.jsonl" ] || fail "missing or empty Windows std/contracts.jsonl"
+  cp "$w/std/contracts.jsonl" "$pkg/std/"
   for crate in core os access heap global alloc std; do
     cp "$w/std/$crate.interface" "$pkg/std/$crate.rti"
     cp "$w/std/$crate.codegen-interface" "$pkg/std/$crate.rtc"

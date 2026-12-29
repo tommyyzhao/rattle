@@ -193,6 +193,8 @@ or establish semantic equivalence. Verify the tool inputs separately.
 
 ## Tests
 
+- `python3 test-budget.py` compares [Build accounting](examples/budget/README.md)
+  after every reservation, commit, release and refusal with a Python ticket model.
 - `python3 test-term.py` compares the [bounded expression evaluator](examples/term/README.md)
   under Rust and both native Rattle generators with an independent tree evaluator.
 - On Apple Silicon, `python3 test-launcher.py` checks a call table edit with

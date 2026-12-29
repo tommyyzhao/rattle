@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Two single-use reservations against one fixed budget.
+
+#[derive(Clone, Copy)]
+enum Ticket {
+    Empty,
+    Held(u64),
+    Committed(u64),
+    Released,
+}
+
+#[derive(Drop)]
+pub struct Build {
+    free: u64,
+    held: u64,
+    spent: u64,
+    tickets: [Ticket; 2],
+}
+
+impl Build {
+    pub fn new(capacity: u64) -> Self {
+        Self { free: capacity, held: 0, spent: 0, tickets: [Ticket::Empty; 2] }
+    }
+
+    // Each success moves an amount out of a balance that already covers it.
+    // Consequently no destination can grow beyond the initial capacity.
+    pub fn reserve(&mut self, id: usize, amount: u64) -> bool {
+        if id >= self.tickets.len() || amount == 0 || amount > self.free {
+            return false;
+        }
+        let Ticket::Empty = self.tickets[id] else { return false };
+        self.free -= amount;
+        self.held += amount;
+        self.tickets[id] = Ticket::Held(amount);
+        true
+    }
+
+    pub fn commit(&mut self, id: usize) -> bool {
+        self.finish(id, true)
+    }
+
+    pub fn release(&mut self, id: usize) -> bool {
+        self.finish(id, false)
+    }
+
+    fn finish(&mut self, id: usize, spend: bool) -> bool {
+        if id >= self.tickets.len() {
+            return false;
+        }
+        let Ticket::Held(amount) = self.tickets[id] else { return false };
+        self.held -= amount;
+        if spend {
+            self.spent += amount;
+            self.tickets[id] = Ticket::Committed(amount);
+        } else {
+            self.free += amount;
+            self.tickets[id] = Ticket::Released;
+        }
+        true
+    }
+
+    pub fn snapshot(&self) -> [u64; 7] {
+        let (a, x) = describe(self.tickets[0]);
+        let (b, y) = describe(self.tickets[1]);
+        [self.free, self.held, self.spent, a, x, b, y]
+    }
+}
+
+fn describe(ticket: Ticket) -> (u64, u64) {
+    match ticket {
+        Ticket::Empty => (0, 0),
+        Ticket::Held(n) => (1, n),
+        Ticket::Committed(n) => (2, n),
+        Ticket::Released => (3, 0),
+    }
+}

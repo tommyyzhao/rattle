@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: Apache-2.0
+mod budget;
+use budget::Build;
+use std::io::{self, Read};
+
+#[unconfined]
+fn main() {
+    let mut input = String::new();
+    io::stdin().read_to_string(&mut input).unwrap();
+    for line in input.lines() {
+        let mut fields = line.split_ascii_whitespace();
+        let mut book = Build::new(fields.next().unwrap().parse().unwrap());
+        while let Some(op) = fields.next() {
+            let id: usize = fields.next().unwrap().parse().unwrap();
+            let ok = if op == "R" {
+                book.reserve(id, fields.next().unwrap().parse().unwrap())
+            } else if op == "C" {
+                book.commit(id)
+            } else {
+                assert!(op == "X");
+                book.release(id)
+            };
+            let s = book.snapshot();
+            println!("{} {} {} {} {} {} {} {}", if ok { 1 } else { 0 },
+                     s[0], s[1], s[2], s[3], s[4], s[5], s[6]);
+        }
+    }
+}

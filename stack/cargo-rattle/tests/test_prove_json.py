@@ -153,6 +153,122 @@ LOOP_SOURCE = "".join("    // line %d\n" % n for n in range(1, 21)) + "fn count_
     "".join("    // line %d\n" % n for n in range(28, 30)) + "    count\n}\n"
 
 
+class BodyEnvironment(JsonBase):
+    def sample(self, name):
+        lookup = dict(name="ABSENT", optional=True, present=False)
+        frames = [dict(batch=0, crate=name, path=name + "::f", lookups=[lookup, lookup])]
+        return dict(version=1, crate=name, target="x86_64-linux", tests=False, whole_program=False,
+                    scope="retained-headers-and-completed-mir-expansions", header_env_lookups=[],
+                    count=2, frames=frames, truncated=False, unresolved_owner=False)
+
+    def observe(self, n):
+        command, _ = self.exec.calls[-1]
+        if command[1] != "bodies":
+            self.assertNotIn("--body-env-json", command)
+            return
+        self.assertEqual(command.count("--body-env-json"), 1)
+        name = command[command.index("--crate-name") + 1]
+        path = Path(command[command.index("--output") + 1] + ".env.json")
+        self.assertFalse(path.exists())
+        data = self.sample(name)
+        if name != "liba":
+            data.update(count=0, frames=[])
+        path.write_text(json.dumps(data))
+
+    def test_shared_dependency_observed_once_per_run_and_saved(self):
+        self.pkg = self.package(self.work / "both", {"liba": ("lib", ["std"], {}),
+                                                    "app": ("bin", ["liba"], {}),
+                                                    "other": ("bin", ["liba"], {})})
+        self.exec.after = self.observe
+        for flags in ([], [], ["--no-cache"]):
+            self.exec.calls.clear()
+            status, out, err = self.json("--observe-body-env", *flags)
+            self.assertEqual(status, 0, err)
+            evidence = lines_of(out)[-1]["body_env"]
+            record = json.loads((self.pkg / "target/prove/record.json").read_text())
+            self.assertEqual(record["body_env"], evidence)
+            self.assertFalse(evidence["whole_program"])
+            self.assertIn("std", evidence["kit_unobserved"])
+            for name in ("app", "other"):
+                self.assertEqual(evidence["programs"][name][-2:], ["liba", name])
+                self.assertEqual(evidence["project"][name]["report"]["count"], 0)
+            self.assertEqual(self.exec.steps().count("bodies"), 3)
+            entry = evidence["project"]["liba"]
+            self.assertEqual(entry["status"], "observed")
+            self.assertEqual(entry["report"], self.sample("liba"))
+            self.assertEqual(len(entry["bodies_sha256"]), 64)
+            self.assertEqual(len(entry["inputs_sha256"]), 64)
+
+    def test_stale_report_removed_and_partial_observations_kept(self):
+        def partial(n):
+            command, _ = self.exec.calls[-1]
+            if command[1] == "interface":
+                output = Path(self.exec.words(-1, "--output")[0])
+                output.with_suffix(".rtb.env.json").write_text("stale")
+            if command[1] == "bodies":
+                path = Path(self.exec.words(-1, "--output")[0] + ".env.json")
+                self.assertFalse(path.exists())
+                path.write_text(json.dumps(dict(self.sample("mid"), truncated=True)))
+
+        self.exec.after = partial
+        status, out, err = self.json("--observe-body-env")
+        self.assertEqual(status, 0, err)
+        entry = lines_of(out)[-1]["body_env"]["project"]["mid"]
+        self.assertEqual(entry["status"], "incomplete")
+        self.assertEqual(entry["report"]["count"], 2)
+
+    def test_disabled_and_standalone(self):
+        status, out, err = self.json()
+        self.assertEqual(status, 0, err)
+        self.assertNotIn("body_env", lines_of(out)[-1])
+        self.assertFalse(any("--body-env-json" in c for c, _ in self.exec.calls))
+        self.pkg = self.package(self.work / "alone", {"liba": ("lib", ["std"], {})})
+        status, out, err = self.json("--observe-body-env")
+        self.assertEqual(status, 0, err)
+        self.assertEqual(lines_of(out)[-1]["body_env"]["project"], {"liba": {"status": "not-run"}})
+
+    def test_missing_failed_and_changed_outputs(self):
+        def change(n):
+            self.observe(n)
+            if self.exec.steps()[-1] == "verdict":
+                Path(self.exec.words(-1, "--bodies")[-1]).write_bytes(b"changed")
+
+        def edit(n):
+            self.observe(n)
+            command, cwd = self.exec.calls[-1]
+            if command[1] == "bodies":
+                (cwd / command[-2]).write_text("fn other() {}")
+
+        for after, fail in ((None, None), (self.observe, "bodies"), (change, None), (edit, None)):
+            self.exec.after, self.exec.fail_on = after, fail
+            status, out, err = self.json("--observe-body-env")
+            self.assertNotEqual(status, 0, err)
+            self.assertEqual(lines_of(out)[-1]["body_env"]["project"]["mid"], {"status": "unavailable"})
+            self.assertFalse((self.pkg / "target/prove/record.json").exists())
+
+    def test_closed_schema(self):
+        path = self.work / "sidecar"
+
+        def parse(text):
+            path.write_text(text)
+            return cargo_rattle._body_env_report(path, "mid", "x86_64-linux", ["mid", "core"])
+
+        data = self.sample("mid")
+        self.assertIsNone(parse('{"version":1,' + json.dumps(data)[1:]))
+        for change in (dict(count=True), dict(count=1), dict(tests=0), dict(version=True), dict(scope="all"),
+                       dict(target="aarch64-macos"), dict(crate="wrong"), dict(whole_program=True),
+                       dict(truncated=0), dict(unresolved_owner=True), dict(header_env_lookups=[{}])):
+            self.assertIsNone(parse(json.dumps(dict(data, **change))))
+        frame = data["frames"][0]
+        for change in (dict(batch=-1), dict(batch=True), dict(crate="core"), dict(path=None),
+                       dict(crate="other", path="other::f"), dict(lookups=[]),
+                       dict(lookups=[dict(r, value="private") for r in frame["lookups"]])):
+            self.assertIsNone(parse(json.dumps(dict(data, frames=[dict(frame, **change)]))))
+        frame.update(crate=None, path=None)
+        data.update(unresolved_owner=True, truncated=True)
+        self.assertEqual(parse(json.dumps(data)), data)
+
+
 class ContractLint(JsonBase):
     def report(self, command, cwd, env, what):
         result = self.exec(command, cwd, env, what)

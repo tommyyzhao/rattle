@@ -141,6 +141,47 @@ is `"proved"`. A stream with no `prove-finished` line was cut off.
 checks run only on a whole program, so a yes says less of those libraries. The key
 is present only when there is such a library. `--check-kit` prints no JSON.
 
+### Environment observations in project bodies
+
+Use `cargo rattle prove --observe-body-env --message-format json` with a
+compiler supporting `bodies --body-env-json`. This adds `body_env` to
+`prove-finished` and, on success, to the proof record. Without the option
+the field is absent. The flag leaves the proof cache policy unchanged.
+It cannot be combined with `--check-kit`.
+
+In version 1, `programs` maps each selected binary to its dependency order,
+including the binary. For each name look in `project` or `kit_unobserved`.
+The latter lists library crates supplied by the proof kit, even with
+`--recheck`. A shared project dependency runs once. Before the driver
+finishes preparing the project these inventories can be empty.
+
+Each project entry has a `status` indicating what happened to its bodies step.
+
+* `not-run` covers unvisited crates and standalone libraries without a program.
+* `unavailable` means the step started but its evidence could not be used.
+  Missing, malformed, duplicate-key, mismatched or oversized reports (over
+  8 MiB per invocation) stop the requested run. A failed step contributes
+  no report even if it wrote a file.
+* `observed` and `incomplete` include the compiler's [version 1 report](../../rattle/docs/CONTRACTS-JSON.md#observed-environment-lookups-during-a-bodies-step)
+  under `report`. Preserve repeated names and absent optional lookups.
+  `incomplete` means truncation or unresolved ownership. The retained
+  observations still count. The report contains names and presence flags
+  only. This proof path targets `x86_64-linux` with test bodies erased.
+
+The driver clears old outputs under the proof lock. It compares
+`inputs_sha256` before and after each observed step, covering compiler
+and kit identities, the step environment, ordered arguments, snapshot
+source inventory and direct interfaces. Paths in arguments can differ
+across checkouts. It checks `bodies_sha256` against the project bodies
+before and after each program verdict. These checks assume a trusted
+compiler and private output directory. They cannot detect a transient
+change restored between reads.
+
+`whole_program` is always false. An empty observation says nothing about
+file reads, discarded expansions, proof phases or unobserved crates.
+Use these reports as positive evidence of lookups. They cannot establish
+purity, confinement, totality or a hermetic verdict of record.
+
 ### Contract warnings
 
 Use `cargo rattle prove --message-format json --lint-contracts basic` or

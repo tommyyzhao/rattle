@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -200,6 +201,32 @@ class Packages(unittest.TestCase):
             self.assertTrue(U.reason("rattle/y/z.txt", ROOT_BUILD, "rattle", None, tree))
             self.assertTrue(tree.root_at_base("rattle/y/z.txt", "rattle"))
             self.assertFalse(tree.root_at_base("rattle/x/src/a.rt", "rattle"))
+
+
+class LinkBlobs(unittest.TestCase):
+    def test_one_batch_includes_repeated_targets_and_the_old_link(self):
+        name = "café\nnext.rt"
+        tmp, root = make_repo({}, links={"a/link": name, "b/link": name}, base_links={"a/link": "old.rt"})
+        self.addCleanup(tmp.cleanup)
+        tree = U.Tree(root, "HEAD^")
+        with patch.object(U, "_git", wraps=U._git) as git:
+            for path in ("a/" + name, "b/" + name, "a/old.rt"):
+                self.assertTrue(tree.linked(path))
+            self.assertFalse(tree.linked("other.rt"))
+            calls = [c for c in git.call_args_list if c.args[1] == "cat-file"]
+            self.assertEqual([c.args[2:] for c in calls], [("--batch",)])
+
+    def test_an_unreadable_batch_cannot_exclude_a_file(self):
+        sha = b"a" * 40
+        entry = b"120000 " + sha + b" 0\tlink\0"
+        blob = sha + b" blob 3\nabc\n"
+        for data in (b"", sha + b" missing\n", blob.replace(b"blob", b"tree"),
+                     blob.replace(sha, b"b" * 40), blob.replace(b" 3", b" -1"),
+                     blob[:-2], blob[:-1], blob + b"extra"):
+            with self.subTest(data=data), patch.object(U, "_git", side_effect=[entry, b"", b"", data]):
+                tree = U.Tree(ROOT, "HEAD")
+                self.assertTrue(tree.linked("other.rt"))
+                self.assertFalse(tree.ok)
 
 
 class RealTree(unittest.TestCase):

@@ -19,6 +19,7 @@ here: `bootstrap/` as a whole is read by every rule, but its prose is read by no
 
 Standard library only: the plan runs from a sparse checkout of tools/ci.
 """
+import io
 import posixpath
 import re
 import subprocess
@@ -334,11 +335,34 @@ class Labels:
         return any(low == n or low.startswith(n + "/") for n in self.names)
 
 
-def _git(root, *args, check=True):
-    done = subprocess.run(["git", *args], cwd=root, capture_output=True, timeout=300)
-    if check and done.returncode:
+def _git(root, *args, data=None):
+    done = subprocess.run(["git", *args], cwd=root, input=data, capture_output=True, timeout=300)
+    if done.returncode:
         raise OSError(f"git {' '.join(args)} failed")
     return done.stdout
+
+
+def _link_texts(root, links):
+    """Read every link with one Git process. The byte count, not a newline, ends a target."""
+    if not links:
+        return []
+    ids = [sha.encode("ascii") for sha in links.values()]
+    stream = io.BytesIO(_git(root, "cat-file", "--batch", data=b"\n".join(ids) + b"\n"))
+    texts = []
+    for sha in ids:
+        header = stream.readline()
+        oid, kind, size = header[:-1].split(b" ")
+        if not header.endswith(b"\n") or oid != sha or kind != b"blob" or not size.isdigit():
+            raise ValueError("unexpected Git link header")
+        length = int(size)
+        if length > stream.getbuffer().nbytes - stream.tell():
+            raise ValueError("truncated Git link")
+        texts.append(stream.read(length).decode("utf-8", "replace"))
+        if stream.read(1) != b"\n":
+            raise ValueError("missing Git link terminator")
+    if stream.read(1):
+        raise ValueError("extra Git link data")
+    return texts
 
 
 def _under(path, names):
@@ -380,17 +404,15 @@ class Tree:
                     meta, _, path = line.partition("\t")
                     links[path] = meta.split()[1]
             if self.base:
-                raw = _git(self.root, "diff", "--raw", "--no-renames", "-z", self.base, "HEAD").decode("utf-8", "replace").split("\0")
+                raw = _git(self.root, "diff", "--raw", "--no-abbrev", "--no-renames", "-z", self.base, "HEAD").decode("utf-8", "replace").split("\0")
                 for meta, path in zip(raw[0::2], raw[1::2]):
                     fields = meta.lstrip(":").split()
                     if fields and fields[0] == "120000":
                         links.setdefault("\0old/" + path, fields[2])
                 tree = _git(self.root, "ls-tree", "-r", "--name-only", "-z", self.base).decode("utf-8", "replace").split("\0")
                 self.builds = {p.rpartition("/")[0] for p in tree if p.rpartition("/")[2] in ("BUILD", "BUILD.bazel")}
-            target, texts = {}, []
-            for path, sha in links.items():
-                text = _git(self.root, "cat-file", "blob", sha).decode("utf-8", "replace")
-                texts.append(text)
+            target, texts = {}, _link_texts(self.root, links)
+            for path, text in zip(links, texts):
                 real = path[5:] if path.startswith("\0old/") else path
                 target[path] = posixpath.normpath(posixpath.join(posixpath.dirname(real), text))
             current = {p: t for p, t in target.items() if not p.startswith("\0old/")}

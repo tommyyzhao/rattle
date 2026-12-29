@@ -29,8 +29,9 @@ ARM64 Rattle compiler and keep its adjacent AnTT library if required.
 `from-seed.sh` compares the compiler executables from stages two and
 three, then installs a checked compiler and library pair in `build/`.
 The alternative bootstrap path uses the LLVM build above and
-`./build-arm64.sh` with `antt` on `PATH`. It depends on the older
-compiler accepting the current declarations in the staged source tree.
+`./build-arm64.sh` with `antt` on `PATH`. This compiles directly from
+`build/arm64/rattle`. If you supply `RATTLE` from another checkout,
+it must accept the target declarations used by the current compiler crates.
 
 When updating an existing checkout after ARM64 overrides are added or
 removed, run `python3 ../rattle/compiler/backend/arm64/layer.py --for-compiler`

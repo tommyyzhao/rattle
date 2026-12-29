@@ -1,23 +1,31 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Independent reference using exact widened products.
-use std::io::{self, BufRead, Write};
+use std::io::{self, Read, Write};
+use std::process::ExitCode;
 
-fn main() -> io::Result<()> {
-    let mut out = io::BufWriter::new(io::stdout().lock());
-    for line in io::stdin().lock().lines() {
-        let line = line?;
+fn main() -> ExitCode {
+    let mut input = String::new();
+    if io::stdin().read_to_string(&mut input).is_err() {
+        return ExitCode::FAILURE;
+    }
+    let mut out = Vec::new();
+    for line in input.lines() {
         let mut fields = line.split_ascii_whitespace().map(str::parse::<u64>);
         let (Some(Ok(n)), Some(Ok(d)), Some(Ok(limit)), None) =
             (fields.next(), fields.next(), fields.next(), fields.next())
         else {
-            return Err(io::ErrorKind::InvalidInput.into());
+            return ExitCode::from(2);
         };
         let result = if d == 0 || limit > 1_000_000 {
             2
         } else {
             u8::from(u128::from(n) * 1_000_000 <= u128::from(d) * u128::from(limit))
         };
-        out.write_all(&[result])?;
+        out.push(result);
     }
-    out.flush()
+    let mut stdout = io::stdout().lock();
+    match stdout.write_all(&out).and_then(|_| stdout.flush()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(_) => ExitCode::FAILURE,
+    }
 }

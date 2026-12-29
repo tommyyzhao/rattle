@@ -43,6 +43,35 @@ def cases():
             yield n, d, limit
 
 
+def batches():
+    yield b"", 0, b""
+    yield b" +0000\t+1\x0c+0\r\n1\r1 0\n0 0 0", 0, b"\1\0\2"
+    yield b"1 1 1000001\n+18446744073709551615 18446744073709551615 1000000 ", 0, b"\2\1"
+    yield b"0" * 1_000_000 + b"1 1 1000000", 0, b"\1"
+    for row in (b"\n", b" \t", b"0 0", b"0 0 0 0", b"-0 1 2", b"+ 1 2",
+                b"++1 2 3", b"0 1 2x", b"0\v1 2", b"0 1 2\0", b"0 1 \xc2\xa0",
+                b"18446744073709551616 1 0", b"18446744073709551619 0 1"):
+        yield b"0 1 0\n" + row, 2, b""
+    # A late failure must suppress even a full buffer of valid decisions.
+    yield b"0 1 0\n" * 100_000 + b"x\n", 2, b""
+    yield b"x\n\xff", 1, b""
+    for offset in (1, 2, 3):
+        prefix = b" " * (65536 - offset)
+        yield prefix + b"\xf0\x9f\x92\xa1", 2, b""
+        yield prefix + b"\xf0\x9f\x92", 1, b""
+        yield prefix + b"\xf0\x9f\x92X", 1, b""
+        yield prefix + b"+42 42 1000000\r\n", 0, b"\1"
+
+
+def check_batches(binary):
+    for i, (data, status, expected) in enumerate(batches(), 1):
+        run = subprocess.run([binary], input=data, stdout=subprocess.PIPE, timeout=15)
+        if (run.returncode, run.stdout) != (status, expected):
+            raise ValueError(f"{binary.name} batch {i}: exit {run.returncode}, "
+                             f"{len(run.stdout)} bytes {run.stdout[:16]!r}, expected {status}, {expected!r}")
+    print(f"{binary.name}: {i} batch results matched")
+
+
 def check(folder):
     data = bytearray()
     expected = bytearray()
@@ -66,6 +95,7 @@ def check(folder):
             i = next(i for i, b in enumerate(actual) if b != expected[i])
             raise ValueError(f"{name}: {data.splitlines()[i]!r} got {actual[i]}, expected {expected[i]}")
         print(f"{name}: {len(expected)} cases matched, sha256 {digest}")
+        check_batches(binary)
 
 
 if __name__ == "__main__":

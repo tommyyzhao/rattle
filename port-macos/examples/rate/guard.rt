@@ -12,19 +12,96 @@ fn guard(n: u64, d: u64, limit: u64) -> u8 {
     if n <= bound { 1 } else { 0 }
 }
 
+// A field can have arbitrarily many leading zeroes. Keep only its value.
+#[derive(Drop)]
+struct Row {
+    fields: [u64; 3],
+    count: usize,
+    plus: bool,
+    digits: bool,
+}
+
+impl Row {
+    fn accept(&mut self, b: u8, output: &mut Vec<u8>) -> bool {
+        if b.is_ascii_digit() {
+            if self.count == 3 { return false; }
+            let digit = (b - b'0') as u64;
+            let old = self.fields[self.count];
+            if old > u64::MAX / 10 || (old == u64::MAX / 10 && digit > u64::MAX % 10) {
+                return false;
+            }
+            self.fields[self.count] = old * 10 + digit;
+            self.digits = true;
+        } else if b.is_ascii_whitespace() {
+            if self.plus && !self.digits {
+                return false;
+            }
+            if self.digits {
+                self.count += 1;
+                self.digits = false;
+                self.plus = false;
+            }
+            if b == b'\n' {
+                if self.count != 3 {
+                    return false;
+                }
+                output.push(guard(self.fields[0], self.fields[1], self.fields[2]));
+                self.fields = [0; 3];
+                self.count = 0;
+            }
+        } else if b == b'+' && self.count < 3 && !self.plus && !self.digits {
+            self.plus = true;
+        } else {
+            return false;
+        }
+        true
+    }
+}
+
 #[unconfined]
 fn main() -> u8 {
-    let mut input = String::new();
-    if io::stdin().read_to_string(&mut input).is_err() {
-        return 1;
-    }
+    let mut input = io::stdin();
+    let mut buffer = [0u8; 65536];
+    let mut carry = 0;
+    let mut row = Row { fields: [0; 3], count: 0, plus: false, digits: false };
+    let mut pending = false;
+    let mut bad = false;
     let mut output = Vec::new();
-    for line in input.lines() {
-        let mut fields = line.split_ascii_whitespace();
-        let (Some(n), Some(d), Some(limit), None) =
-            (fields.next(), fields.next(), fields.next(), fields.next()) else { return 2 };
-        let (Ok(n), Ok(d), Ok(limit)) = (n.parse(), d.parse(), limit.parse()) else { return 2 };
-        output.push(guard(n, d, limit));
+    loop {
+        let n = match input.read(&mut buffer[carry..]) {
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return 1,
+        };
+        if n == 0 {
+            if carry != 0 { return 1; }
+            break;
+        }
+        let end = carry + n;
+        // Every accepted byte is ASCII. After the first rejected byte we
+        // still need to distinguish bad UTF-8 (exit 1) from bad rows (exit 2).
+        if !bad {
+            for &b in &buffer[..end] {
+                if !row.accept(b, &mut output) {
+                    bad = true;
+                    break;
+                }
+                pending = b != b'\n';
+            }
+        }
+        if bad {
+            // Keep an incomplete final character for the next read.
+            let valid = match std::str::from_utf8(&buffer[..end]) {
+                Ok(_) => end,
+                Err(e) if e.error_len().is_none() => e.valid_up_to(),
+                Err(_) => return 1,
+            };
+            carry = end - valid;
+            for i in 0..carry {
+                buffer[i] = buffer[valid + i];
+            }
+        }
     }
+    if bad || (pending && !row.accept(b'\n', &mut output)) { return 2; }
     if io::stdout().write_all(&output).is_err() { 1 } else { 0 }
 }

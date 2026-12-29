@@ -270,6 +270,12 @@ current limits of the command-line report, see
   reads decimal lines of `numerator denominator limit_per_million` and
   writes one byte per line. Zero means above the limit, one means at or
   below it, and two means a zero denominator or a limit over one million.
+  The Rattle reader uses a 64 KiB input buffer and keeps one decision per
+  row until it has accepted the entire batch. A malformed row exits with
+  status 2 and no decisions. An input error or invalid UTF-8 anywhere
+  exits with status 1 and no decisions, even after a malformed row.
+  The tests also compare these outcomes with Rust for split characters,
+  long numbers, overflow, whitespace and late failures.
   Both Rattle builds are unproved. This is an execution test only.
 - `python3 test-fields.py` checks the [field decoder](examples/rate/fields.rs)
   on Apple Silicon. A signed adjustment must lie between a narrow floor

@@ -22,9 +22,9 @@
 //! `weak_contract` names all eight. Without a reason, it silences nothing.
 
 use crate::render;
-use base::{SourceFile, Span};
+use base::{ItemId, SourceFile, Span};
 use driver::Session;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use syntax::{Function, Item, ItemKind, List, Parameter, ParsedFile, TypeKind};
 
 const ALWAYS_TRUE: u8 = 1;
@@ -55,15 +55,43 @@ const LOOSE: [&str; 7] = ["→", "×", "⊎", "λ", "↦", ":", "."];
 pub struct Warning {
     pub code: &'static str,
     pub function: String,
+    item_span: Span,
     /// Zero-based within the function. A function-wide warning only has an anchor.
     pub clause: Option<usize>,
     pub span: Span,
     pub message: String,
 }
 
+#[derive(Drop)]
+pub struct Finding {
+    pub warning: Warning,
+    pub file: String,
+    pub path: Option<String>,
+    pub file_start: Option<usize>,
+}
+
+/// A declaration must match one written function in this module. Inherited
+/// methods with only the enclosing impl's syntax supply no function span.
+fn function_paths(session: &Session, module: ItemId) -> BTreeMap<(u32, u32), Option<String>> {
+    let mut paths = BTreeMap::new();
+    for (id, written) in session.items_in(module) {
+        let item = written.item();
+        if let ItemKind::Function(_) = item.kind() {
+            let key = (item.span().start(), item.span().len());
+            let path = if paths.contains_key(&key) {
+                None
+            } else {
+                session.items().find(id).map(|it| String::from(it.path().as_str()))
+            };
+            paths.insert(key, path);
+        }
+    }
+    paths
+}
+
 /// Prints a warning for each weak contract of the crate's own modules. It is for the `theorem` step.
 #[unconfined]
-pub fn report(session: &Session, is_more: bool, retain: bool) -> Result<Vec<(String, Warning)>, String> {
+pub fn report(session: &Session, is_more: bool, retain: bool) -> Result<Vec<Finding>, String> {
     let mut retained = Vec::new();
     let mut constants = BTreeSet::new();
     for (position, module) in session.modules().iter().enumerate() {
@@ -85,12 +113,21 @@ pub fn report(session: &Session, is_more: bool, retain: bool) -> Result<Vec<(Str
             is_more,
         );
         found.sort_by_key(|it| it.span.start());
+        let paths = if retain && !found.is_empty() {
+            function_paths(session, module.id())
+        } else {
+            BTreeMap::new()
+        };
+        let prefix = if retain && !found.is_empty() { module.file_prefix() } else { None };
         for warning in found {
             count = count.saturating_add(1);
             let shown = render::excerpt(module.path(), module.source(), warning.span, None);
             crate::disk::warn(&format!("{}\n{shown}", warning.message))?;
             if retain {
-                retained.push((String::from(module.path()), warning));
+                let span = warning.item_span;
+                let path = paths.get(&(span.start(), span.len())).cloned().flatten();
+                let file_start = prefix.map(|n| n.saturating_add(warning.span.start() as usize));
+                retained.push(Finding { warning, file: String::from(module.path()), path, file_start });
             }
         }
     }
@@ -156,7 +193,7 @@ pub fn warnings_in(
         let members = match next.item.kind() {
             ItemKind::Function(function) => {
                 if !next.item.is_async() {
-                    check_function(function, source, constants, &imported, is_more, silenced, &mut found);
+                    check_function(function, next.item.span(), source, constants, &imported, is_more, silenced, &mut found);
                 }
                 None
             }
@@ -176,6 +213,7 @@ pub fn warnings_in(
 
 fn check_function(
     function: Function<'_>,
+    item_span: Span,
     source: &SourceFile,
     constants: &BTreeSet<String>,
     imported: &BTreeSet<String>,
@@ -217,6 +255,7 @@ fn check_function(
                 found.push(Warning {
                     code: "always_true",
                     function: String::from(name),
+                    item_span,
                     clause: Some(index),
                     span: text.span(),
                     message: format!(
@@ -236,6 +275,7 @@ fn check_function(
                 found.push(Warning {
                     code: "unmet_requires",
                     function: String::from(name),
+                    item_span,
                     clause: Some(index),
                     span: text.span(),
                     message: format!(
@@ -252,6 +292,7 @@ fn check_function(
                 found.push(Warning {
                     code: "shadowed_constant",
                     function: String::from(name),
+                    item_span,
                     clause: Some(index),
                     span: text.span(),
                     message: format!(
@@ -268,6 +309,7 @@ fn check_function(
                 found.push(Warning {
                     code: "blind_equality",
                     function: String::from(name),
+                    item_span,
                     clause: Some(index),
                     span: text.span(),
                     message: format!(
@@ -283,6 +325,7 @@ fn check_function(
                 found.push(Warning {
                     code: "unqualified_constructor",
                     function: String::from(name),
+                    item_span,
                     clause: Some(index),
                     span: text.span(),
                     message: format!(
@@ -304,6 +347,7 @@ fn check_function(
         found.push(Warning {
             code: "io_without_always",
             function: String::from(name),
+            item_span,
             clause: None,
             span,
             message: format!(
@@ -325,6 +369,7 @@ fn check_function(
                 found.push(Warning {
                     code: "unmentioned_new",
                     function: String::from(name),
+                    item_span,
                     clause: None,
                     span,
                     message: format!(
@@ -347,6 +392,7 @@ fn check_function(
         found.push(Warning {
             code: "unmentioned_result",
             function: String::from(name),
+            item_span,
             clause: None,
             span,
             message: format!(

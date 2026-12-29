@@ -225,6 +225,14 @@ class ContractLint(JsonBase):
             self.assertIsNone(read(json.dumps(dict(valid, count=1, findings=[{**row, **bad}]))))
         repeated = dict(valid, count=2, findings=[row, row])
         self.assertEqual(read(json.dumps(repeated)), repeated)
+        for extra in (dict(path=None, file_start=None), dict(path="a::m::f", file_start=0),
+                      dict(path="a::m::f", file_start=3)):
+            report = dict(valid, count=1, findings=[dict(row, **extra)])
+            self.assertEqual(read(json.dumps(report)), report)
+        for bad in (dict(path="a::f"), dict(file_start=0), dict(path="a::", file_start=0),
+                    dict(path="b::f", file_start=0), dict(path=[], file_start=None),
+                    dict(path=None, file_start=False), dict(path=None, file_start=2)):
+            self.assertIsNone(read(json.dumps(dict(valid, count=1, findings=[dict(row, **bad)]))))
 
 
 class Page(JsonBase):

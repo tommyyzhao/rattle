@@ -160,6 +160,16 @@ index is zero-based within the function. Function-wide findings use null
 and the span of an anchor clause. Preserve repeated findings in order.
 Diagnostics can also appear in the human-readable warning stream.
 
+Newer v1 producers also emit `path` and `file_start` together. The first
+is the qualified declaration path matched by module and full item span,
+or null if no unique match was available. The second is the byte offset
+in the file read by the compiler. Use it with `length` on that same input
+snapshot. It equals `start` plus three if a UTF-8 byte-order mark was
+stripped, or `start` without a mark. It is null for in-memory edits and
+when preprocessing changed the remaining bytes. Treat missing fields as
+unknown. A source path and direct clause index do not identify an
+elaborated theorem or establish that the statement was proved.
+
 The compiler writes `OUTPUT.lints.json` on `theorem --lint-contracts
 --lint-contracts-json`, optionally with `--lint-contracts-more`. Each
 invocation collects its own report, including on a warm proof run. Lint

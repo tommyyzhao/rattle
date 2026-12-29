@@ -325,17 +325,23 @@ fn given_twice(krate: &str) -> String {
 fn write_lints(
     arguments: &Arguments<'_>,
     status: &str,
-    findings: &[(String, lints::Warning)],
+    findings: &[lints::Finding],
 ) -> Result<(), String> {
     use crate::contract_list::json::Object;
     let mut rows = Vec::new();
-    for (file, warning) in findings {
+    for finding in findings {
+        let warning = &finding.warning;
         let row = Object::new()
             .text("code", warning.code)
-            .text("file", file)
+            .text("file", &finding.file)
+            .text_or_null("path", finding.path.as_deref())
             .text("function", &warning.function)
             .number("start", warning.span.start() as usize)
             .number("length", warning.span.len() as usize);
+        let row = match finding.file_start {
+            Some(start) => row.number("file_start", start),
+            None => row.json("file_start", "null"),
+        };
         let row = match warning.clause {
             Some(index) => row.number("clause", index),
             None => row.json("clause", "null"),

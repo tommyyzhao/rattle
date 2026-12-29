@@ -69,6 +69,30 @@ quiet() {
 
 main='fn main() {}'
 
+# A buffer offset omits the UTF-8 BOM. Both functions have the same bare
+# name and two warnings share the first clause's span in each function.
+printf '\357\273\277// é😀\r\n' > "$work/app.rt"
+for i in 0 1; do
+  printf 'mod m%d { fn f(x: u8) -> u8 ensures {⊤} ensures {x ≡ x} { x } }\r\n' "$i" >> "$work/app.rt"
+done
+echo "$main" >> "$work/app.rt"
+theorem --lint-contracts --lint-contracts-more --lint-contracts-json 2> "$work/errors"
+python3 - "$work/app.rt" "$work/app.theorem.lints.json" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+raw = Path(sys.argv[1]).read_bytes()
+rows = json.loads(Path(sys.argv[2]).read_bytes())["findings"]
+assert len(rows) == 6
+for i, row in enumerate(rows):
+    assert row["function"] == "f" and row["path"] == f"app::m{i // 3}::f"
+    assert row["clause"] == (0, None, 1)[i % 3]
+    start = row["file_start"]
+    assert start == row["start"] + 3
+    assert raw[start:start + row["length"]].decode() == ("⊤", "⊤", "x ≡ x")[i % 3]
+PY
+
 # An ensures that is true of anything, and its twin that says something.
 warns always_true "fn f(x: u8) -> u8 ensures { result ≡ result } { x } $main"
 warns always_true "fn f(x: u8) -> u8 ensures { ⊤ } { x } $main"

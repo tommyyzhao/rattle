@@ -9450,6 +9450,16 @@ def _contract_lint_report(path, name, tests, mode, shown):
                 or not all(type(row.get(k)) is int and row[k] >= 0 for k in ("start", "length"))
                 or "clause" not in row):
             return None
+        # Older v1 producers emit neither field. A null means the producer
+        # could not establish this identity or map the buffer to file bytes.
+        if ("path" in row) != ("file_start" in row):
+            return None
+        owner, offset = row.get("path"), row.get("file_start")
+        if owner is not None and (not isinstance(owner, str) or not owner.startswith(name + "::")
+                                  or not owner[len(name) + 2:]):
+            return None
+        if offset is not None and (type(offset) is not int or offset - row["start"] not in (0, 3)):
+            return None
         if row["code"] in _CONTRACT_CLAUSE_LINTS:
             if type(row["clause"]) is not int or row["clause"] < 0:
                 return None

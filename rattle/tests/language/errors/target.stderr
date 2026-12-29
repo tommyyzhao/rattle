@@ -1,4 +1,4 @@
-error: this crate doesn't support `x86_64-linux`: its `#![targets(...)]` line doesn't list it. If the crate can be built for it, write `#![targets("x86_64-linux", "x86_64-windows")]`
+error: this crate doesn't support `x86_64-linux`: its `#![targets(...)]` line doesn't list it. If the crate can be built for this target, add `"x86_64-linux"` to the list
  --> target.rt:1:1
   |
 1 | // Copyright 2026 Anthropic PBC

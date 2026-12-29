@@ -1,17 +1,12 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
 
-//! How long each item is and where each label stands. It is a search: writing checks every length
-//! and distance.
-//!
-//! Every jump starts near. A jump whose distance fits a byte is made short, which only brings
-//! places closer together.
+//! Start with one word per conditional branch. A branch outside the signed 19-bit
+//! word range needs an inverted condition followed by an unconditional branch.
 
 ghost { from Rattle.x64_asm.specs.Fine use Fine };
 ghost { from Rattle.x64_asm.specs.TheConstants use LABELS };
 ghost { from Rattle.x64_assemble.specs.View use is_placed };
-ghost { from RattleLemmas.Tests use Passes as T };
-ghost { from RattleLemmas.Widths use FitsSigned as SFits, w8 };
 
 use ids::Label;
 use x64_asm::{Code, ITEMS, Item, LABELS};
@@ -33,12 +28,8 @@ pub struct Places {
     pub len: u32,
 }
 
-const SHORT: ItemSize = ItemSize {
-    len: 2,
-    short: true,
-};
-
-const MAX_ROUNDS: u32 = 0;
+const REACH: i64 = 1 << 20;
+const MAX_ROUNDS: usize = 5;
 
 impl Places {
     /// Whether the label is one of the function's, within its bytes.
@@ -48,27 +39,7 @@ impl Places {
     {
         (label.id as usize) < self.nlabels && self.labels[label.id as usize] <= self.len
     }
-
-    /// Whether a jump from `start` to `end` would reach the label if it were short.
-    fn reaches(&self, start: u32, end: u32, to: Label) -> bool
-        requires { (to.id < LABELS) × (start < 2 ^ 31) }
-    {
-        let target = self.labels[to.id as usize] as i64;
-        if target >= end as i64 {
-            is_short(target - end as i64)
-        } else {
-            is_short(target - (start as i64 + 2))
-        }
-    }
 }
-
-pub fn is_short(distance: i64) -> bool
-    ensures { T result → SFits w8 distance }
-{
-    -128 <= distance && distance <= 127
-}
-
-const LEA_LEN: usize = 4;
 
 fn near_len(item: &Item) -> usize
     ensures { result ≤ 15 }
@@ -81,7 +52,7 @@ fn near_len(item: &Item) -> usize
         Item::Here { .. } => 0,
         Item::Jmp { .. } | Item::Call { .. } | Item::Tail { .. } => 4,
         Item::Jcc { .. } => 4,
-        Item::AddrOf { .. } | Item::Address { .. } => LEA_LEN,
+        Item::AddrOf { .. } | Item::Address { .. } => 4,
         Item::Entry { .. } | Item::CallVia { .. } => 4,
     }
 }
@@ -94,7 +65,7 @@ fn measure(code: &Code, p: &mut Places)
     for k in 0..code.nitems {
         p.sizes[k] = ItemSize {
             len: near_len(&code.items[k]) as u8,
-            short: false,
+            short: matches!(code.items[k], Item::Jcc { .. }),
         };
     }
 }
@@ -114,8 +85,8 @@ fn place(code: &Code, p: &mut Places)
     p.len = at;
 }
 
-/// Answers whether any jump became short. Distances are judged on the places as they were.
-fn shrink(code: &Code, p: &mut Places) -> bool
+/// Use the old sizes throughout the pass so both ends refer to the same layout.
+fn widen(code: &Code, p: &mut Places, all: bool) -> bool
     requires { Fine code.now }
     ensures { p.new.nlabels ≡ p.old.nlabels }
 {
@@ -123,16 +94,14 @@ fn shrink(code: &Code, p: &mut Places) -> bool
     let mut at = 0;
     for k in 0..code.nitems {
         let size = p.sizes[k];
-        let end = at + size.len as u32;
-        let shorter = match code.items[k] {
-            Item::Jmp { to } | Item::Jcc { to, .. } => !size.short && p.reaches(at, end, to),
-            _ => false,
-        };
-        if shorter {
-            p.sizes[k] = SHORT;
-            changed = true;
+        if size.short && let Item::Jcc { to, .. } = code.items[k] {
+            let by = p.labels[to.id as usize] as i64 - at as i64;
+            if all || by < -REACH || by >= REACH {
+                p.sizes[k] = ItemSize { len: 8, short: false };
+                changed = true;
+            }
         }
-        at = end;
+        at += size.len as u32;
     }
     changed
 }
@@ -143,9 +112,14 @@ pub fn search(code: &Code, p: &mut Places)
 {
     measure(code, p);
     place(code, p);
-    let mut round = 0;
-    while round < MAX_ROUNDS && shrink(code, p) {
+    if (p.len as i64) < REACH {
+        return;
+    }
+    // Bound the cost of a cascade. On the last pass use two words for every remaining Jcc.
+    for round in 0..MAX_ROUNDS {
+        if !widen(code, p, round + 1 == MAX_ROUNDS) {
+            break;
+        }
         place(code, p);
-        round += 1;
     }
 }

@@ -15,7 +15,7 @@ ghost { from Rattle.parts.specs.Lay use little };
 ghost { from Rattle.x64_asm.specs.Fine use Below, Fine };
 ghost { from Rattle.x64_asm.specs.TheConstants use LABELS };
 ghost {
-  from Rattle.x64_assemble.specs.View use Ended, EndedAt, Reached, Writes, label_at, piece_of
+  from Rattle.x64_assemble.specs.View use Ended, EndedAt, Writes, label_at, piece_of
 };
 ghost { from Rattle.x64_assemble_theory.specs.Assembled use Spelled };
 ghost { from RattleLemmas.Lists use overwrite as sets };
@@ -27,7 +27,7 @@ use image::{Image, Placed, put32};
 use places::Places;
 use refusal::{Outcome, Refusal, Table};
 use support::word;
-use x64::{Inst, Rel};
+use x64::Inst;
 use x64_asm::{Code, Item};
 
 /// A distance within the code or a frame has 31 bits.
@@ -71,23 +71,6 @@ fn distance(p: &Places, end: u32, to: Label) -> i64
     p.labels[to.id as usize] as i64 - end as i64
 }
 
-/// How a jump that ends at `end` reaches its label.
-fn reach_of(p: &Places, short: bool, end: u32, label: Label) -> Option<Rel>
-    requires {
-        (label.id < LABELS) × (p.now.nlabels ≤ LABELS) × (end ≤ p.now.len) × (p.now.len < 2 ^ 31)
-    }
-    ensures { Reached p.now end label.id result }
-{
-    let by = distance(p, end, label);
-    if !p.is_placed(label) || (short && !places::is_short(by)) {
-        None
-    } else if short {
-        Some(Rel::Short { by: by as i8 })
-    } else {
-        Some(Rel::Near { by: by as i32 })
-    }
-}
-
 /// Writes the item at `at`. The places say that it ends at `end`, from the function's start.
 fn item(p: &Places, item: &Item, short: bool, end: u32, bytes: &mut [u8], at: usize) -> Wrote
     requires labels_below { Below p.now.nlabels item.now }
@@ -111,8 +94,14 @@ fn item(p: &Places, item: &Item, short: bool, end: u32, bytes: &mut [u8], at: us
         }
         Item::Jmp { to } => branch(p, *to, 0x1400_0000, 26, 0, end, bytes, at),
         Item::Jcc { cond, to } => {
-            let word = 0x5400_0000 | x64_encode::condition(*cond);
-            branch(p, *to, word, 19, 5, end, bytes, at)
+            let condition = x64_encode::condition(*cond);
+            if short {
+                branch(p, *to, 0x5400_0000 | condition, 19, 5, end, bytes, at)
+            } else {
+                // Skip B on the opposite condition. B counts from its own address.
+                put32(bytes, at, 0x5400_0040 | (condition ^ 1));
+                branch(p, *to, 0x1400_0000, 26, 0, end, bytes, at + 4)
+            }
         }
         Item::AddrOf { dst, label } => {
             if !p.is_placed(*label) {

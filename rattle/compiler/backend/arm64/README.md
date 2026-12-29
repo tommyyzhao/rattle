@@ -36,6 +36,14 @@ The assembler in `over/compiler/backend/x86/assembler` writes A64, and is proved
 
 These are tests, and no proof.
 
+- **Local branches on Apple Silicon.** With the native compiler and source layer
+  built, run `rattle/compiler/backend/arm64/tests/local_branches.sh`. The test
+  passes synthetic items through the optimizer's label checks and assembler.
+  It checks emitted words at both limits of a conditional branch and just
+  beyond them, where the opposite condition skips a longer jump. It also
+  checks cascades where expanding one branch changes another's reach.
+  The unconditional jump still has a signed 26-bit word displacement.
+
 - **Carry after floating comparisons on Apple Silicon.** With the native compiler and
   its source layer built, run `rattle/compiler/backend/arm64/tests/float_carry.sh` from
   the repository root. The test feeds synthetic lines through flag liveness, fusion

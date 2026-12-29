@@ -1,0 +1,98 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Assemble local labels with the optimizing backend, including the limits of B.cond.
+mod verify;
+
+use ids::{FnId, Label};
+use image::Image;
+use refusal::Outcome;
+use x64::{Cond, Inst};
+use x64_asm::{Code, Item, LABELS};
+use x64_assemble::places::Places;
+
+const A: Label = Label { id: 0 };
+const B: Label = Label { id: 1 };
+const PAUSE: Item = Item::Inst { inst: Inst::Pause };
+const REACH: usize = 1 << 18; // words
+
+fn word(bytes: &[u8], index: usize) -> u32 {
+    let at = 16 + 4 * index;
+    u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+}
+
+#[unconfined]
+fn check(code: &Code, words: usize) -> Vec<u8> {
+    // Like the optimizer's worker, allocate the large, zero-valid tables off the stack.
+    let mut places: Vec<Places> = unsafe { Vec::one_zeroed() };
+    let mut images: Vec<Image> = unsafe { Vec::one_zeroed() };
+    let mut defined: Vec<[bool; LABELS]> = unsafe { Vec::one_zeroed() };
+    assert!(verify::is_well_formed(code, &mut defined[0], false));
+    images[0].len = 1;
+    let mut bytes = vec![0; 16 + 4 * words + x64_encode::MAX_LENGTH];
+    let outcome = x64_assemble::assemble(code, FnId { id: 0 }, &mut places[0], &mut bytes, &mut images[0]);
+    assert!(matches!(outcome, Outcome::Ok));
+    assert!(images[0].placed[0].at == 16 && images[0].len == 16 + 4 * words);
+    bytes
+}
+
+#[unconfined]
+fn main() {
+    let mut codes: Vec<Code> = unsafe { Vec::one_zeroed() };
+    let code = &mut codes[0];
+    code.nlabels = 3;
+    code.nitems = 6;
+    code.items[0] = Item::Here { label: A };
+    code.items[1] = Item::Jcc { cond: Cond::E, to: B };
+    code.items[2] = Item::Jmp { to: A };
+    code.items[3] = Item::Here { label: B };
+    code.items[4] = Item::Here { label: Label { id: 2 } };
+    code.items[5] = PAUSE;
+    let bytes = check(code, 3);
+    assert!(word(&bytes, 0) == 0x5400_0040);
+    assert!(word(&bytes, 1) == 0x17FF_FFFF);
+    assert!(word(&bytes, 2) == 0xD503_203F);
+
+    code.nlabels = 1;
+    for i in 1..REACH + 4 {
+        code.items[i] = PAUSE;
+    }
+    code.items[0] = Item::Jcc { cond: Cond::E, to: A };
+    code.items[REACH - 1] = Item::Here { label: A };
+    code.nitems = REACH + 1;
+    assert!(word(&check(code, REACH), 0) == 0x547F_FFE0);
+    code.items[REACH - 1] = PAUSE;
+    code.items[REACH] = Item::Here { label: A };
+    code.nitems += 1;
+    let forward = check(code, REACH + 2);
+    assert!(word(&forward, 0) == 0x5400_0041 && word(&forward, 1) == 0x1404_0000);
+
+    code.items[0] = Item::Here { label: A };
+    code.items[REACH] = PAUSE;
+    code.items[REACH + 1] = Item::Jcc { cond: Cond::Ne, to: A };
+    assert!(word(&check(code, REACH + 1), REACH) == 0x5480_0001);
+    code.items[REACH + 1] = PAUSE;
+    code.items[REACH + 2] = Item::Jcc { cond: Cond::Ne, to: A };
+    code.nitems += 1;
+    let back = check(code, REACH + 3);
+    assert!(word(&back, REACH + 1) == 0x5400_0040 && word(&back, REACH + 2) == 0x17FB_FFFE);
+
+    // Each expansion puts the previous jump one word out of range. The six-jump
+    // case goes beyond the pass limit. Each final B spans exactly REACH words.
+    for count in [2, 6] {
+        code.nlabels = count;
+        code.nitems = REACH + 2 * count;
+        for k in 0..code.nitems {
+            code.items[k] = PAUSE;
+        }
+        for k in 0..count {
+            let label = Label { id: k as u32 };
+            code.items[k] = Item::Jcc { cond: Cond::E, to: label };
+            code.items[REACH + 1 - count + 3 * k] = Item::Here { label };
+        }
+        let jumps = check(code, code.nitems);
+        for k in 0..count {
+            assert!(word(&jumps, 2 * k) == 0x5400_0041);
+            assert!(word(&jumps, 2 * k + 1) == 0x1404_0000);
+        }
+    }
+    println!("local ARM64 branch encodings passed");
+}

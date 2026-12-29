@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 """Check target reporting and executable output with the native macOS compiler."""
+import json
 import os
 from pathlib import Path
 import struct
@@ -33,6 +34,23 @@ for line in (here / "seed/crates.txt").read_text().splitlines():
         break
 
 with tempfile.TemporaryDirectory() as work:
+    # The front end can list contracts for targets that this backend cannot link.
+    library = Path(work) / "lib.rs"
+    report = Path(work) / "contracts.jsonl"
+    systems = {"aarch64-macos": "macos", "x86_64-linux": "linux", "x86_64-windows": "windows"}
+    library.write_text("".join(f'#[cfg(target_os="{system}")] mod {system};\n' for system in systems.values()))
+    for system in systems.values():
+        (library.parent / f"{system}.rs").write_text('unsafe extern "C" { fn f(); }\n')
+    for target, system in systems.items():
+        report.unlink(missing_ok=True)
+        subprocess.run([compiler, "contract-list", "--target", target, "--crate-name", "core",
+                        "--library-crates", "core", "--output", report, library], cwd=tree, check=True, timeout=15)
+        rows = [json.loads(line) for line in report.read_text().splitlines()]
+        paths = [r["path"] for r in rows if r["reason"] == "function"]
+        if rows[0]["target"] != target or paths != [f"core::{system}::f"]:
+            raise ValueError(f"{target}: contract-list reported {rows[0]['target']} and selected {paths}")
+    print("contract targets and cfg-selected declarations agree")
+
     root = Path(work) / "main.rs"
     root.write_text('fn main() { println!("{} {}", cfg!(target_arch = "aarch64"), cfg!(target_os = "macos")); }')
     app = Path(work) / "app"

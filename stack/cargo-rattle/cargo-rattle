@@ -10531,9 +10531,8 @@ def _bb_name(term):
 
 
 def _bb_read(notes):
-    """(values, caveat, zero) from the notes of a goal: values is [(prover's term, user's name, group, number)]
-    in the order printed; caveat says what makes them a weaker claim, or is None; zero is whether the tactic
-    said that every atom that it does not list is 0. (None, None, False) if no tactic printed values."""
+    """Return named values in print order, the tactic's caveat and whether argument bindings are unambiguous.
+    Each value is (prover's term, user's name, group, number)."""
     start, taking = None, False
     for i, note in enumerate(notes):
         if _BB_TAKE.match(note) and "the hypotheses hold, and the goal fails" in note:
@@ -10548,19 +10547,20 @@ def _bb_read(notes):
     tail = " ".join(notes[start:]).split("long terms are shown computed here")[0]
     if taking:
         tail = tail.split(": the hypotheses hold")[0]
-    seen, out = set(), []
+    seen, rejected = {}, set()
     for term, value in _BB_PAIR.findall(tail):
-        # The same display name can denote an argument and a later step.
-        # Losing the argument here can make replay default it to zero.
+        # Compare full terms. A step can share an argument's display name.
         term = term.strip()
         number, named = _bb_value(value), _bb_name(term)
+        argument = re.fullmatch(r"known\.args\.[\w.'-]+", term)
+        if argument and (number is None or named is None or (term in seen and seen[term][3] != number)):
+            rejected.add(term)
         if number is None or named is None or term in seen:
             continue
-        seen.add(term)
-        out.append((term, named[1], named[0], number))
+        seen[term] = (term, named[1], named[0], number)
+    out = [row for term, row in seen.items() if term not in rejected]
     caveat = next((why for words, why in _BB_CAVEAT if any(words in n for n in notes[start:])), None)
-    zero = "0 for every other atom" in tail or "at 0 for every atom" in tail
-    return out, caveat, zero
+    return out, caveat, not rejected
 
 
 # --- a clause of the contract, computed on numbers (a small piece of AnTT: if anything is not in it, it says "I can't")
@@ -10905,7 +10905,7 @@ class BrokenBy:
         """The `broken_by` entry for one goal (a dict), or None."""
         if not self.enabled or goal.get("status") == "timed_out":
             return None
-        values, caveat, zero = _bb_read(goal["notes"])
+        values, caveat, unambiguous = _bb_read(goal["notes"])
         if not values:
             return None
         shown = [{"name": n, "value": str(v), "prover": term, "group": g} for term, n, g, v in values]
@@ -10917,17 +10917,17 @@ class BrokenBy:
         what = _bb_what(goal["name"], goal["message"])
         entry = {"how": "fits", "function": function, "place": _bb_place(file, line), "what": what,
                  "values": shown, "caveat": caveat, "ran": None, "claim": None}
-        ran = self.run(crate, function, declaration_at, goal, file, values, zero)
+        ran = self.run(crate, function, declaration_at, goal, file, values) if unambiguous else None
         if ran is not None:
             entry["how"], entry["ran"] = "ran", ran
-        else:
+        elif unambiguous:
             entry["claim"] = _bb_claim(goal["message"], values)
         entry["values"].sort(key=rank)
         entry["text"] = self.say(entry)
         return entry
 
     # -- (a) the run
-    def run(self, crate, function, declaration_at, goal, file, values, zero):
+    def run(self, crate, function, declaration_at, goal, file, values):
         if not self.may_run:
             return None  # `prove` never starts the code of a package by itself
         if goal["name"] != "returns" and not goal["name"].startswith("returns-"):
@@ -10938,21 +10938,23 @@ class BrokenBy:
         if sig is None or sig[0] != function or crate is None:
             return None
         name, params, result = sig
-        known = {}
-        for _, n, g, v in values:
-            if g == "arg":
-                known.setdefault(n.rpartition(".")[0] if n.endswith((".old", ".now")) else n, v)
+        # A zero default covers the tactic's atoms. It does not identify
+        # which parameters were atoms. Require each input by its full name.
+        known = {term: v for term, _, group, v in values if group == "arg"}
         call = {}
         for param, kind, is_mut in params:
-            number = known.get(param)
-            if number is None:
-                number = 0 if zero else None
+            term = "known.args." + param
+            number = known.pop(term + (".old" if is_mut else ""), None)
+            if is_mut:
+                known.pop(term + ".new", None)  # post-state, never an input
             if number is None or (kind == "bool" and number not in (0, 1)):
                 return None
             low, high = (0, 1) if kind == "bool" else _BB_INTS[kind]
             if not low <= number <= high:
                 return None
             call[param] = number
+        if known:
+            return None  # extra argument or an unexpected projection
         env = {}
         for param, kind, is_mut in params:
             if kind in _BB_INTS and _BB_INTS[kind][0] == 0:     # a signed number is a ℤ in a clause: not computed

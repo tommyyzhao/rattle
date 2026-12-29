@@ -99,6 +99,13 @@ on them. The build checks each index, sum, division and shift as it runs, so on 
 `outcome` is `"panicked"`, and `returned`, `clause` and `holds` are `null`.
 When `holds` is `true` the values are no run of the program: the facts lack something that the code never does.
 
+Replay requires an explicit value for each input in the tactic notes. A scalar uses `known.args.x` and
+a mutable argument uses `known.args.x.old`. Its `.new` value describes the post-state. A blanket zero
+default cannot establish which parameters the tactic considered. Conflicting bindings, unreadable
+argument values, extra arguments and unexpected projections prevent replay. Identical repetitions
+are harmless. The reader omits conflicting terms from `values`. When no named values remain,
+`broken_by` is null. The original notes remain available on the goal.
+
 ## The last line
 
 This fork adds an optional `resource_limit` object in version 1. For a driver wall timeout it gives

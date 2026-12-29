@@ -97,7 +97,7 @@ class Reading(unittest.TestCase):
             for function, goal in goals_of(case):
                 with self.subTest(case=case, goal=goal["name"]):
                     wanted = VALUES[case][goal["name"]]
-                    values, caveat, zero = cargo_rattle._bb_read(goal["notes"])
+                    values, _, _ = cargo_rattle._bb_read(goal["notes"])
                     if wanted is None:
                         self.assertFalse(values)
                         continue
@@ -111,7 +111,7 @@ class Reading(unittest.TestCase):
         for case, wanted in (("omega-c12", [("v.len()", 0)]),
                              ("omega-c09", [("hi", 1), ("now.hi", 1), ("v.len()", 1), ("key", 1)])):
             note = (FIXTURES / (case + ".txt")).read_text(encoding="utf-8").strip()
-            values, caveat, zero = cargo_rattle._bb_read([note])
+            values, caveat, _ = cargo_rattle._bb_read([note])
             self.assertEqual([(n, v) for _, n, _, v in values], wanted)
             self.assertIn("did not read", caveat)
 
@@ -409,6 +409,62 @@ class Runs(Setup):
 
 
 class Json(Setup):
+    def test_replay_requires_unambiguous_inputs_even_with_a_zero_default(self):
+        arg = "`known.args.a` = `1`"
+        other = "`known.args.a` = `2`"
+        old = "`known.args.x.old` = `0`"
+        now = "`known.args.x.now` = `3`"
+        for case, atom, replacement in (
+            ("c06-sum3", arg, arg + ", " + other),
+            ("c06-sum3", arg, other + ", " + arg),
+            ("c06-sum3", arg, "`known.args.a` = `record {}`"),
+            ("c06-sum3", arg, arg + ", `known.args.a` = `record {}`"),
+            ("c06-sum3", arg, arg + ", `known.args.a.field` = `2`"),
+            ("c06-sum3", arg, "`known.if-check.a` = `1`"),
+            ("c06-sum3", arg, arg + ", `known.args.extra` = `0`"),
+            ("c06-sum3", arg, "`known.args.a.old` = `1`"),
+            ("c07-bump", old, old + ", " + now),
+            ("c07-bump", old, now + ", " + old),
+            ("c07-bump", old, now),
+        ):
+            with self.subTest(replacement=replacement):
+                text = text_of(case).replace(atom, replacement + ", 0 for every other atom")
+                self.lib(case, text)
+                probe = self.probe("2\n")
+                status, out, err = self.json()
+                self.assertEqual(status, 101, err)
+                goal, = [g for g in lines_of(out) if g["reason"] == "goal"]
+                self.assertEqual(probe.calls, [])
+                by = goal["broken_by"]
+                self.assertEqual(by["how"], "fits")
+                self.assertIsNone(by["ran"])
+                if replacement in (arg + ", " + other, other + ", " + arg):
+                    self.assertNotIn("known.args.a", [v["prover"] for v in by["values"]])
+
+    def test_replay_accepts_reordered_arguments_and_equal_repetitions(self):
+        values = "`known.args.a` = `1`, `known.args.b` = `0`, `known.args.c` = `0`"
+        a, b, c = values.split(", ")
+        self.assertIn(values, text_of("c06-sum3"))
+        order = (c, a, b, a, "`known.args.a + known.args.b` = `1`")
+        self.lib("c06-sum3", text_of("c06-sum3").replace(values, ", ".join(order)))
+        self.probe("2\n")
+        status, out, err = self.json()
+        self.assertEqual(status, 101, err)
+        goal, = [g for g in lines_of(out) if g["reason"] == "goal"]
+        self.assertEqual(goal["broken_by"]["ran"]["call"], "sum3(1, 0, 0)")
+
+    def test_replay_binds_signed_minimum_and_boolean_in_signature_order(self):
+        text = text_of("c06-sum3")
+        text = text.replace("`known.args.c` = `0`", "`known.args.c` = `RattleIntegers.Integer.negsuc 9223372036854775807`")
+        self.lib("c06-sum3", text)
+        self.probe("2\n")
+        sig = ("sum3", [("c", "i64", False), ("a", "bool", False), ("b", "u8", False)], "u16")
+        with mock.patch.object(cargo_rattle, "_bb_signature", return_value=sig):
+            status, out, err = self.json()
+        self.assertEqual(status, 101, err)
+        goal, = [g for g in lines_of(out) if g["reason"] == "goal"]
+        self.assertEqual(goal["broken_by"]["ran"]["call"], "sum3(-9223372036854775808, true, 0)")
+
     def test_replay_uses_the_argument_even_when_a_step_has_the_same_name(self):
         arg = "`known.args.a` = `1`"
         step = "`known.if-check.a` = `7`"
@@ -502,8 +558,8 @@ class Controls(Setup):
         probe = self.probe("0\n")
         real = cargo_rattle.BrokenBy.run
 
-        def run_any(self, crate, function, declaration_at, goal, file, values, zero):
-            return real(self, crate, function, declaration_at, dict(goal, name="returns"), file, values, zero)
+        def run_any(self, crate, function, declaration_at, goal, file, values):
+            return real(self, crate, function, declaration_at, dict(goal, name="returns"), file, values)
         with mock.patch.object(cargo_rattle.BrokenBy, "run", run_any):
             self.human()
         self.assertNotEqual(probe.calls, [])

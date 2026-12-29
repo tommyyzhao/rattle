@@ -101,6 +101,10 @@ This gives the facade workspace-relative dependency paths while AnTT keeps
 its own workspace settings. With paths outside the workspace Cargo can
 assign different crate identifiers in different checkouts, even with
 source location trimming.
+The driver sets `SOURCE_DATE_EPOCH=0` for Cargo and its children. This
+fixes the C date and time in mimalloc's version string at the Unix epoch.
+Use a fresh target directory after upgrading the driver. Cargo can reuse
+an older mimalloc archive when only the environment changes.
 Record `rustc -vV` and `cargo -V` from `antt-link`, the SDK and linker,
 the checkout path, the seed and library hashes and any build overrides.
 In each prepared arm64 tree run the following from `port-macos` with
@@ -135,7 +139,8 @@ neither proof status nor equality of final theorem statements.
 ## Tests
 
 - `python3 test-build-antt.py` uses a small offline Cargo project on
-  macOS to check dependency edits, redirected output and a missing lockfile.
+  macOS to check dependency edits, redirected output, Clang timestamps,
+  independent checkout paths and a missing lockfile.
 - On Apple Silicon, `python3 test-rate.py` compares the two native Rattle
   generators with an independent Rust `u128` implementation and Python
   integer arithmetic over 183,377 triples. [The guard](examples/rate/guard.rt)

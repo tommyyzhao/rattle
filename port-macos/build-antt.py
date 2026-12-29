@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Build the native checker and print the dylib that Cargo actually reported."""
 import json
+import os
 from pathlib import Path
 import subprocess
 
@@ -19,7 +20,10 @@ def main():
         "--message-format=json-render-diagnostics", "--quiet", "--",
         "-C", f"link-arg=-Wl,-install_name,@executable_path/{name}",
     ]
-    output = subprocess.check_output(command, cwd=root)
+    # mimalloc v2 compiles __DATE__ and __TIME__ into its version string.
+    # Give Clang the same epoch in both builds, even on different days.
+    env = dict(os.environ, SOURCE_DATE_EPOCH="0")
+    output = subprocess.check_output(command, cwd=root, env=env)
     libraries = []
     for line in output.splitlines():
         event = json.loads(line)

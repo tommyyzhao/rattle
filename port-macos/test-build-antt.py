@@ -32,6 +32,16 @@ class BuildChecker(unittest.TestCase):
                 '[workspace]\nexclude = ["facade"]\n')
             (dep / "Cargo.toml").write_text(
                 '[package]\nname = "facade"\nversion = "0.1.0"\nedition = "2024"\n[workspace]\n')
+            # Exercise the C preprocessor that supplies mimalloc's version date.
+            (dep / "clock.c").write_text('__DATE__ " " __TIME__\n')
+            (dep / "build.rs").write_text(
+                'fn main() {\n'
+                '    let out = std::process::Command::new("clang")\n'
+                '        .args(["-E", "-P", "clock.c"]).output().unwrap();\n'
+                '    assert!(out.status.success());\n'
+                '    assert_eq!(String::from_utf8(out.stdout).unwrap().trim(),\n'
+                '               r#""Jan  1 1970" " " "00:00:00""#);\n'
+                '}\n')
             (crate / "src/lib.rs").write_text(
                 '#[unsafe(no_mangle)] pub extern "C" fn sample(x: i32) -> i32 { facade::sample(x) }\n')
             source = dep / "src/lib.rs"
@@ -57,7 +67,8 @@ class BuildChecker(unittest.TestCase):
             shutil.copytree(crate, other / "antt-link", symlinks=True)
             shutil.copytree(dep, other / "dependency")
             shutil.copyfile(driver, other / driver.name)
-            independent = dict(env, CARGO_TARGET_DIR=str(other / "empty target"))
+            independent = dict(env, CARGO_TARGET_DIR=str(other / "empty target"),
+                               SOURCE_DATE_EPOCH="86400")
             path = subprocess.check_output([sys.executable, other / driver.name], env=independent, text=True)
             rebuilt = Path(path.strip())
             self.assertTrue(rebuilt.is_relative_to(other))

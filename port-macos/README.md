@@ -236,7 +236,11 @@ or establish semantic equivalence. Verify the tool inputs separately.
   outside the native port's supported scope.
 - `python3 check-o3.py programs/linux/signals` waits for the fixture's exact
   readiness line before sending TERM. Each generator must exit normally with
-  status 15. Run `python3 test-signal-runner.py` for the protocol controls.
+  status 15. The runner drains both pipes under one deadline, rejects extra
+  output and retains the last 100 unexpected bytes per stream for diagnosis.
+  This checks the observed exit status. A program that exits with 15 on its
+  own just as TERM arrives could also pass. Run `python3 test-signal-runner.py`
+  for the protocol controls.
 - `samples-mac.sh` compares the programs in `tests/first_programs` with their expected output.
 - `python3 differ.py [SUBSTRING]` compares the macOS and Linux builds from
   `build.sh`. It requires Docker and a `rattle-builder-amd64` image with

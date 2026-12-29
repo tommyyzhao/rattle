@@ -28,9 +28,18 @@ def program():
         lines.extend([f"fn {label}() {{",
                       f"    let slots = [AtomicU{width}::new(90), AtomicU{width}::new({high}), AtomicU{width}::new(165)];"])
         value = high
-        for current, new in ((1, 0), (high, maximum), (maximum, maximum), (maximum, 0)):
+        # Each tuple gives the source expression, its independently expected
+        # value and the replacement. After reset, the cell is zero but the
+        # returned value is still MAX. Use it to start two failed attempts.
+        attempts = [
+            ("1", 1, 0), (str(high), high, maximum),
+            (str(maximum), maximum, maximum), (str(maximum), maximum, 0),
+            ("old", maximum, high), (f"old ^ {high}", high, maximum),
+            ("old", 0, high), ("old", 0, maximum), ("old", high, 0),
+        ]
+        for expression, current, new in attempts:
             lines.extend([
-                f"    let result = slots[1].compare_exchange({current}, {new}, Ordering::{success}, Ordering::{failure});",
+                f"    let result = slots[1].compare_exchange({expression}, {new}, Ordering::{success}, Ordering::{failure});",
                 "    let (ok, old) = match result { Ok(x) => (true, x), Err(x) => (false, x) };",
                 f'    println!("{label} {{}} {{}} {{}} {{}} {{}}", ok, old as u64, slots[0].load(Ordering::Acquire) as u64,',
                 "        slots[1].load(Ordering::Acquire) as u64, slots[2].load(Ordering::Acquire) as u64);",

@@ -95,7 +95,10 @@ optimized with the proved generator). All three Rattle builds skip program proof
 For each unsigned width from 8 through 64 bits, the test pairs all five
 success orderings with each of Relaxed, Acquire and SeqCst on failure.
 It checks a top-bit mismatch, a successful replacement, a successful
-same-value write and a reset. Each check includes the returned variant,
+same-value write and a reset. Five more calls use the previous return
+value to build the next comparison. Two consecutive failures precede a
+successful update. Reusing the old value then fails, and retrying with
+the newly observed high-bit value succeeds. Each check includes the returned variant,
 the full old value, the new value and both adjacent words. Separate compiler
 invocations must reject Release and AcqRel as literal failure orderings.
 

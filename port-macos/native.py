@@ -148,6 +148,16 @@ def input_hash(path, *, optional=False, refresh=False, sources=None):
     digests[path] = key, digest
     return digest
 
+def compiler_identity():
+    # The native compiler loads this checker via @executable_path. It is
+    # independent of any --image library linked into the output program.
+    checker = os.path.join(os.path.dirname(compiler), "libantt_link.dylib")
+    try:
+        checker_hash = input_hash(checker)
+    except FileNotFoundError:
+        checker_hash = None  # Standalone compiler.
+    return input_hash(compiler), checker_hash
+
 def run(name, step, *options, codegen=None, sources=None):
     """With `codegen`, the step writes that file too."""
     to, root = f"{out}/{name}.{step}", crates[name][0]
@@ -163,7 +173,7 @@ def run(name, step, *options, codegen=None, sources=None):
     words = [target, mode + [o.replace(out, "") for o in options], bool(codegen)]
     def inputs(scan=None):
         files = [digest for p in reads if (digest := input_hash(p, optional=True, sources=scan)) is not None]
-        return hashlib.sha256(repr([words, input_hash(compiler), files]).encode()).hexdigest()
+        return hashlib.sha256(repr([words, compiler_identity(), files]).encode()).hexdigest()
     def outputs(): return "".join("\n" + input_hash(f, refresh=True) for f in made)
     def changed(what):
         print(f"{name} {step}: inputs changed during build ({what}), retry", file=sys.stderr)
@@ -175,8 +185,8 @@ def run(name, step, *options, codegen=None, sources=None):
             if not scan.unchanged():
                 changed(crate)
                 return False
-        if input_hash(compiler) != compiler_hash:
-            changed("compiler")
+        if compiler_identity() != initial_compiler:
+            changed("compiler or checker")
             return False
         return True
     before = inputs(sources)
@@ -219,7 +229,10 @@ def interfaces(name):
     return [w for d in crates[name][1:] for w in ("--interface", f"{out}/{d}.interface", "--codegen-interface", f"{out}/{d}.codegen-interface")]
 
 # One `interface` step can write both interfaces. An older seed doesn't know the option, and takes a step for each.
+initial_compiler = compiler_identity()
 usage = subprocess.run([compiler, "--help"], capture_output=True, text=True)
+if compiler_identity() != initial_compiler:
+    sys.exit("compiler or checker changed during --help, retry")
 writes_both = "--codegen-output" in usage.stdout + usage.stderr
 
 def after(name, steps, sources):
@@ -231,7 +244,6 @@ def after(name, steps, sources):
             sources=sources, codegen=f"{out}/{name}.codegen-interface" if step == "interface" and writes_both else None)
 
 started = time.time()
-compiler_hash = input_hash(compiler)
 source_sets = {name: Sources() for name in order}
 with ThreadPoolExecutor(jobs) as pool:
     objects = []

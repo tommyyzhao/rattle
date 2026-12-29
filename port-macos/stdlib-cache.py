@@ -34,7 +34,12 @@ def inputs():
     files = sorted(os.path.join(root, name)
                    for root, _, names in os.walk("library", onerror=scan_error, followlinks=True)
                    for name in names if name.endswith((".rt", ".rs")))
-    return digest((common, stamp(__file__), stamp(compiler), stamp(manifest),
+    # @executable_path follows the real compiler, even through a symlink.
+    try:
+        checker = stamp(compiler.resolve().with_name("libantt_link.dylib"))
+    except FileNotFoundError:
+        checker = None  # Standalone compiler.
+    return digest((common, stamp(__file__), stamp(compiler), checker, stamp(manifest),
                    [(path, stamp(path)) for path in files]))
 
 

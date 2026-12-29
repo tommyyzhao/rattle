@@ -10,6 +10,8 @@ from pathlib import Path
 import os, sys
 args = sys.argv
 if "--help" in args:
+    if os.getenv("EDIT_DURING_HELP"):
+        Path(__file__).with_name("libantt_link.dylib").write_bytes(b"other")
     print("--codegen-output")
     sys.exit()
 step = args[1]
@@ -20,6 +22,8 @@ if step == "link":
     to.write_bytes(Path(args[-1]).read_bytes())
     if os.getenv("EDIT_LINK_INPUT"):
         Path(args[-1]).write_bytes(b"other")
+    if os.getenv("EDIT_CHECKER"):
+        Path(__file__).with_name("libantt_link.dylib").write_bytes(b"second")
 elif step == "interface":
     source = Path(args[args.index("--codegen-output") - 1])
     to.write_bytes(source.read_bytes())
@@ -124,6 +128,38 @@ class Cache(unittest.TestCase):
         self.build(4)
         self.assertEqual((out / "example.interface").read_bytes(), b"second")
         self.assertEqual((out / "example.codegen-interface").read_bytes(), b"cg:second")
+        self.build(0)
+
+    def test_compiler_checker_is_a_step_input(self):
+        checker = self.root / "libantt_link.dylib"
+        self.build(4)
+        checker.write_bytes(b"first")
+        self.build(4)
+        self.build(0)
+        old = checker.stat()
+        checker.write_bytes(b"other")
+        os.utime(checker, ns=(old.st_atime_ns, old.st_mtime_ns))
+        self.build(4)
+        self.build(0)
+        checker.unlink()
+        self.build(4)
+
+    def test_checker_change_during_probe(self):
+        result = self.build(EDIT_DURING_HELP="yes")
+        self.assertIn("changed during --help", result.stderr)
+        self.assertFalse(self.exe.exists())
+        self.build(4)
+        self.build(0)
+
+    def test_checker_change_during_link_keeps_installed_program(self):
+        (self.root / "libantt_link.dylib").write_bytes(b"first")
+        self.build(4)
+        self.src.write_text("again")
+        result = self.build(EDIT_CHECKER="yes")
+        self.assertIn("inputs changed", result.stderr)
+        self.assertEqual(self.exe.read_bytes(), b"first")
+        self.build(4)
+        self.assertEqual(self.exe.read_bytes(), b"again")
         self.build(0)
 
     def test_installed_image(self):

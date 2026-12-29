@@ -92,6 +92,23 @@ class LibraryCache(unittest.TestCase):
         self.compile(8)
         self.compile(8)
 
+    def test_compiler_checker(self):
+        real = self.root / "compiler"
+        self.compiler.rename(real)
+        self.compiler.symlink_to(real)
+        checker = real.with_name("libantt_link.dylib")
+        self.compile(1)
+        checker.write_bytes(b"first")
+        self.compile(2)
+        self.compile(2)
+        old = checker.stat()
+        checker.write_bytes(b"other")
+        os.utime(checker, ns=(old.st_atime_ns, old.st_mtime_ns))
+        self.compile(3)
+        self.compile(3)
+        checker.unlink()
+        self.compile(4)
+
     def test_failed_refresh_keeps_library(self):
         self.compile(1)
         old = self.stamp.read_bytes()

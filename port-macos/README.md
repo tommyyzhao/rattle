@@ -213,6 +213,10 @@ threads instead. Neither setting is a hard limit on resident memory.
 An unchanged native build checks the installed executable against the link
 key and skips the link if the inputs and output match. A changed library
 image, damaged executable or interrupted link forces a new link.
+Every step hashes the compiler and its adjacent `libantt_link.dylib` when
+present. Adding, replacing with different bytes or removing that checker
+invalidates every step, even without an output `--image`. The new keys
+cause a one-time rebuild of older caches.
 Each invocation hashes the outputs it validates or writes. Later steps can
 reuse those digests while the file identity, size, modification time and
 change time match. The next invocation validates the bytes again.
@@ -259,10 +263,12 @@ Run `python3 test-native-options.py` with a full checkout to exercise these
 settings against repository fixtures in both generators.
 
 `compile.sh` uses Python 3 to check the standard library cache. Its stamp
-tracks the compiler, crate list, target flags, cache helper, library source
-paths and all five outputs per crate. It checks file identity, size and
+tracks the compiler, its adjacent `libantt_link.dylib` when present, crate
+list, target flags, cache helper, library source paths and all five
+outputs per crate. It checks file identity, size and
 nanosecond modification and change times. A metadata-only change can
-trigger a conservative rebuild. Keep release inputs immutable.
+trigger a conservative rebuild. Keep release inputs immutable. Neither
+incremental cache establishes a hermetic proof verdict.
 
 Readers share a lock on `build/std.lock` through the compiler process.
 A refresh waits for existing readers, including incremental sessions,

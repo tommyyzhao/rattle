@@ -12,7 +12,7 @@ from Rattle.arm64_theory.specs.Lemmas.Arithmetic use has_flags
 from Rattle.arm64_theory.specs.Lemmas.Vectors use at_end
 from Rattle.arm64_theory.specs.Lemmas.Decoding use
     is_add, is_add_update, is_compare_swap, is_expected, is_movk, is_movz, is_subs, is_swap, number-lt, size_for
-from Rattle.arm64_theory.specs.Lemmas.Memory use
+from Rattle.arm64_theory.specs.Lemmas.Memory use acquires, releases,
     DoesAtOnce, IsAccess, by_load, by_move, by_store, does_near, does_there, near_or_far, same_count
 from Rattle.arm64_theory.specs.Lemmas.Registers use sets
 from Rattle.arm64_theory.specs.Lemmas.Operands use added, immediate_is, moves_on, same_load, same_store, scratch_isn't_ours
@@ -20,6 +20,7 @@ use Rattle.arm64_theory.specs.Lemmas.Steps
 from Rattle.arm64_theory.specs.Lemmas.Steps use HasWords, Stands, ends, forgets_flags, goes_one_way, is_no_hole, may_run, no_hole, reads_register, register-lt, shows, stands, word_at
 from Rattle.assembler.specs.Encoding use FitsTypes, InRange, IsI32, address_words, atomic_word, condition_code, last_bit, number, sign_extended, three_registers, words_of
 from Rattle.assembler.specs.Follows use Allows, HasExecuted, HasImage, MakesAccess, Quietly, Shows, Suits, settles, waits
+from Rattle.assembler.types use LoadAcquire, StoreRelease
 from Rattle.assembler.specs.Instructions use Address, Condition, Equal, NotEqual, Rax, Bits16, Bits32, Bits64, Bits8, Instruction, Load, Locked, LockedOp, Mem, Mov, Register, Store, Width
 from Rattle.assembler.specs.Lemmas.Bytes use load-lt
 use Rattle.assembler.specs.Machine as Small
@@ -386,6 +387,14 @@ makes_access image access (Load r w a) pc to s registers fits words is_end sizes
     makes_one image access (Load r w a) a pc to s registers (by_load r w a) fits.0 words is_end sizes shown
 makes_access image access (Store w a r) pc to s registers fits words is_end sizes shown _ =
     makes_one image access (Store w a r) a pc to s registers (by_store w a r) fits.0 words is_end sizes shown
+makes_access image access (LoadAcquire w) pc to s registers _ words is_end sizes shown _ =
+    at_once (LoadAcquire w) to s λ bytes allowed.
+      acquires {rights = atomic access} w pc to (record s { bytes = bytes })
+        (record { registers = registers; bytes = bytes }) words (is_end, sizes.0, sizes.1) allowed (with_memory bytes (stands shown))
+makes_access image access (StoreRelease w) pc to s registers _ words is_end sizes shown _ =
+    at_once (StoreRelease w) to s λ bytes allowed.
+      releases {rights = atomic access} w pc to (record s { bytes = bytes })
+        (record { registers = registers; bytes = bytes }) words (is_end, sizes.0, sizes.1) allowed (with_memory bytes (stands shown))
 makes_access image access (Locked LockedOp.Swap w a r) pc to s registers fits words is_end sizes shown _ =
     quiet_address a fits.0 (omega only (is_end, sizes)) words (stands shown)
       λ next last is_last words old address.

@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: Apache-2.0
+
+use helper::probe;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread;
+
+fn main() {
+    let mut a = 0u8;
+    let mut b = 0u16;
+    let mut c = 0u32;
+    let mut d = 0u64;
+    let result = unsafe { probe(&raw mut a, &raw mut b, &raw mut c, &raw mut d) };
+    println!("{}", result);
+
+    let payload = AtomicU64::new(0);
+    let flag = AtomicU64::new(0);
+    let ack = AtomicU64::new(0);
+    thread::join(
+        || {
+            for i in 1u64..=10000 {
+                payload.store(10000 + i, Ordering::Release);
+                flag.store(i, Ordering::Release);
+                while ack.load(Ordering::Acquire) != i {
+                    std::hint::spin_loop();
+                }
+            }
+        },
+        || {
+            for i in 1u64..=10000 {
+                while flag.load(Ordering::Acquire) != i {
+                    std::hint::spin_loop();
+                }
+                assert_eq!(payload.load(Ordering::Acquire), 10000 + i);
+                ack.store(i, Ordering::Release);
+            }
+        },
+    );
+    println!("{}", ack.load(Ordering::Acquire));
+}

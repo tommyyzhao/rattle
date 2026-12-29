@@ -2,25 +2,28 @@
 
 -- Loads and stores of one word, which may be atomic.
 
-from Arm64.Decode use Instr, decode, ldr, str, unscaled
+from Arm64.Decode use Instr, decode, decode_more, ldr, richer, str, unscaled
+from Arm64.Richer use decode_richer, load_acquire, store_release
+use Arm64.RicherRuns as Rich
+from Rattle.assembler.types use LoadAcquire, StoreRelease
 use Arm64.Execute
 from Arm64.Execute use access_of, byte_count, execute, is_predictable, wrap
-from Arm64.State use Registers, reg, with_pc, with_reg
-from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Arm64.State use Registers, base, reg, with_pc, with_reg
+from Prim.Native.Nat use suc, zero, ℕ, ◌/◌, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip, cpu_of, machine_of, wanted
 from Rattle.arm64_theory.specs.Lemmas.Decoding use
     is_load, is_load_there, is_store, is_store_there, number-lt, size_for
 from Rattle.arm64_theory.specs.Lemmas.Operands use near_address, run_address, same_load, same_store, there
 from Rattle.arm64_theory.specs.Lemmas.Registers use DoesIn, Site, sets
 from Rattle.arm64_theory.specs.Lemmas.Steps use
-    HasWords, Stands, ends, goes_one_way, is_no_hole, may_run, no_hole, on, reads_register, shows, then,
+    HasWords, Stands, ends, goes_one_way, is_no_hole, may_run, no_hole, on, reads_register, register-lt, shows, then,
     word_at
 from Rattle.assembler.specs.Encoding use
-    IsI32, access_words, address_words, is_near_base, low_bits, memory_word, number, place_word, words_of
+    IsI32, access_words, address_words, is_near_base, low_bits, memory_word, number, place_word, size_code, words_of
 use Rattle.assembler.specs.Follows
 from Rattle.assembler.specs.Follows use Allows, HasExecuted, Runs
 from Rattle.assembler.specs.Instructions use
-    Address, Bits16, Bits32, Bits64, Bits8, Instruction, Load, Mem, Mov, Register, Store, Width
+    Address, Bits16, Bits32, Bits64, Bits8, Instruction, Load, Mem, Mov, Rax, Rdi, Rsi, Register, Store, Width
 from Rattle.assembler.specs.Lemmas.Bytes use load-lt
 use Rattle.assembler.specs.Machine as Small
 from Rattle.assembler.specs.Machine use Core, effective, set_register
@@ -31,7 +34,7 @@ from std.Bool use Bool, cond, false, true
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use none, some
-from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+from std.Path use ap, fun_ext, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
 -- The processor does the whole instruction in one step, under any rights.
 abbrev pub DoesAtOnce : Image → Rights → (i : Instruction) (to : ℕ) (s : Core) → Cpu Registers → Type 0
@@ -270,3 +273,84 @@ does_access {image} {readable} {writable} i a pc to s now access fits site =
         → Runs arm64_chip image (plain readable writable) (HasExecuted arm64_chip i to s) after
     lands is_end after last is_last stands address (then word _) =
         on (in_one (does_there {rights = plain readable writable} last to s after access word (omega only (is_end, is_last, site.sizes)) site.allowed stands address))
+
+
+-- The baseline atomic convention dedicates X7 to the pointer, X0 to the
+-- loaded word and X6 to the value being published. Neither instruction
+-- needs an address calculation or changes flags.
+ordered_count : (w : Width) → 2 ^ size_code w ≡ Small.byte_count w
+ordered_count Bits8 = refl
+ordered_count _ = refl
+
+acquire_code : (w : Width)
+    → decode (0x08DFFC00 + size_code w * 2 ^ 30 + number Rdi * 2 ^ 5 + number Rax) ≡ some (richer (load_acquire (size_code w) 0 7))
+unfolding decode decode_more decode_richer
+acquire_code Bits8 = refl
+acquire_code _ = refl
+
+release_code : (w : Width)
+    → decode (0x089FFC00 + size_code w * 2 ^ 30 + number Rdi * 2 ^ 5 + number Rsi) ≡ some (richer (store_release (size_code w) 6 7))
+unfolding decode decode_more decode_richer
+release_code Bits8 = refl
+release_code _ = refl
+
+ordered_load : (count address : ℕ) (bytes : ℕ → ℕ)
+    → Rich.load_bytes count address bytes ≡ Small.load count address bytes
+unfolding Rich.load_bytes Small.load
+ordered_load zero _ _ = refl
+ordered_load (suc count) address bytes =
+    ap (λ rest. bytes address % 256 + 256 * rest) (ordered_load count (address + 1) bytes)
+
+ordered_store : (count address word : ℕ) (bytes : ℕ → ℕ) (a : ℕ)
+    → Rich.stored count address word bytes a ≡ Small.stored count address word bytes a
+unfolding Rich.stored Small.stored
+ordered_store zero _ _ _ _ = refl
+ordered_store (suc count) address word bytes a =
+    grind_qf only (ordered_store count (address + 1) (word / 256) bytes a)
+
+pointer : {pc : ℕ} {s : Core} {now : Cpu Registers}
+    → Stands no_hole s pc now → base now.registers 7 ≡ effective Small.atomic_address s
+pointer old = omega only (reads_register Rdi (is_no_hole Rdi) old, register-lt Rdi old)
+
+mod _ {image : Image} {rights : Rights} where
+  pub acquires : (w : Width) (pc to : ℕ) (s : Core) (now : Cpu Registers)
+      → HasWords image pc (words_of (LoadAcquire w))
+      → (to ≡ pc + 4) × (pc % 4 ≡ 0) × (to < 2 ^ 47)
+      → Allows rights (Small.access_of (LoadAcquire w) s)
+      → Stands no_hole s pc now
+      → DoesAtOnce image rights (LoadAcquire w) to s now
+  acquires w pc to s now (then code _) sizes allowed old =
+      at_once {i = LoadAcquire w} {to = to} {s = s} (word_at old.is_at code)
+        (omega only (old.is_at, sizes)) (acquire_code w) refl
+        (rw (ordered_count w, pointer old) allowed)
+        (finished (LoadAcquire w) to s _ tt refl
+          (sets {now = now} Rax value _ sizes.0 sizes.2
+            (ap (◌% 2 ^ 64) loaded ∙ fitting w (effective Small.atomic_address s) s.bytes) old))
+    where
+      value : ℕ
+      value = Small.load (Small.byte_count w) (effective Small.atomic_address s) s.bytes
+
+      loaded : Rich.load_bytes (2 ^ size_code w) (base now.registers 7) now.bytes ≡ value
+      loaded = rw (ordered_count w, pointer old, old.bytes)
+          (ordered_load (Small.byte_count w) (effective Small.atomic_address s) s.bytes)
+
+  pub releases : (w : Width) (pc to : ℕ) (s : Core) (now : Cpu Registers)
+      → HasWords image pc (words_of (StoreRelease w))
+      → (to ≡ pc + 4) × (pc % 4 ≡ 0) × (to < 2 ^ 47)
+      → Allows rights (Small.access_of (StoreRelease w) s)
+      → Stands no_hole s pc now
+      → DoesAtOnce image rights (StoreRelease w) to s now
+  releases w pc to s now (then code _) sizes allowed old =
+      at_once {i = StoreRelease w} {to = to} {s = s} (word_at old.is_at code)
+        (omega only (old.is_at, sizes)) (release_code w) refl
+        (rw (ordered_count w, pointer old) allowed)
+        (finished (StoreRelease w) to s _ tt refl (record {
+          is_at = omega only (old.is_at, sizes);
+          register = old.register;
+          xmm = old.xmm;
+          wide = old.wide;
+          flags = old.flags;
+          bytes =
+              rw (ordered_count w, pointer old, reads_register Rsi (is_no_hole Rsi) old, old.bytes)
+                (fun_ext (ordered_store (Small.byte_count w) (effective Small.atomic_address s) (s.register Rsi) s.bytes));
+        }))

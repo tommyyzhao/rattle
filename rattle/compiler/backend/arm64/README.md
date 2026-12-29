@@ -4,7 +4,7 @@ The baseline generator's proof is about a small abstract machine (`../x86/assemb
 
 | Folder | What it has |
 |---|---|
-| `model/` | What A64 instructions do: 50 or so that the baseline generator uses, and in `Richer` what only optimized code does. **It is trusted.** Floats follow `logic/semantics/ieee`, and the choice of NaNs Arm's manual. `model/tests/compare.py ANTT` compares it with this Mac's processor, on random instructions and special values, one thread at a time (add `COUNT richer` for the second kind) |
+| `model/` | What A64 instructions do: the baseline instruction set and, in `Richer`, additional instructions including the acquire loads and release stores used by both generators. **It is trusted.** Floats follow `logic/semantics/ieee`, and the choice of NaNs Arm's manual. `model/tests/compare.py ANTT` compares it with this Mac's processor, on random instructions and special values, one thread at a time (add `COUNT richer` for the second kind) |
 | `performs/` | The start of a proof that a processor does what the optimizing generator's instructions say, by the same model |
 | `theory/` | `Chip`: that model as a processor. `Follows`: the proof that it follows the small machine. `AddChecked`: the theorem about one function's code. `Example`: a processor that meets that theorem's assumptions |
 | `linking/` | `arm64_implements`: in any loaded program that holds what upstream's `HoldsCode` asks, laid out as `specs/Mapped.antt` says, every function's code implements its MIR |
@@ -33,6 +33,22 @@ The assembler in `over/compiler/backend/x86/assembler` writes A64, and is proved
 ## What runs
 
 These are tests, and no proof.
+
+- **Scalar atomics on Apple Silicon.** After building the native compiler and its source layer, run
+  `RATTLE="$PWD/port-macos/build/native-o3/rattle" python3 port-macos/test-atomic.py` from the repository root.
+  The test checks a signed helper in baseline, optimized, specialized and mixed builds. It looks for
+  the eight ordered accesses inside the final executable, then runs a bounded two-thread message exchange.
+  The baseline ABI passes the address in X7, the store value in X6 and the load result in X0.
+  The generator uses LDAR for atomic loads, including the initial read of a retry loop, and STLR for
+  release stores. Sequentially consistent stores retain the existing swap path. Ordinary loads and
+  stores keep their original encodings.
+
+  To exercise a per-function fallback, build a second compiler from a disposable copy of the same
+  sources. In `compiler/backend/codegen/optimizing/src/lib.rt` in that copy, change the condition on
+  the `return Err(Declined::CannotStart)` branch to `true`. Set `RATTLE_DECLINING` to this compiler
+  in addition to `RATTLE` above. The test uses it only to generate the helper object, checks the
+  decline note for `helper::probe` and links with the original optimized caller and libraries.
+  `--no-fallback` controls build retries. It still permits a baseline generator for individual functions.
 
 - **The compiler writes ordinary macOS executables, which macOS's own loader starts.** They are signed with no identity, stand alone, and take no tool of Apple's to make. The linker's three segments are three segments of the file, with the bytes and the distances that its proof is about (`over/compiler/cli/src/mac.rt` and `macho/src/lib.rt`). There is no launcher in them. The runtime calls macOS's library, through a table of pointers that macOS's loader fills in at the linker's `LocalsEnd` (`over/compiler/backend/runtime/src/macos.rt`): `mmap`, `pthread_create`, `os_sync_wait_on_address` and the like. A program's own calls go to the functions of `../../../logic/macos/calls`, a table that `tests/headers.py` compares with Apple's headers. `runtime/tests/macos/check.py` compares the words of each routine, and of each of the runtime's own calls, with clang's. `cli/tests/macho/check.py` runs what the writer makes of five layouts. `port-macos/build-arm64.sh` builds the compiler, and `port-macos/compile.sh [--proved] FILE` compiles a program with the whole standard library.
 - **The compiler builds itself with its own generator,** with no LLVM and no C in it: `port-macos/build-native.sh`. AnTT, which is Rust, is a library beside it, `libantt_link.dylib`, whose functions macOS's loader binds in the same table as libSystem's, past them. The compiler calls them through adapters that it writes for Apple's convention (`over/compiler/backend/abi/ffi/adapters`), as it does for any program that `link --image` joins to a library. The compiler that it makes of itself is the same, byte for byte, as the one that the LLVM port makes, built either way. Building the whole compiler, 209 crates, takes the LLVM port 9 seconds, a compiler built with `-O3` 52, and one built with `--baseline` 208.
@@ -68,4 +84,4 @@ The LLVM port compiles each crate alone, with no optimization across them, which
 - A few of Linux's own functions are left out on macOS: `read_vectored_with` and `write_vectored_with`, which take Linux's `RWF_` flags, abstract names of Unix sockets, and `statx`. `env::home_dir` reads `/etc/passwd` when `HOME` is unset, and macOS keeps most users elsewhere.
 - **The compiler that starts the build** is built through LLVM, by `port-macos/build-arm64.sh`. Its own calls go through `port-macos/rattle-arm64/src/runtime-macos.c`, which passes each to libSystem and is made from the same table by `macos-calls.py`. The compiler that it builds builds itself the same, byte for byte, with Rattle's own generator.
 - The target in the MIR's declarations is still `x86_64`, which is where its layouts and its page size come from.
-- **Threads.** `refinement/threads` assumes x86's memory order. Plain `LDUR` and `STUR` don't give that. The proof that a locked update is atomic is about the model, which the comparison with the processor doesn't test.
+- **Threads.** `refinement/threads` assumes x86's memory order. The ordered scalar instructions above do not establish that assumption for a concurrent program. The model describes instruction effects, not all hardware interleavings. The proof that a locked update is atomic is about the model, which the comparison with the processor doesn't test.

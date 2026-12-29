@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: Apache-2.0
+
+use core::operations::{atomic_load, atomic_store};
+
+/// All four pointers must name distinct, aligned, writable words of their respective widths.
+#[inline(never)]
+pub unsafe fn probe(a: *mut u8, b: *mut u16, c: *mut u32, d: *mut u64) -> u64 {
+    unsafe {
+        atomic_store(a, 137u8);
+        atomic_store(b, 23451u16);
+        atomic_store(c, 123456789u32);
+        atomic_store(d, 7654321098u64);
+        atomic_load(a as *const u8) as u64
+            + atomic_load(b as *const u16) as u64
+            + atomic_load(c as *const u32) as u64
+            + atomic_load(d as *const u64)
+    }
+}

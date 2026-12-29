@@ -106,6 +106,9 @@ pub fn encode(out: &mut Vec<u8>, instruction: Instruction) -> bool
             word(out, three_registers(0xDAC0_1000, number(r), X17, 0));
         }
 
+        // The baseline intrinsic convention fixes the address in X7 and the data in X0 or X6.
+        LoadAcquire(width) => word(out, 0x08DF_FCE0 + size_code(width) as u32 * 0x4000_0000),
+        StoreRelease(width) => word(out, 0x089F_FCE6 + size_code(width) as u32 * 0x4000_0000),
         Locked(LockedOp::Swap, width, to, r) => {
             address(out, to);
             word(out, atomic_word(0x38E0_8000, width, number(r), number(r)));

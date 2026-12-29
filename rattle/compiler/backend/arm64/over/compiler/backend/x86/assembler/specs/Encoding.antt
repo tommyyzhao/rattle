@@ -7,6 +7,7 @@
 -- `supports` says which instructions have words yet. The assembler refuses code that has another.
 
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.assembler.types use LoadAcquire, StoreRelease
 from Rattle.assembler.specs.Instructions use
     Above, AboveOrEqual, Adc, Add, Address, Alu, AluOp, And, Below, BelowOrEqual, Bits, Bits16,
     Bits32, Bits64, Bits8, BitsOp, Call, CallIndirect, ClearHighHalves, Cmov, Cmp, Condition, Cqo,
@@ -320,6 +321,8 @@ words_of (SpreadWide x) =
     [ three_registers 0x4E080400 16 (xmm_number x) 0, three_registers 0x4E080400 17 (xmm_number x) 0 ]
 words_of ClearHighHalves = [ 0xD503201F ]
 words_of Pause = [ 0xD503203F ]
+words_of (LoadAcquire w) = [ 0x08DFFC00 + size_code w * 2 ^ 30 + number Rdi * 2 ^ 5 + number Rax ]
+words_of (StoreRelease w) = [ 0x089FFC00 + size_code w * 2 ^ 30 + number Rdi * 2 ^ 5 + number Rsi ]
 words_of (Locked LockedOp.Swap w a r) =
     address_words a ++ [ atomic_word 0x38E08000 w (number r) (number r) ]
 words_of (Locked LockedOp.Add w a r) =
@@ -409,6 +412,8 @@ supports (SignsWide _) = true
 supports (SpreadWide _) = true
 supports ClearHighHalves = true
 supports Pause = true
+supports (LoadAcquire _) = true
+supports (StoreRelease _) = true
 supports (Locked _ _ _ _) = true
 supports (Div _) = true
 supports (Bits _ _ _) = true

@@ -5,6 +5,7 @@
 
 from Prim.Native.Nat use ℕ, ◌%◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.assembler.specs.Assembler use Is, Placement
+from Rattle.assembler.types use LoadAcquire, StoreRelease
 from Rattle.assembler.specs.Instructions use
     Address, Instruction, Load, Locked, LockedOp, Mem, Mov, Register, Store, Width, Xmm
 from Rattle.assembler.specs.Loaded use IsUserAddress, Linked
@@ -43,6 +44,8 @@ Suits (plain _ _) _ = Unit
 Suits _ (Mov _ (Mem _)) = Unit
 Suits _ (Load _ _ _) = Unit
 Suits _ (Store _ _ _) = Unit
+Suits _ (LoadAcquire _) = Unit
+Suits _ (StoreRelease _) = Unit
 Suits _ (Locked _ _ _ _) = Unit
 Suits _ _ = ⊥
 

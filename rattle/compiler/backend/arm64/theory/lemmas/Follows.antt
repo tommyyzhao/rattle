@@ -15,7 +15,7 @@ from Rattle.arm64_theory.specs.Lemmas.Division use does_divide_long
 from Rattle.arm64_theory.specs.Lemmas.Popcount use does_count_ones
 from Rattle.arm64_theory.specs.Lemmas.Floats use
     does_compare, does_float, does_float_to_float, does_float_to_int, does_int_to_float, does_mul_add
-from Rattle.arm64_theory.specs.Lemmas.Memory use by_load, by_move, by_store, does_access
+from Rattle.arm64_theory.specs.Lemmas.Memory use acquires, releases, by_load, by_move, by_store, does_access
 from Rattle.arm64_theory.specs.Lemmas.Atomic use makes_access
 from Rattle.arm64_theory.specs.Lemmas.More use
     does_count_leading, does_count_trailing, does_divide, does_lea_wide, does_multiply, does_rotate, does_set,
@@ -33,6 +33,7 @@ from Rattle.assembler.specs.Encoding use
     memory_word, number, relative_words, sign_extended, source_words, supports, three_registers, words_of, xmm_number
 from Rattle.assembler.specs.Follows use
     Allows, Follows, HasCode, HasExecuted, HasImage, ReadsImage, Runs, Shows, Suits
+from Rattle.assembler.types use LoadAcquire, StoreRelease
 from Rattle.assembler.specs.Instructions use
     Adc, Add, Address, Alu, AluOp, And, Bits16, Bits32, Bits64, Bits8, Call, CallIndirect, Cmov, Cmp,
     Condition, Equal, Imm, Imul, Instruction, Jump, JumpIf, JumpIndirect, Lea, Load, LoadAddress, Mem,
@@ -197,6 +198,10 @@ are_words (Lea r a) _ =
       (and_word (omega only (number-lt r, number-lt a.base)) no_words)
 are_words (Load r w a) _ = accesses 0x38400000 w (number r) a (omega only (number-lt r))
 are_words (Store w a r) _ = accesses 0x38000000 w (number r) a (omega only (number-lt r))
+are_words (LoadAcquire Bits8) _ = and_word (omega only) no_words
+are_words (LoadAcquire _) _ = and_word (omega only) no_words
+are_words (StoreRelease Bits8) _ = and_word (omega only) no_words
+are_words (StoreRelease _) _ = and_word (omega only) no_words
 are_words (ZeroExtend r w) _ = and_word (extensions 0xD3400000 w r (omega only)) no_words
 are_words (SignExtend r w) _ = and_word (extensions 0x93400000 w r (omega only)) no_words
 are_words (Alu op r from) _ = append_words (sources from) (operators op r)
@@ -309,6 +314,14 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} where
   does (Lea r a) pc to s now fits _ site = few_steps (Lea r a) to s (does_lea r a pc to s now fits.0 site)
   does (Load r w a) pc to s now fits _ site = does_access (Load r w a) a pc to s now (by_load r w a) fits.0 site
   does (Store w a r) pc to s now fits _ site = does_access (Store w a r) a pc to s now (by_store w a r) fits.0 site
+  does (LoadAcquire w) pc to s now _ _ site =
+      let (may, goes) = acquires {rights = plain readable writable} w pc to s now
+            site.words (site.ends, site.sizes.0, site.sizes.1) site.allowed site.stands in
+      (may, λ after went. Runs.arrives (goes after went))
+  does (StoreRelease w) pc to s now _ _ site =
+      let (may, goes) = releases {rights = plain readable writable} w pc to s now
+            site.words (site.ends, site.sizes.0, site.sizes.1) site.allowed site.stands in
+      (may, λ after went. Runs.arrives (goes after went))
   does (ZeroExtend r w) pc to s now _ _ site = few_steps (ZeroExtend r w) to s (does_zero_extend r w pc to s now site)
   does (SignExtend r w) pc to s now _ _ site = few_steps (SignExtend r w) to s (does_sign_extend r w pc to s now site)
   does (Alu Add r from) pc to s now fits _ site = few_steps (Alu Add r from) to s (does_add r from pc to s now fits.0 site)

@@ -1,0 +1,23 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+data B : Type 0 where
+  t : B
+  f : B
+
+data Is : B → Type 0 where
+  yes : (b : B) → Is b
+
+low : B
+low = t
+
+mid : B
+mid = low
+
+unused : B
+unused = f
+
+claim : Is mid
+claim = yes mid
+
+all : (b : B) → Is b
+all = λ b. yes b

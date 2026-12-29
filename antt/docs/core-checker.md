@@ -12,6 +12,11 @@ ANTT_CACHE_DIR=/tmp/empty target/release/antt check lib
 target/release/antt-core --show std.Nat.add_comm /tmp/empty
 ```
 
+For a reviewable JSON snapshot of named statements in a small set of core
+texts, see [statement-manifest](../tools/statement-manifest/README.md).
+It records the whole dependency listing for each name. A statement's own
+term hash alone can stay unchanged when a referenced definition changes.
+
 ## Inputs
 
 | input | what is read |

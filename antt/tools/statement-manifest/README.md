@@ -1,0 +1,71 @@
+# Review a set of core statements
+
+A theorem can keep the same type expression while a definition it uses changes.
+The [core checker](../../docs/core-checker.md) prints a separate line for each
+dependency of that expression. This tool keeps those lines together so that a
+reviewer can see which theorem depends on a changed definition.
+
+Run from `antt/` with Python 3.10 or later and the checker built at your pin.
+
+```sh
+cargo build --locked -p antt-core
+tool=tools/statement-manifest
+python3 "$tool/test.py" target/debug/antt-core -v
+python3 "$tool/export.py" --checker target/debug/antt-core \
+  --package demo --show claim --show all "$tool/example.core.antt" > candidate.json
+python3 -m json.tool candidate.json
+```
+
+Read the listing and check the package identity, names, inputs and checker
+against the intended pin. Keep an approved copy outside the candidate tree.
+To check a later candidate, supply its inputs and the **previously reviewed**
+digest. Require exit status 0. Write to a new file so shell redirection
+cannot truncate the approved copy.
+
+```sh
+expected=$(python3 -c 'import json; print(json.load(open("approved.json"))["set_sha256"])')
+python3 "$tool/export.py" --checker target/debug/antt-core \
+  --package demo --show all --show claim --expect "$expected" \
+  "$tool/example.core.antt" > checked.json
+```
+
+A missing name, duplicate request, failed check or mismatched digest fails
+the command before it writes a manifest. On drift, run without `--expect`
+to a separate file and review the differences. Keep the requested name list
+under independent review. A new declaration outside this list is not
+automatically selected.
+
+## Format and scope
+
+One UTF-8 JSON object, schema `rattle.core-statements.v1`, records the following.
+
+- `package` is the caller's stable identity. `inputs` lists file basenames
+  and SHA-256 digests in load order. Give whole `.core.antt` files with
+  dependencies first. Use separate invocations for separate packages.
+- `checker_sha256` identifies the executable. `kernel_request` is `both`.
+  See the checker documentation for platform support. The tool allows
+  no axioms or optional native extensions.
+- `listing` is the complete UTF-8 output of one successful `--show` run for
+  all the names. Each entry in `statements` has the exact kernel `name`,
+  `evidence` from a separate `--hashes --show NAME` run and the `sha256` of
+  those stdout bytes. Names sort by Unicode code point. This costs one
+  check per name plus the listing and is intended for small corpora.
+- `set_sha256` hashes the UTF-8 encoding of a JSON object with `schema`,
+  `package` and `statements`, where the latter is an ordered array of
+  `[name, sha256]` pairs. Keys sort lexically, with no spaces between
+  tokens, no ASCII escaping of non-ASCII text and no trailing newline.
+  Checker identity and source digests are separate so they can be reviewed
+  independently of the statement set.
+
+The tool uses process status and treats the printed evidence as opaque
+bytes. The digest is sensitive to the checker's text format, item counts
+and assumption summaries. A change can require review even when the
+theorem means the same thing. The listing does not include the theorem's
+own proof body. Use the listing for review. The checker still needs the
+original core texts.
+
+The tool stages private copies and checks the original file digests again
+afterward. The caller must supply a consistent snapshot. An edit followed
+by a restoration can escape that check. The tool does not establish which
+source contracts produced these texts, check completeness of the theorem
+inventory, collect Rattle contract lint or certify a whole project.

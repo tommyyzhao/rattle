@@ -70,6 +70,32 @@ class Cache(unittest.TestCase):
             self.assertIn(f", {steps} steps,", result.stdout)
         return result
 
+    def test_invalid_crate_options_do_not_publish(self):
+        self.build(4)
+        for options in (["--feature", "typo/on"], ["--feature", "example"],
+                        ["--no-debug-assertions", "example/off"], ["--edition", "example/2022"],
+                        ["--env", "example/EMPTY"], ["--unknown", "example"]):
+            with self.subTest(options=options):
+                result = subprocess.run([sys.executable, DRIVER, "out", "example", "-O3",
+                    "--extra", f"example={self.src}", *options], cwd=self.root, env=self.env,
+                    capture_output=True, text=True)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(options[0], result.stderr)
+                self.assertEqual(self.exe.read_bytes(), b"first")
+        self.build(0)
+
+    def test_crate_name_is_not_an_input_directory(self):
+        # A matching directory under TREE must not be mistaken for an input
+        # when the flag value happens to be a crate name.
+        (self.root / "example").mkdir()
+        command = [sys.executable, DRIVER, "out", "example", "--extra", f"example={self.src}",
+                   "--no-debug-assertions", "example"]
+        for steps in (3, 0):
+            result = subprocess.run(command, cwd=self.root, env=self.env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(f", {steps} steps,", result.stdout)
+            (self.root / "example/note").write_text("unrelated")
+
     def test_failed_second_interface_write(self):
         self.build(4)
         out = self.exe.parent

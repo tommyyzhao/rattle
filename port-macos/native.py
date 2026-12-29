@@ -15,7 +15,7 @@ proved generator's, which is several times as large and slow.
 What a step wrote into FOLDER in an earlier run is kept if the compiler, the options, all that the step reads and what it
 wrote are still the same bytes, wherever FOLDER and TREE are. NAME.STEP.key has their hashes. A step reads the files that
 its options name, and its crate's `src`."""
-import hashlib, os, stat, subprocess, sys, tempfile, time
+import argparse, hashlib, os, stat, subprocess, sys, tempfile, time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from threading import Lock
@@ -27,21 +27,32 @@ try:
     if jobs < 1: raise ValueError
 except ValueError:
     sys.exit("RATTLE_JOBS must be a positive integer")
-arguments = sys.argv[1:]
-image = extra = None; optimized = "-O3" in arguments
-if optimized: arguments.remove("-O3")
-generator = ["--unproved"]
-if "--proved" in arguments: arguments.remove("--proved"); generator = []
-if "--image" in arguments:
-    at = arguments.index("--image"); image = os.path.realpath(arguments[at + 1]); del arguments[at:at + 2]
+parser = argparse.ArgumentParser(allow_abbrev=False)
+parser.add_argument("folder", type=os.path.realpath)
+parser.add_argument("main")
+parser.add_argument("--image", type=os.path.realpath)
+parser.add_argument("-O3", action="store_true")
+parser.add_argument("--proved", action="store_true")
+parser.add_argument("--extra", action="append", default=[], metavar="NAME=ROOT,DEPENDENCY...")
+settings = {
+    "--feature": "CRATE/NAME",
+    "--edition": "CRATE/YEAR",
+    "--env": "CRATE/NAME=VALUE",
+    "--no-debug-assertions": "CRATE",
+}
+for flag, form in settings.items():
+    parser.add_argument(flag, action="append", default=[], metavar=form)
+args = parser.parse_args()
+out, main, image, optimized = args.folder, args.main, args.image, args.O3
+generator = [] if args.proved else ["--unproved"]
 crates = {line.split()[0]: line.split()[1:] for line in open(f"{here}/seed/crates.txt")}
-application = set()
-while "--extra" in arguments:
-    at = arguments.index("--extra"); name, rest = arguments[at + 1].split("=", 1); del arguments[at:at + 2]
+application = {}
+for extra in args.extra:
+    name, _, rest = extra.partition("=")
+    if not name or not rest or name in application:
+        parser.error("expected a distinct --extra NAME=ROOT,DEPENDENCY... for each extra crate")
     root, *needs = rest.split(","); crates[name] = [os.path.realpath(root), *needs]
-    application.add(name)
-out, main = os.path.realpath(arguments[0]), arguments[1]
-os.makedirs(out, exist_ok=True)
+    application[name] = ["--checks", name, "--lossy-casts", name]
 
 def closure(name, seen):
     for d in crates[name][1:]:
@@ -49,6 +60,18 @@ def closure(name, seen):
     if name not in seen: seen.append(name)
     return seen
 order = closure(main, [])
+for flag, form in settings.items():
+    for value in getattr(args, flag[2:].replace("-", "_")):
+        name, sep, item = value.partition("/")
+        if (flag == "--no-debug-assertions" and sep
+                or flag != "--no-debug-assertions" and not item
+                or flag == "--edition" and item not in ("2015", "2018", "2021", "2024")
+                or flag == "--env" and ("=" not in item or item.startswith("="))):
+            parser.error(f"expected {flag} {form}")
+        if name not in application or name not in order:
+            parser.error(f"{flag} requires an --extra crate in this build: {name}")
+        application[name].extend([flag, value])
+os.makedirs(out, exist_ok=True)
 failed, done, ran = [], {}, []
 
 def file_hash(path):
@@ -114,7 +137,7 @@ def run(name, step, *options, codegen=None, sources=None):
     reads = [os.path.join(tree, os.path.dirname(o) if o == root else o) for o in options]
     # Source steps default to proof assumptions. Extra crates have no verdict.
     # Include the flags in the key without treating crate names as input paths.
-    mode = ["--checks", name, "--lossy-casts", name] if sources is not None and name in application else []
+    mode = application.get(name, []) if sources is not None else []
     words = [target, mode + [o.replace(out, "") for o in options], bool(codegen)]
     def inputs(scan=None):
         files = [digest for p in reads if (digest := input_hash(p, optional=True, sources=scan)) is not None]

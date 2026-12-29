@@ -126,6 +126,27 @@ dependency. Each generator returns 1,572,864 words for comparison, covering
 all 16-bit values and selected 32-bit ranges under four discarded prefixes.
 The test also requires an overflow diagnostic at the expected source line.
 
+Name the extra crate on each source option, as in `rattle build`. For example,
+from `port-macos` the conditions fixture enables a feature in its caller only.
+
+```sh
+src=../rattle/tests/dialect/conditions
+python3 native.py build/conditions conditions -O3 \
+  --extra "gauges=$src/gauges/src/lib.rs,core,std,alloc" \
+  --extra "conditions=$src/src/main.rs,core,std,gauges" \
+  --feature conditions/loud
+build/conditions/conditions
+```
+
+Use `--feature CRATE/NAME`, `--no-debug-assertions CRATE`, `--edition CRATE/YEAR`
+or `--env CRATE/NAME=VALUE`. Repeat options for multiple features or variables.
+Editions 2015, 2018, 2021 and 2024 apply to Rust dialect files. Compile-time
+variables can contain spaces and equals signs, and can be empty. Quote the
+whole argument in the shell. Each setting applies to a reachable `--extra`
+crate and enters its source cache keys. Unknown options are rejected.
+Run `python3 test-native-options.py` with a full checkout to exercise these
+settings against repository fixtures in both generators.
+
 `compile.sh` uses Python 3 to check the standard library cache. Its stamp
 tracks the compiler, crate list, target flags, cache helper, library source
 paths and all five outputs per crate. It checks file identity, size and

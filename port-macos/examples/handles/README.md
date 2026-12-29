@@ -35,6 +35,11 @@ Retain, transfer and release still work in that generation. The next open
 fails instead of wrapping. The three-ticket limit is per
 generation, including transfers, to make exhaustion easy to test.
 
+Slot 8 keeps its first share live while slot 7 cycles through all 255
+generations. Each time slot 7 reopens, the example checks that both the
+first receipt and the immediately preceding receipt are stale. Slot 8 can
+still release and reopen for the same owner after slot 7 is exhausted.
+
 This is a single-threaded, in-memory example. Owner zero is reserved.
 The caller must assign unique slot IDs and must never restart a generation
 counter under an ID whose handles or receipts may still exist. A persistent

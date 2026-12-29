@@ -206,6 +206,12 @@ or establish semantic equivalence. Verify the tool inputs separately.
 
 ## Tests
 
+- On Apple Silicon with `build/rattle-a64` and the ARM64 source tree ready,
+  run `THREADS=2 python3 test-examples.py`. It builds temporary executables
+  for byte search, transit joins and transfers, integer inference, workflow
+  replay and journaling. It also runs the pipeline restart tests. These
+  scripts use their own fixtures and require Python assertions enabled.
+  They test execution and leave the shared standard library cache in place.
 - `python3 test-budget.py` compares [Build accounting](examples/budget/README.md)
   after every reservation, commit, release and refusal with a Python ticket model.
 - `python3 test-term.py` compares the [bounded expression evaluator](examples/term/README.md)

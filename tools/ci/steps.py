@@ -121,6 +121,11 @@ def script_steps():
 
 # Folders with a test_*.py that no job runs, and what each needs that the machines of CI don't have.
 BY_HAND = {
+    # Standalone oracles invoked by python3 port-macos/test-examples.py.
+    "port-macos/examples/gtfs": "Apple Silicon and native transit executables",
+    "port-macos/examples/inference": "Apple Silicon and both native classifier builds",
+    "port-macos/examples/replay": "Apple Silicon and native replay, journal and pipeline workers",
+    "port-macos/examples/search": "Apple Silicon and a native count_lines executable",
     "rattle/bootstrap/release": "a published release, and up to 4 GB of disk for it",
     "rattle/examples/ptx": "an NVIDIA GPU",
     "rattle/examples/pytorch": "PyTorch and NumPy",

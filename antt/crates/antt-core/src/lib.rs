@@ -36,7 +36,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::Arc;
 
-const USAGE: &str = "usage: antt-core [--kernel proved|new|both] [-j N] [--step-limit N] [--memory-limit SIZE] [--stack-size SIZE] [--arena-nodes N] [--process-memory SIZE] [--allow-native-ext EXT,…] [--allow-axioms NAME,…] [--show NAME]… [--require-all-definitions] [--hashes|--batch-hashes] INPUT…; \
+const USAGE: &str = "usage: antt-core [--kernel proved|new|both] [-j N] [--step-limit N] [--memory-limit SIZE] [--stack-size SIZE] [--arena-nodes N] [--process-memory SIZE] [--allow-native-ext EXT,…] [--allow-axioms NAME,…] [--show NAME … | --show-file PATH] [--require-all-definitions] [--hashes|--batch-hashes] INPUT…; \
     an INPUT is a file X.core.antt, a folder of .oantt files or an archive X.a; exit status 0 checked, 1 refused, 2 called wrongly or a file could not be read, 3 a limit was met";
 
 /// The exit status ([`USAGE`]) and the message.
@@ -119,6 +119,46 @@ impl Asked {
     }
 }
 
+/// NUL is excluded by argv. A count also catches truncation at a name boundary.
+fn show_file(path: &str) -> Result<Vec<String>, Failed> {
+    use std::io::Read;
+
+    const MAX: u64 = 128 << 20;
+    let invalid = || (2, format!("invalid --show-file inventory: {path}"));
+    let failed = |e: std::io::Error| (2, format!("cannot read --show-file {path}: {e}"));
+    if !std::fs::metadata(path).map_err(failed)?.is_file() {
+        return Err(invalid());
+    }
+    let file = std::fs::File::open(path).map_err(failed)?;
+    let meta = file.metadata().map_err(failed)?;
+    if !meta.is_file() || meta.len() > MAX {
+        return Err(invalid());
+    }
+    let mut text = String::new();
+    file.take(MAX + 1)
+        .read_to_string(&mut text)
+        .map_err(failed)?;
+    if text.len() as u64 > MAX {
+        return Err(invalid());
+    }
+    let (count, body) = text
+        .strip_prefix("antt-core.show-names.v1\n")
+        .and_then(|s| s.split_once('\n'))
+        .ok_or_else(invalid)?;
+    let n = count.parse::<usize>().map_err(|_| invalid())?;
+    if !(1..=1_000_000).contains(&n) || count != n.to_string() {
+        return Err(invalid());
+    }
+    let mut names = Vec::new();
+    for name in body.strip_suffix('\0').ok_or_else(invalid)?.split('\0') {
+        if names.len() == n || name.len() > 1 << 20 || name.trim().is_empty() {
+            return Err(invalid());
+        }
+        names.push(name.to_owned());
+    }
+    (names.len() == n).then_some(names).ok_or_else(invalid)
+}
+
 fn asked(more: More) -> Result<Asked, Failed> {
     let (mut it, mut args) = (Asked::default(), std::env::args_os().skip(1));
     let text = |a: std::ffi::OsString| {
@@ -126,6 +166,7 @@ fn asked(more: More) -> Result<Asked, Failed> {
             .map_err(|a| (2, format!("{a:?} is not UTF-8")))
     };
     let mut given = BTreeSet::new();
+    let mut inventory = None;
     while let Some(a) = args.next().map(text).transpose()? {
         if a.starts_with('-') && a != "--show" && !given.insert(a.clone()) {
             return Err((2, format!("{a} is given twice")));
@@ -157,6 +198,7 @@ fn asked(more: More) -> Result<Asked, Failed> {
             "--allow-native-ext" => it.natives = Some(value()?),
             "--allow-axioms" => it.allowed = value()?,
             "--show" => it.shown.push(value()?),
+            "--show-file" => inventory = Some(value()?),
             "--require-all-definitions" => it.require_all_definitions = true,
             "--hashes" => it.hashes = true,
             "--batch-hashes" => it.batch = true,
@@ -165,9 +207,20 @@ fn asked(more: More) -> Result<Asked, Failed> {
             _ => it.files.push(a),
         }
     }
+    if let Some(path) = &inventory {
+        if !it.shown.is_empty() {
+            return Err((2, "--show-file cannot be combined with --show".into()));
+        }
+        it.shown = show_file(path)?;
+    }
+    let duplicates = (inventory.is_some() || it.batch || it.require_all_definitions)
+        && it.shown.iter().collect::<BTreeSet<_>>().len() != it.shown.len();
+    if inventory.is_some() && duplicates {
+        return Err((2, "--show-file requires distinct names".into()));
+    }
     let invalid_inventory = (it.batch || it.require_all_definitions)
         && (it.shown.is_empty()
-            || it.shown.iter().collect::<BTreeSet<_>>().len() != it.shown.len()
+            || duplicates
             || it.files.iter().any(|file| !file.ends_with(".core.antt")));
     if it.require_all_definitions && invalid_inventory {
         return Err((

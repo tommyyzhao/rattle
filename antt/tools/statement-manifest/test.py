@@ -11,7 +11,7 @@ import sys
 import tempfile
 import unittest
 
-from export import CHUNK, batch_statements, encode
+from export import CHUNK, SHOW_HEADER, batch_statements, encode
 
 
 HERE = Path(__file__).resolve().parent
@@ -29,7 +29,7 @@ def read_batch(data, names):
 
 class StatementManifest(unittest.TestCase):
     def export(self, source=SOURCE, names=("claim", "all"), package="demo", expect=None, refused=False,
-               require_all=False):
+               require_all=False, inventory=None):
         with tempfile.TemporaryDirectory() as temp:
             paths = []
             for i, text in enumerate([source] if isinstance(source, str) else source):
@@ -39,6 +39,10 @@ class StatementManifest(unittest.TestCase):
             command = [sys.executable, HERE / "export.py", "--checker", CHECKER, "--package", package]
             if require_all:
                 command.append("--require-all-definitions")
+            if inventory is not None:
+                review = Path(temp) / "reviewed names"
+                review.write_bytes(inventory)
+                command.extend(["--show-file", review])
             for name in names:
                 command.extend(["--show", name])
             if expect is not None:
@@ -147,6 +151,41 @@ class StatementManifest(unittest.TestCase):
                 if code == 1:
                     self.assertIn(b"input definition missing from --show", result.stderr)
 
+    def test_inventory_file_has_the_same_review_identity(self):
+        source = SOURCE + '\n"θέμα" : Is mid\n"θέμα" = yes mid\n'
+        for strict in (False, True):
+            names = ["θέμα", "claim", "all"]
+            if strict:
+                names.extend(["unused", "mid", "low"])
+            raw = self.export(source, names, require_all=strict)
+            data = SHOW_HEADER + str(len(names)).encode() + b"\n" + b"".join(n.encode() + b"\0" for n in names)
+            self.assertEqual(self.export(source, (), require_all=strict, inventory=data,
+                                         expect=json.loads(raw)["set_sha256"]), raw)
+            with tempfile.TemporaryDirectory() as folder:
+                review = Path(folder) / "names"
+                review.write_bytes(data)
+                path = Path(folder) / "test.core.antt"
+                path.write_bytes(source.encode())
+                command = [CHECKER, "--kernel", "both", "--batch-hashes", "--show-file", review, path]
+                batch = subprocess.check_output(command, timeout=60)
+                self.assertEqual([row["name"] for row in read_batch(batch, names)], names)
+        self.export(names=(), inventory=SHOW_HEADER + b"1\nclaim\0", require_all=True, refused=True)
+        self.export(names=("claim",), inventory=SHOW_HEADER + b"1\nall\0", refused=True)
+
+    def test_malformed_inventories_fail_before_output(self):
+        with tempfile.TemporaryDirectory() as folder:
+            review = Path(folder) / "names"
+            command = [CHECKER, "--show-file", review, HERE / "example.core.antt"]
+            for body in (b"0\n", b"01\nall\0", b"+1\nall\0", b"1\nall", b"2\nall\0", b"1\nall\0claim\0",
+                         b"2\nall\0all\0", b"2\nall\0\0", b"2\nall\0 \t\0", b"2\nall\0\xff\0",
+                         b"1\nall\0\n", b"1000001\nall\0", b"1\n" + b"x" * (1 + (1 << 20)) + b"\0"):
+                with self.subTest(prefix=body[:20]):
+                    review.write_bytes(SHOW_HEADER + body)
+                    result = subprocess.run(command, capture_output=True, timeout=20)
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertEqual(result.stdout, b"")
+                    self.export(names=(), inventory=review.read_bytes(), refused=True)
+
     def test_no_partial_manifest(self):
         self.export(names=("claim", "missing"), refused=True)
         self.export(names=("claim", "claim"), refused=True)
@@ -206,7 +245,12 @@ class StatementManifest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             checker = Path(folder) / "checker"
             checker.write_text("""#!/bin/sh
+if test -f "$(dirname "$0")/inventory"; then
+    if test "$3" = --batch-hashes; then file=$5; else file=$4; fi
+    test "$file" = names && test -f "$file" || exit 2
+fi
 cd "$(dirname "$0")" || exit 1
+if test -f change; then printf x >> inventory; fi
 case "$3" in
     --batch-hashes) cat batch || exit 1; exit "$(cat status)";;
     *) cat listing || exit 1; exit "$(cat listing_status)";;
@@ -231,6 +275,17 @@ esac
                 if listing == body and data == batch and status == 0:
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(result.stdout, encode(expected) + b"\n")
+                    inventory = Path(folder) / "inventory"
+                    inventory.write_bytes(SHOW_HEADER + b"1\n" + name.encode() + b"\0")
+                    from_file = command[:-3] + ["--show-file", inventory, source]
+                    self.assertEqual(subprocess.check_output(from_file, timeout=20), result.stdout)
+                    (Path(folder) / "change").touch()
+                    changed = subprocess.run(from_file, capture_output=True, timeout=20)
+                    self.assertNotEqual(changed.returncode, 0)
+                    self.assertIn(b"--show-file changed", changed.stderr)
+                    self.assertEqual(changed.stdout, b"")
+                    (Path(folder) / "change").unlink()
+                    inventory.unlink()
                 else:
                     self.assertNotEqual(result.returncode, 0)
                     self.assertEqual(result.stdout, b"")

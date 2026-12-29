@@ -17,6 +17,8 @@ import tempfile
 CHUNK = 64 * 1024
 SCHEMA = "rattle.core-statements.v1"
 ALL_DEFINITIONS = "rattle.core-definitions.v1"
+SHOW_HEADER = b"antt-core.show-names.v1\n"
+MAX_INVENTORY = 128 << 20
 
 
 def encode(value):
@@ -101,17 +103,53 @@ def batch_statements(stream, names, output):
     return identities
 
 
+def inventory_bytes(path):
+    if not path.is_file() or path.stat().st_size > MAX_INVENTORY:
+        raise ValueError("expected a regular --show-file of at most 128 MiB")
+    with path.open("rb") as source:
+        data = source.read(MAX_INVENTORY + 1)
+    if len(data) > MAX_INVENTORY:
+        raise ValueError("--show-file exceeds 128 MiB")
+    return data
+
+
+def read_inventory(path):
+    data = inventory_bytes(path)
+    count = data.count(b"\0")
+    header = SHOW_HEADER + str(count).encode() + b"\n"
+    if not 1 <= count <= 1_000_000 or not data.startswith(header) or not data.endswith(b"\0"):
+        raise ValueError("invalid --show-file header, count or terminator")
+    names = []
+    start = len(header)
+    for _ in range(count):
+        end = data.index(b"\0", start)
+        if end - start > 1 << 20:
+            raise ValueError("--show-file name exceeds 1 MiB")
+        names.append(data[start:end].decode("utf-8"))
+        start = end + 1
+    return names, digest(data)
+
+
 def snapshot(args, output):
-    names = sorted(args.show)
+    if args.show_file is not None:
+        names, inventory_hash = read_inventory(args.show_file)
+    else:
+        names = args.show
+    names.sort()
     schema = ALL_DEFINITIONS if args.require_all_definitions else SCHEMA
     if len(set(names)) != len(names) or any(not name.strip() for name in names):
-        raise ValueError("each --show name must be nonempty and unique")
+        raise ValueError("each requested name must be nonempty and unique")
     if not args.package.strip():
         raise ValueError("expected a nonempty package identity")
     checker = args.checker.resolve(strict=True)
     checker_hash = file_digest(checker)
     inputs = []
     with tempfile.TemporaryDirectory(prefix="antt-statements-") as temp:
+        if args.show_file is not None:
+            with (Path(temp) / "names").open("wb") as target:
+                target.write(SHOW_HEADER + str(len(names)).encode() + b"\n")
+                for name in names:
+                    target.write(name.encode() + b"\0")
         files = []
         for index, path in enumerate(args.inputs):
             if not path.name.endswith(".core.antt") or not path.is_file():
@@ -125,8 +163,11 @@ def snapshot(args, output):
             command = [checker, "--kernel", "both", *options]
             if args.require_all_definitions:
                 command.append("--require-all-definitions")
-            for name in names:
-                command.extend(["--show", name])
+            if args.show_file is not None:
+                command.extend(["--show-file", "names"])
+            else:
+                for name in names:
+                    command.extend(["--show", name])
             with subprocess.Popen(command + files, cwd=temp, stdout=subprocess.PIPE) as process:
                 yield process.stdout
             if process.returncode:
@@ -148,6 +189,8 @@ def snapshot(args, output):
         output.write(b"}\n")
     if file_digest(checker) != checker_hash:
         raise ValueError("checker changed during export")
+    if args.show_file is not None and digest(inventory_bytes(args.show_file)) != inventory_hash:
+        raise ValueError("--show-file changed during export")
     for path, entry in zip(args.inputs, inputs):
         if file_digest(path) != entry["sha256"]:
             raise ValueError(f"input changed during export: {path}")
@@ -163,9 +206,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checker", required=True, type=Path, help="path to the pinned antt-core executable")
     parser.add_argument("--package", required=True, help="stable package identity in your corpus")
-    parser.add_argument("--show", action="append", required=True, help="one exact kernel definition name, repeatable")
+    names = parser.add_mutually_exclusive_group(required=True)
+    names.add_argument("--show", action="append", help="one exact kernel definition name, repeatable")
+    names.add_argument("--show-file", type=Path, help="reviewed antt-core.show-names.v1 inventory")
     parser.add_argument("--require-all-definitions", action="store_true",
-                        help="require --show to name exactly the definitions in the supplied core texts")
+                        help="require exactly the definitions in the supplied core texts")
     parser.add_argument("--expect", help="require the reviewed set_sha256")
     parser.add_argument("inputs", nargs="+", type=Path, help="ordered core texts")
     args = parser.parse_args()

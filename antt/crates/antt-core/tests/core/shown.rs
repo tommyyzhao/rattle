@@ -35,6 +35,37 @@ fn a_batch_names_each_statement_and_passes_only_as_a_whole() {
     assert!(!said.contains("\npassed\n"), "{said}");
 }
 
+#[test]
+fn a_file_supplies_the_same_ordered_names_as_repeated_options() {
+    let dir = Scratch::new("shown-file");
+    let path = dir.put(
+        "names.core.antt",
+        "data B : Type 0 where\n  t : B\n\nx : B\nx = t\n\nβ : B\nβ = x\n",
+    );
+    let names = dir.put("names", "antt-core.show-names.v1\n2\nβ\0x\0");
+    let named = ["--show-file", &names, "--require-all-definitions", &path];
+    let repeated = [
+        "--show",
+        "β",
+        "--show",
+        "x",
+        "--require-all-definitions",
+        &path,
+    ];
+    let (status, said) = core(&named);
+    assert_eq!(status, 0, "{said}");
+    assert_eq!(core(&repeated), (status, said));
+    ends(
+        &["--show", "x", "--show-file", &names, &path],
+        2,
+        &["--show-file"],
+    );
+    let short = dir.put("short", "antt-core.show-names.v1\n2\nβ\0");
+    ends(&["--show-file", &short, &path], 2, &["--show-file"]);
+    let twice = dir.put("twice", "antt-core.show-names.v1\n2\nx\0x\0");
+    ends(&["--show-file", &twice, &path], 2, &["distinct"]);
+}
+
 const TEXT: &str = r#"data B : Type 0 where
   t : B
   f : B

@@ -118,6 +118,42 @@ by a restoration can escape that check. The tool does not establish which
 source contracts produced these texts, determine which core files a project
 should supply, collect Rattle contract lint or certify a whole project.
 
+### Large name lists
+
+When the names would exceed the operating system's command-line limit,
+give the exporter or checker one `--show-file PATH` in place of all
+`--show` options. This example uses the same five names as the strict
+example above.
+
+```sh
+python3 - <<'PY'
+from pathlib import Path
+names = ["low", "mid", "unused", "claim", "all"]
+with Path("review.names").open("wb") as out:
+    out.write(f"antt-core.show-names.v1\n{len(names)}\n".encode())
+    for name in names:
+        out.write(name.encode("utf-8") + b"\0")
+PY
+python3 "$tool/export.py" --checker "$checker" --package demo \
+  --require-all-definitions --show-file review.names \
+  "$tool/example.core.antt" > from-file.json
+cmp definitions.json from-file.json
+```
+
+Use a regular file of at most 128 MiB. Write the ASCII header
+`antt-core.show-names.v1` and LF, then the count in decimal without a
+sign or leading zeros and LF. Supply 1 to 1,000,000 distinct UTF-8 names
+of at most 1 MiB each. End **each** name with NUL, including the last.
+No trailing bytes are allowed. Empty and whitespace-only names are
+invalid. Spaces and newlines within a name are preserved.
+
+The checker reads names in file order. The exporter sorts them into
+one private file for both checker passes and rechecks the original
+inventory digest before emitting output. For the same checker, inputs,
+package and selection, both request forms produce identical manifests.
+The path and order of the reviewed names do not affect the set digest.
+Input core file paths still travel on the command line.
+
 ## Checker protocol
 
 Treat all stdout as provisional until the checker exits with status zero.
@@ -126,7 +162,7 @@ one ASCII space, the decimal UTF-8 byte count and LF. Exactly that many
 payload bytes follow, then another LF. Embedded newlines are data.
 
 Read two `kernel` fields, then `checked` and `native`. For each requested
-name in command-line order read a `name` and an `evidence` field. The name
+name in request order read a `name` and an `evidence` field. The name
 must match the request exactly. Require a final `passed` line with LF and
 immediate EOF. Discard malformed, truncated or failed reports.
 

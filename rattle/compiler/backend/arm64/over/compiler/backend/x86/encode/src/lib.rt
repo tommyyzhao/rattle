@@ -16,6 +16,7 @@ mod lanes;
 mod memory;
 mod words;
 
+use machine::Reg;
 pub use words::Words;
 use x64::{A64, Inst, Keeps};
 
@@ -43,6 +44,22 @@ pub fn words_of(inst: &Inst) -> Option<Words> {
 pub fn try_encode(inst: &Inst, out: &mut [u8], at: usize) -> Option<usize> {
     let mut words = Words::new();
     general::instruction(&mut words, inst);
+    write_words(&words, out, at)
+}
+
+/// Materialize a local label in three words even if the whole function moves by
+/// less than a page. ADR takes the signed remainder and X16 holds the high part.
+/// Neither the address calculation nor the final ADD/SUB changes the flags.
+pub fn long_address(dst: Reg, by: i32, out: &mut [u8], at: usize) -> Option<usize> {
+    let mut w = Words::new();
+    let d = w.g(dst);
+    general::near_address(&mut w, d, (by % 65536) as i64);
+    w.put(0xD2A0_0000 | (by.unsigned_abs() >> 16) << 5 | words::ADDRESS);
+    w.three(if by < 0 { 0xCB00_0000 } else { 0x8B00_0000 }, d, d, words::ADDRESS);
+    write_words(&w, out, at)
+}
+
+fn write_words(words: &Words, out: &mut [u8], at: usize) -> Option<usize> {
     if words.is_bad {
         return None;
     }

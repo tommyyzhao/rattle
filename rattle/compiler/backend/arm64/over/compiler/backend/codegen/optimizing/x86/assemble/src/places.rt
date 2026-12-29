@@ -1,8 +1,8 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
 
-//! Start with one word per conditional branch. A branch outside the signed 19-bit
-//! word range needs an inverted condition followed by an unconditional branch.
+//! Start local conditional branches and label addresses at one word each.
+//! Widening either can push the other outside its signed 1 MiB range.
 
 ghost { from Rattle.x64_asm.specs.Fine use Fine };
 ghost { from Rattle.x64_asm.specs.TheConstants use LABELS };
@@ -65,7 +65,7 @@ fn measure(code: &Code, p: &mut Places)
     for k in 0..code.nitems {
         p.sizes[k] = ItemSize {
             len: near_len(&code.items[k]) as u8,
-            short: matches!(code.items[k], Item::Jcc { .. }),
+            short: matches!(code.items[k], Item::Jcc { .. } | Item::AddrOf { .. }),
         };
     }
 }
@@ -94,14 +94,21 @@ fn widen(code: &Code, p: &mut Places, all: bool) -> bool
     let mut at = 0;
     for k in 0..code.nitems {
         let size = p.sizes[k];
-        if size.short && let Item::Jcc { to, .. } = code.items[k] {
-            let by = p.labels[to.id as usize] as i64 - at as i64;
-            if all || by < -REACH || by >= REACH {
-                p.sizes[k] = ItemSize { len: 8, short: false };
-                changed = true;
-            }
-        }
+        let start = at;
         at += size.len as u32;
+        if !size.short {
+            continue;
+        }
+        let (to, len) = match code.items[k] {
+            Item::Jcc { to, .. } => (to, 8),
+            Item::AddrOf { label, .. } => (label, 12),
+            _ => continue,
+        };
+        let by = p.labels[to.id as usize] as i64 - start as i64;
+        if all || by < -REACH || by >= REACH {
+            p.sizes[k] = ItemSize { len, short: false };
+            changed = true;
+        }
     }
     changed
 }
@@ -115,7 +122,7 @@ pub fn search(code: &Code, p: &mut Places)
     if (p.len as i64) < REACH {
         return;
     }
-    // Bound the cost of a cascade. On the last pass use two words for every remaining Jcc.
+    // Bound the cost of a cascade. On the last pass widen all remaining candidates.
     for round in 0..MAX_ROUNDS {
         if !widen(code, p, round + 1 == MAX_ROUNDS) {
             break;

@@ -108,7 +108,15 @@ fn item(p: &Places, item: &Item, short: bool, end: u32, bytes: &mut [u8], at: us
                 return Wrote::Wrong;
             }
             let disp = distance(p, end, *label) as i32;
-            instruction(&Inst::LeaRip { dst: *dst, disp }, bytes, at)
+            if short {
+                instruction(&Inst::LeaRip { dst: *dst, disp }, bytes, at)
+            } else {
+                // The ADR in the long form counts from its first word.
+                match x64_encode::long_address(*dst, disp + 12, bytes, at) {
+                    Some(end) => Wrote::Until { end },
+                    None => Wrote::Wrong,
+                }
+            }
         }
         Item::Entry { table, to } => {
             if !p.is_placed(*table) || !p.is_placed(*to) {

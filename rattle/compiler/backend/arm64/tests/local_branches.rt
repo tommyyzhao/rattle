@@ -4,6 +4,7 @@ mod verify;
 
 use ids::{FnId, Label};
 use image::Image;
+use machine::Reg;
 use refusal::Outcome;
 use x64::{Cond, Inst};
 use x64_asm::{Code, Item, LABELS};
@@ -94,5 +95,41 @@ fn main() {
             assert!(word(&jumps, 2 * k + 1) == 0x1404_0000);
         }
     }
+    // ADR uses the same byte range as B.cond for word-aligned labels.
+    for k in 0..REACH + 7 {
+        code.items[k] = PAUSE;
+    }
+    code.nlabels = 2;
+    code.nitems = REACH + 3;
+    code.items[0] = Item::Here { label: B };
+    code.items[1] = Item::AddrOf { dst: Reg { n: 7 }, label: A };
+    code.items[REACH] = Item::Here { label: A };
+    code.items[REACH + 2] = Item::AddrOf { dst: Reg { n: 15 }, label: B };
+    let near = check(code, REACH + 1);
+    assert!(word(&near, 0) == 0x107F_FFE7);
+    assert!(word(&near, REACH) == 0x1080_000F);
+
+    // The table address widens first, pushing the branch to A out of range.
+    // Both rows count from the final table base, including the second row.
+    let table = Label { id: 2 };
+    code.nlabels = 3;
+    code.nitems = REACH + 7;
+    code.items[1] = Item::Jcc { cond: Cond::E, to: A };
+    code.items[2] = Item::AddrOf { dst: Reg { n: 7 }, label: table };
+    code.items[REACH + 2] = PAUSE;
+    code.items[REACH + 3] = Item::Here { label: table };
+    code.items[REACH + 4] = Item::Entry { table, to: B };
+    code.items[REACH + 5] = Item::Entry { table, to: A };
+    code.items[REACH + 6] = Item::AddrOf { dst: Reg { n: 15 }, label: B };
+    let far = check(code, REACH + 9);
+    assert!(word(&far, 0) == 0x5400_0041 && word(&far, 1) == 0x1404_0001);
+    assert!(word(&far, 2) == 0x1000_0047); // adr x7, +8
+    assert!(word(&far, 3) == 0xD2A0_0210); // movz x16, #16, lsl #16
+    assert!(word(&far, 4) == 0x8B10_00E7); // add x7, x7, x16
+    assert!(word(&far, REACH + 4) == 0xFFEF_FFF0);
+    assert!(word(&far, REACH + 5) == 0xFFFF_FFF8);
+    assert!(word(&far, REACH + 6) == 0x10FF_FF4F); // adr x15, -24
+    assert!(word(&far, REACH + 7) == 0xD2A0_0210);
+    assert!(word(&far, REACH + 8) == 0xCB10_01EF); // sub x15, x15, x16
     println!("local ARM64 branch encodings passed");
 }

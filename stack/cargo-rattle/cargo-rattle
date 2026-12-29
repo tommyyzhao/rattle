@@ -8062,6 +8062,25 @@ def _wording(slot):
     return "`%s`" % rel if where == "manifest" else "`%s` of the crate `%s`" % (rel, where)
 
 
+def _valid_proof_validation(info, reused):
+    """Version 1 records the paths taken by prove. Older records omit this object."""
+    return (type(info) is dict and type(info.get("version")) is int and info["version"] == 1
+            and info.get("compiler") in ("byte-hash", "prior-seal")
+            and info.get("kit_files") in ("byte-hash", "prior-seal")
+            and (info["kit_files"] != "prior-seal" or info["compiler"] == "prior-seal")
+            and info.get("end_check") == "metadata-match"
+            and info.get("library") in ("prebuilt", "replayed")
+            and info.get("step_cache") in ("enabled", "disabled")
+            and type(info.get("reused_steps")) is int and info["reused_steps"] == reused
+            and (not reused or info["step_cache"] == "enabled")
+            and (info["library"] != "replayed" or
+                 (info["step_cache"] == "disabled" and info["compiler"] == info["kit_files"] == "byte-hash"))
+            and type(info.get("threads")) is int and info["threads"] > 0
+            and "step_limit" in info and (info["step_limit"] is None or
+                 (type(info["step_limit"]) is int and 0 < info["step_limit"] < 2**64))
+            and type(info.get("wall_seconds_per_step")) is int and info["wall_seconds_per_step"] > 0)
+
+
 def _load_record(project, target):
     """(record, None), or (None, why not): the record that `prove` kept in the user's folder, if it is
     whole and is this project's. What a project brings (target/prove/record.json) never counts."""
@@ -8081,7 +8100,9 @@ def _load_record(project, target):
         ok = (type(wrapper) is dict and wrapper["project"] == key and wrapper["sha256"] == _seal_of(key, data)
               and type(data) is dict and data["format"] == RECORD_FORMAT and type(data["programs"]) is dict
               and all(type(data[k]) is str and _SUM.fullmatch(data[k]) for k in ("compiler_sha256", "kit_sha256"))
-              and ("reused" not in data or (type(data["reused"]) is int and data["reused"] > 0)))
+              and ("reused" not in data or (type(data["reused"]) is int and data["reused"] > 0))
+              and ("proof_validation" not in data or
+                   _valid_proof_validation(data["proof_validation"], data.get("reused", 0))))
         for entry in (data["programs"].values() if ok else ()):
             ok = ok and type(entry) is dict and type(entry["verdict"]) is str and _SUM.fullmatch(entry["verdict"]) \
                 and type(entry["crates"]) is list and all(type(c) is str for c in entry["crates"])
@@ -8274,7 +8295,10 @@ def status_report(project, target, everything=False, compiler=None):
     report = {"format": STATUS_FORMAT, "package": {"name": own.name, "version": own.version},
               "summary": counts, "assumptions": assumptions, "rests_on": _RESTS_ON,
               "crates": report_crates}
-    kept = (shared["record"][0] or {}).get("reused", 0) if "record" in shared else 0
+    last = (shared["record"][0] or {}) if "record" in shared else {}
+    if "proof_validation" in last:
+        report["proof_validation"] = last["proof_validation"]
+    kept = last.get("reused", 0)
     if kept:
         report["reused_steps"] = kept  # only when the last proof took results that an earlier run kept
     return report
@@ -9167,6 +9191,7 @@ class Kit:
         if outside:
             die("%s lists %r, which is a place outside the proof kit" % (file, outside[0]))
         kit = Kit(folder, data)
+        kit.compiler_by_seal = facts is not None  # the payload inventory can still require fresh hashes
         kit.json_sha, kit.compiler_key = json_sha, compiler_key
         # Its files first: the recipe is one of them, and is read only once it is known to be the listed one.
         kit.compiler_path = compiler.exe
@@ -9713,7 +9738,7 @@ class Prove:
         if getattr(args, "release", False):
             die("--release makes no difference to a proof; leave it out")
         say("Checking", "the proof kit of %s" % self.compiler.exe.parent, self.quiet)
-        # --no-cache and --recheck do everything: the kit is read and hashed whole, as it always was
+        # Both options read the entire kit. Only --recheck also replays its recipe.
         self.fresh = getattr(args, "no_cache", False) or getattr(args, "recheck", False)
         self.kit = Kit.load(self.compiler, project=self.project, sealed=not self.fresh)
         self.target = target_dir(self.project, args)
@@ -10643,6 +10668,18 @@ class Prove:
                              "named": None if any(v is None for v in lists.values()) else lists}
         record = {"format": RECORD_FORMAT, "compiler_sha256": self.kit.data["compiler_sha256"],
                   "kit_sha256": self.kit.json_sha, "programs": entries, "foreign_scan": self.foreign_scan}
+        # Only reached after the final compiler and kit metadata comparison.
+        record["proof_validation"] = self.reporter.proof_validation = {
+            "version": 1,
+            "compiler": "prior-seal" if self.kit.compiler_by_seal else "byte-hash",
+            "kit_files": "prior-seal" if self.kit.by_seal else "byte-hash",
+            "end_check": "metadata-match",
+            "library": "replayed" if self.recheck_dir is not None else "prebuilt",
+            "step_cache": "enabled" if self.cache is not None else "disabled",
+            "reused_steps": self.cache.reused if self.cache is not None else 0,
+            "threads": self.threads, "step_limit": getattr(self.args, "step_limit", None),
+            "wall_seconds_per_step": _BUILD_SECONDS,
+        }
         if self.reporter.contract_lint is not None:
             record["contract_lint"] = self.reporter.contract_lint
         for kind, evidence in self.reporter.body_reports.items():
@@ -10865,6 +10902,7 @@ class JsonReport:
         self.ids = self.goals = self.errors = 0
         self.invocation = None
         self.suggestions = 0
+        self.proof_validation = None
         self.contract_lint = None
         self.body_reports = {}
         self.theorem_resources = None
@@ -10964,6 +11002,8 @@ class JsonReport:
     def finish(self, verdict, exit_status, message=None, foreign_scan=None, alone=None, compiler_returncode=None):
         line = {"reason": "prove-finished", "verdict": verdict, "exit_status": exit_status,
                 "goals": self.goals, "errors": self.errors, "message": message}
+        if verdict == "proved" and self.proof_validation is not None:
+            line["proof_validation"] = self.proof_validation
         if self.contract_lint is not None:
             line["contract_lint"] = self.contract_lint
         for kind, evidence in self.body_reports.items():
@@ -11980,6 +12020,8 @@ def _prove_json_end(job, wants_json, verdict, exit_status, message=None, foreign
 
 def cmd_prove(args):
     _safe_streams()
+    if (getattr(args, "jobs", None) or 0) < 0:
+        die("--jobs cannot be negative")
     if getattr(args, "diagnostic_context", False):
         if getattr(args, "message_format", "human") != "json" or getattr(args, "check_kit", False):
             die("--diagnostic-context requires --message-format json and project proof steps")

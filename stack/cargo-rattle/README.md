@@ -523,8 +523,10 @@ python3 rattle/tests/prover/many_functions_package.py "$work/manyfunctions"
 
 `prove` keeps what AnTT checked, sealed, in your own folder (`proof-cache`, beside the records that `status` reads), so that a run
 after a small edit checks again only what the edit reaches. [PROVE-PACKAGE.md](PROVE-PACKAGE.md) says what is kept and when it is
-not used. `--no-cache` starts every step from nothing, which is the way to make a verdict that others rely on, `--recheck` uses
-none, and `clean` removes it. Whoever can write to your cache folder can change what it says (AnTT believes it, as it believes any of its own files), so never use a cache that somebody else made or a shared one, and make a verdict that others rely on with `--no-cache`, which proves from nothing.
+not used. Never use a shared cache or one somebody else made. AnTT trusts its contents.
+`clean` removes the project cache. Both `--no-cache` and `--recheck` disable it and hash the compiler and kit
+files again. `--no-cache` still uses the prebuilt library. Use `--recheck` to replay the library and logic recipe too.
+The [proof validation fields](PROVE-JSON.md#validation-performed-by-the-proof-driver) record what the run did.
 
 `--message-format json` prints the open goals as data for an editor or a script: one JSON object per line on standard
 output, with each goal's place, facts and the text to paste. [PROVE-JSON.md](PROVE-JSON.md) says what each line holds.

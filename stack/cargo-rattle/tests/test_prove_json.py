@@ -873,11 +873,13 @@ class Ending(JsonBase):
         error, end = lines_of(out)
         self.assertEqual((error["reason"], error["crate"]), ("error", "helper"))
         self.assertEqual(end["verdict"], "refused")
+        self.assertNotIn("proof_validation", end)
 
     def test_a_proof_ends_with_one_line_that_says_proved(self):
         status, out, err = self.json()
         self.assertEqual(status, 0, err)
         (end,) = lines_of(out)
+        self.assertEqual(end.pop("proof_validation")["version"], 1)
         self.assertEqual(end, {"reason": "prove-finished", "version": 1, "verdict": "proved", "exit_status": 0,
                                "foreign_scan": {"mid": {"state": "observed", "names": [],
                                                         "macros": 0, "problems": 0}},

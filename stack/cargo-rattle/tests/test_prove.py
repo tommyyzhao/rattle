@@ -153,6 +153,14 @@ class ProveBase(Base):
 
 
 class Steps(ProveBase):
+    def test_negative_thread_count_cannot_create_an_unreadable_proof_record(self):
+        pkg = self.package(self.work / "p", {"app": ("bin", ["std"], {})})
+        status, _, err = self.prove(pkg, "--jobs", "-1")
+        self.assertNotEqual(status, 0)
+        self.assertIn("--jobs cannot be negative", err)
+        self.assertFalse(self.exec.calls)
+        self.assertFalse((pkg / "target/prove/record.json").exists())
+
     def test_proof_threads_follow_affinity_and_quota_unless_jobs_is_given(self):
         pkg = self.package(self.work / "p", {"app": ("bin", ["std"], {})})
         for cpus, flags, expected in [(16, [], "2"), (1, [], "1"), (16, ["-j", "6"], "6")]:

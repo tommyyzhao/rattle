@@ -213,10 +213,51 @@ class Sealing(SealBase):
         self.load()
         self.assertFalse(self.loads_whole())
         pkg = self.package(self.work / "p", {"app": ("bin", ["std"], {})})
-        for flag in ("--no-cache", "--check-kit"):
+        expected = {str(self.kit / rel) for rel in json.loads((self.kit / "KIT.json").read_text())["files"]}
+        expected.add(str(self.compiler_object().exe))
+        for flag in ("--no-cache", "--recheck", "--check-kit"):
             self.hashed.clear()
-            self.prove(pkg, flag)
-            self.assertGreaterEqual(len(self.hashed), self.file_count(), flag)
+            self.exec.calls.clear()
+            status, out, err = self.prove(pkg, flag, "--message-format", "json")
+            self.assertEqual(status, 0, err)
+            self.assertFalse(expected.difference(self.hashed), flag)
+            if flag == "--check-kit":
+                self.assertEqual(out, "")
+                self.assertFalse(self.exec.calls)
+                continue
+            info = json.loads(out.splitlines()[-1])["proof_validation"]
+            self.assertEqual((info["compiler"], info["kit_files"]), ("byte-hash", "byte-hash"))
+            self.assertEqual((info["step_cache"], info["reused_steps"]), ("disabled", 0))
+            self.assertEqual(info["library"], "replayed" if flag == "--recheck" else "prebuilt")
+            self.assertEqual("logic" in self.exec.steps(), flag == "--recheck")
+
+    def test_compiler_and_payload_validation_are_independent_of_the_step_cache(self):
+        pkg = self.package(self.work / "p", {"app": ("bin", ["std"], {})})
+        self.load()
+        compiler = str(self.compiler_object().exe)
+        payload = self.kit / "prebuilt/library/core/core.rti"
+
+        def observed(compiler_mode, payload_mode):
+            self.hashed.clear()
+            status, out, err = self.prove(pkg, "--message-format", "json", "-j", "3", "--step-limit", "500")
+            self.assertEqual(status, 0, err)
+            info = json.loads(out.splitlines()[-1])["proof_validation"]
+            saved = json.loads((pkg / "target/prove/record.json").read_text())
+            self.assertEqual(info, saved["proof_validation"])
+            self.assertEqual((info["compiler"], info["kit_files"]), (compiler_mode, payload_mode))
+            self.assertEqual(compiler in self.hashed, compiler_mode == "byte-hash")
+            self.assertEqual(str(payload) in self.hashed, payload_mode == "byte-hash")
+            self.assertEqual((info["threads"], info["step_limit"]), (3, 500))
+            self.assertEqual(info["wall_seconds_per_step"], cargo_rattle._BUILD_SECONDS)
+            self.assertEqual(info["end_check"], "metadata-match")
+            return info
+
+        with mock.patch.dict(os.environ, {"CARGO_RATTLE_PROVE_CACHE": "0"}):
+            self.assertEqual(observed("prior-seal", "prior-seal")["step_cache"], "disabled")
+            payload.write_bytes(payload.read_bytes())  # inventory changed, contents still match
+            observed("prior-seal", "byte-hash")
+        with mock.patch.dict(os.environ, {"CARGO_RATTLE_KIT_SEAL": "0", "CARGO_RATTLE_PROVE_CACHE": "1"}):
+            self.assertEqual(observed("byte-hash", "byte-hash")["step_cache"], "enabled")
 
     def test_without_those_options_the_kit_is_not_hashed_again(self):
         pkg = self.package(self.work / "p", {"app": ("bin", ["std"], {})})

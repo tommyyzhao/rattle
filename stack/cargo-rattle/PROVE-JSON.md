@@ -221,6 +221,30 @@ is `"proved"`. A stream with no `prove-finished` line was cut off.
 checks run only on a whole program, so a yes says less of those libraries. The key
 is present only when there is such a library. `--check-kit` prints no JSON.
 
+### Validation performed by the proof driver
+
+A successful `prove-finished` report and the saved proof record carry the same
+`proof_validation` object. When `status --json` reads that record, the object
+describes the **last proof**, even if the files have since changed. Read the
+current coverage separately. A missing object means unknown. Older records
+remain readable. Consumers must check `version` before interpreting the fields.
+
+| Version 1 field | Meaning |
+| --- | --- |
+| `version` | Integer 1 |
+| `compiler`, `kit_files` | Each is `byte-hash` for a fresh comparison of file contents or `prior-seal` for a previous check accepted using file metadata. The compiler can use its seal while the listed payload files are hashed again. The driver always reads and hashes `KIT.json`. |
+| `end_check` | `metadata-match` means the final compiler and kit metadata matched the initial inventory. This check does not reread every byte. |
+| `library` | `prebuilt` uses the checked files in the kit. `replayed` means the library and logic recipe completed during this run. |
+| `step_cache`, `reused_steps` | `enabled` or `disabled` for the project step cache, and the number of steps that restored cached files. An enabled cache can have zero hits. |
+| `threads` | Driver thread setting for steps that take `--threads`. Individual steps may use fewer threads. |
+| `step_limit` | Explicit kernel step budget, or `null` when the compiler default applies. |
+| `wall_seconds_per_step` | Driver timeout in seconds for one compiler process. |
+
+Both `--no-cache` and `--recheck` read the compiler and kit payload bytes
+and disable the project step cache. Only `--recheck` also replays the recipe.
+This information alone cannot establish hermetic execution, memory limits,
+or absence of changes that were reversed between checks.
+
 ### Environment observations in project bodies
 
 The [language server](../lsp/README.md#open-proof-goals) accepts at most

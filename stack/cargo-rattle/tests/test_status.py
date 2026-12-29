@@ -170,6 +170,26 @@ class StatusTests(ProveBase):
     def program(self):
         write_package(self.dir, {"app": {"path": ".", "deps": ["std"]}}, {"src/main.rt": APP})
 
+    def test_validation_describes_the_kept_run_and_is_unknown_for_old_records(self):
+        self.program()
+        self.verdict()
+        saved = self.stored_record()
+        info = saved.pop("proof_validation")
+        self.assertEqual(self.report()["proof_validation"], info)
+        self.keep(saved)
+        self.assertNotIn("proof_validation", self.report())
+        self.assertGreater(self.proved_count(), 0)
+        missing = info.copy()
+        del missing["step_limit"]
+        self.keep(dict(saved, proof_validation=missing))
+        self.assertEqual(self.proved_count(), 0)
+        for change in (dict(version=True), dict(compiler="unknown"), dict(reused_steps=1),
+                       dict(step_limit=False), dict(library="replayed", step_cache="enabled")):
+            with self.subTest(change=change):
+                self.keep(dict(saved, proof_validation=dict(info, **change)))
+                self.assertNotIn("proof_validation", self.report())
+                self.assertEqual(self.proved_count(), 0)
+
     def test_each_kind_of_function_has_its_word_and_no_verdict_means_unproved(self):
         self.program()
         self.assertEqual(self.states(), {

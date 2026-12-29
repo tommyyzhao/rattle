@@ -115,10 +115,12 @@ class Keeping(CacheBase):
         self.assertIn("--no-cache", err.split("Reused")[1])
         record = json.loads((pkg / "target/prove/record.json").read_text())
         self.assertEqual(record["reused"], 3)
+        self.assertEqual(record["proof_validation"]["reused_steps"], 3)
         status, out, err = self.run_in(pkg, "status", "--compiler", str(self.compiler))
         self.assertIn("took the results of 3 steps from an earlier run", out)
         status, out, err = self.run_in(pkg, "status", "--json", "--compiler", str(self.compiler))
         self.assertEqual(json.loads(out)["reused_steps"], 3)
+        self.assertEqual(json.loads(out)["proof_validation"], record["proof_validation"])
 
     def test_a_step_that_fails_still_keeps_what_antt_wrote_for_the_next_run(self):
         pkg = self.program()

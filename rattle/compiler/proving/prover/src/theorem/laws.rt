@@ -160,7 +160,7 @@ pub(super) fn remove_errors(errors: &mut Vec<Error>, at: Location, word: &str) -
 #[never_panics]
 fn is_about(error: &Error, at: Location, word: &str) -> bool {
     match error {
-        Error::Antt(antt::Error::Rejected { location, message }) => {
+        Error::Antt(antt::Error::Rejected { location, message, .. }) => {
             *location == at && message.contains(word)
         }
         _ => false,

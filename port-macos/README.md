@@ -100,6 +100,21 @@ What to know before you use it:
 
 The seed came from the x86-64 bootstrap, which takes hours in Docker: `stage1.sh` (native, in an arm64 container), `stage3.sh` and `bodies.sh` (under Rosetta). Once there is a native compiler, `self.py` writes the same files in seconds. `seed/generated` has the three sources that Rattle's own build computes with AnTT. After a change to the compiler's source it needs making again, as `generate_sources` in `rattle/bootstrap/steps.sh` does.
 
+## Checking theorem resource reports
+
+Keep the compiler paired with the `libantt_link.dylib` built from the same
+sources. The compiler imports a new versioned resource accessor. A mismatched
+older library can pass the link step and fail when macOS starts the executable.
+Keep a bootstrap compiler and its own library together in a separate folder.
+Build the new library first with `python3 build-antt.py`, use it for
+`native.py --image` and copy it beside the new compiler as shown below.
+
+Run `python3 test-theorem-resources.py build/pin` in this directory with the
+compiler layer prepared. It checks the core prerequisites and the same
+identity theorem under default and restricted budgets, plus ordinary
+refusal and stale-output cases. See the [proof driver format](../stack/cargo-rattle/PROVE-JSON.md#the-last-line)
+for the scope of these observations.
+
 ## Comparing native standard-library contracts
 
 For a compiler build, `native.py` passes nonempty `RATTLE_VERSION` and

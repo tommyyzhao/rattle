@@ -105,7 +105,7 @@ fn needs_it(term: &mut Term, own: &ItemPath, taking: &BTreeSet<Name>) -> bool {
 pub fn explain(errors: Vec<Error>, source: &Crate<'_>) -> Vec<Error> {
     let (mut explained, mut told) = (Vec::new(), Vec::new());
     for error in errors {
-        if let Error::Antt(antt::Error::Rejected { location, message }) = &error
+        if let Error::Antt(antt::Error::Rejected { location, message, .. }) = &error
             && message.contains("ThisTarget`, is left out, and no instance in scope fits")
         {
             if location.file() < source.file_count() {

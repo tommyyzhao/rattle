@@ -12,8 +12,8 @@ pub fn explain(errors: Vec<Error>) -> Vec<Error> {
     let (mut explained, mut told) = (Vec::new(), Vec::new());
     for error in errors {
         if let Error::Antt(
-            antt::Error::Rejected { location, message }
-            | antt::Error::Undefined { location, message },
+            antt::Error::Rejected { location, message, .. }
+            | antt::Error::Undefined { location, message, .. },
         ) = &error
             && let Some(advice) = reworded(message)
         {

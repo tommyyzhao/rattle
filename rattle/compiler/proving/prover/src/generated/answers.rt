@@ -294,7 +294,7 @@ impl Answers {
     /// For a name that a file of `proofs/` declares, and that antt didn't find.
     #[never_panics]
     fn advise_on_unexported(&self, error: &Error) -> Option<Error> {
-        let Error::Antt(antt::Error::Undefined { location, message }) = error else {
+        let Error::Antt(antt::Error::Undefined { location, message, .. }) = error else {
             return None;
         };
         let (_, rest) = message.split_once(".crate.proofs` doesn't export `")?;
@@ -310,7 +310,7 @@ impl Answers {
     /// For a lemma that has a function's name, and not its answer's type.
     #[never_panics]
     fn advise_on_namesake(&self, error: &Error) -> Option<Error> {
-        let Error::Antt(antt::Error::Rejected { location, message }) = error else {
+        let Error::Antt(antt::Error::Rejected { location, message, .. }) = error else {
             return None;
         };
         for attempt in &self.attempts {
@@ -371,12 +371,12 @@ impl Answers {
     #[never_panics]
     fn note_refusal(&mut self, error: &Error) -> bool {
         match error {
-            Error::Antt(antt::Error::Rejected { location, message }) => {
+            Error::Antt(antt::Error::Rejected { location, message, .. }) => {
                 note_among(&mut self.attempts, *location, message)
                     || note_among(&mut self.shared_attempts, *location, message)
             }
             // No function's debt covers a static that has no tactic.
-            Error::Antt(antt::Error::Undefined { location, message }) => {
+            Error::Antt(antt::Error::Undefined { location, message, .. }) => {
                 note_no_tactic(&mut self.attempts, *location);
                 note_among(&mut self.shared_attempts, *location, message)
             }

@@ -388,9 +388,9 @@ fn crate_attribute<'a>(root: &'a syntax::File<'_>, name: &str) -> Option<syntax:
 
 fn describe(error: &antt::Error, files: &[SourceFile]) -> String {
     match error {
-        antt::Error::Other { message } => message.clone(),
-        antt::Error::Rejected { location, message }
-        | antt::Error::Undefined { location, message } => {
+        antt::Error::Other { message, .. } => message.clone(),
+        antt::Error::Rejected { location, message, .. }
+        | antt::Error::Undefined { location, message, .. } => {
             let rest = files.get(location.file() as usize).and_then(|file| file
                 .as_str()
                 .get(location.span().start() as usize..));

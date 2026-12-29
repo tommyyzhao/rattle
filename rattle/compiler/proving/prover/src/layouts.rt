@@ -190,7 +190,7 @@ pub fn explain_untyped(
 ) -> Vec<Error> {
     let (mut explained, mut told) = (Vec::new(), BTreeSet::new());
     for error in errors {
-        if let Error::Antt(antt::Error::Rejected { location, message }) = &error
+        if let Error::Antt(antt::Error::Rejected { location, message, .. }) = &error
             && let Some(theorem) = crates.get(location.file() as usize)
         {
             if let Some(item) = misdescribed(*theorem, *location) {

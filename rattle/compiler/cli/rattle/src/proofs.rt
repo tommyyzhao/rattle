@@ -360,10 +360,41 @@ fn write_lints(
     disk::write(&format!("{}.lints.json", arguments.output), report.as_bytes())
 }
 
+/// Report only final direct AnTT errors. Earlier attempts can be retried or
+/// replaced by the prover. Neither advice nor a configured budget is evidence.
+#[unconfined]
+fn write_resources(arguments: &Arguments<'_>, errors: &[prover::Error]) -> Result<(), String> {
+    use crate::contract_list::json::Object;
+    let mut rows = Vec::new();
+    for (index, error) in errors.iter().enumerate() {
+        let prover::Error::Antt(raw) = error else { continue };
+        let Some(info) = raw.resource_limit() else { continue };
+        let row = Object::new()
+            .number("error_index", index)
+            .text("cause", info.cause)
+            .json_or_null("limit", info.limit.map(|value| value.to_string()))
+            .json_or_null("steps", info.steps.map(|value| value.to_string()))
+            .json_or_null("bytes", info.bytes.map(|value| value.to_string()));
+        rows.push(row.end());
+    }
+    let report = Object::new()
+        .number("version", 1)
+        .text("scope", "direct-theorem-errors")
+        .text("crate", arguments.crate_name)
+        .flag("tests", arguments.tests == Tests::Kept)
+        .number("error_count", errors.len())
+        .list("limits", &rows)
+        .end();
+    disk::write(&format!("{}.resources.json", arguments.output), report.as_bytes())
+}
+
 #[unconfined]
 pub fn theorem(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String>
     panics_only_if { AnttMayPanic }
 {
+    if arguments.resource_json {
+        disk::remove_old(&format!("{}.resources.json", arguments.output))?;
+    }
     if arguments.lints_json {
         disk::remove_old(&format!("{}.lints.json", arguments.output))?;
     }
@@ -454,12 +485,16 @@ pub fn theorem(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String>
             },
             arguments.limits.max_type_depth(),
             pool,
-        )
-        .map_err(
-            |errors|
-                panics_only_if { ⊥ }
-            { sources.render(&errors) },
         );
+    let proved = match proved {
+        Err(errors) => {
+            if arguments.resource_json {
+                write_resources(arguments, &errors)?;
+            }
+            Err(sources.render(&errors))
+        }
+        Ok(result) => Ok(result),
+    };
 
     // The process is about to exit, so freeing these would only waste time.
     std::mem::forget(sources);

@@ -117,12 +117,39 @@ budget for optional unfolding suggestions cannot produce a terminal resource att
 
 An AnTT step exhaustion can also reach the driver as compiler exit 1.
 For example, the native theorem step can reject a valid identity function
-under `--step-limit 1` with a completed, empty lint report. The driver then
+under `--step-limit 1` with a completed, empty lint report. By default the driver
 reports `"refused"` with status 101 and no typed `resource_limit`. Absence
 of this field does not rule out exhaustion. Do not infer a cause or usage
 from the requested limit or parse a diagnostic to fill this gap. A task
 can have a lower active ceiling, and a multi-step charge can fail before
 the completed step count reaches that ceiling.
+
+Use `cargo rattle prove --resource-json --message-format json` with a matching
+compiler and checker to request direct AnTT observations. On a project
+theorem exit of 1, the driver reads a fresh `OUTPUT.resources.json` from
+`rattle theorem --resource-json`. The refusal still has status 101.
+The final line's optional `theorem_resources` object has version 1, `crate`
+and `tests`. A missing, invalid, oversized (over 1 MiB) or mismatched report
+has `status` set to `unavailable`. A crash or a driver timeout never uses it.
+
+Valid reports have scope `direct-theorem-errors`, the final `error_count`
+and an ordered `limits` array. Each entry gives a zero-based `error_index`
+in the compiler's final error list before rendering. This is independent
+of the output lines and goal IDs. The `cause` is one of `steps`, `toil`,
+`memory-limit`, `rows`, `stack`, `ids`, `term-arena`, `memory` or `unknown`.
+`limit` is the checker's bound for that resource, `steps` counts completed
+steps and `bytes` is the checker's byte figure, distinct from process RSS.
+Each figure is an unsigned 64-bit integer or null when unavailable.
+
+When every final error is a direct step exhaustion, `resource_limit`
+also gives `source` as `compiler`, `cause` and `unit` as `steps`, and the
+common `limit` if all agree. Otherwise the bound is null. Only a single
+finding supplies `used` (completed steps). Multiple tasks keep their
+individual usage in the array and `used` is null. Mixed errors keep their
+individual observations. No text matching is involved. An empty list covers
+only direct errors from the final theorem check. Earlier failures, retries,
+rewritten errors, other proof steps and host resource usage are outside
+this scope.
 
 When a compiler step dies by signal or exits with a status of 128 or higher,
 the driver reports `"failed"` with `exit_status` 102. The optional version 1

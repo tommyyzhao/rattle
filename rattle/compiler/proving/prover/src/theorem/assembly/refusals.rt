@@ -128,7 +128,7 @@ pub(super) fn explain(mut errors: Vec<Error>, functions: &[AsmFunction]) -> Vec<
 
     let mut explained = Vec::new();
     for error in errors {
-        if let Error::Antt(antt::Error::Rejected { location, message }) = &error
+        if let Error::Antt(antt::Error::Rejected { location, message, .. }) = &error
             && let Some(function) = functions.iter().find(|it| location_of(it) == *location)
         {
             let text = match refusal_in(message) {

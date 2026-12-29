@@ -9,7 +9,7 @@ use crate::{Crate, Error};
 pub fn explain(errors: Vec<Error>, source: &Crate<'_>) -> Vec<Error> {
     let (mut explained, mut told) = (Vec::new(), Vec::new());
     for error in errors {
-        if let Error::Antt(antt::Error::Rejected { location, message }) = &error
+        if let Error::Antt(antt::Error::Rejected { location, message, .. }) = &error
             && location.file() < source.file_count()
             && (message.contains("use Prim.Native.Nat.Arith")
                 || message.contains("from Prim.Native.Nat.Arith"))

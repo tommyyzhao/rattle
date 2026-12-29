@@ -5,13 +5,32 @@
 
 use crate::Location;
 
+/// A checker finding, separate from the message. Missing figures stay unknown.
+#[derive(Debug, Drop)]
+pub struct ResourceLimit {
+    pub cause: &'static str,
+    pub limit: Option<u64>,
+    pub steps: Option<u64>,
+    pub bytes: Option<u64>,
+}
+
 /// Each message is in antt's words, and may end with advice.
 #[derive(Debug, Drop)]
 pub enum Error {
     /// antt rejected part of a file, a snippet or a definition.
-    Rejected { location: Location, message: String },
+    Rejected { location: Location, message: String, resource: Option<Box<ResourceLimit>> },
     /// A definition cites an item that doesn't exist.
-    Undefined { location: Location, message: String },
+    Undefined { location: Location, message: String, resource: Option<Box<ResourceLimit>> },
     /// Anything with no location, like interfaces that disagree.
-    Other { message: String },
+    Other { message: String, resource: Option<Box<ResourceLimit>> },
+}
+
+impl Error {
+    pub fn resource_limit(&self) -> Option<&ResourceLimit> {
+        match self {
+            Error::Rejected { resource, .. }
+            | Error::Undefined { resource, .. }
+            | Error::Other { resource, .. } => resource.as_deref(),
+        }
+    }
 }

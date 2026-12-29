@@ -153,6 +153,76 @@ LOOP_SOURCE = "".join("    // line %d\n" % n for n in range(1, 21)) + "fn count_
     "".join("    // line %d\n" % n for n in range(28, 30)) + "    count\n}\n"
 
 
+class TheoremResources(JsonBase):
+    def setUp(self):
+        super().setUp()
+        self.exec.fail_on = "theorem"
+        self.row = dict(error_index=0, cause="steps", limit=10, steps=7, bytes=0)
+        self.data = dict(version=1, scope="direct-theorem-errors", crate="mid", tests=True,
+                         error_count=1, limits=[self.row])
+
+    def emit(self, n):
+        command, _ = self.exec.calls[-1]
+        if command[1] != "theorem":
+            self.assertNotIn("--resource-json", command)
+            return
+        self.assertEqual(command.count("--resource-json"), 1)
+        path = Path(self.exec.words(-1, "--output")[0] + ".resources.json")
+        self.assertFalse(path.exists())
+        if self.data is not None:
+            path.write_text(json.dumps(self.data))
+
+    def end(self):
+        self.exec.after = self.emit
+        status, out, err = self.json("--resource-json", "--step-limit", "123")
+        self.assertEqual(status, 101, err)
+        end = lines_of(out)[-1]
+        self.assertEqual(end["verdict"], "refused")
+        return end
+
+    def test_actual_figures_and_mixed_causes(self):
+        end = self.end()
+        self.assertEqual(end["theorem_resources"], self.data)
+        self.assertEqual(end["resource_limit"], dict(source="compiler", cause="steps", unit="steps",
+                                                     limit=10, used=7))
+        self.data.update(error_count=2)
+        self.assertNotIn("resource_limit", self.end())
+        self.data["limits"].append(dict(self.row, error_index=1))
+        self.assertEqual(self.end()["resource_limit"], dict(source="compiler", cause="steps", unit="steps",
+                                                            limit=10, used=None))
+        self.data["limits"][1]["limit"] = 9
+        self.assertIsNone(self.end()["resource_limit"]["limit"])
+        self.data["limits"].pop()
+        self.data["limits"].append(dict(error_index=1, cause="memory", limit=None, steps=None, bytes=2**64-1))
+        end = self.end()
+        self.assertEqual(end["theorem_resources"], self.data)
+        self.assertNotIn("resource_limit", end)
+        self.data.update(limits=[])
+        self.assertNotIn("resource_limit", self.end())
+
+    def test_unavailable_is_not_a_limit(self):
+        original = self.data
+        for data in (None, dict(original, tests=False), dict(original, crate="other"),
+                     dict(original, limits=[dict(self.row, steps=True)]),
+                     dict(original, limits=[dict(self.row, limit=2**64)]),
+                     dict(original, limits=[dict(self.row, cause="memory")]),
+                     dict(original, limits=[dict(self.row, cause="unknown-cause")]),
+                     dict(original, limits=[self.row, self.row])):
+            self.data = data
+            end = self.end()
+            self.assertNotIn("resource_limit", end)
+            self.assertEqual(end["theorem_resources"]["status"], "unavailable")
+
+    def test_ignore_resource_report_after_interruption(self):
+        self.exec.fail_status = -9
+        self.exec.after = self.emit
+        status, out, err = self.json("--resource-json")
+        self.assertEqual(status, 102, err)
+        end = lines_of(out)[-1]
+        self.assertNotIn("theorem_resources", end)
+        self.assertNotIn("resource_limit", end)
+
+
 class BodyEnvironment(JsonBase):
     def sample(self, name):
         lookup = dict(name="ABSENT", optional=True, present=False)

@@ -644,6 +644,11 @@ unsafe extern "Rust" {
 
     pub type Error;
 
+    #[rust_name = "Error::resource_word_v1"]
+    pub safe fn resource_word_v1(error: &Error, word: u8) -> u64
+        total_if { ⊤ }
+        panics_only_if { AnttMayPanic };
+
     #[rust_name = "Error::location_id"]
     pub safe fn location_id(error: &Error) -> u32
         total_if { ⊤ }

@@ -9470,6 +9470,48 @@ def _contract_lint_report(path, name, tests, mode, shown):
     return data
 
 
+def _theorem_resources(path, name, tests):
+    """Only direct checker observations, never amounts guessed from flags or diagnostics."""
+    raw = read_regular(path, 1 << 20)
+    if raw is None:
+        return None
+
+    def unsigned(text):
+        # The manifest decoder's 18-digit limit would reject valid u64 figures.
+        if len(text) > 20 or text.startswith("-"):
+            raise ValueError("invalid resource figure")
+        return int(text)
+
+    try:
+        data = json.loads(raw.decode("utf-8"), object_pairs_hook=_pairs, parse_int=unsigned,
+                          parse_float=_no_float, parse_constant=_no_constant)
+    except (Refusal, ValueError, RecursionError):
+        return None
+
+    def natural(x):
+        return type(x) is int and 0 <= x < 2**64
+
+    fields = {"version", "scope", "crate", "tests", "error_count", "limits"}
+    if (not isinstance(data, dict) or data.keys() != fields
+            or type(data["version"]) is not int or data["version"] != 1
+            or data["scope"] != "direct-theorem-errors"
+            or data["crate"] != name or data["tests"] is not tests
+            or not natural(data["error_count"]) or not isinstance(data["limits"], list)):
+        return None
+    last = -1
+    causes = ("steps", "toil", "memory-limit", "rows", "stack", "ids", "term-arena", "memory", "unknown")
+    for row in data["limits"]:
+        if (not isinstance(row, dict) or row.keys() != {"error_index", "cause", "limit", "steps", "bytes"}
+                or row["cause"] not in causes or not natural(row["error_index"])
+                or not last < row["error_index"] < data["error_count"]
+                or any(row[k] is not None and not natural(row[k]) for k in ("limit", "steps", "bytes"))
+                or (row["cause"] == "memory" and row["limit"] is not None)
+                or (row["cause"] in ("ids", "term-arena") and row["bytes"] is not None)):
+            return None
+        last = row["error_index"]
+    return data
+
+
 def _body_env_report(path, name, target, closure):
     """Validate the v1 producer's closed schema before repeating any observation in the verdict."""
     raw = read_regular(path, 8 << 20)
@@ -9593,6 +9635,14 @@ class Prove:
         # The kit's recheck recipe must run unchanged. Only project theorem
         # invocations have a selected crate and a driver-owned sidecar.
         lint = self.reporter.contract_lint if argv[0] == "theorem" and self.current_crate is not None else None
+        resources = None
+        if argv[0] == "theorem" and self.current_crate is not None and getattr(self.args, "resource_json", False):
+            resources = Path(str(outputs[0]) + ".resources.json")
+            try:
+                resources.unlink(missing_ok=True)
+            except OSError as error:
+                raise Refused("cannot clear the resource report for %s: %s" % (what, error))
+            argv = argv + ["--resource-json"]
         if lint is not None:
             name, tests = self.current_crate, "--tests" in argv
             sidecar = Path(str(outputs[0]) + ".lints.json")
@@ -9618,6 +9668,10 @@ class Prove:
             else:
                 self.cache.keep(*kept)  # a step that ended, well or refused, has left a cache that is whole
         text = out_text, err_text
+        if resources is not None and status == 1:
+            report = _theorem_resources(resources, self.current_crate, "--tests" in argv)
+            self.reporter.theorem_resources = report if report is not None else {
+                "version": 1, "crate": self.current_crate, "tests": "--tests" in argv, "status": "unavailable"}
         if lint is not None:
             report = _contract_lint_report(sidecar, name, tests, lint["mode"], self.shown)
             if report is not None:
@@ -10624,6 +10678,7 @@ class JsonReport:
         self.ids = self.goals = self.errors = 0
         self.contract_lint = None
         self.body_env = None
+        self.theorem_resources = None
         self.crate = None
         self.broken_by = None  # (function, how, goal, block) -> the entry of `broken by`, or None
         self.goal_ids = {}  # (crate, function, goal_name) -> unique id in this step, or None if ambiguous
@@ -10714,6 +10769,17 @@ class JsonReport:
             line["contract_lint"] = self.contract_lint
         if self.body_env is not None:
             line["body_env"] = self.body_env
+        if verdict == "refused" and exit_status == 101 and self.theorem_resources is not None:
+            report = self.theorem_resources
+            line["theorem_resources"] = report
+            rows = report.get("limits", [])
+            if rows and len(rows) == report["error_count"] and all(row["cause"] == "steps" for row in rows):
+                # Multiple tasks can hit the same bound. Their individual usage
+                # is neither a single observation nor necessarily additive.
+                limits = {row["limit"] for row in rows}
+                line["resource_limit"] = {"source": "compiler", "cause": "steps", "unit": "steps",
+                                          "limit": rows[0]["limit"] if len(limits) == 1 else None,
+                                          "used": rows[0]["steps"] if len(rows) == 1 else None}
         if compiler_returncode is not None:
             line["compiler_returncode"] = compiler_returncode
         if verdict == "timed_out":
@@ -11720,6 +11786,8 @@ def cmd_prove(args):
     if unfold_seconds is not None and (not math.isfinite(unfold_seconds) or unfold_seconds < 0):
         die("--unfold-seconds must be a non-negative number")
     if getattr(args, "check_kit", False):
+        if getattr(args, "resource_json", False):
+            die("--check-kit does not run project theorems")
         if getattr(args, "observe_body_env", False):
             die("--check-kit does not run project bodies")
         if getattr(args, "lint_contracts", None):
@@ -17300,6 +17368,8 @@ def main():
     p.add_argument("--message-format", choices=("human", "json"), default="human",
                    help="json: one JSON object per line on standard output, a line for each open goal "
                    "and a last one for the end (stack/cargo-rattle/PROVE-JSON.md); the status lines stay on stderr")
+    p.add_argument("--resource-json", action="store_true",
+                   help="include direct checker resource observations on a project theorem refusal in JSON")
     p.add_argument("--observe-body-env", action="store_true",
                    help="include project bodies environment lookups in the JSON verdict and record")
     p.add_argument("--lint-contracts", choices=("basic", "more"),

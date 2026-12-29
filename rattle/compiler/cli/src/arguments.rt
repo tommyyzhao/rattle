@@ -97,6 +97,7 @@ options:
   --codegen-output FILE     where the interface step also writes the codegen interface
   --export-output FILE      where the bodies step also writes what `export` would
   --body-env-json           on bodies, report observed environment lookups in OUTPUT.env.json
+  --resource-json           on theorem, report direct checker limits on refusal in OUTPUT.resources.json
   --image FILE              what the system's linker made of the imports, foreign code and libc; for
                             link_windows, the DLL that holds the foreign code (a PE file for x86-64)
   --axiom PATH              let a verdict with an --image take the contracts of the foreign
@@ -277,6 +278,7 @@ pub struct Arguments<'a> {
     pub codegen_output: Option<&'a str>,
     pub export_output: Option<&'a str>,
     pub body_env_json: bool,
+    pub resource_json: bool,
     pub image: Option<&'a str>,
     pub axioms: Vec<&'a str>,
     /// Their names have dots, unlike a foreign function's path.
@@ -356,6 +358,7 @@ impl<'a> Arguments<'a> {
             codegen_output: None,
             export_output: None,
             body_env_json: false,
+            resource_json: false,
             image: None,
             axioms: Vec::new(),
             logic_axioms: Vec::new(),
@@ -446,6 +449,8 @@ impl<'a> Arguments<'a> {
                 arguments.skips_callees = true;
             } else if word.as_str() == "--body-env-json" {
                 arguments.body_env_json = true;
+            } else if word.as_str() == "--resource-json" {
+                arguments.resource_json = true;
             } else if word.as_str() == "--lint-contracts" {
                 arguments.lints_contracts = true;
             } else if word.as_str() == "--lint-contracts-more" {
@@ -494,6 +499,9 @@ impl<'a> Arguments<'a> {
         }
         if arguments.body_env_json && !matches!(arguments.step, Step::Bodies) {
             return Err(String::from("error: only `bodies` takes `--body-env-json`"));
+        }
+        if arguments.resource_json && !matches!(arguments.step, Step::Theorem) {
+            return Err(String::from("error: only `theorem` takes `--resource-json`"));
         }
         if arguments.codegen_output.is_some() && !matches!(arguments.step, Step::Interface) {
             return Err(String::from("error: only `interface` takes `--codegen-output`"));

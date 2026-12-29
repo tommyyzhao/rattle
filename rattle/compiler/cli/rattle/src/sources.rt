@@ -111,10 +111,10 @@ impl<'a> Sources<'a> {
         for error in errors.iter().take(limits::MAX_PRINTED_ERRORS) {
             report.push_str(&match error {
                 Error::Antt(
-                    antt::Error::Rejected { location, message }
-                    | antt::Error::Undefined { location, message },
+                    antt::Error::Rejected { location, message, .. }
+                    | antt::Error::Undefined { location, message, .. },
                 ) => self.diagnostic(*location, message),
-                Error::Antt(antt::Error::Other { message }) => format!("error: {message}\n\n"),
+                Error::Antt(antt::Error::Other { message, .. }) => format!("error: {message}\n\n"),
                 Error::Syntax(location, error) => self.diagnostic(
                     *location,
                     &compile_error(&driver::Error::Syntax(*error)),

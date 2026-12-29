@@ -157,7 +157,7 @@ fn remove_unsettled(errors: &mut Vec<Error>, at: Location) -> bool {
 #[never_panics]
 fn is_unsettled(error: &Error, at: Location) -> bool {
     match error {
-        Error::Antt(antt::Error::Rejected { location, message }) => {
+        Error::Antt(antt::Error::Rejected { location, message, .. }) => {
             *location == at && message.contains("no_ends")
         }
         _ => false,

@@ -476,24 +476,55 @@ fn raw_snippet(locations: &mut Locations, snippet: &Snippet) -> facade::Term
     )
 }
 
+/// Read the presence bits before any figures. Zero is a valid figure.
+fn read_resource(raw: &facade::Error) -> Option<Box<crate::ResourceLimit>>
+    total_if { bounds-end }
+    panics_only_if { AnttMayPanic }
+{
+    let header = facade::resource_word_v1(raw, 0);
+    if header == 0 || header & 0xff07 != header {
+        return None;
+    }
+    let cause = match header >> 8 {
+        1 => "steps",
+        2 => "toil",
+        3 => "memory-limit",
+        4 => "rows",
+        5 => "stack",
+        6 => "ids",
+        7 => "term-arena",
+        8 => "memory",
+        255 => "unknown",
+        _ => return None,
+    };
+    Some(Box::new(crate::ResourceLimit {
+        cause,
+        limit: if header & 1 != 0 { Some(facade::resource_word_v1(raw, 1)) } else { None },
+        steps: if header & 2 != 0 { Some(facade::resource_word_v1(raw, 2)) } else { None },
+        bytes: if header & 4 != 0 { Some(facade::resource_word_v1(raw, 3)) } else { None },
+    }))
+}
+
 pub fn read_error(raw: &facade::Error, found: Option<Location>) -> Error
     total_if { bounds-end }
     panics_only_if { AnttMayPanic }
 {
     let message = String::from(facade::message(raw));
+    let resource = read_resource(raw);
     let Some(location) = found else {
-        return Error::Other { message };
+        return Error::Other { message, resource };
     };
 
     if facade::is_undefined(raw) {
-        Error::Undefined { location, message }
+        Error::Undefined { location, message, resource }
     } else if facade::has_range(raw) {
         Error::Rejected {
             location: location.slice(facade::start(raw), facade::end(raw)),
             message: advised(message),
+            resource,
         }
     } else {
-        Error::Rejected { location, message }
+        Error::Rejected { location, message, resource }
     }
 }
 

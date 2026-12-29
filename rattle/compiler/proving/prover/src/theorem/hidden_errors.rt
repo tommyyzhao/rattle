@@ -13,7 +13,7 @@ use goals::{Library, Plan, Planned};
 pub fn explain_needless(errors: Vec<Error>, source: &Crate<'_>) -> Vec<Error> {
     let (mut explained, mut told) = (Vec::new(), Vec::new());
     for error in errors {
-        if let Error::Antt(antt::Error::Rejected { location, message }) = &error
+        if let Error::Antt(antt::Error::Rejected { location, message, .. }) = &error
             && location.file() < source.file_count()
             && let Some((name, part)) = lacking_in(message.as_str())
         {
@@ -36,7 +36,7 @@ pub fn explain_needless(errors: Vec<Error>, source: &Crate<'_>) -> Vec<Error> {
 pub fn explain(errors: Vec<Error>, plan: &Plan<'_>, hiding: &Hiding) -> Vec<Error> {
     let mut explained = Vec::new();
     for error in errors {
-        if let Error::Antt(antt::Error::Rejected { location, message }) = &error
+        if let Error::Antt(antt::Error::Rejected { location, message, .. }) = &error
             && let Some((name, _)) = lacking_in(message.as_str())
             && let Some(advice) = advice_for(name, &taken_by(plan, hiding, name))
         {
@@ -132,7 +132,7 @@ fn advice_for(name: &str, taken: &[(String, String)]) -> Option<String> {
 pub fn explain_ends(errors: &[Error], headers: &Headers) -> Vec<Error> {
     let mut explained = Vec::new();
     for error in errors {
-        if let Error::Antt(antt::Error::Rejected { location, message }) = error
+        if let Error::Antt(antt::Error::Rejected { location, message, .. }) = error
             && message.contains("no_ends")
             && is_at_type(headers, *location)
         {

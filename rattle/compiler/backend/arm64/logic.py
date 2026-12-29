@@ -21,8 +21,10 @@ MORE = {
 TARGET = os.environ.get("TARGET", "aarch64-macos")
 
 def seed():
-    folders = [tuple(line.split()[1:3]) for line in open(f"{repo}/port-macos/seed/logic.txt") if line.startswith("FOLDER")]
-    built = open(f"{repo}/port-macos/seed/generated/build/compiler/proving/logic-hashes/src/lib.rt").read()
+    with open(f"{repo}/port-macos/seed/logic.txt") as source:
+        folders = [tuple(line.split()[1:3]) for line in source if line.startswith("FOLDER")]
+    with open(f"{repo}/port-macos/seed/generated/build/compiler/proving/logic-hashes/src/lib.rt") as source:
+        built = source.read()
     return folders, len(built.split('"', 1)[1].rsplit('"', 1)[0].splitlines())
 
 def libraries(target=TARGET):

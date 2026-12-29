@@ -771,10 +771,10 @@ fn blame_invariants(errors: Vec<Error>, debts: &[Debt], told: &mut Vec<Name>) ->
 #[never_panics]
 pub fn rejection_at<'a>(wanted: Location, error: &'a Error) -> Option<&'a str> {
     match error {
-        Error::Antt(antt::Error::Rejected { location, message }) if *location == wanted => message
+        Error::Antt(antt::Error::Rejected { location, message, .. }) if *location == wanted => message
             .lines()
             .next(),
-        Error::Antt(antt::Error::Undefined { location, message })
+        Error::Antt(antt::Error::Undefined { location, message, .. })
             if *location == wanted && !is_the_authors(message) => message.lines().next(),
         _ => None,
     }
@@ -787,7 +787,7 @@ fn is_the_authors(missing: &str) -> bool {
 
 #[never_panics]
 fn is_unpaid(debt: &Debt, error: &Error) -> bool {
-    let Error::Antt(antt::Error::Undefined { location, message }) = error else {
+    let Error::Antt(antt::Error::Undefined { location, message, .. }) = error else {
         return false;
     };
     // Derived methods may share a location.

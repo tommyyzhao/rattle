@@ -166,6 +166,38 @@ impl Error {
         self.resource_limit.as_deref()
     }
 
+    /// Scalar ABI for the compiler's borrowed Error. Word zero holds the cause
+    /// in bits 8..15 and presence bits for words 1 (bound), 2 (steps), 3 (bytes).
+    /// A zero header means no limit. No numeric value is reserved as a sentinel.
+    pub fn resource_word_v1(&self, word: u8) -> u64 {
+        let Some(info) = self.resource_limit() else {
+            return 0;
+        };
+        match word {
+            0 => {
+                let cause: u64 = match info.cause {
+                    "steps" => 1,
+                    "toil" => 2,
+                    "memory-limit" => 3,
+                    "rows" => 4,
+                    "stack" => 5,
+                    "ids" => 6,
+                    "term-arena" => 7,
+                    "memory" => 8,
+                    _ => 255,
+                };
+                (cause << 8)
+                    | u64::from(info.limit.is_some())
+                    | (u64::from(info.steps.is_some()) << 1)
+                    | (u64::from(info.bytes.is_some()) << 2)
+            }
+            1 => info.limit.unwrap_or_default(),
+            2 => info.steps.unwrap_or_default(),
+            3 => info.bytes.unwrap_or_default(),
+            _ => 0,
+        }
+    }
+
     pub(crate) fn has_location(&self) -> bool {
         self.location_id != NO_LOCATION
     }
@@ -329,6 +361,46 @@ fn is_level(blank: &str) -> bool {
 
 fn is_cause(error: &ElabError) -> bool {
     error.kind != ElabErrorKind::DependsOnUnadmitted
+}
+
+#[test]
+fn resource_words_keep_empty_zero_and_maximum_separate() {
+    let mut error = Error::without_location("steps".to_owned());
+    assert!((0..=255).all(|i| error.resource_word_v1(i) == 0));
+    let values = [None, Some(0), Some(1), Some(u64::MAX)];
+    let causes = [
+        (Limit::Steps.name(), 1),
+        (Limit::Toil.name(), 2),
+        (Limit::Bytes.name(), 3),
+        (Limit::Rows.name(), 4),
+        (Limit::Stack.name(), 5),
+        (Limit::Ids.name(), 6),
+        (Limit::Arena.name(), 7),
+        (Limit::Memory.name(), 8),
+        ("future", 255),
+    ];
+    for (cause, tag) in causes {
+        for limit in values {
+            for steps in values {
+                for bytes in values {
+                    error.resource_limit = Some(Box::new(ResourceLimit {
+                        cause,
+                        limit,
+                        steps,
+                        bytes,
+                    }));
+                    let header = error.resource_word_v1(0);
+                    assert_eq!(header >> 8, tag);
+                    assert_eq!(header & 0xf8, 0);
+                    for (bit, slot, expected) in [(1, 1, limit), (2, 2, steps), (4, 3, bytes)] {
+                        let actual = (header & bit != 0).then(|| error.resource_word_v1(slot));
+                        assert_eq!(actual, expected);
+                    }
+                    assert_eq!(error.resource_word_v1(4), 0);
+                }
+            }
+        }
+    }
 }
 
 #[test]

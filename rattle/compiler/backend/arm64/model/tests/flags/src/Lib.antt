@@ -1,0 +1,72 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The optimizer reads CF as the complement of the model's C. Check the
+-- word sequences for full flags with X0 as destination and X0, X1 as inputs.
+from Arm64.Decode use adds, cfinv, decode, decode_more, subs, sum
+from Arm64.Execute use Machine, differ, execute, is_negative
+from Arm64.State use reg
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌^◌
+from native.Bool use eqb, leb, ltb
+from std.Bool use not, ◌&&◌
+from std.Option use some
+from std.Path use refl, ◌≡◌
+
+pub adds_word : decode 0xAB010000 ≡ some (sum adds 0 0 1)
+unfolding decode decode_more
+adds_word = refl
+
+pub invert_word : decode 0xD500401F ≡ some cfinv
+unfolding decode decode_more
+invert_word = refl
+
+pub subs_word : decode 0xEB010000 ≡ some (sum subs 0 0 1)
+unfolding decode decode_more
+subs_word = refl
+
+mod _ (before : Machine) where
+  abbrev a : ℕ
+  a = reg before.registers 0
+  abbrev b : ℕ
+  b = reg before.registers 1
+
+  abbrev added : Machine
+  added = execute (sum adds 0 0 1) before
+  abbrev flipped : Machine
+  flipped = execute cfinv added
+  abbrev subtracted : Machine
+  subtracted = execute (sum subs 0 0 1) before
+
+  pub add_result : reg flipped.registers 0 ≡ (a + b) % 2 ^ 64
+  add_result = omega
+
+  pub add_carry : not flipped.registers.c ≡ leb (2 ^ 64) (a + b)
+  add_carry = grind_qf
+
+  pub add_sign : flipped.registers.n ≡ is_negative ((a + b) % 2 ^ 64)
+  add_sign = grind_qf
+  pub add_zero : flipped.registers.z ≡ eqb ((a + b) % 2 ^ 64) 0
+  add_zero = grind_qf
+  pub add_overflow : flipped.registers.v ≡
+      (not (differ (is_negative a) (is_negative b)) && differ (is_negative a) flipped.registers.n)
+  add_overflow = refl
+
+  pub preserves_sign : flipped.registers.n ≡ added.registers.n
+  preserves_sign = refl
+  pub preserves_zero : flipped.registers.z ≡ added.registers.z
+  preserves_zero = refl
+  pub preserves_overflow : flipped.registers.v ≡ added.registers.v
+  preserves_overflow = refl
+
+  pub sub_result : reg subtracted.registers 0 ≡ (a + 2 ^ 64 - b) % 2 ^ 64
+  sub_result = omega
+
+  pub sub_borrow : not subtracted.registers.c ≡ ltb a b
+  sub_borrow = grind_qf
+
+  pub sub_sign : subtracted.registers.n ≡ is_negative ((a + 2 ^ 64 - b) % 2 ^ 64)
+  sub_sign = grind_qf
+  pub sub_zero : subtracted.registers.z ≡ eqb ((a + 2 ^ 64 - b) % 2 ^ 64) 0
+  sub_zero = grind_qf
+  pub sub_overflow : subtracted.registers.v ≡
+      (differ (is_negative a) (is_negative b) && differ (is_negative a) subtracted.registers.n)
+  sub_overflow = grind_qf

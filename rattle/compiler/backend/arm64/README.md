@@ -5,6 +5,7 @@ The baseline generator's proof is about a small abstract machine (`../x86/assemb
 | Folder | What it has |
 |---|---|
 | `model/` | What A64 instructions do: the baseline instruction set and, in `Richer`, additional instructions including the acquire loads and release stores used by both generators. **It is trusted.** Floats follow `logic/semantics/ieee`, and the choice of NaNs Arm's manual. `model/tests/compare.py ANTT` compares it with this Mac's processor, on random instructions and special values, one thread at a time (add `COUNT richer` for the second kind) |
+| [Integer flags](model/tests/flags/README.md) | AnTT checks the results and flags for full-flag 64-bit addition and subtraction on X0 and X1. A separate Apple Silicon test runs the same words. |
 | [Relative traces](model/tests/relative/README.md) | AnTT checks which words the baseline jump, conditional jump, address and call templates fetch, and which they read as data. The checks stop at the transfer. |
 | `performs/` | The start of a proof that a processor does what the optimizing generator's instructions say, by the same model |
 | `theory/` | `Chip`: that model as a processor. `Follows`: the proof that it follows the small machine. `AddChecked`: the theorem about one function's code. `Example`: a processor that meets that theorem's assumptions |

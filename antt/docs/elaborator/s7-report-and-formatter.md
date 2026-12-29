@@ -201,6 +201,17 @@ An imported module's entries carry neither field: its own `antt report` does.
 - Names begin with the library's own name, in its own session as in a dependent's (`packaging.md` §4.3a "Names").
 - A reused declaration carries the same values as the run that elaborated it (its items are in the kernel again).
 
+For example, suppose `claim : Premise → Unit` returns the sole inhabitant of
+`Unit`. Changing the imported abbreviation `Premise` from `Unit` to `Empty`
+makes the obligation vacuous. Both proofs check. The interface hashes of
+`claim` and `Premise` stay the same, as does the list of names in
+`claim.depends_on`. The body hash of `Premise` changes. A review of statement
+changes must follow those names and compare the definitions they refer to.
+In [the two-module test](../../crates/antt/tests/cli_print_surface.rs),
+`antt print --standalone --no-cache src/Main.antt claim` includes the changed
+definition and omits an unrelated edit. The print also includes proof terms,
+so its bytes can change even when the statement stays the same.
+
 ### 7.1b The calls of tactics
 
 A host that names a module in `CheckOptions::lists_tactics` gets `ModuleReport::tactic_calls`, the same from source and from the cache. It refuses nothing.

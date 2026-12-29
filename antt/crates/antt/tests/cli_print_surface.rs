@@ -259,6 +259,37 @@ fn a_file_is_printed_alone_or_with_all_that_it_rests_on() {
     }
 }
 
+/// The same proof checks after its premise becomes uninhabited. A reader
+/// comparing only the named declaration would miss the weaker obligation.
+#[test]
+fn standalone_print_keeps_a_changed_imported_premise() {
+    let p = Project::new("premise");
+    p.write(
+        "src/Main.antt",
+        "from pr.Base use Premise, Unit, tt\n\nclaim : Premise → Unit\nclaim h = tt\n",
+    );
+    let print = |premise: &str, unrelated: &str| {
+        let base = format!(
+            "pub data Empty : Type 0 where\n\n\
+             pub data Unit : Type 0 where\n  tt : Unit\n\n\
+             abbrev pub Premise : Type 0\nPremise = {premise}\n\n\
+             abbrev pub Other : Type 0\nOther = {unrelated}\n"
+        );
+        p.write("src/Base.antt", &base);
+        let own = p.printed(&["src/Main.antt", "claim"]);
+        let whole = p.printed(&["--standalone", "src/Main.antt", "claim"]);
+        p.write("claim.core.antt", &whole);
+        let (code, out, err) = p.antt(&["check", "--no-cache", "claim.core.antt"]);
+        assert_eq!(code, 0, "{whole}\n{out}{err}");
+        (own, whole)
+    };
+    let strong = print("Unit", "Unit");
+    let weak = print("Empty", "Unit");
+    assert_eq!(strong.0, weak.0);
+    assert_ne!(strong.1, weak.1);
+    assert_eq!(strong, print("Unit", "Empty"));
+}
+
 /// What a file rests on is listed in one order, however its modules came in: from their texts or the cache, in one process or several.
 #[test]
 fn what_a_file_rests_on_stands_in_one_order() {

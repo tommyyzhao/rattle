@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Postfix trees with checked addition and a lazy zero test.
+
+#[derive(Clone, Copy)]
+pub enum Fault {
+    Invalid,
+    Exhausted,
+    Overflow,
+}
+
+#[derive(Clone, Copy)]
+enum Term {
+    Literal(i32),
+    Add(usize, usize),
+    IfZero(usize, usize, usize),
+}
+
+// Each operator consumes its operands. No index can be reused as a child,
+// so evaluation visits at most as many nodes as there are input tokens.
+pub fn evaluate(line: &str) -> Result<i32, Fault> {
+    let mut words = line.split_ascii_whitespace();
+    let Some(depth) = words.next() else { return Err(Fault::Invalid) };
+    let Ok(depth) = depth.parse::<u8>() else { return Err(Fault::Invalid) };
+    if depth > 32 {
+        return Err(Fault::Invalid);
+    }
+    let mut nodes = Vec::new();
+    let mut roots: Vec<usize> = Vec::new();
+    for word in words {
+        if nodes.len() == 8192 {
+            return Err(Fault::Invalid);
+        }
+        let term = if word == "+" {
+            let right = roots.pop().ok_or(Fault::Invalid)?;
+            let left = roots.pop().ok_or(Fault::Invalid)?;
+            Term::Add(left, right)
+        } else if word == "?" {
+            let other = roots.pop().ok_or(Fault::Invalid)?;
+            let zero = roots.pop().ok_or(Fault::Invalid)?;
+            let condition = roots.pop().ok_or(Fault::Invalid)?;
+            Term::IfZero(condition, zero, other)
+        } else {
+            let Ok(n) = word.parse::<i32>() else { return Err(Fault::Invalid) };
+            Term::Literal(n)
+        };
+        roots.push(nodes.len());
+        nodes.push(term);
+    }
+    if roots.len() != 1 {
+        return Err(Fault::Invalid);
+    }
+    visit(&nodes, roots[0], depth)
+}
+
+fn visit(nodes: &[Term], root: usize, depth: u8) -> Result<i32, Fault> {
+    if depth == 0 {
+        return Err(Fault::Exhausted);
+    }
+    let child = depth - 1;
+    match nodes[root] {
+        Term::Literal(n) => Ok(n),
+        Term::Add(left, right) => {
+            let a = visit(nodes, left, child)?;
+            let b = visit(nodes, right, child)?;
+            a.checked_add(b).ok_or(Fault::Overflow)
+        }
+        Term::IfZero(condition, zero, other) => {
+            let n = visit(nodes, condition, child)?;
+            visit(nodes, if n == 0 { zero } else { other }, child)
+        }
+    }
+}

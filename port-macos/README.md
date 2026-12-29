@@ -193,6 +193,8 @@ or establish semantic equivalence. Verify the tool inputs separately.
 
 ## Tests
 
+- `python3 test-term.py` compares the [bounded expression evaluator](examples/term/README.md)
+  under Rust and both native Rattle generators with an independent tree evaluator.
 - On Apple Silicon, `python3 test-launcher.py` checks a call table edit with
   a restored timestamp, unchanged output, stale output and a failed rebuild.
 - `python3 test-handles.py` runs the [handle ledger](examples/handles/README.md)

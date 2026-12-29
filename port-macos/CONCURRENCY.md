@@ -47,12 +47,16 @@ The [message test](atomic/demo/main.rt) separates two obligations for each seque
 
 Without the second step a consumer can observe the first sequence, pause, then read the next
 payload. Stronger ordering of the first publication alone cannot prevent that overwrite.
-The test uses 10,000 distinct sequence numbers. It does not cover counter wrap, cancellation
-or a worker that exits early. A service needs a policy for those cases and its own time budget.
+The test runs 10,000 handoffs with distinct 64-bit sequences, then 10,000 with 8-bit
+sequences and acknowledgements. The latter wrap 39 times and end at 16. Each payload
+still identifies the full iteration, so a stale value from an earlier cycle fails the check.
+Only one message can be outstanding. This test gives no assurance for protocols with
+multiple outstanding messages, cancellation or early worker exit. A service needs a
+policy for those cases and its own time budget.
 
 On Apple Silicon, from this directory with the native tree prepared, run
 `RATTLE="$PWD/build/rattle-a64" python3 test-atomic.py`.
 The [test runner](test-atomic.py) checks the helper's release stores and acquire loads at
-8, 16, 32 and 64 bits in three generated layouts. It also checks neighboring slots and the
-message exchange. The instruction check is local to [the helper](atomic/helper/lib.rt).
+8, 16, 32 and 64 bits in three generated layouts. It also checks neighboring slots and both
+message exchanges. The instruction check is local to [the helper](atomic/helper/lib.rt).
 It does not inspect every instruction of the threaded exchange or exercise Linux x86-64.

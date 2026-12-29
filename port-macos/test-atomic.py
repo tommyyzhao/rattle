@@ -39,7 +39,8 @@ def check_output(binary):
         for i in range(9):
             value = tags[i // 2] if i % 2 else 0x5A
             expected.append((f"u{width} slot {i}", str(value)))
-    expected.append(("messages", "10000"))
+    expected.append(("u64 ack and count", "10000 10000"))
+    expected.append(("u8 ack and count", "16 10000"))
     lines = run(binary, timeout=20).splitlines(keepends=True)
     if len(lines) != len(expected):
         raise ValueError(f"{binary}: expected {len(expected)} lines, got {len(lines)}")
@@ -79,7 +80,7 @@ def check(binary, layout):
         if word & 0x7C000000 == 0x14000000 or word & 0xFE000000 == 0xD6000000:
             raise ValueError(f"{binary}: unexpected control transfer in probe")
     check_output(binary)
-    print(f"{binary.name} in {binary.parent.name}: eight ordered accesses, four tag checks, 10000 messages")
+    print(f"{binary.name} in {binary.parent.name}: eight ordered accesses, four tag checks, 10000 messages each with u64 and u8 tags")
 
 
 def check_decline(fast, declining):

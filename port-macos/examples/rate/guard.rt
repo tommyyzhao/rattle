@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Evaluate n / d <= limit / 1_000_000 without overflowing a u64.
+use std::io::{self, Read, Write};
+
+fn guard(n: u64, d: u64, limit: u64) -> u8 {
+    let scale = 1_000_000u64;
+    if d == 0 || limit > scale {
+        return 2;
+    }
+    // floor(d * limit / scale) is at most d. The remainder product is below scale squared.
+    let bound = (d / scale) * limit + ((d % scale) * limit) / scale;
+    if n <= bound { 1 } else { 0 }
+}
+
+#[unconfined]
+fn main() -> u8 {
+    let mut input = String::new();
+    if io::stdin().read_to_string(&mut input).is_err() {
+        return 1;
+    }
+    let mut output = Vec::new();
+    for line in input.lines() {
+        let mut fields = line.split_ascii_whitespace();
+        let (Some(n), Some(d), Some(limit), None) =
+            (fields.next(), fields.next(), fields.next(), fields.next()) else { return 2 };
+        let (Ok(n), Ok(d), Ok(limit)) = (n.parse(), d.parse(), limit.parse()) else { return 2 };
+        output.push(guard(n, d, limit));
+    }
+    if io::stdout().write_all(&output).is_err() { 1 } else { 0 }
+}

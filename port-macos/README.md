@@ -113,6 +113,13 @@ neither proof status nor equality of final theorem statements.
 
 ## Tests
 
+- On Apple Silicon, `python3 test-rate.py` compares the two native Rattle
+  generators with an independent Rust `u128` implementation and Python
+  integer arithmetic over 183,377 triples. [The guard](examples/rate/guard.rt)
+  reads decimal lines of `numerator denominator limit_per_million` and
+  writes one byte per line. Zero means above the limit, one means at or
+  below it, and two means a zero denominator or a limit over one million.
+  Both Rattle builds are unproved. This is an execution test only.
 - On Apple Silicon, `python3 test-ffi.py` uses the native compiler in
   `build/rattle-a64`, rustc with edition 2024 and Apple Clang. It compiles
   the same caller with rustc and Rattle against a shared C library. The

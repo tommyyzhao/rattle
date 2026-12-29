@@ -45,6 +45,11 @@ The archives keep which files are executable. There are no hard links, no absolu
 path), `cargo-rattle` and `cargo-rattle.cmd`, `build.cmd`, and **no `prove/`**: nothing is proved on Windows, and `cargo-rattle prove` says so and exits with 1.
 A tool must not expect `prove/` there.
 
+The Windows CI test ZIP names the checkout repository and commit in both
+`VERSION` and `BUILD-INFO.md`. For a local CI package, pass the HTTPS repository
+URL to `windows_package.py pack --repository URL` alongside `--commit SHA`.
+The checker compares those records. It does not check repository membership.
+
 The Windows CI test ZIP also carries `std/contracts.jsonl` and includes the optimized
 `.rts` objects. Its packer and checker require a nonempty export. The export lets
 the driver look up inherited contracts and carries no proof of them.

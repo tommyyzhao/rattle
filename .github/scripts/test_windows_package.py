@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import windows_package as wp  # noqa: E402
 
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
+FORK = "https://github.com/example/rattle"
 
 
 def fake_build(folder):
@@ -64,9 +65,10 @@ class Run:
         self.out = self.work / "out"
         self.out.mkdir()
 
-    def pack(self, epoch=1_700_000_000):
+    def pack(self, epoch=1_700_000_000, repository=FORK):
         argv = ["pack", "--build", str(self.build), "--launcher", str(self.work / "launcher.exe"), "--version", "0.1.0-ci",
-                "--commit", COMMIT, "--out", str(self.out), "--epoch", str(epoch), "--note", "Run=https://example.test/1"]
+                "--commit", COMMIT, "--repository", repository, "--out", str(self.out), "--epoch", str(epoch),
+                "--note", "Run=https://example.test/1"]
         with mock_argv(argv), contextlib.redirect_stdout(io.StringIO()):
             wp.main()
         return self.out / f"{wp.NAME}.zip"
@@ -168,9 +170,22 @@ class Package(unittest.TestCase):
             version = z.read(f"{wp.NAME}/VERSION").decode().splitlines()
             script = z.read(f"{wp.NAME}/cargo_rattle.py").decode()
             starter = z.read(f"{wp.NAME}/cargo-rattle").decode()
-        self.assertEqual(version[:2], ["version 0.1.0-ci", f"commit {COMMIT}"])
+        self.assertEqual(version, ["version 0.1.0-ci", f"commit {COMMIT}", f"repository {FORK}"])
         self.assertIn('VERSION = "0.1.0-ci+0123456789ab"\n', script)
         self.assertEqual(starter, "#!/usr/bin/env python3\nstarts it\n")
+
+    def test_source_repository_is_an_explicit_build_input(self):
+        first = self.zip.read_bytes()
+        upstream = "https://github.com/rattle-foundation/rattle"
+        for repo in (upstream, FORK):
+            archive = self.run_.pack(repository=repo)
+            self.assertEqual(archive.read_bytes() == first, repo == FORK)
+            with zipfile.ZipFile(archive) as z:
+                self.assertEqual(z.read(f"{wp.NAME}/VERSION").decode().splitlines()[-1], f"repository {repo}")
+                info = z.read(f"{wp.NAME}/BUILD-INFO.md").decode().splitlines()
+                self.assertIn(f"| Source | commit `{COMMIT}` of {repo} |", info)
+        for repo in ("", FORK + "?ref=main", "https://github.com/example/..", FORK + "\nextra"):
+            self.assertIn("--repository", stops(lambda: self.run_.pack(repository=repo)))
 
     def test_build_cmd_has_windows_line_ends(self):
         with zipfile.ZipFile(self.zip) as z:
@@ -194,7 +209,7 @@ class Package(unittest.TestCase):
 
     def test_a_commit_that_is_not_40_hex_digits_is_refused(self):
         argv = ["pack", "--build", str(self.run_.build), "--launcher", str(Path(self.tmp.name) / "launcher.exe"),
-                "--version", "0.1.0-ci", "--commit", "abc", "--out", str(self.run_.out)]
+                "--version", "0.1.0-ci", "--commit", "abc", "--repository", FORK, "--out", str(self.run_.out)]
         with mock_argv(argv):
             self.assertIn("40", stops(wp.main))
 
@@ -256,6 +271,13 @@ class Check(unittest.TestCase):
     def test_a_version_file_of_the_wrong_shape_is_refused(self):
         rewrite_with_sums(self.zip, "VERSION", b"version 1\n")
         self.assertIn("VERSION is not the three lines", check_says(self.zip))
+
+    def test_consistent_sums_do_not_hide_an_incorrect_repository(self):
+        prefix = f"version 0.1.0-ci\ncommit {COMMIT}\n"
+        rewrite_with_sums(self.zip, "VERSION", (prefix + "nonsense\n").encode())
+        self.assertIn("VERSION is not the three lines", check_says(self.zip))
+        rewrite_with_sums(self.zip, "VERSION", (prefix + "repository https://github.com/another/rattle\n").encode())
+        self.assertIn("source does not match VERSION", check_says(self.zip))
 
 
 class Sources(unittest.TestCase):

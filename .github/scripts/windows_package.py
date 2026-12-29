@@ -9,7 +9,7 @@
   windows_package.py test-inputs OUT
       Copies what the test on Windows reads: the eight first programs with their expected output (progs/), the sources
       of the seven library crates (lib/), and rattle/tests/windows/build (build/).
-  windows_package.py pack --build DIR --launcher EXE --version V --commit C --out DIR [--epoch N] [--note TEXT]...
+  windows_package.py pack --build DIR --launcher EXE --version V --commit C --repository URL --out DIR [--epoch N] [--note TEXT]...
       Lays out DIR/rattle-x86_64-windows/ from what bootstrap/windows.sh wrote in DIR of --build (rattle.exe,
       rattle_host.dll, std/), the launcher cargo-rattle.exe and this checkout, writes DIR/rattle-x86_64-windows.zip
       and DIR/rattle-x86_64-windows.zip.sha256. The same input gives the same bytes.
@@ -34,6 +34,7 @@ from pathlib import Path
 
 ROOT = Path(os.environ.get("SOURCE_ROOT") or Path(__file__).resolve().parents[2])
 NAME = "rattle-x86_64-windows"
+REPOSITORY = re.compile(r"https://[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*/[A-Za-z0-9-]+/(?!\.{1,2}$)[A-Za-z0-9._-]+")
 CRATES = ("core", "os", "access", "heap", "global", "alloc", "std")
 PROGRAMS = ("grades", "game_of_life", "bank", "rpn", "word_frequency", "fraction_arithmetic", "sequences", "life")
 # What windows.sh calls each file of std/, and what the package calls it. `optimized` is the object at -O3 that `rattle build -O3` links in
@@ -147,6 +148,8 @@ def pack(args):
         fail(f"no launcher at {args.launcher}")
     if not re.fullmatch(r"[0-9a-f]{40}", args.commit):
         fail("--commit is 40 lower-case hex digits")
+    if not REPOSITORY.fullmatch(args.repository):
+        fail("--repository must have the form https://HOST/OWNER/NAME")
     short = args.commit[:12]
     package = out / NAME
     shutil.rmtree(package, ignore_errors=True)
@@ -174,7 +177,7 @@ def pack(args):
     for text in ("LICENSE", "NOTICE"):
         shutil.copyfile(root / text, package / text)
     (package / "VERSION").write_text(
-        f"version {args.version}\ncommit {args.commit}\nrepository https://github.com/rattle-foundation/rattle\n", encoding="utf-8")
+        f"version {args.version}\ncommit {args.commit}\nrepository {args.repository}\n", encoding="utf-8")
     (package / "README.md").write_text(readme(args.version, args.commit), encoding="utf-8")
     sums = sorted(
         (p.relative_to(package).as_posix(), sha256(p.read_bytes())) for p in package.rglob("*") if p.is_file())
@@ -183,7 +186,7 @@ def pack(args):
         "# Build information\n\n| | |\n|---|---|\n"
         f"| Package | Rattle compiler for Windows x86-64, with cargo-rattle (nothing is proved) |\n"
         f"| Kind | **a build of one commit by CI, for testing. Not a release.** It has no `rattle_format.exe` and no licenses of the Rust crates that are linked in |\n"
-        f"| Version | {args.version} |\n| Source | commit `{args.commit}` of rattle-foundation/rattle |\n"
+        f"| Version | {args.version} |\n| Source | commit `{args.commit}` of {args.repository} |\n"
         + (notes + "\n" if notes else "")
         + "\n## SHA-256 of every file\n\n(`BUILD-INFO.md` cannot hold its own checksum, and `SHA256SUMS` lists every other file.)\n\n```\n"
         + "".join(f"{h} *{n}\n" for n, h in sums)
@@ -243,8 +246,15 @@ def check(path):
             if name not in files:
                 problems.append(f"SHA256SUMS lists {name}, which is not in the zip")
     version = files.get("VERSION", b"").decode("utf-8", "replace").splitlines()
-    if len(version) != 3 or not version[0].startswith("version ") or not re.fullmatch(r"commit [0-9a-f]{40}", version[1]):
+    source = re.fullmatch(r"version .+\ncommit ([0-9a-f]{40})\nrepository (.+)", "\n".join(version))
+    if not source or not REPOSITORY.fullmatch(source[2]):
         problems.append("VERSION is not the three lines `version`, `commit`, `repository`")
+    else:
+        info = files.get("BUILD-INFO.md", b"").decode("utf-8", "replace").splitlines()
+        sources = [line for line in info if line.startswith("| Source |")]
+        commit, repository = source.groups()
+        if sources != [f"| Source | commit `{commit}` of {repository} |"]:
+            problems.append("BUILD-INFO.md source does not match VERSION")
     if problems:
         fail("the package is not right:\n  " + "\n  ".join(problems))
     print(f"check: {len(files)} files, layout and SHA256SUMS agree")
@@ -261,6 +271,7 @@ def main():
     p.add_argument("--launcher", required=True)
     p.add_argument("--version", required=True)
     p.add_argument("--commit", required=True)
+    p.add_argument("--repository", required=True, help="HTTPS URL of the repository containing the checkout")
     p.add_argument("--out", required=True)
     p.add_argument("--epoch", type=int)
     p.add_argument("--note", action="append", default=[], help="KEY=VALUE, a row of BUILD-INFO.md")

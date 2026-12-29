@@ -31,6 +31,26 @@ def cases():
             yield width, *(rng.getrandbits(64) for _ in range(6))
 
 
+def coupled_cases():
+    """Flip one bit with both signed and unsigned comparisons at their boundaries."""
+    for width in (8, 16, 32, 64):
+        sign = 1 << (width - 1)
+        mask = 2 * sign - 1
+        high = (mask + 1) & MAX
+        # A negative adjustment can coincide with counters carrying high bits
+        # that must be discarded. The last two bounds stay full width.
+        for words in [(mask, mask, high | 1, high | 3, MAX, 1),
+                      (sign, sign, mask, mask, (-sign) & MAX, mask),
+                      (sign - 1, sign - 1, sign, sign, sign - 1, sign),
+                      (0, 0, 0, 0, 0, 0)]:
+            yield width, *words
+            for i in range(len(words)):
+                for bit in range(64):
+                    changed = list(words)
+                    changed[i] ^= 1 << bit
+                    yield width, *changed
+
+
 def signed(n, width):
     half = 2 ** (width - 1)
     return (n + half) % (2 * half) - half
@@ -50,6 +70,12 @@ def check(folder):
     digest = hashlib.sha256(expected).hexdigest()
     if len(expected) != 313308 or digest != "71e88691855648bcb493244d37e9f4a8420485594105cefd5ce3a528f23cf037":
         raise ValueError("unexpected field corpus")
+    for row in coupled_cases():
+        data.extend((" ".join(map(str, row)) + "\n").encode("ascii"))
+        expected.append(decision(*row))
+    digest = hashlib.sha256(expected).hexdigest()
+    if len(expected) != 319468 or digest != "b647d3447f0871f844a36e83e814a5ae97c868f867c6adc3cc09b226f50f92cb":
+        raise ValueError("unexpected coupled field corpus")
     source = folder / "fields.rt"
     source.write_bytes(b"#![dialect(Rust)]\n" + SOURCE.read_bytes())
     for name, command in [

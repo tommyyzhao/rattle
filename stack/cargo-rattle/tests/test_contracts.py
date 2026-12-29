@@ -99,6 +99,10 @@ class ContractsTests(Case):
         self.assertEqual((first["package"], first["package_version"], first["kind"], first["settings"]),
                          ("hello", "0.1.0", "bin", {}))
         self.assertEqual((end["crates"], end["errors"], end["message"]), (1, 0, None))
+        inventory = end["implementation_scan"]["crates"][0]
+        self.assertEqual(inventory["files"], first["files"])
+        self.assertEqual([f["at"] for f in inventory["functions"]],
+                         [row["at"] for row in LINES if row["reason"] == "function"])
         for key in ("types", "functions", "clauses"):
             self.assertEqual(end[key], LINES[-1][key], key)
 
@@ -204,6 +208,31 @@ class ContractsTests(Case):
             self.assertNotIn("private header", json.dumps(lines))
             self.assertNotIn("clauses", a["functions"][0])
 
+    def test_dependency_locations_preserve_shared_files_and_raw_declaration_paths(self):
+        folder = self.two_crates()
+        rows = listed("one_of_each::getpid", crate="app_a")
+        files = [{"path": "./shared.rs", "module": "app_a::a"},
+                 {"path": "./shared.rs", "module": "app_a::b"},
+                 {"path": "./type/match.rs", "module": "app_a::type::match"}]
+        rows[0]["files"] = [dict(f, text="private source") for f in files]
+        place = dict(file="./shared.rs", line=1, column=21, end_line=1, end_column=28,
+                     byte_start=20, byte_end=27)
+        paths = ["app_a::a::f", "app_a::b::f", "app_a::r#type::r#match::f"]
+        rows[1:-1] = [dict(rows[1], path=path, clauses=[], at=dict(place, file=f["path"], text="private source"))
+                      for path, f in zip(paths, files)]
+        rows[-1].update(functions=3, clauses=0)
+        self.fake.lists["app_a"] = rows
+        code, lines, err = self.json(folder, "--bin", "app")
+        self.assertEqual(code, 0, err)
+        scan = lines[-1]["implementation_scan"]
+        self.assertIs(scan["complete"], False)
+        dep = scan["crates"][0]
+        self.assertEqual(dep["files"], files)
+        self.assertEqual([f["path"] for f in dep["functions"]], paths)
+        self.assertEqual([f["at"] for f in dep["functions"]],
+                         [place, place, dict(place, file="./type/match.rs")])
+        self.assertNotIn("private source", json.dumps(lines))
+
     def test_dependency_implementation_evidence_cannot_silently_disappear(self):
         folder = self.two_crates()
         for field, value in (("implementation", None), ("implementation", "future"), ("extern", 0),
@@ -220,13 +249,33 @@ class ContractsTests(Case):
         rows = listed("one_of_each::getpid", crate="app_a")
         del rows[0]["target"]
         del rows[0]["tests"]
+        del rows[0]["files"]
+        rows[1]["at"] = None
         self.fake.lists["app_a"] = rows
         code, lines, err = self.json(folder, "--bin", "app")
         self.assertEqual(code, 0, err)
         first = lines[-1]["implementation_scan"]["crates"][0]
         self.assertIsNone(first["target"])
         self.assertIsNone(first["tests"])
+        self.assertIsNone(first["files"])
+        self.assertIsNone(first["functions"][0]["at"])
         self.assertEqual(first["functions"][0]["implementation"], "foreign")
+
+    def test_malformed_dependency_locations_refuse_the_inventory(self):
+        folder = self.two_crates()
+        at = BY_PATH["one_of_each::getpid"]["at"]
+        for index, key, value in ((0, "files", [{"path": "same.rs", "module": 1}]),
+                                  (1, "at", dict(at, column=True)),
+                                  (1, "at", dict(at, byte_end=at["byte_start"] - 1)),
+                                  (1, "at", dict(at, end_line=at["line"] - 1))):
+            with self.subTest(key=key, value=value):
+                rows = listed("one_of_each::getpid", crate="app_a")
+                rows[index][key] = value
+                self.fake.lists["app_a"] = rows
+                code, lines, err = self.json(folder, "--bin", "app")
+                self.assertNotEqual(code, 0, err)
+                self.assertIsNone(lines[-1]["implementation_scan"])
+                self.assertIn("app_a", lines[-1]["message"])
 
     def test_inconsistent_contract_target_or_test_mode_withholds_both_scans(self):
         folder = self.two_crates()

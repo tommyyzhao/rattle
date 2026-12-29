@@ -8728,6 +8728,29 @@ def _contract_implementations(crate, lines):
             die("invalid marks in the contract list for crate `%s`" % crate.name)
         return value
 
+    def location(row):
+        at = row.get("at")
+        if at is None:
+            return None
+        positions = ("line", "column", "end_line", "end_column")
+        offsets = ("byte_start", "byte_end")
+        if (not isinstance(at, dict) or not isinstance(at.get("file"), str)
+                or any(type(at.get(k)) is not int or at[k] < 1 for k in positions)
+                or any(type(at.get(k)) is not int or at[k] < 0 for k in offsets)
+                or at["byte_start"] > at["byte_end"]
+                or (at["line"], at["column"]) > (at["end_line"], at["end_column"])):
+            die("invalid declaration location for `%s` in crate `%s`" % (row["path"], crate.name))
+        return {k: at[k] for k in ("file", *positions, *offsets)}
+
+    # A #[path] file can occur under several module names, even at identical byte offsets.
+    files = header.get("files")
+    if files is not None:
+        if not isinstance(files, list) or not all(
+                isinstance(f, dict) and isinstance(f.get("path"), str)
+                and (f.get("module") is None or isinstance(f["module"], str)) for f in files):
+            die("invalid source file inventory in the contract list for crate `%s`" % crate.name)
+        files = [{"path": f["path"], "module": f.get("module")} for f in files]
+
     functions = []
     for row in lines:
         if row["reason"] != "function":
@@ -8742,12 +8765,12 @@ def _contract_implementations(crate, lines):
                 (row["path"], crate.name))
         item = {key: row[key] for key in ("path", "implementation", "extern", "test_only", "from_macro",
                                          "contract_from", "clauses_complete")}
-        item.update(marks=marks(row), body_location=row["body"] is not None)
+        item.update(at=location(row), marks=marks(row), body_location=row["body"] is not None)
         functions.append(item)
     target = header.get("target")
     return {"crate": crate.name, "package": crate.package.name, "package_version": crate.package.version,
             "kind": crate.kind, "target": target, "tests": header.get("tests"),
-            "marks": marks(header),
+            "marks": marks(header), "files": files,
             "unconfined": header.get("unconfined") if type(header.get("unconfined")) is bool else None,
             "settings": {k: crate.settings[k] for k in ("proved", "unproved") if k in crate.settings},
             "functions": functions}

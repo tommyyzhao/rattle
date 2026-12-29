@@ -178,13 +178,25 @@ rejects conflicting reported targets, missing or incorrect targets when
 it passed an explicit target flag, and a reported test mode inconsistent
 with the command for that crate.
 
+The crate's `files` array preserves the compiler's `path` and `module` entries
+in order, including repeated paths. A module can be null. Each function's
+`at` is its declaration place, which can point to a macro call. When
+unavailable, `files` or `at` is null. Older reports can omit these keys.
+Malformed file entries and invalid or reversed coordinates stop the listing.
+
+Keep the exact function `path` within the crate and build being examined.
+For example, two modules can load the same file with `#[path]`, giving
+`app::a::f` and `app::b::f` the same byte range. A raw identifier can
+appear as `r#type` in a function path and `type` in a file's module name.
+The driver does not infer a unique module from a source location.
+
 Each entry's `functions` array follows the compiler's order. It records
 `path`, `implementation`, `extern`, `test_only`, `from_macro`, `marks`,
 `contract_from` and `clauses_complete` **before** the driver fills in trait
 clauses. A selected function can therefore have more clauses in its
 ordinary record. `body_location` says whether the compiler reported a body
 span. Macro-generated definitions can lack one. The inventory omits
-headers, clause text and source locations.
+headers, clause text and body spans.
 
 Use `implementation` to distinguish a `foreign` contract from a `written`
 function with the same C ABI. A `linked` declaration needs separate

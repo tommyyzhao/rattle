@@ -23,10 +23,15 @@ class Pipe(test_prove.ProveBase):
         pipe = folder / "target/prove.lock"
         os.mkfifo(pipe)
 
-        def read():  # after a while, so that a `prove` that waits ends, and the test fails and does not hang
-            time.sleep(5)
+        def read():
             os.close(os.open(pipe, os.O_RDONLY | os.O_NONBLOCK))
-        threading.Thread(target=read, daemon=True).start()
+
+        # Release a blocked writer after the deadline. If prove returned
+        # promptly, retire the reader before the fixture removes the pipe.
+        reader = threading.Timer(5, read)
+        reader.start()
+        self.addCleanup(reader.join)
+        self.addCleanup(reader.cancel)
         began = time.monotonic()
         status, _, err = self.prove(folder)
         self.assertLess(time.monotonic() - began, 4)

@@ -16,16 +16,57 @@ def encode(rows):
     return stream.getvalue().encode()
 
 
+def checked_lines(src):
+    # Even in strict mode csv.reader accepts bare quotes and lone CR
+    # terminators. A doubled quote toggles twice inside a quoted field.
+    quoted = False
+    for line in src:
+        for i, char in enumerate(line):
+            if char == '"':
+                if not quoted and i and line[i - 1] not in ',"':
+                    raise ValueError("quote in unquoted field")
+                quoted = not quoted
+        if not quoted and line.endswith("\r"):
+            raise ValueError("expected LF after CR")
+        yield line
+
+
+def fields(path, second):
+    with path.open(encoding="utf-8-sig", newline="") as src:
+        rows = csv.reader(checked_lines(src), strict=True)
+        header = next(rows, [])
+        if header.count("route_id") != 1 or header.count(second) != 1:
+            raise ValueError("missing or duplicate required column")
+        i, j = header.index("route_id"), header.index(second)
+        for row in rows:
+            if len(row) <= max(i, j) or not row[i]:
+                raise ValueError("missing field or empty route ID")
+            yield row[i], row[j]
+
+
 def oracle(folder):
-    with (folder / "routes.txt").open(encoding="utf-8-sig", newline="") as src:
-        routes = {}
-        for row in csv.DictReader(src, strict=True):
-            key = row["route_id"]
-            if not key or key in routes:
-                raise ValueError("bad route")
-            routes[key] = row["route_short_name"]
-    with (folder / "trips.txt").open(encoding="utf-8-sig", newline="") as src:
-        counts = Counter((row["route_id"], row["service_id"]) for row in csv.DictReader(src, strict=True))
+    # Python's default field limit is smaller than a valid multi-buffer
+    # record. Bound it by the fixture size and restore it even on rejection.
+    limit = csv.field_size_limit()
+    try:
+        csv.field_size_limit(max(limit, (folder / "routes.txt").stat().st_size,
+                                 (folder / "trips.txt").stat().st_size))
+        return join(folder)
+    finally:
+        csv.field_size_limit(limit)
+
+
+def join(folder):
+    routes = {}
+    for key, name in fields(folder / "routes.txt", "route_short_name"):
+        if key in routes:
+            raise ValueError("duplicate route")
+        routes[key] = name
+    counts = Counter()
+    for route, service in fields(folder / "trips.txt", "service_id"):
+        if route not in routes or not service:
+            raise ValueError("unknown route or empty service")
+        counts[route, service] += 1
     output = [["route_id", "service_id", "route_short_name", "count"]]
     for (route, service), count in sorted(counts.items()):
         output.append([route, service, routes[route], count])
@@ -40,6 +81,12 @@ def check(exe, folder, valid=True):
         assert result.stdout == oracle(folder), folder
     else:
         assert result.returncode == 1 and result.stderr and not result.stdout, result
+        try:
+            oracle(folder)
+        except (ValueError, csv.Error):
+            pass
+        else:
+            raise AssertionError("reference accepted a malformed feed")
 
 
 def write(folder, routes, trips):
@@ -87,6 +134,8 @@ def boundaries(exe, folder, routes):
     wide = b"\xef\xbb\xbfroute_id," + b"x" * 75000 + b",service_id\n"
     write(folder, routes, wide + b"A,,WK\nA,,\xef\xbb\xbfWK\n")
     check(exe, folder)
+    write(folder, routes, start + b"x" * 150000 + b'""end"\r\n')
+    check(exe, folder)
     # A BOM at the start of a retried row is data, even at byte zero of the buffer.
     write(folder, routes, row + b"x" * (65532 - len(row)) + b"\n\xef\xbb\xbfA,WK,last")
     check(exe, folder, valid=False)
@@ -107,6 +156,8 @@ def main(exe, feeds):
             (b'\xef\xbb\xbfroute_short_name,route_id\r\n"City, ""line""\r\n2",Z\r\n,\xc3\xa9',
              b'\xef\xbb\xbfservice_id,route_id\nX,\xc3\xa9\n"X,Y",Z\nX,\xc3\xa9'),
             (b"route_id,route_short_name\nA,", b"service_id,route_id\r\nWK,A"),
+            (b'route_id,route_short_name\nA,"a\rb""c"\n',
+             b'route_id,service_id,optional\nA,"X\r\nY"\nA,"X""Y",extra,unused\n'),
         ]:
             write(folder, r, t)
             check(exe, folder)
@@ -126,11 +177,19 @@ def main(exe, feeds):
             (routes, b"route_id,service_id,service_id\nA,X,Y\n"),
             (routes, b"route_id,trip_id\nA,X\n"), (routes, trips + b"A,\xff\n"),
             (routes, trips + b"A,\n"), (routes + b",name\n", trips),
+            (routes, trips + b"\n"), (routes, trips + b",WK\n"),
+            (b"route_id,route_short_name\nA\n", trips),
+            (b"route_id,route_id,route_short_name\nA,A,1\n", trips),
+            (b"route_id,route_short_name,route_short_name\nA,1,2\n", trips),
+            (routes, b"route_id,service_id,service_id\n"),
         ]:
             write(folder, r, t)
             check(exe, folder, valid=False)
         (folder / "routes.txt").unlink()
-        check(exe, folder, valid=False)
+        missing = subprocess.run([exe, folder / "routes.txt", folder / "trips.txt"],
+                                 capture_output=True, timeout=30)
+        assert missing.returncode == 1 and not missing.stdout, missing
+        assert missing.stderr == b"gtfs_join: cannot read routes\n", missing
     for feed in feeds:
         check(exe, Path(feed))
     print(f"Usage, valid and invalid fixtures, 25k trips and {len(feeds)} external feeds passed")

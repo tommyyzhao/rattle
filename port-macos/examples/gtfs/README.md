@@ -19,6 +19,11 @@ directories. It does not fetch data. Two small inputs used during development
 were the [GTFS example feed](https://developers.google.com/static/transit/gtfs/examples/sample-feed.zip)
 and the [Compagnie des Autobus de Monaco schedule](https://www.data.gouv.fr/datasets/gtfs-3).
 
+The Python reference checks required columns and rejects bare quotes and lone
+CR record endings that Python's CSV reader can otherwise accept. The test
+requires both implementations to reject malformed fixtures. Valid cases
+include embedded line breaks, escaped quotes and a 150,000-byte field.
+
 ## Input and output
 
 - Supply UTF-8 CSV with an optional initial BOM, a header and LF or CRLF record

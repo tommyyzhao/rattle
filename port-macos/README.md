@@ -102,8 +102,12 @@ Compare both executables and checker libraries with `cmp`, then compare
 the two contracts directories with `diff -ru`. Keep the manifests and raw
 JSONL. Require a named review of each changed crate on upgrade. A fresh
 output directory prevents partial reruns from mixing old and new streams.
-The manifest counts functions whose inherited clauses could not be
-fully listed. These are source contracts, so matching exports establish
+Before publishing, the exporter checks every trait method reference against
+the declaration in the seven streams, including its parameter count and any
+inherited clauses listed as complete. The manifest still counts functions
+whose raw records omit inherited clauses. A declaration with no clauses is
+valid. Run `python3 test-stdlib-contracts.py` to exercise the validator.
+These are source contracts, so matching exports establish
 neither proof status nor equality of final theorem statements.
 
 ## Tests

@@ -23,14 +23,54 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def inspect(path, crate):
+def unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON key {key!r}")
+        result[key] = value
+    return result
+
+
+def index_method(row, declarations, implementations):
+    name = row["path"]
+    owner = row["owner"]
+    source = row["contract_from"]
+    complete = row["clauses_complete"]
+    if (type(complete) is not bool or not isinstance(row["parameters"], list)
+            or not isinstance(row["clauses"], list)
+            or any(type(c["inherited"]) is not bool for c in row["clauses"])):
+        raise ValueError(f"{name}: malformed function contract")
+    inherited = [c for c in row["clauses"] if c["inherited"]]
+    arity = len(row["parameters"])
+    if owner is not None and owner["kind"] not in ("impl", "trait"):
+        raise ValueError(f"{name}: unknown method owner")
+    if owner and owner["kind"] == "impl" and owner["trait"] is not None:
+        # The owner includes type arguments but the declaration path does not.
+        trait = owner["trait"].partition("<")[0]
+        if source != trait + "::" + row["name"] or (not complete and inherited):
+            raise ValueError(f"{name}: inconsistent inherited contract")
+        implementations.append((name, source, arity, inherited if complete else None))
+    elif source is not None or inherited or not complete:
+        raise ValueError(f"{name}: unexpected inherited contract")
+    elif owner and owner["kind"] == "trait":
+        if name != owner["trait"] + "::" + row["name"]:
+            raise ValueError(f"{name}: inconsistent trait declaration")
+        declarations[name] = (arity, [dict(c, inherited=True) for c in row["clauses"]])
+
+
+def inspect(path, crate, declarations, implementations):
     counts = dict(types=0, functions=0, clauses=0)
     seen = set()
+    checksum = hashlib.sha256()
     incomplete = 0
     finished = False
     with path.open("rb") as stream:
         for index, line in enumerate(stream):
-            row = json.loads(line)
+            checksum.update(line)
+            if not line.endswith(b"\n"):
+                raise ValueError(f"{crate}: unterminated contract record")
+            row = json.loads(line.decode("utf-8"), object_pairs_hook=unique_object)
             reason = row["reason"]
             if finished or type(row["version"]) is not int or row["version"] != 1:
                 raise ValueError(f"{crate}: extra data or unsupported contract version")
@@ -38,12 +78,17 @@ def inspect(path, crate):
                 if (reason != "crate" or row["crate"] != crate or row["target"] != TARGET
                         or row["tests"] is not False):
                     raise ValueError(f"{crate}: unexpected contract header or target")
-            elif reason == "type":
-                counts["types"] += 1
-            elif reason == "function":
-                if row["path"] in seen:
-                    raise ValueError(f"{crate}: duplicate function {row['path']}")
-                seen.add(row["path"])
+            elif reason in ("type", "function"):
+                key = (reason, row["path"])
+                if key in seen:
+                    raise ValueError(f"{crate}: duplicate {reason} {row['path']}")
+                seen.add(key)
+                if reason == "type":
+                    counts["types"] += 1
+                    continue
+                if not row["path"].startswith(crate + "::"):
+                    raise ValueError(f"{crate}: unexpected function path {row['path']}")
+                index_method(row, declarations, implementations)
                 counts["functions"] += 1
                 # The terminal count excludes clauses inherited from a trait.
                 counts["clauses"] += sum(not c["inherited"] for c in row["clauses"])
@@ -56,7 +101,20 @@ def inspect(path, crate):
                 raise ValueError(f"{crate}: unexpected contract record {reason}")
     if not finished:
         raise ValueError(f"{crate}: incomplete contract stream")
-    return {**counts, "incomplete_functions": incomplete, "sha256": digest(path)}
+    return {**counts, "incomplete_functions": incomplete, "sha256": checksum.hexdigest()}
+
+
+def inspect_library(folder):
+    declarations, implementations = {}, []
+    exports = {name: inspect(folder / f"{name}.jsonl", name, declarations, implementations)
+               for name in LIBRARY.split(",")}
+    for name, source, arity, inherited in implementations:
+        if source not in declarations:
+            raise ValueError(f"{name}: missing trait declaration {source}")
+        expected_arity, clauses = declarations[source]
+        if arity != expected_arity or (inherited is not None and inherited != clauses):
+            raise ValueError(f"{name}: contract differs from {source}")
+    return exports
 
 
 def export(build, destination):
@@ -65,7 +123,6 @@ def export(build, destination):
     roots = {name: (root, deps) for name, root, *deps in
              (line.split() for line in (HERE / "seed/crates.txt").read_text().splitlines())}
     flags = ["--threads", "2", "--target", TARGET, "--library-crates", LIBRARY]
-    exports = {}
     for name in LIBRARY.split(","):
         root, deps = roots[name]
         path = destination / f"{name}.jsonl"
@@ -73,7 +130,7 @@ def export(build, destination):
                       for arg in ("--" + kind, build / f"{dep}.{kind}")]
         subprocess.run([compiler, "contract-list", *flags, "--crate-name", name, "--output", path,
                         *interfaces, root], cwd=tree, check=True, timeout=120)
-        exports[name] = inspect(path, name)
+    exports = inspect_library(destination)
     manifest = {
         "version": 1, "kind": "source-contracts", "target": TARGET, "flags": flags,
         "compiler_version": subprocess.check_output([compiler, "--version"], text=True).strip(),

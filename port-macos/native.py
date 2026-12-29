@@ -89,8 +89,24 @@ class Sources:
 
     @staticmethod
     def scan(path):
-        files = sorted(os.path.join(at, f) for at, _, names in os.walk(path) for f in names)
-        return [(f, stamp(os.stat(f))) for f in files]
+        # A module directory can itself be a symlink. Track only ancestors
+        # so two different module paths may still share a directory.
+        files, ancestors = [], set()
+        def visit(folder, info):
+            identity = (info.st_dev, info.st_ino)
+            if identity in ancestors:
+                raise ValueError(f"source directory cycle at {folder}")
+            ancestors.add(identity)
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    item = entry.stat()
+                    if stat.S_ISDIR(item.st_mode):
+                        visit(entry.path, item)
+                    else:
+                        files.append((entry.path, stamp(item)))
+            ancestors.remove(identity)
+        visit(path, os.stat(path))
+        return sorted(files)
 
     def digest(self, path):
         with self.lock:

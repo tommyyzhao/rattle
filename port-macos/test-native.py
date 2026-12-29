@@ -70,6 +70,21 @@ class Cache(unittest.TestCase):
             self.assertIn(f", {steps} steps,", result.stdout)
         return result
 
+    def test_directory_aliases_and_cycle(self):
+        shared = self.root / "shared"
+        shared.mkdir()
+        (shared / "mod.rt").write_text("module")
+        for alias in ("a", "b"):
+            (self.src.parent / alias).symlink_to(shared, target_is_directory=True)
+        self.build(4)
+        self.build(0)
+        loop = shared / "loop"
+        loop.symlink_to(self.src.parent, target_is_directory=True)
+        self.assertIn("source directory cycle", self.build().stderr)
+        self.assertEqual(self.exe.read_bytes(), b"first")
+        loop.unlink()
+        self.build(0)
+
     def test_invalid_crate_options_do_not_publish(self):
         self.build(4)
         for options in (["--feature", "typo/on"], ["--feature", "example"],

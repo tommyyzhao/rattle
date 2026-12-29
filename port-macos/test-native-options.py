@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Run declared multi-crate fixtures against a warm native.py output directory."""
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -50,6 +51,21 @@ def exercise(out, flags):
     check("conditions", conditions, loud + quiet, dependencies=["gauges"], reject=b"nothing named `Missing`")
     check("conditions", conditions, loud, dependencies=["gauges"])
     check("conditions", conditions, loud, dependencies=["gauges"], warm=True)
+    # Keep the module outside src so its contents are visible only via the link.
+    with tempfile.TemporaryDirectory() as folder:
+        copy = shutil.copytree(conditions, Path(folder) / "conditions")
+        shapes = copy / "src/shapes"
+        shared = shapes.rename(copy / "shared")
+        shapes.symlink_to("../shared", target_is_directory=True)
+        check("conditions", copy, loud, dependencies=["gauges"])
+        module = shared / "mod.rs"
+        module.write_text(module.read_text().replace("COUNT: u8 = 4;", "COUNT: u8 = 9;"))
+        original = (copy / "expected.txt").read_bytes()
+        changed = original.replace(b"Pair(5) 4", b"Pair(5) 9")
+        if changed == original:
+            raise ValueError("conditions fixture no longer prints the module constant")
+        check("conditions", copy, loud, dependencies=["gauges"], expected=changed)
+        check("conditions", copy, loud, dependencies=["gauges"], expected=changed, warm=True)
     check("assertions", conditions / "assertions", ["--no-debug-assertions", "released"],
           dependencies=["released"])
     check("late_temporaries", tests / "dialect/late_temporaries", ["--edition", "late_temporaries/2021"])
@@ -59,7 +75,11 @@ def exercise(out, flags):
     changed = (variables / "expected.txt").read_bytes().replace(b'a "b" = c', b"next/value")
     check("variables", variables, [*env[:-1], "variables/GREETING=next/value"], expected=changed)
     check("variables", variables, env)
-    print(f"{flags or ['--baseline']}: features, debug assertions, edition and env passed")
+    # The last assignment wins, including when only the order has changed.
+    other = ["--env", "variables/GREETING=next/value"]
+    check("variables", variables, env + other, expected=changed)
+    check("variables", variables, env[:2] + other + env[2:])
+    print(f"{flags or ['--baseline']}: linked modules, features, debug assertions, edition and env passed")
 
 
 if __name__ == "__main__":

@@ -110,8 +110,10 @@ reuse those digests while the file identity, size, modification time and
 change time match. The next invocation validates the bytes again.
 If the driver detects an input change during compilation, it fails the
 build. It checks each crate's source file list and file metadata again
-before installing or accepting a cached executable. Retry once edits
-have stopped. Keep build outputs outside crate source directories.
+before installing or accepting a cached executable. The scan follows
+linked module directories and rejects directory cycles. Retry once edits
+have stopped. Keep build outputs outside crate source directories,
+including directories reached through links.
 For release builds use an immutable checkout and a private output
 directory. The checks cannot prevent an edit after the final scan.
 Run `python3 test-native.py` for the cache regression tests.
@@ -141,8 +143,9 @@ build/conditions/conditions
 Use `--feature CRATE/NAME`, `--no-debug-assertions CRATE`, `--edition CRATE/YEAR`
 or `--env CRATE/NAME=VALUE`. Repeat options for multiple features or variables.
 Editions 2015, 2018, 2021 and 2024 apply to Rust dialect files. Compile-time
-variables can contain spaces and equals signs, and can be empty. Quote the
-whole argument in the shell. Each setting applies to a reachable `--extra`
+variables can contain spaces and equals signs, and can be empty. The last
+assignment to a variable in a crate wins. Quote the whole argument in
+the shell. Each setting applies to a reachable `--extra`
 crate and enters its source cache keys. Unknown options are rejected.
 Run `python3 test-native-options.py` with a full checkout to exercise these
 settings against repository fixtures in both generators.

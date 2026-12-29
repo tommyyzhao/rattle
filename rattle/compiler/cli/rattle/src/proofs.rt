@@ -522,13 +522,15 @@ pub fn theorem(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String>
         );
     let proved = match proved {
         Err(errors) => {
-            if arguments.resource_json {
-                write_resources(arguments, &errors)?;
+            // A failed report write must not hide the refusal or suppress the other report.
+            let mut diagnostic = sources.render(&errors);
+            if arguments.resource_json && let Err(error) = write_resources(arguments, &errors) {
+                diagnostic.push_str(&format!("\n\n{error}"));
             }
-            if arguments.tactic_json {
-                write_tactics(arguments, &errors)?;
+            if arguments.tactic_json && let Err(error) = write_tactics(arguments, &errors) {
+                diagnostic.push_str(&format!("\n\n{error}"));
             }
-            Err(sources.render(&errors))
+            Err(diagnostic)
         }
         Ok(result) => Ok(result),
     };

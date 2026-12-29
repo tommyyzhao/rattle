@@ -99,6 +99,26 @@ class TheoremResources(unittest.TestCase):
         self.assertIn("has goals that its tactic doesn't prove", failure)
         self.assertEqual(json.loads(side.read_bytes())["limits"], [])
         self.assertEqual(json.loads(calls.read_bytes())["tactics"], [])
+        # A directory makes one report unwritable even for a privileged test user.
+        for blocked, other in ((side, calls), (calls, side)):
+            with self.subTest(blocked=blocked.name):
+                blocked.unlink(missing_ok=True)
+                blocked.mkdir()
+                other.write_text("stale")
+                try:
+                    diagnostic = self.run_step("theorem", "app", dest, reports, 1)
+                    self.assertTrue(diagnostic.startswith(failure), diagnostic)
+                    self.assertIn(f"error: can't write {blocked}", diagnostic)
+                    self.assertEqual(json.loads(other.read_bytes())["error_count"], 1)
+                finally:
+                    blocked.rmdir()
+        source.write_text("".join(f"fn f{i}(x: u8) -> u8 ensures {{ ⊥ }} {{ x }}\n" for i in range(101))
+                          + "fn main() {}\n")
+        truncated = self.run_step("theorem", "app", dest, reports, 1)
+        self.assertEqual(truncated.count("has goals that its tactic doesn't prove"), 100)
+        self.assertTrue(truncated.rstrip().endswith("found 101 errors"))
+        for path in (side, calls):
+            self.assertEqual(json.loads(path.read_bytes())["error_count"], 101)
         source.write_text("fn broken(\n")
         self.run_step("theorem", "app", dest, reports, 1)
         self.assertFalse(side.exists())

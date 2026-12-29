@@ -154,7 +154,10 @@ Run `python3 test-theorem-resources.py build/pin` in this directory with the
 compiler layer prepared. It checks the core prerequisites and the same
 identity theorem under default and restricted budgets. It also checks an
 `omega` call under its own ceiling, an ordinary refusal and stale-output
-cleanup. Use `--tactic-json` on the theorem step for the reported ceiling
+cleanup. It blocks each report path in turn and checks that the original
+refusal and the other report survive. With 101 errors it checks that both
+reports count even the error omitted from the display.
+Use `--tactic-json` on the theorem step for the reported ceiling
 and `--resource-json` for direct run limits. Neither flag changes a proof
 budget. See the [proof driver format](../stack/cargo-rattle/PROVE-JSON.md#the-last-line)
 for the scope of these observations.

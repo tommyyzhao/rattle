@@ -266,11 +266,15 @@ class TheoremTactics(JsonBase):
             self.assertIn("--resource-json", command)
             Path(base + ".resources.json").write_text(json.dumps(self.resources))
 
-    def end(self, *flags):
+    def refusal(self, *flags):
         status, out, err = self.json("--tactic-json", *flags)
         self.assertEqual(status, 101, err)
         end = lines_of(out)[-1]
         self.assertEqual(end["verdict"], "refused")
+        return end
+
+    def end(self, *flags):
+        end = self.refusal(*flags)
         self.assertNotIn("resource_limit", end)
         return end
 
@@ -289,6 +293,41 @@ class TheoremTactics(JsonBase):
             end = self.end("--resource-json")
             for name in ("theorem_tactics", "theorem_resources"):
                 self.assertEqual(end[name]["status"], "unavailable")
+
+    def test_one_missing_report_keeps_the_other_observations(self):
+        end = self.end("--resource-json")
+        self.assertEqual(end["theorem_resources"]["status"], "unavailable")
+        self.assertEqual(end["theorem_tactics"], self.data)
+        self.resources = {k: v for k, v in self.data.items() if k != "tactics"}
+        self.resources["limits"] = [dict(error_index=0, cause="steps", limit=11, steps=10, bytes=0)]
+        self.data = None
+        end = self.refusal("--resource-json")
+        self.assertEqual(end["theorem_tactics"]["status"], "unavailable")
+        self.assertEqual(end["theorem_resources"], self.resources)
+        self.assertEqual(end["resource_limit"]["used"], 10)
+
+    def test_reports_cover_the_final_errors_beyond_the_display_cap(self):
+        # Identical printed prefixes can end in different, undisplayed findings.
+        step = dict(cause="steps", limit=11, steps=10, bytes=0)
+        for count, last in ((99, "step"), (100, "step"), (101, "step"), (101, "tactic"), (101, "open")):
+            with self.subTest(count=count, last=last):
+                text = "error: checker refused\n\n" * min(count, 100) + f"found {count} errors\n"
+                self.exec = Says(text)
+                self.exec.after = self.emit
+                tactics = [dict(self.row, error_index=count - 1)] if last == "tactic" else []
+                self.data.update(error_count=count, tactics=tactics)
+                self.resources = {k: v for k, v in self.data.items() if k != "tactics"}
+                steps = count if last == "step" else count - 1
+                self.resources["limits"] = [dict(step, error_index=i) for i in range(steps)]
+                with mock.patch.object(cargo_rattle, "_prove_exec", self.exec):
+                    end = self.refusal("--resource-json")
+                self.assertEqual(end["theorem_resources"], self.resources)
+                self.assertEqual(end["theorem_tactics"], self.data)
+                if last == "step":
+                    self.assertEqual(end["resource_limit"], dict(source="compiler", cause="steps", unit="steps",
+                                                                limit=11, used=None))
+                else:
+                    self.assertNotIn("resource_limit", end)
 
     def test_missing_invalid_and_empty(self):
         original = self.data

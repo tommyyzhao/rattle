@@ -243,6 +243,14 @@ An empty array says nothing about recovered failures or nested findings.
 If both reports validate but disagree on error count or assign both
 causes to one error index, the driver marks both unavailable.
 
+The compiler displays at most 100 theorem errors. Both reports cover the
+full list, including findings beyond that cutoff. A write failure appears
+after the original proof diagnostics and their count. The compiler still
+attempts the other requested report. The driver can use a valid report
+when its companion is unavailable. Matching counts alone cannot establish
+that two reports came from the same run. Use a separate output directory
+for each concurrent run.
+
 When a compiler step dies by signal or exits with a status of 128 or higher,
 the driver reports `"failed"` with `exit_status` 102. The optional version 1
 field `compiler_returncode` preserves the child's return code. On Linux,

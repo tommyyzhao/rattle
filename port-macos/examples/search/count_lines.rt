@@ -42,8 +42,8 @@ fn count(pattern: &[u8]) -> Result<u64, &'static str> {
                 hits += 1;
             }
         }
+        let mut rest = &buf[..used];
         if used < 128 || hits >= 16 {
-            let mut rest = &buf[..used];
             // A common first byte can still have a rare last byte. Try
             // the other end, falling back if four searches in a row
             // would each skip fewer than 24 bytes.
@@ -86,12 +86,45 @@ fn count(pattern: &[u8]) -> Result<u64, &'static str> {
                 }
                 rest = &rest[end..];
             }
-            for &byte in rest {
-                if byte == b'\n' {
+            // Short patterns need no prefix table lookup. Keep a complete
+            // match until LF, including when the line spans several reads.
+            if pattern.len() == 1 {
+                for &byte in rest {
+                    if byte == b'\n' {
+                        matched = 0;
+                    } else if matched == 0 && byte == pattern[0] {
+                        matched = 1;
+                        lines += 1;
+                    }
+                }
+                continue;
+            }
+            if pattern.len() == 2 {
+                let first = pattern[0];
+                for &byte in rest {
+                    if byte == b'\n' {
+                        matched = 0;
+                    } else if matched != 2 {
+                        // A failed second byte can start the next pair.
+                        if matched == 1 && byte == last {
+                            lines += 1;
+                            matched = 2;
+                        } else {
+                            matched = if byte == first { 1 } else { 0 };
+                        }
+                    }
+                }
+                continue;
+            }
+            // Starts are common. Only skip the rest of a matching line.
+            while !rest.is_empty() {
+                if matched == pattern.len() {
+                    let Some(end) = core::slice::words::find_byte(b'\n', rest) else { break };
+                    rest = &rest[end + 1..];
                     matched = 0;
-                } else if matched < pattern.len() {
-                    matched = advance(pattern, &prefix, matched, byte);
-                    // Leave a complete match in place until LF, even across reads.
+                } else {
+                    matched = advance(pattern, &prefix, matched, rest[0]);
+                    rest = &rest[1..];
                     if matched == pattern.len() {
                         lines += 1;
                     }
@@ -100,9 +133,7 @@ fn count(pattern: &[u8]) -> Result<u64, &'static str> {
             continue;
         }
 
-        // A newline cannot start or continue a match. At zero, skip to the
-        // first possible start. After a hit, skip to the next line.
-        let mut rest = &buf[..used];
+        // With sparse starts we can skip to the first candidate.
         while !rest.is_empty() {
             if matched == pattern.len() {
                 let Some(end) = core::slice::words::find_byte(b'\n', rest) else { break };

@@ -44,6 +44,23 @@ def cases():
     yield "needle", b"n" * 128 + b"e" * 65536 + b"needle\nneedle"
     yield "ab", b"a" * 4096 + b"b" + b"a" * 131072 + b"b\nab"
     yield "aaab", b"a" * 300 + b"\n" + b"aab" + b"ba" * 70 + b"aaab"
+    # Each miss ends in b, but lacks the preceding c. Straddle the
+    # four-short-search cutoff and put a real match on either side of LF.
+    for gap in (23, 24, 25):
+        miss = b"a" * (gap + 2) + b"b"
+        for repeats in (3, 4, 5):
+            yield "acb", miss * repeats + b"acb" * 60 + b"\nac\nbacb"
+    # More than one short read's worth of prefix can survive a miss.
+    pattern = "ab" * 100 + "c"
+    for split in (1, 127, 128, 129, 200):
+        raw = pattern.encode()
+        head = b"a" * (65536 - split) + raw[:split]
+        yield pattern, head + raw[split:] + b"\n" + raw
+        yield pattern, head + b"\n" + raw[split:]
+    for pattern in ("ab", "aa", "é"):
+        raw = pattern.encode()
+        for line in (raw + b"aaaaa", b"aaaaa" + raw, raw * 3):
+            yield pattern, (line + b"\n") * 10000 + line
     rng = random.Random(11)
     for _ in range(40):
         yield "".join(rng.choices("ab", k=rng.randrange(1, 12))), bytes(rng.choices(b"ab\n", k=2048))

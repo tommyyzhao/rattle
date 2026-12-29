@@ -24,5 +24,7 @@ When starts are common and the last byte differs from the first, it
 looks for possible ends instead. For example, in a long run of `a` bytes,
 `aaaaab` can only finish at a `b`. The scanner checks the window ending
 there and keeps any partial match at the end of a read. Four consecutive
-searches saving fewer than 24 bytes each switch the rest of that read
-to the scalar loop. All paths share the same prefix table and match state.
+searches saving fewer than 24 bytes each end this scan for the current
+read. For one or two bytes the scanner can track the whole prefix in
+the match length alone. Longer patterns use the prefix table and skip
+to the next LF after a hit. All paths share the same match length.

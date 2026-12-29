@@ -24,6 +24,11 @@ class Differential(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.folder = Path(temp.name)
+        tree = patch.object(differ, "TREE", self.folder)
+        tree.start()
+        self.addCleanup(tree.stop)
+        for root in ("test", "ok", "skip", "diff", "other"):
+            (self.folder / root).write_bytes(b"fn main() {}\n")
 
     def test_signal_and_shell_exit(self):
         killed = python("import os, signal; os.kill(os.getpid(), signal.SIGTERM)")
@@ -145,12 +150,61 @@ class Differential(unittest.TestCase):
             read(self.folder, "t0")
 
     def test_no_coverage(self):
+        report = self.folder / "report"
         with patch.object(differ, "linux") as guest, patch.object(differ, "compile_pair", return_value="rejected"):
             for roots in ([], ["test"]):
                 with self.assertRaises(SystemExit) as error:
-                    differ.compare(roots, self.folder)
+                    differ.compare(roots, self.folder, record=report)
                 self.assertNotEqual(error.exception.code, 0)
             guest.assert_not_called()
+        self.assertEqual(json.loads(report.read_bytes())["results"], {"test": {"status": "skipped"}})
+
+    def test_reviewed_inventory_is_exact(self):
+        path = self.folder / "selection"
+        selected = differ.inventory(["test", "ok"])
+        self.assertEqual(selected, differ.inventory(["ok", "test"]))
+        differ.write_new(path, selected)
+        with self.assertRaises(FileExistsError):
+            differ.write_new(path, selected)
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            differ.inventory(["ok", "ok"])
+        with patch.object(differ, "compile_pair") as compiler:
+            with self.assertRaisesRegex(ValueError, "reviewed inventory"):
+                differ.compare(["other", "diff"], self.folder, expect=path)
+            (self.folder / "ok").write_bytes(b"fn main() { changed(); }\n")
+            with self.assertRaisesRegex(ValueError, "reviewed inventory"):
+                differ.compare(["test", "ok"], self.folder, expect=path)
+            compiler.assert_not_called()
+
+    def test_fixture_changes_alter_selection(self):
+        for root, fixture in ((differ.SIGNALS, "output"), (next(iter(differ.PANICS)), "expected.txt")):
+            source = self.folder / root
+            source.parent.mkdir(parents=True)
+            source.write_bytes(b"fn main() {}\n")
+            expected = source.parents[1] / fixture
+            expected.write_bytes(b"before\n")
+            old = differ.inventory([root])
+            expected.write_bytes(b"after\n")
+            self.assertNotEqual(old, differ.inventory([root]))
+
+    def test_guest_result_cannot_move_between_selections(self):
+        program = self.folder / "t0"
+        program.write_text("#!/bin/sh\necho ok\n")
+        program.chmod(0o755)
+        request = dict(root="test", selection_sha256="a"*64, program_sha256=differ.digest(program), ready=None)
+        subprocess.run([sys.executable, differ_run.__file__, self.folder, self.folder],
+                       input=json.dumps({"t0": request}).encode(), check=True, timeout=10)
+        self.assertEqual(read(self.folder, "t0", request), Result(0, b"ok\n", b""))
+        with self.assertRaisesRegex(ValueError, "expected a guest request"):
+            read(self.folder, "t0")
+        for change in (dict(root="other"), dict(selection_sha256="b"*64), dict(ready="ready\n"),
+                       dict(program_sha256="c"*64)):
+            with self.assertRaisesRegex(ValueError, "request mismatch"):
+                read(self.folder, "t0", dict(request, **change))
+        program.write_text("#!/bin/sh\nexit 0\n")
+        with self.assertRaisesRegex(ValueError, "changed guest executable"):
+            differ_run.collect(self.folder, self.folder, {"t0": request})
+        self.assertFalse((self.folder / "t0.json").exists())
 
     def test_suite_status(self):
         def compile_pair(root, name, out):
@@ -168,7 +222,46 @@ class Differential(unittest.TestCase):
         with patch.object(differ, "compile_pair", compile_pair), patch.object(differ, "linux", guest):
             for roots, status in [(["ok"], 0), (["diff"], 1), (["ok", "skip"], 1)]:
                 with tempfile.TemporaryDirectory() as folder:
-                    self.assertEqual(differ.compare(roots, Path(folder)), status)
+                    report = Path(folder) / "report"
+                    selected = Path(folder) / "selection"
+                    differ.write_new(selected, differ.inventory(roots))
+                    self.assertEqual(differ.compare(roots, Path(folder), expect=selected, record=report), status)
+                    data = json.loads(report.read_bytes())
+                    self.assertIs(data["matched_expectation"], True)
+                    self.assertEqual(data["selection_sha256"], differ.digest(selected))
+                    self.assertEqual(data["selection"], differ.inventory(roots))
+                    self.assertEqual(set(data["results"]), set(roots))
+                    for root in roots:
+                        row = data["results"][root]
+                        self.assertEqual(row["status"], {"ok": "same", "diff": "different", "skip": "skipped"}[root])
+                        if root != "skip":
+                            for side in ("mac", "x86"):
+                                self.assertEqual(row[side]["program_sha256"], differ.digest(Path(folder) / side / "t0"))
+                            self.assertEqual(row["mac"]["stderr_sha256"] == row["x86"]["stderr_sha256"], root == "ok")
+
+    def test_invalidated_comparison_has_no_report(self):
+        def compile_pair(root, name, out):
+            for side in ("mac", "x86"):
+                path = out / side / name
+                path.write_text("#!/bin/sh\nexit 0\n")
+                path.chmod(0o755)
+
+        def guest(out, cases):
+            differ_run.collect(out / "x86", out / "results", cases)
+            if fault == "extra":
+                (out / "results/t1.json").write_text("{}")
+            elif fault == "missing":
+                (out / "results/t0.json").unlink()
+            else:
+                (self.folder / "ok").write_bytes(b"changed")
+
+        with patch.object(differ, "compile_pair", compile_pair), patch.object(differ, "linux", guest):
+            for fault in ("extra", "missing", "source"):
+                with tempfile.TemporaryDirectory() as folder:
+                    report = Path(folder) / "report"
+                    with self.assertRaises(ValueError):
+                        differ.compare(["ok"], Path(folder), record=report)
+                    self.assertFalse(report.exists())
 
     def test_container_failure(self):
         error = subprocess.CalledProcessError(125, ["docker"])

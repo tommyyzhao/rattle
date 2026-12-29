@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""differ.py [TEST_ROOT_SUBSTRING]: compare macOS execution against Linux/amd64 in Docker."""
+"""Compare macOS execution against Linux/amd64 in Docker."""
+import argparse
 from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -12,8 +14,9 @@ import sys
 import tempfile
 
 from check_elf import check_elf
-from differ_run import read, run
+from differ_run import read, run, summary
 from edge_outcome import outcome
+from o3_shards import canonical, digest
 
 P = Path(__file__).resolve().parent
 TREE = P / "build/tree"
@@ -31,6 +34,29 @@ def discover(want):
             root = str(path.relative_to(P.parent / "rattle"))
             if want in root and re.search(r"^(pub )?(total )?fn main\(\)", (TREE / root).read_text(errors="replace"), re.M):
                 yield root
+
+
+def inventory(roots):
+    """Portable case identities, independent of the local executable names."""
+    programs = {}
+    for root in sorted(roots):
+        if root in programs:
+            raise ValueError(f"duplicate test program: {root}")
+        path = TREE / root
+        case = {"source_sha256": digest(path), "mode": "ordinary"}
+        if root == SIGNALS:
+            case.update(mode="signals", fixture_sha256=digest(path.parents[1] / "output"))
+        elif root in PANICS:
+            case.update(mode="panic", fixture_sha256=digest(path.parents[1] / "expected.txt"))
+        programs[root] = case
+    if not programs:
+        sys.exit("no matching test programs")
+    return {"schema": "rattle.differ-selection.v1", "programs": programs}
+
+
+def write_new(path, data):
+    with path.open("xb") as file:
+        file.write(canonical(data))
 
 
 def compile_pair(root, name, out):
@@ -81,9 +107,14 @@ def describe(result):
     return f"{status} stdout={result.stdout[-150:]!r} stderr={result.stderr[-200:]!r}"
 
 
-def compare(roots, out):
-    if not roots:
-        sys.exit("no matching test programs")
+def compare(roots, out, *, expect=None, record=None, want=None):
+    selected = inventory(roots)
+    selection = canonical(selected)
+    if expect is not None and expect.read_bytes() != selection:
+        raise ValueError("test selection differs from the reviewed inventory")
+    selection_hash = sha256(selection).hexdigest()
+    if record is not None and record.exists():
+        raise FileExistsError(record)
     for folder in ("mac", "x86", "results"):
         (out / folder).mkdir()
 
@@ -95,33 +126,69 @@ def compare(roots, out):
         ready = (TREE / SIGNALS).parents[1].joinpath("output").read_bytes() if root == SIGNALS else None
         return None, run([out / "mac" / name], ready), ready
 
-    names = {f"t{i}": root for i, root in enumerate(roots)}
-    cases, mac = {}, {}
+    names = {f"t{i}": root for i, root in enumerate(selected["programs"])}
+    cases, mac, rows = {}, {}, {}
     with ThreadPoolExecutor(int(os.environ.get("RATTLE_JOBS", "8"))) as pool:
         for name, (failure, result, ready) in zip(names, pool.map(one, names.items())):
             if failure:
                 print(f"skip  {names[name]}: {failure}")
+                rows[names[name]] = {"status": "skipped"}
                 continue
-            cases[name] = ready.decode() if ready is not None else None
+            cases[name] = {"root": names[name], "selection_sha256": selection_hash,
+                           "program_sha256": digest(out / "x86" / name),
+                           "ready": ready.decode() if ready is not None else None}
             mac[name] = result
-    if not cases:
-        sys.exit(f"all {len(roots)} programs skipped")
-    linux(out, cases)
+    if cases:
+        linux(out, cases)
+    if {p.name for p in (out / "results").glob("*.json")} != {f"{name}.json" for name in cases}:
+        raise ValueError("guest results do not match the requested cases")
     different = 0
-    for name in cases:
-        x86 = read(out / "results", name)
-        if not agree(names[name], mac[name], x86):
+    for name, request in cases.items():
+        x86 = read(out / "results", name, request)
+        same = agree(names[name], mac[name], x86)
+        if record is not None:
+            rows[names[name]] = {
+                "status": "same" if same else "different",
+                "mac": dict(summary(mac[name]), program_sha256=digest(out / "mac" / name)),
+                "x86": dict(summary(x86), program_sha256=request["program_sha256"]),
+            }
+        if not same:
             different += 1
             print(f"DIFF  {name} {names[name]}: mac {describe(mac[name])} x86 {describe(x86)}")
-    skipped = len(roots) - len(cases)
+    final = discover(want) if want is not None else selected["programs"]
+    if inventory(final) != selected:
+        raise ValueError("test selection changed during comparison")
+    if record is not None:
+        write_new(record, {"schema": "rattle.differ.v1", "selection_sha256": selection_hash,
+                           "matched_expectation": expect is not None,
+                           "selection": selected, "results": rows})
+    if not cases:
+        sys.exit(f"all {len(names)} programs skipped")
+    skipped = len(names) - len(cases)
     print(f"{len(cases) - different} same, {different} differ, {skipped} skipped (Linux/amd64 via Docker)")
     return int(bool(different or skipped))
 
 
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("substring", nargs="?", default="")
+    parser.add_argument("--inventory", type=Path, help="write a new selection file without running programs")
+    parser.add_argument("--expect", type=Path, help="require the exact reviewed selection before compiling")
+    parser.add_argument("--record", type=Path, help="write a new per-program comparison report")
+    args = parser.parse_args()
+    selected = sorted(discover(args.substring))
+    if args.inventory is not None:
+        if args.expect is not None or args.record is not None:
+            parser.error("--inventory cannot be combined with --expect or --record")
+        write_new(args.inventory, inventory(selected))
+        return 0
+    with tempfile.TemporaryDirectory(prefix="differ-", dir=P / "build") as folder:
+        return compare(selected, Path(folder), expect=args.expect, record=args.record, want=args.substring)
+
+
 if __name__ == "__main__":
     sys.stdout.reconfigure(line_buffering=True)
-    if len(sys.argv) > 2:
-        sys.exit(__doc__)
-    selected = sorted(discover(sys.argv[1] if len(sys.argv) > 1 else ""))
-    with tempfile.TemporaryDirectory(prefix="differ-", dir=P / "build") as folder:
-        sys.exit(compare(selected, Path(folder)))
+    try:
+        sys.exit(main())
+    except (OSError, ValueError) as error:
+        sys.exit(f"differ: {error}")

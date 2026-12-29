@@ -335,6 +335,33 @@ current limits of the command-line report, see
   SHA-256 digests of their bytes. The reader rejects duplicate JSON keys
   and mismatched streams. Digests alone cannot show that a run is fresh.
   Run `python3 test-differ.py` for local controls without Docker.
+
+  To repeat a reviewed selection, use fresh output paths. Review the
+  inventory before the second command. Omit the substring on both commands
+  to select every discovered root.
+
+  ```sh
+  python3 differ.py first_programs --inventory selection.json
+  python3 differ.py first_programs --expect selection.json --record comparison.json
+  ```
+
+  The inventory lists each relative root, source SHA-256 and execution
+  mode. Panic and signal cases also bind the expected output fixture.
+  The driver checks the exact selection before compiling and again after
+  comparison. The Linux runner checks its executable and binds its result
+  to the root, selection, executable and readiness input. Local names
+  such as `t0` can denote different roots in different runs.
+
+  The report includes the selection, its digest, whether `--expect` was
+  supplied and a row for each root. Each completed pair records the two
+  executable digests, exit statuses and output digests. Compare outcomes
+  across targets, whose executable bytes normally differ. A report can
+  contain `different` or `skipped` rows. Require exit zero and all rows
+  `same` before counting a successful comparison. A runner failure or
+  changed selection can leave no report. The inventory covers root files
+  and the named fixtures only. Keep imported modules, libraries, tools
+  and environment fixed separately. This check assumes a stable checkout
+  and cannot detect an edit restored between reads.
 - `prover-mac.sh` runs the prover's own tests, in `tests/prover`.
 - `bash elf.sh build/rattle` uses the separate ELF-producing compiler and
   source tree from `build.sh`. It checks the x86-64 ELF headers of all the

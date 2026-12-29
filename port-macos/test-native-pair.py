@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 """Exercise the package check with small Mach-O executables on Apple Silicon."""
+import importlib.util
 import os
 from pathlib import Path
 import platform
@@ -9,9 +10,51 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 
 CHECK = Path(__file__).resolve().with_name("check-native-pair.py")
+
+
+class Publication(unittest.TestCase):
+    def test_failed_install_restores_both_files_or_their_absence(self):
+        spec = importlib.util.spec_from_file_location("pair", CHECK)
+        pair = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(pair)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, artifact = root / "compiler", root / "checker"
+            source.write_bytes(b"new tool")
+            artifact.write_bytes(b"new dylib")
+            target = root / "build"
+            target.mkdir()
+            tool, library = target / "rattle-a64", target / "libantt_link.dylib"
+            replace = os.replace
+
+            def fail_second(src, dst):
+                if dst == tool:
+                    raise OSError("second rename")
+                replace(src, dst)
+
+            for warm in (False, True):
+                if warm:
+                    tool.write_bytes(b"old tool")
+                    library.write_bytes(b"old dylib")
+                for failure in ("staging", "rename", "installed"):
+                    with self.subTest(warm=warm, failure=failure):
+                        checks = [ValueError("stage")] if failure == "staging" else [None, ValueError("installed")]
+                        with mock.patch.object(pair, "check", side_effect=checks), mock.patch.object(
+                                os, "replace", side_effect=fail_second if failure == "rename" else replace):
+                            with self.assertRaises(OSError if failure == "rename" else ValueError):
+                                pair.install(tool, artifact, source)
+                        self.assertEqual(set(target.iterdir()), {tool, library} if warm else set())
+                        if warm:
+                            self.assertEqual((tool.read_bytes(), library.read_bytes()), (b"old tool", b"old dylib"))
+            with mock.patch.object(pair, "check") as check:
+                pair.install(tool, artifact, source)
+            self.assertEqual(check.call_count, 2)
+            self.assertEqual((tool.read_bytes(), library.read_bytes()), (b"new tool", b"new dylib"))
+            self.assertEqual(set(target.iterdir()), {tool, library})
 
 
 @unittest.skipUnless(sys.platform == "darwin" and platform.machine() == "arm64", "requires Apple Silicon")

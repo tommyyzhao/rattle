@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 """Check the compiler and AnTT image actually installed by the native Mac builds."""
+import argparse
 import hashlib
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 
 
 def digest(path):
@@ -52,8 +55,53 @@ def check(compiler, artifact):
           file=sys.stderr)
 
 
-if __name__ == "__main__":
+def install(compiler, artifact, source):
+    """Replace a single-writer build's final pair, rolling back ordinary failures."""
+    library = compiler.with_name("libantt_link.dylib")
+    stage = Path(tempfile.mkdtemp(prefix=".install-", dir=compiler.parent))
+    recovering = False
     try:
-        check(Path(sys.argv[1]).absolute(), Path(sys.argv[2]))
+        shutil.copy2(source, stage / compiler.name)
+        shutil.copy2(artifact, stage / library.name)
+        check(stage / compiler.name, artifact)
+        backups = {}
+        for path in (library, compiler):
+            if path.is_symlink() or path.exists():
+                backup = stage / (path.name + ".old")
+                os.link(path, backup, follow_symlinks=False)
+                backups[path] = backup
+        replaced = []
+        try:
+            for path in (library, compiler):
+                os.replace(stage / path.name, path)
+                replaced.append(path)
+            check(compiler, artifact)
+        except BaseException:
+            recovering = True
+            for path in reversed(replaced):
+                if path in backups:
+                    os.replace(backups[path], path)
+                else:
+                    path.unlink()
+            recovering = False
+            raise
+    finally:
+        if recovering:
+            print(f"native pair recovery failed, check backups in {stage}", file=sys.stderr)
+        else:
+            shutil.rmtree(stage)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("compiler", type=Path)
+    parser.add_argument("artifact", type=Path)
+    parser.add_argument("--install-from", type=Path)
+    args = parser.parse_args()
+    try:
+        if args.install_from:
+            install(args.compiler.absolute(), args.artifact, args.install_from)
+        else:
+            check(args.compiler.absolute(), args.artifact)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         sys.exit(f"native compiler check failed: {error}")

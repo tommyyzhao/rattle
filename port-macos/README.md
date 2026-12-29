@@ -64,6 +64,14 @@ between hashes. Run `python3 test-native-pair.py` for the Mach-O fixtures.
 Matching symbol names and successful startup leave calling conventions,
 checker behavior and independent build reproducibility to separate tests.
 
+For the final installation in `build/`, `from-seed.sh` checks a staged pair
+before replacing either file. It keeps hard links to any previous pair
+until the installed pair passes the same checks. An ordinary failure during
+replacement or validation rolls back both files. If recovery itself fails,
+inspect the directory named in the error for backups. Run the build with
+exclusive access to its output directory. The two renames are separate
+operations and cannot protect concurrent readers or survive every crash.
+
 Both `from-seed.sh` and `build-arm64.sh` check that every logic library
 the compiler embeds has readable AnTT sources. If you prepare the tree
 yourself for a compiler build with `native.py`, first run

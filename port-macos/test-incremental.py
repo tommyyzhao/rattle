@@ -7,6 +7,9 @@ import select
 import subprocess
 import tempfile
 
+if not __debug__:
+    raise SystemExit("Run this test with Python assertions enabled")
+
 here = Path(__file__).resolve().parent
 compiler = Path(os.environ.get("RATTLE", here / "build/rattle-a64")).resolve()
 std = here / "build/std"

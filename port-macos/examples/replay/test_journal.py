@@ -198,5 +198,7 @@ def check(exe, path):
 
 
 if __name__ == "__main__":
+    if not __debug__:
+        sys.exit("Run this test with Python assertions enabled")
     with tempfile.TemporaryDirectory() as tmp:
         check(Path(sys.argv[1]).resolve(), Path(tmp) / "events")

@@ -316,6 +316,8 @@ def check_drift(bins, folder, fault):
 
 
 if __name__ == "__main__":
+    if not __debug__:
+        sys.exit("Run this test with Python assertions enabled")
     for baseline in (True, False):
         with tempfile.TemporaryDirectory() as tmp:
             bins = Path(tmp)

@@ -87,4 +87,6 @@ def main(exe):
 
 
 if __name__ == "__main__":
+    if not __debug__:
+        sys.exit("Run this test with Python assertions enabled")
     main(Path(sys.argv[1]).resolve())

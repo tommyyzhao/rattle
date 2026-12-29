@@ -1,5 +1,5 @@
 """prove.py STEP CRATE...   STEP: logic | iface | contracts | theorem | theorems"""
-import fcntl,os,sys,subprocess,hashlib,struct,time,tempfile,shutil
+import fcntl,os,sys,subprocess,hashlib,time,tempfile,shutil
 from concurrent.futures import ThreadPoolExecutor
 # Proves single crates of the arm64 backend, with a native compiler: RATTLE=... prove.py STEP CRATE...
 S=os.path.realpath(os.path.dirname(os.path.abspath(__file__))+'/../../../..'); P=S+'/port-macos'; R=os.environ.get('RATTLE',P+'/build/rattle-a64')

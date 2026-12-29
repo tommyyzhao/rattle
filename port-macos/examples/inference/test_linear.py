@@ -127,6 +127,8 @@ def check(exe, path):
 
 
 if __name__ == "__main__":
+    if not __debug__:
+        sys.exit("Run this test with Python assertions enabled")
     if len(sys.argv) < 2:
         sys.exit("usage: test_linear.py EXE ...")
     with tempfile.TemporaryDirectory() as tmp:

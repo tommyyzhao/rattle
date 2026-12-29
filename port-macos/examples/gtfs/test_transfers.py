@@ -8,8 +8,6 @@ import subprocess
 import sys
 import tempfile
 
-here = Path(__file__).resolve().parent
-
 
 def batch(edges, queries):
     data = "".join(f"E {r} {s}\n" for r, s in edges) + "".join(f"Q {r}\n" for r in queries)
@@ -128,6 +126,8 @@ if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "--emit":
         sys.stdout.buffer.write(batch(*feed(Path(sys.argv[2]))))
     elif len(sys.argv) >= 2 and sys.argv[1] != "--emit":
+        if not __debug__:
+            sys.exit("Run this test with Python assertions enabled")
         check(Path(sys.argv[1]).resolve(), [feed(Path(folder)) for folder in sys.argv[2:]])
     else:
         sys.exit("usage: test_transfers.py EXE [FEED ...] | --emit FEED")

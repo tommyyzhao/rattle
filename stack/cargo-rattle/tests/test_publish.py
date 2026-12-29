@@ -510,10 +510,7 @@ class ArchiveRules(Case):
                 z.writestr("%s/Rattle.json" % top, json.dumps({
                     "name": name, "version": version, "crates": {name: {"path": "."}}}))
             for entry in entries:
-                if isinstance(entry, zipfile.ZipInfo):
-                    z.writestr(entry, "x")
-                else:
-                    z.writestr(entry, "x")
+                z.writestr(entry, "x")
         return path
 
     def check(self, entries, code, **kw):

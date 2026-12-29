@@ -19,7 +19,9 @@ class ExportTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
+        self.root = Path(temp.name).resolve()
+        self.here = self.layer("checkout")
+        self.enterContext(mock.patch.dict(contracts["export"].__globals__, HERE=self.here))
         trait = "core::Check"
         self.method = dict(reason="function", path=trait + "::check", name="check",
                            owner=dict(kind="trait", trait=trait),
@@ -33,6 +35,23 @@ class ExportTests(unittest.TestCase):
             self.write(crate)
         self.write("core", self.method)
         self.write("std", self.impl)
+
+    def layer(self, name):
+        here = self.root / name / "port-macos"
+        (here / "seed").mkdir(parents=True)
+        shutil.copyfile(Path(__file__).parent / "seed/crates.txt", here / "seed/crates.txt")
+        for crate in contracts["LIBRARY"].split(","):
+            folder = here / "build/arm64/rattle/library" / crate / "src"
+            folder.mkdir(parents=True)
+            source = here.parent / "rattle/library" / crate / "src"
+            source.mkdir(parents=True)
+            (source / "lib.rt").write_text("mod alias;\n")
+            (source / "alias.rt").symlink_to("../one.rt")
+            for target in ("one.rt", "two.rt"):
+                (source.parent / target).write_bytes(b"fn f() {}\n")
+            for path in source.iterdir():
+                (folder / path.name).symlink_to(path)
+        return here
 
     def write(self, crate, *functions):
         # A single type can be mentioned in multiple streams.
@@ -132,7 +151,7 @@ class ExportTests(unittest.TestCase):
         folder = self.snapshot(self.build_inputs(), "old")
         manifest = folder / "manifest.json"
         original = manifest.read_bytes()
-        for bad in (original.replace(b'"version": 1', b'"version": 1, "version": 1'),
+        for bad in (original.replace(b'"version": 2', b'"version": 2, "version": 2'),
                     original.replace(b'"functions": 1', b'"functions": true'),
                     original.replace(b'"functions": 1', b'"functions": NaN'),
                     original.replace(b'"compiler_version": "rattle"', b'"compiler_version": ""')):
@@ -140,6 +159,34 @@ class ExportTests(unittest.TestCase):
             manifest.write_bytes(bad)
             with self.assertRaises(ValueError):
                 contracts["compare"](folder, folder)
+
+    def test_source_inventory_is_required_and_legacy_exports_need_review(self):
+        folder = self.snapshot(self.build_inputs(), "old")
+        manifest = folder / "manifest.json"
+        data = json.loads(manifest.read_bytes())
+        hashes = data.pop("sources_sha256")
+        self.assertEqual(set(hashes), set(contracts["LIBRARY"].split(",")))
+        for invalid in (None, {}, {**hashes, "extra": hashes["core"]}, {**hashes, "core": "bad"}):
+            manifest.write_text(json.dumps(dict(data, sources_sha256=invalid)))
+            with self.assertRaises(ValueError):
+                contracts["compare"](folder, folder)
+        manifest.write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError, "source inventory"):
+            contracts["compare"](folder, folder)
+        manifest.write_text(json.dumps(dict(data, version=1)))
+        report = contracts["compare"](folder, folder)
+        self.assertIsNone(report["changed_sources"])
+        self.assertTrue(report["review_required"])
+
+    def test_dangling_or_cyclic_source_link_fails_export(self):
+        build = self.build_inputs()
+        alias = self.here.parent / "rattle/library/core/src/alias.rt"
+        for target in ("missing.rt", "alias.rt"):
+            alias.unlink()
+            alias.symlink_to(target)
+            with self.assertRaises(ValueError):
+                self.snapshot(build, target)
+            self.assertFalse((self.root / target / "manifest.json").exists())
 
     def test_missing_or_substituted_dependency_interface(self):
         folder = self.snapshot(self.build_inputs(), "old")
@@ -178,7 +225,35 @@ class ExportTests(unittest.TestCase):
             self.assertEqual(before["crates"], after["crates"])
             self.assertNotEqual(before["interfaces_sha256"], after["interfaces_sha256"])
 
+    def test_source_identity_survives_relocation_but_tracks_links_and_contents(self):
+        build = self.build_inputs()
+        old = self.snapshot(build, "old")
+        with mock.patch.dict(contracts["export"].__globals__, HERE=self.layer("relocated")):
+            moved = self.snapshot(build, "moved")
+        self.assertFalse(contracts["compare"](old, moved)["review_required"])
+        alias = self.here.parent / "rattle/library/core/src/alias.rt"
+        alias.unlink()
+        alias.symlink_to("../two.rt")
+        changed = self.snapshot(build, "retargeted")
+        alias.unlink()
+        alias.write_bytes(b"fn f() {}\n")
+        regular = self.snapshot(build, "regular")
+        alias.write_bytes(b"fn g() {}\n")
+        edited = self.snapshot(build, "edited")
+        for a, b in ((old, changed), (changed, regular), (regular, edited)):
+            with self.subTest(before=a.name, after=b.name):
+                diff = contracts["compare"](a, b)
+                self.assertTrue(diff["review_required"])
+                self.assertEqual(diff["changed_streams"], [])
+                self.assertEqual(diff["changed_sources"], ["core"])
+
+    def test_changed_source_prevents_publication(self):
+        self.check_change(self.here.parent / "rattle/library/core/one.rt")
+
     def test_changed_interface_prevents_publication(self):
+        self.check_change(self.root / "build/core.interface")
+
+    def check_change(self, changed):
         build = self.build_inputs()
         output = self.root / "published"
 
@@ -186,7 +261,7 @@ class ExportTests(unittest.TestCase):
             path = argv[argv.index("--output") + 1]
             path.write_bytes((self.root / path.name).read_bytes())
             if path.name == "std.jsonl":
-                (build / "core.interface").write_bytes(b"edit")
+                changed.write_bytes(b"edit")
 
         with mock.patch("sys.argv", ["export", str(build), str(output)]), \
                 mock.patch("subprocess.check_output", return_value="rattle"), \

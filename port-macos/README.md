@@ -152,13 +152,23 @@ comparison. Compare both executables and checker libraries with `cmp`, then comp
 the two contracts directories with `diff -ru`. Keep the manifests and raw
 JSONL. Require a named review of each changed crate on upgrade. A fresh
 output directory prevents partial reruns from mixing old and new streams.
-The v1 manifest's `interfaces_sha256` maps the file names passed with
+The v2 manifest adds `sources_sha256`, one digest per library crate. The
+exporter walks the layered `src` directories for `.rt` and `.rs` files.
+Each digest covers sorted source paths relative to the crate's `src`, the
+file link chain and the SHA-256 of the bytes read. Absolute layer links
+are relative to the checkout in the digest. Relative links keep their
+spelling. Moving the checkout preserves the digest. Replacing a link
+with a copy or redirecting it to an identical file requires review.
+The inventory includes inactive source files and excludes files outside
+these directories unless reached through file links.
+
+`interfaces_sha256` maps the file names passed with
 `--interface` and `--codegen-interface` to their SHA-256 digests. Earlier
 manifests without this field have unknown interface inputs. The exporter
 and reviewer require exactly the twelve dependency interface names in this
 family, one pair for each library crate except `std`. A changed dependency
 layout requires updating that inventory before comparing exports. The exporter
-compares these files, the compiler, checker library and crate list before
+compares these files, library sources, compiler, checker library and crate list before
 and after export. Keep the layered source tree and build directory fixed
 throughout the run. These checks cannot detect an edit that is reverted
 between observations and do not seal the source tree.
@@ -178,7 +188,10 @@ counts and byte hashes against each manifest. Exit 2 means invalid input.
 On success it prints one JSON object (`rattle.stdlib-contract-diff.v1`).
 Exit 0 means identical manifest and stream bytes. Exit 1 means review is
 required, even for a tool change with identical exports or a reordered stream
-with identical records. Keep the report with both pin identifiers, the
+with identical records. The additive `changed_sources` field lists crates
+whose source inventories differ. If either manifest is v1, it is null and
+review is always required. Re-export both pins with v2 for a comparison
+that can return 0. Keep the report with both pin identifiers, the
 reviewer's name and the decision. Bind the decision to both manifest hashes.
 
 `changed_streams` lists crates with different stream bytes. Inspect those

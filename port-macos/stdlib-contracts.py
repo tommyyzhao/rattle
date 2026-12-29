@@ -8,6 +8,7 @@ libantt_link.dylib. This captures source contracts, never a proof verdict.
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -27,6 +28,49 @@ INTERFACES = {f"{name}.{kind}" for name in LIBRARY.split(",") if name != "std"
 def digest(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def source_identity(path):
+    """Keep the layer link, any vendored links behind it, and the bytes read."""
+    checkout = HERE.parent
+    original = path
+    links = []
+    seen = set()
+    while True:
+        if not path.is_relative_to(checkout) or path.parent.resolve(strict=True) != path.parent:
+            raise ValueError(f"unexpected library source location: {path}")
+        if not path.is_symlink():
+            if not path.is_file() or original.resolve(strict=True) != path:
+                raise ValueError(f"missing or non-file library source: {path}")
+            return links, digest(original)
+        if path in seen:
+            raise ValueError(f"library source link cycle: {path}")
+        seen.add(path)
+        target = os.readlink(path)
+        # layer.py writes absolute paths. Two checkouts must agree without
+        # losing the distinction between an overlay and the upstream file.
+        if os.path.isabs(target):
+            links.append(["checkout", Path(target).relative_to(checkout).as_posix()])
+        else:
+            links.append(["relative", target])
+        path = Path(os.path.abspath(path.parent / target))
+
+
+def source_digest(root):
+    """Hash a stable inventory even when the compiler emits unchanged clauses."""
+    def entries(folder):
+        for path in folder.iterdir():
+            if path.is_dir():
+                if path.is_symlink():
+                    raise ValueError(f"unexpected directory link in library layer: {path}")
+                yield from entries(path)
+            elif path.suffix in (".rt", ".rs"):
+                yield path.relative_to(root.parent).as_posix(), source_identity(path)
+
+    if not root.is_file():
+        raise ValueError(f"missing library root: {root}")
+    rows = sorted(entries(root.parent))
+    return hashlib.sha256(json.dumps(rows, separators=(",", ":")).encode()).hexdigest()
 
 
 def unique_object(pairs):
@@ -146,7 +190,7 @@ def inspect_library(folder, records=None):
 def review_input(folder):
     raw = (folder / "manifest.json").read_bytes()
     manifest = decode(raw)
-    if (type(manifest["version"]) is not int or manifest["version"] != 1
+    if (type(manifest["version"]) is not int or manifest["version"] not in (1, 2)
             or manifest["kind"] != "source-contracts" or manifest["target"] != TARGET
             or manifest["flags"] != FLAGS or not isinstance(manifest["compiler_version"], str)
             or not manifest["compiler_version"].strip()):
@@ -154,8 +198,14 @@ def review_input(folder):
     interfaces = manifest["interfaces_sha256"]
     if not isinstance(interfaces, dict) or set(interfaces) != INTERFACES:
         raise ValueError(f"{folder}: unexpected dependency interface inventory")
+    sources = manifest.get("sources_sha256")
+    if manifest["version"] == 2:
+        if not isinstance(sources, dict) or set(sources) != set(LIBRARY.split(",")):
+            raise ValueError(f"{folder}: unexpected library source inventory")
+    elif "sources_sha256" in manifest:
+        raise ValueError(f"{folder}: unexpected sources in v1 manifest")
     for value in [manifest["compiler_sha256"], manifest["checker_library_sha256"],
-                  manifest["crate_list_sha256"], *interfaces.values()]:
+                  manifest["crate_list_sha256"], *interfaces.values(), *(sources or {}).values()]:
         if not isinstance(value, str) or not re.fullmatch("[0-9a-f]{64}", value):
             raise ValueError(f"{folder}: invalid input hash")
     records = {}
@@ -163,12 +213,15 @@ def review_input(folder):
     # Compare JSON types too. Python equality alone accepts true for 1.
     if json.dumps(manifest["crates"], sort_keys=True) != json.dumps(streams, sort_keys=True):
         raise ValueError(f"{folder}: manifest does not match contract streams")
-    return hashlib.sha256(raw).hexdigest(), streams, records
+    return hashlib.sha256(raw).hexdigest(), streams, records, sources
 
 
 def compare(before, after):
-    old_hash, old_streams, old = review_input(before)
-    new_hash, new_streams, new = review_input(after)
+    old_hash, old_streams, old, old_sources = review_input(before)
+    new_hash, new_streams, new, new_sources = review_input(after)
+    changed_sources = None
+    if old_sources is not None and new_sources is not None:
+        changed_sources = sorted(k for k in old_sources if old_sources[k] != new_sources[k])
     streams = sorted(name for name in old_streams if old_streams[name] != new_streams[name])
     keys = old.keys() | new.keys()
     direct = {key for key in keys if old.get(key) != new.get(key)}
@@ -188,7 +241,7 @@ def compare(before, after):
                             changed_declarations=inherited))
     return dict(schema="rattle.stdlib-contract-diff.v1", old_manifest_sha256=old_hash,
                 new_manifest_sha256=new_hash, changed_streams=streams, records=changes,
-                review_required=old_hash != new_hash)
+                changed_sources=changed_sources, review_required=old_hash != new_hash or changed_sources is None)
 
 
 def export(build, destination):
@@ -202,6 +255,8 @@ def export(build, destination):
     inputs = set()
     for name in LIBRARY.split(","):
         root, deps = roots[name]
+        if root != f"library/{name}/src/lib.rt":
+            raise ValueError(f"unexpected library root: {root}")
         path = destination / f"{name}.jsonl"
         interfaces = []
         for dep in deps:
@@ -215,6 +270,7 @@ def export(build, destination):
     def fingerprints():
         return {"compiler_sha256": digest(compiler),
                 "checker_library_sha256": digest(build / "libantt_link.dylib"),
+                "sources_sha256": {name: source_digest(tree / roots[name][0]) for name in LIBRARY.split(",")},
                 "interfaces_sha256": {p.name: digest(p) for p in sorted(inputs)}}
 
     if {p.name for p in inputs} != INTERFACES:
@@ -224,12 +280,12 @@ def export(build, destination):
         subprocess.run(command, cwd=tree, check=True, timeout=120)
     exports = inspect_library(destination)
     manifest = {
-        "version": 1, "kind": "source-contracts", "target": TARGET, "flags": FLAGS,
+        "version": 2, "kind": "source-contracts", "target": TARGET, "flags": FLAGS,
         "compiler_version": subprocess.check_output([compiler, "--version"], text=True).strip(),
         **before, "crate_list_sha256": hashlib.sha256(seed).hexdigest(), "crates": exports,
     }
     if crate_list.read_bytes() != seed or fingerprints() != before:
-        raise ValueError("compiler, checker, crate list or dependency interfaces changed during export")
+        raise ValueError("compiler, checker, crate list, library sources or dependency interfaces changed during export")
     (destination / "manifest.json").write_text(json.dumps(manifest, sort_keys=True, indent=2) + "\n")
 
 

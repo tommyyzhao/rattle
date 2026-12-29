@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Modified by the Open Rattle contributors, 2026.
 
 //! A checker with no elaborator (docs/core-checker.md). The proved kernel, the new one or each in turn checks, from nothing, the items of core texts (`.core.antt`) and of the whole checked files in folders
 //! and `ar` archives (`.a`). An input must follow those that it uses.
@@ -35,7 +36,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::Arc;
 
-const USAGE: &str = "usage: antt-core [--kernel proved|new|both] [-j N] [--step-limit N] [--memory-limit SIZE] [--stack-size SIZE] [--arena-nodes N] [--process-memory SIZE] [--allow-native-ext EXT,…] [--allow-axioms NAME,…] [--show NAME]… [--hashes] INPUT…; \
+const USAGE: &str = "usage: antt-core [--kernel proved|new|both] [-j N] [--step-limit N] [--memory-limit SIZE] [--stack-size SIZE] [--arena-nodes N] [--process-memory SIZE] [--allow-native-ext EXT,…] [--allow-axioms NAME,…] [--show NAME]… [--hashes|--batch-hashes] INPUT…; \
     an INPUT is a file X.core.antt, a folder of .oantt files or an archive X.a; exit status 0 checked, 1 refused, 2 called wrongly or a file could not be read, 3 a limit was met";
 
 /// The exit status ([`USAGE`]) and the message.
@@ -97,12 +98,25 @@ struct Asked {
     allowed: String,
     shown: Vec<String>,
     hashes: bool,
+    batch: bool,
     files: Vec<String>,
     busy: Arc<Busy>,
 }
 
 /// Kernels beside the two that are built in, by the words that `--kernel` takes for them.
 type More = &'static [(&'static str, Maker)];
+
+impl Asked {
+    /// The payload plus the final LF is exactly what a plain invocation prints.
+    /// Count bytes so names and evidence may themselves contain line breaks.
+    fn report(&self, kind: &str, line: String) -> Result<(), Failed> {
+        if self.batch {
+            say(format!("{kind} {}\n{line}", line.len()))
+        } else {
+            say(line)
+        }
+    }
+}
 
 fn asked(more: More) -> Result<Asked, Failed> {
     let (mut it, mut args) = (Asked::default(), std::env::args_os().skip(1));
@@ -143,10 +157,25 @@ fn asked(more: More) -> Result<Asked, Failed> {
             "--allow-axioms" => it.allowed = value()?,
             "--show" => it.shown.push(value()?),
             "--hashes" => it.hashes = true,
+            "--batch-hashes" => it.batch = true,
             "--help" => return Err((2, USAGE.into())),
             _ if a.starts_with('-') => return Err((2, format!("{a} is no option; {USAGE}"))),
             _ => it.files.push(a),
         }
+    }
+    if it.batch {
+        if it.hashes
+            || it.kernel.as_deref() != Some("both")
+            || !PROVED_KERNEL_RUNS_HERE
+            || it.shown.is_empty()
+            || it.shown.iter().collect::<BTreeSet<_>>().len() != it.shown.len()
+            || !it.allowed.is_empty()
+            || it.natives.is_some()
+            || it.files.iter().any(|file| !file.ends_with(".core.antt"))
+        {
+            return Err((2, "--batch-hashes requires --kernel both on a supported host, distinct --show names and core texts, without --hashes or extra assumptions".into()));
+        }
+        it.hashes = true;
     }
     (!it.files.is_empty())
         .then_some(it)
@@ -414,9 +443,12 @@ fn check_and_tell(asked: Asked, more: More, stack: StackBudget) -> Result<(), Fa
         }
     };
     let mut left = 0;
+    if asked.batch {
+        say("antt-core.batch-hashes.v1".into())?;
+    }
     for kernel in kernels {
         if asked.kernel.is_some() {
-            say(format!("kernel: {kernel}"))?;
+            asked.report("kernel", format!("kernel: {kernel}"))?;
         }
         let (begun, tells) = (
             || begin(&asked, stack, kernel, more),
@@ -454,7 +486,7 @@ fn tell(
     proved: Option<Proved>,
 ) -> Result<(), Failed> {
     let (items, stack) = (held.declared().len(), g.limits().stack);
-    say(format!("checked: {}", counted(items, "item")))?;
+    asked.report("checked", format!("checked: {}", counted(items, "item")))?;
     let absent = (asked.shown.iter()).filter(|it| held.definition(g, it).is_none());
     let absent = Vec::from_iter(absent.map(|it| &**it));
     let here = |&it: &ItemRef| held.here(here, it).expect("it came for the print");
@@ -473,15 +505,21 @@ fn tell(
         ))?;
     }
     let answered = held.declared().filter(|&it| held.took_a_native_answer(it));
-    say(format!(
-        "native extensions enabled: {}; items that took an answer from native code: {}",
-        listed(g.natives().names()),
-        answered.count()
-    ))?;
+    asked.report(
+        "native",
+        format!(
+            "native extensions enabled: {}; items that took an answer from native code: {}",
+            listed(g.natives().names()),
+            answered.count()
+        ),
+    )?;
     for &it in &shown {
         let there = census(&proved, [it].into_iter()).without_a_body;
         let text = show((g, held), [it, here(&it)], &there, &how(&unused), &mut cut);
-        say(format!("\n{text}"))?;
+        if asked.batch {
+            asked.report("name", name_of(g, here(&it)).to_owned())?;
+        }
+        asked.report("evidence", format!("\n{text}"))?;
     }
     let census = census(&proved, held.declared().chain(shown));
     let missing = missing.told();

@@ -6,15 +6,27 @@ dependency of that expression. This tool keeps those lines together so that a
 reviewer can see which theorem depends on a changed definition.
 
 Run from `antt/` with Python 3.10 or later and the checker built at your pin.
+The checker must support `--batch-hashes` and both kernels on this host.
 
 ```sh
-cargo build --locked -p antt-core
+build=$(mktemp -d)
+SOURCE_DATE_EPOCH=0 cargo build --locked --target-dir "$build" -p antt-core
 tool=tools/statement-manifest
-python3 "$tool/test.py" target/debug/antt-core -v
-python3 "$tool/export.py" --checker target/debug/antt-core \
+checker="$build/debug/antt-core"
+python3 "$tool/test.py" "$checker" -v
+python3 "$tool/export.py" --checker "$checker" \
   --package demo --show claim --show all "$tool/example.core.antt" > candidate.json
 python3 -m json.tool candidate.json
 ```
+
+Use a fresh target directory for each independent build. Clang embeds the
+build date and time in mimalloc's version string. Setting the epoch pins
+those bytes, as in the macOS driver. Changing the environment alone can
+leave an old allocator archive in Cargo's cache. To check reproducibility,
+run these commands at the same revision in two clean source trees with
+the same pinned toolchain, host, SDK and flags. Compare both executables
+and both manifests with `cmp`. Retain the build inputs and hashes with
+the review, then remove the temporary build directories.
 
 Read the listing and check the package identity, names, inputs and checker
 against the intended pin. Keep an approved copy outside the candidate tree.
@@ -24,7 +36,7 @@ cannot truncate the approved copy.
 
 ```sh
 expected=$(python3 -c 'import json; print(json.load(open("approved.json"))["set_sha256"])')
-python3 "$tool/export.py" --checker target/debug/antt-core \
+python3 "$tool/export.py" --checker "$checker" \
   --package demo --show all --show claim --expect "$expected" \
   "$tool/example.core.antt" > checked.json
 ```
@@ -47,9 +59,12 @@ One UTF-8 JSON object, schema `rattle.core-statements.v1`, records the following
   no axioms or optional native extensions.
 - `listing` is the complete UTF-8 output of one successful `--show` run for
   all the names. Each entry in `statements` has the exact kernel `name`,
-  `evidence` from a separate `--hashes --show NAME` run and the `sha256` of
-  those stdout bytes. Names sort by Unicode code point. This costs one
-  check per name plus the listing and is intended for small corpora.
+  `evidence` equivalent to the stdout of a standalone `--hashes --show NAME`
+  run and the `sha256` of those bytes. Names sort by Unicode code point.
+  The exporter runs the checker twice for the whole set. The full listing
+  and the batched hashes retain their respective large-body checking rules.
+  Each theorem still carries its own dependency listing, so large shared
+  dependencies can appear many times in the output.
 - `set_sha256` hashes the UTF-8 encoding of a JSON object with `schema`,
   `package` and `statements`, where the latter is an ordered array of
   `[name, sha256]` pairs. Keys sort lexically, with no spaces between
@@ -69,3 +84,20 @@ afterward. The caller must supply a consistent snapshot. An edit followed
 by a restoration can escape that check. The tool does not establish which
 source contracts produced these texts, check completeness of the theorem
 inventory, collect Rattle contract lint or certify a whole project.
+
+## Checker protocol
+
+Treat all stdout as provisional until the checker exits with status zero.
+The first line is `antt-core.batch-hashes.v1`. Each field starts with a tag,
+one ASCII space, the decimal UTF-8 byte count and LF. Exactly that many
+payload bytes follow, then another LF. Embedded newlines are data.
+
+Read two `kernel` fields, then `checked` and `native`. For each requested
+name in command-line order read a `name` and an `evidence` field. The name
+must match the request exactly. Require a final `passed` line with LF and
+immediate EOF. Discard malformed, truncated or failed reports.
+
+For each standalone report concatenate the four common payloads and that
+name's evidence payload, each followed by LF, then the final `passed` line
+including its LF. Field tags and lengths are excluded from the digest.
+The exporter never interprets the prose inside these payloads.

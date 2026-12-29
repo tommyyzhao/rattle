@@ -10,6 +10,8 @@ import sys
 import tempfile
 import unittest
 
+from export import batch_statements
+
 
 HERE = Path(__file__).resolve().parent
 SOURCE = (HERE / "example.core.antt").read_text(encoding="utf-8")
@@ -92,6 +94,41 @@ class StatementManifest(unittest.TestCase):
         self.export(names=("claim", "claim"), refused=True)
         self.export(SOURCE.replace("claim = yes mid", "claim = t"), refused=True)
         self.export(SOURCE.replace("low : B\nlow = t", "axiom low : B"), refused=True)
+
+    def test_batch_matches_standalone_hashes(self):
+        names = ["claim", "all", "Prim.Equiv", "θέμα"]
+        source = SOURCE + '\n"θέμα" : Is mid\n"θέμα" = yes mid\n'
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "test.core.antt"
+            path.write_bytes(source.encode())
+            core = [CHECKER, "--kernel", "both"]
+            args = [arg for name in names for arg in ("--show", name)]
+            raw = subprocess.check_output([*core, "--batch-hashes", *args, path], timeout=60)
+            for item in batch_statements(raw, names):
+                separate = subprocess.check_output(
+                    [*core, "--hashes", "--show", item["name"], path], timeout=60)
+                self.assertEqual(item["evidence"].encode(), separate)
+            for extra in (["--hashes"], ["--show", "all"], ["--show", "absent"],
+                          ["--allow-axioms", "low"], ["--step-limit", "1"]):
+                result = subprocess.run([*core, "--batch-hashes", *args, *extra, path],
+                                        capture_output=True, timeout=60)
+                self.assertNotEqual(result.returncode, 0, extra)
+                self.assertFalse(result.stdout.endswith(b"\npassed\n"))
+
+    def test_incomplete_or_mislabelled_batch_is_refused(self):
+        names = ["all", "claim"]
+        raw = subprocess.check_output([CHECKER, "--kernel", "both", "--batch-hashes",
+                                       "--show", "all", "--show", "claim", HERE / "example.core.antt"], timeout=60)
+        self.assertEqual(len(batch_statements(raw, names)), 2)
+        for end in range(len(raw)):
+            with self.assertRaises(ValueError):
+                batch_statements(raw[:end], names)
+        for data in (raw + b"passed\n", raw.replace(b"claim\n", b"other\n", 1),
+                     raw.replace(b"name 3\n", b"name 4\n", 1), raw.replace(b".v1\n", b".v2\n", 1)):
+            with self.assertRaises(ValueError):
+                batch_statements(data, names)
+        with self.assertRaises(ValueError):
+            batch_statements(raw, names[::-1])
 
 
 if __name__ == "__main__":

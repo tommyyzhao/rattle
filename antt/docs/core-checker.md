@@ -12,7 +12,7 @@ ANTT_CACHE_DIR=/tmp/empty target/release/antt check lib
 target/release/antt-core --show std.Nat.add_comm /tmp/empty
 ```
 
-For a reviewable JSON snapshot of named statements in a small set of core
+For a reviewable JSON snapshot of named statements in a set of core
 texts, see [statement-manifest](../tools/statement-manifest/README.md).
 It records the whole dependency listing for each name. A statement's own
 term hash alone can stay unchanged when a referenced definition changes.
@@ -35,6 +35,7 @@ So a build in steps wants every step's whole files; libraries that are shipped a
 | `--show NAME` | (the kernel's name, as `antt print` shows it) prints the definition's statement, after all that the statement mentions, directly or not; then what the body rests on. It does not print the body. The kernel's definitions that an input can name (`Prim.Fiber`, `Prim.IsContr` and `Prim.Equiv`) are named, not printed |
 | `--allow-axioms NAME,…` | the items with no proof that you accept; each one in use is printed with all that it mentions |
 | `--hashes` | in place of each item that `--show` or an axiom would print, a line `-- content hash of NAME: …` (`export-format.md`): for a definition the hashes of its interface and its body, for a shown statement that of its term. A hash covers the item's own terms and other items by name, so compare all lines |
+| `--batch-hashes` | reports the hash evidence for several distinct `--show` names in one check using [framed output](../tools/statement-manifest/README.md#checker-protocol). Requires `--kernel both` where both kernels run and only `.core.antt` inputs. Omit `--hashes`, `--allow-axioms` and `--allow-native-ext` |
 | `--allow-native-ext EXT,…`, `--step-limit N`, `--memory-limit SIZE`, `--arena-nodes N`, `--process-memory SIZE` | as for `antt check`. A stop at `--process-memory` names the items that were being checked, and the bodies that had met a limit |
 | `--stack-size SIZE` | the stack of each thread that checks, from 64MiB to 1024GiB; 1GiB by default. The proved kernel recurses on it |
 | `-j N` | threads; one by default. Each item is checked once those that it names are in, and a sealed body that nothing opens after its type. If such a body meets the limit of steps, memory or stack, or fills a table of its task, it is named, the rest is checked, and the status is 3. If a check asks for such a body, all is read and checked again with no body held back; if the system refuses memory, on one thread. If anything else is refused or meets a limit (but that of the process, or of the main kernel's 2²⁶ items and 8 GiB of terms, near which fewer threads may pass), a session checks the inputs in order, up to the first fault, to find the words; that run can't pass. So the inputs must not change meanwhile |

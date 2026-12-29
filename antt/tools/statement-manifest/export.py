@@ -4,6 +4,7 @@
 
 import argparse
 import hashlib
+import io
 import json
 from pathlib import Path
 import subprocess
@@ -20,6 +21,37 @@ def encode(value):
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def batch_statements(data, names):
+    """Recover the exact standalone hash reports without parsing their text."""
+    stream = io.BytesIO(data)
+    if stream.readline() != b"antt-core.batch-hashes.v1\n":
+        raise ValueError("expected antt-core.batch-hashes.v1")
+
+    def field(kind):
+        header = stream.readline(64)
+        tag, _, length = header.rstrip(b"\n").partition(b" ")
+        if tag != kind or not header.endswith(b"\n") or not length.isdigit():
+            raise ValueError(f"expected a {kind.decode()} frame")
+        size = int(length)
+        if not 0 < size <= len(data):
+            raise ValueError("invalid batch field size")
+        payload = stream.read(size)
+        if len(payload) != size or stream.read(1) != b"\n":
+            raise ValueError("incomplete batch field")
+        return payload
+
+    prefix = b"".join(field(tag) + b"\n" for tag in (b"kernel", b"kernel", b"checked", b"native"))
+    statements = []
+    for name in names:
+        if field(b"name") != name.encode():
+            raise ValueError(f"expected batch evidence for {name!r}")
+        evidence = prefix + field(b"evidence") + b"\npassed\n"
+        statements.append({"name": name, "sha256": digest(evidence), "evidence": evidence.decode("utf-8")})
+    if stream.read() != b"passed\n":
+        raise ValueError("expected exactly one final batch pass")
+    return statements
 
 
 def snapshot(args):
@@ -42,23 +74,19 @@ def snapshot(args):
             (Path(temp) / files[-1]).write_bytes(data)
             inputs.append({"file": path.name, "sha256": digest(data)})
 
-        def show(roots, hashes=False):
-            command = [checker, "--kernel", "both"]
-            if hashes:
-                command.append("--hashes")
-            for name in roots:
+        def show(*options):
+            command = [checker, "--kernel", "both", *options]
+            for name in names:
                 command.extend(["--show", name])
             result = subprocess.run(command + files, cwd=temp, stdout=subprocess.PIPE)
             if result.returncode or not result.stdout.strip():
                 raise ValueError(f"antt-core did not complete the export (status {result.returncode})")
             return result.stdout
 
-        # A partial print can precede a refusal. Publish only after every run succeeds.
-        listing = show(names).decode("utf-8")
-        statements = []
-        for name in names:
-            evidence = show([name], hashes=True)
-            statements.append({"name": name, "sha256": digest(evidence), "evidence": evidence.decode("utf-8")})
+        # Keep the full and hash-only checking policies separate. Neither
+        # process may publish a manifest on its own, even with partial output.
+        listing = show().decode("utf-8")
+        statements = batch_statements(show("--batch-hashes"), names)
     if digest(checker.read_bytes()) != checker_hash:
         raise ValueError("checker changed during export")
     for path, entry in zip(args.inputs, inputs):

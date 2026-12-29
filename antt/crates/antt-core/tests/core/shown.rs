@@ -6,6 +6,35 @@
 
 use super::*;
 
+#[test]
+fn a_batch_names_each_statement_and_passes_only_as_a_whole() {
+    let dir = Scratch::new("batch-hashes");
+    let path = dir.put(
+        "two.core.antt",
+        "data B : Type 0 where\n  t : B\n\nx : B\nx = t\n\nβ : B\nβ = x\n",
+    );
+    let args = ["--kernel", "both", "--batch-hashes", "--show", "β", &path];
+    if !antt_core::PROVED_KERNEL_RUNS_HERE {
+        ends(&args, 2, &["--batch-hashes"]);
+        return;
+    }
+    let with = |name| [&args[..], &["--show", name]].concat();
+    ends(
+        &with("x"),
+        0,
+        &[
+            "antt-core.batch-hashes.v1\n",
+            "name 2\nβ\nevidence ",
+            "name 1\nx\nevidence ",
+            "\npassed\n",
+        ],
+    );
+    ends(&with("β"), 2, &["distinct"]);
+    let (status, said) = core(&with("missing"));
+    assert_eq!(status, 1, "{said}");
+    assert!(!said.contains("\npassed\n"), "{said}");
+}
+
 const TEXT: &str = r#"data B : Type 0 where
   t : B
   f : B

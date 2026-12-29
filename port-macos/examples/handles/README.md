@@ -48,3 +48,36 @@ This is a single-threaded, in-memory example. Owner zero is reserved.
 The caller must assign unique slot IDs and must never restart a generation
 counter under an ID whose handles or receipts may still exist. A persistent
 system would need to store this identity and generation across restarts.
+
+## Transfer a reservation without refunding it
+
+[The reservation example](../reservations.rt) combines this ledger with
+the [two single-use budget tickets](../budget/README.md). Run it with the
+same `python3 test-handles.py` command above. The example deliberately
+allows one outstanding reservation per account. Its budget ticket identifies
+the amount held. Its ledger tracks who may settle it.
+
+The account module keeps the underlying handles private. A linear `Permit`
+can transfer or settle the reservation. A linear `Observer` can obtain an
+audit receipt and must eventually be closed. The compiler rejects using
+an observer as a permit, settling twice or reusing a transferred permit.
+Passing a permit to the wrong account instead fails at runtime and returns
+the original permit. The example checks this with two accounts whose
+generation, ticket and owner match.
+
+The first account starts at capacity M = 2⁶⁴ − 1.
+
+| Operation | Free | Held | Spent | Live shares |
+| --- | ---: | ---: | ---: | --- |
+| Reserve M on budget ticket 0 and retain an observer | 0 | M | 0 | Permit and observer |
+| Transfer to owner 2 | 0 | M | 0 | New permit and observer |
+| Try a fourth share ticket in this generation | 0 | M | 0 | Same permit and observer |
+| Cancel and attempt to reserve while the observer remains | M | 0 | 0 | Observer |
+| Close the observer and reserve one on budget ticket 1 | M − 1 | 1 | 0 | Fresh permit |
+| Commit the fresh permit | M − 1 | 0 | 1 | None |
+
+Cancellation restores funds and permanently consumes budget ticket 0.
+Closing the last observer allows a fresh generation. Generation reuse is
+bounded here because every successful open consumes one of the two budget
+tickets. This example checks linear use and runtime assertions. It has
+no AnTT proof of conservation, crash recovery or concurrency guarantees.

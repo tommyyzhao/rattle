@@ -257,9 +257,9 @@ current limits of the command-line report, see
 - On Apple Silicon, `python3 test-launcher.py` checks a call table edit with
   a restored timestamp, unchanged output, stale output and a failed rebuild.
 - `python3 test-handles.py` runs the [handle ledger](examples/handles/README.md)
-  with both ARM64 generators and checks that the compiler rejects a lost
-  handle, a receipt used as a handle, a double release and a second transfer
-  of the same handle.
+  and [transferable reservation](examples/reservations.rt) with both ARM64
+  generators. Seven invalid programs check that handles are consumed once
+  and that a receipt or observer cannot spend a reservation.
 - `python3 test-build-antt.py` uses a small offline Cargo project on
   macOS to check dependency edits, redirected output, Clang timestamps,
   independent checkout paths and a missing lockfile.

@@ -1,0 +1,177 @@
+// SPDX-License-Identifier: Apache-2.0
+//! A single spending right and optional observers for a held budget ticket.
+mod budget {
+    pub mod budget;
+}
+mod handles {
+    pub mod ledger;
+}
+
+mod account {
+    use crate::budget::budget::Build;
+    use crate::handles::ledger::{Handle, Ledger, Receipt};
+
+    // Only this module can construct a spending right. Neither wrapper can
+    // be copied, discarded or unwrapped by callers.
+    pub struct Permit {
+        handle: Handle,
+        id: usize,
+    }
+
+    pub struct Observer(Handle);
+
+    impl Observer {
+        pub fn receipt(&self) -> Receipt {
+            self.0.receipt()
+        }
+    }
+
+    impl Permit {
+        pub fn receipt(&self) -> Receipt {
+            self.handle.receipt()
+        }
+
+        pub fn owner(&self) -> u8 {
+            self.handle.owner()
+        }
+    }
+
+    #[derive(Drop)]
+    pub struct Account {
+        budget: Build,
+        shares: Ledger,
+    }
+
+    impl Account {
+        // Give every account a distinct slot, even across restarts.
+        pub fn new(slot: u64, capacity: u64) -> Self {
+            Self { budget: Build::new(capacity), shares: Ledger::new(slot) }
+        }
+
+        pub fn reserve(&mut self, id: usize, amount: u64, owner: u8) -> Option<Permit> {
+            if owner == 0 || self.shares.count() != 0 || !self.budget.reserve(id, amount) {
+                return None;
+            }
+            // Each of Build's two tickets opens at most one generation.
+            // With no live shares and a nonzero owner, open must succeed.
+            Some(Permit { handle: self.shares.open(owner).unwrap(), id })
+        }
+
+        pub fn observe(&mut self, permit: &Permit) -> Option<Observer> {
+            self.shares.retain(&permit.handle).map(Observer)
+        }
+
+        pub fn close(&mut self, observer: Observer) -> Result<(), Observer> {
+            let Observer(handle) = observer;
+            match self.shares.release(handle) {
+                Ok(()) => Ok(()),
+                Err(original) => Err(Observer(original)),
+            }
+        }
+
+        pub fn transfer(&mut self, permit: Permit, owner: u8) -> Result<Permit, Permit> {
+            let Permit { handle, id } = permit;
+            match self.shares.transfer(handle, owner) {
+                Ok(next) => Ok(Permit { handle: next, id }),
+                Err(original) => Err(Permit { handle: original, id }),
+            }
+        }
+
+        pub fn settle(&mut self, permit: Permit, spend: bool) -> Result<(), Permit> {
+            let Permit { handle, id } = permit;
+            match self.shares.release(handle) {
+                Err(original) => Err(Permit { handle: original, id }),
+                Ok(()) => {
+                    // The unique permit was issued only after this ticket was held.
+                    let ok = if spend { self.budget.commit(id) } else { self.budget.release(id) };
+                    assert!(ok);
+                    Ok(())
+                }
+            }
+        }
+
+        pub fn live(&self, receipt: Receipt) -> bool {
+            self.shares.live(receipt)
+        }
+
+        pub fn snapshot(&self) -> [u64; 7] {
+            self.budget.snapshot()
+        }
+    }
+}
+
+use account::{Account, Permit};
+
+fn refused(request: Option<Permit>) {
+    match request {
+        None => {}
+        Some(_unexpected) => panic!("unexpected reservation"),
+    }
+}
+
+fn settle(book: &mut Account, permit: Permit, spend: bool) {
+    match book.settle(permit, spend) {
+        Ok(()) => {}
+        Err(_original) => panic!("expected a live permit"),
+    }
+}
+
+#[unconfined]
+fn main() {
+    let mut book = Account::new(7, u64::MAX);
+    let mut other = Account::new(8, 1);
+    refused(book.reserve(0, 0, 1));
+    refused(book.reserve(0, 1, 0));
+    let first = book.reserve(0, u64::MAX, 1).unwrap();
+    let old = first.receipt();
+    // Same generation, owner, budget ID and share ticket. Only the slot differs.
+    let separate = other.reserve(0, 1, 1).unwrap();
+    let separate = match book.settle(separate, true) {
+        Err(original) => original,
+        Ok(()) => panic!("spent another account's reservation"),
+    };
+    let next = match other.transfer(separate, 2) {
+        Ok(next) => next,
+        Err(_original) => panic!("transfer after refusal failed"),
+    };
+    settle(&mut other, next, true);
+    assert!(other.snapshot()[2] == 1 && book.live(old));
+    let watch = book.observe(&first).unwrap();
+    let retained = watch.receipt();
+    let moved = match book.transfer(first, 2) {
+        Ok(next) => next,
+        Err(_original) => panic!("transfer failed"),
+    };
+    assert!(!book.live(old) && moved.owner() == 2 && book.live(retained));
+    let after = book.snapshot();
+    assert!(after[0] == 0 && after[1] == u64::MAX && after[2] == 0);
+    let current = moved.receipt();
+    let moved = match book.transfer(moved, 3) {
+        Err(original) => original,
+        Ok(_unexpected) => panic!("spent a fourth ticket"),
+    };
+    assert!(book.live(current));
+    let held = book.snapshot();
+    assert!(held[0] == 0 && held[1] == u64::MAX && held[2] == 0);
+    settle(&mut book, moved, false);
+    assert!(!book.live(current) && book.live(retained) && book.snapshot()[0] == u64::MAX);
+    // The observer has no spending rights, but keeps the generation open.
+    refused(book.reserve(1, 1, 1));
+    let watch = match other.close(watch) {
+        Err(original) => original,
+        Ok(()) => panic!("closed another account's observer"),
+    };
+    assert!(book.live(retained));
+    match book.close(watch) {
+        Ok(()) => {}
+        Err(_original) => panic!("expected a live observer"),
+    }
+    assert!(!book.live(retained));
+    refused(book.reserve(0, 1, 1));
+    let fresh = book.reserve(1, 1, 1).unwrap();
+    assert!(book.live(fresh.receipt()) && !book.live(old) && !book.live(retained));
+    settle(&mut book, fresh, true);
+    let done = book.snapshot();
+    assert!(done[0] == u64::MAX - 1 && done[1] == 0 && done[2] == 1);
+    println!("{} {} {}", done[0], done[1], done[2]);
+}

@@ -99,6 +99,7 @@ options:
   --body-env-json           on bodies, report observed environment lookups in OUTPUT.env.json
   --body-files-json         on bodies, report expanded file includes in OUTPUT.files.json
   --resource-json           on theorem, report direct checker limits on refusal in OUTPUT.resources.json
+  --tactic-json             on theorem, report direct tactic ceilings on refusal in OUTPUT.tactics.json
   --image FILE              what the system's linker made of the imports, foreign code and libc; for
                             link_windows, the DLL that holds the foreign code (a PE file for x86-64)
   --axiom PATH              let a verdict with an --image take the contracts of the foreign
@@ -281,6 +282,7 @@ pub struct Arguments<'a> {
     pub body_env_json: bool,
     pub body_files_json: bool,
     pub resource_json: bool,
+    pub tactic_json: bool,
     pub image: Option<&'a str>,
     pub axioms: Vec<&'a str>,
     /// Their names have dots, unlike a foreign function's path.
@@ -362,6 +364,7 @@ impl<'a> Arguments<'a> {
             body_env_json: false,
             body_files_json: false,
             resource_json: false,
+            tactic_json: false,
             image: None,
             axioms: Vec::new(),
             logic_axioms: Vec::new(),
@@ -456,6 +459,8 @@ impl<'a> Arguments<'a> {
                 arguments.body_files_json = true;
             } else if word.as_str() == "--resource-json" {
                 arguments.resource_json = true;
+            } else if word.as_str() == "--tactic-json" {
+                arguments.tactic_json = true;
             } else if word.as_str() == "--lint-contracts" {
                 arguments.lints_contracts = true;
             } else if word.as_str() == "--lint-contracts-more" {
@@ -510,6 +515,9 @@ impl<'a> Arguments<'a> {
         }
         if arguments.resource_json && !matches!(arguments.step, Step::Theorem) {
             return Err(String::from("error: only `theorem` takes `--resource-json`"));
+        }
+        if arguments.tactic_json && !matches!(arguments.step, Step::Theorem) {
+            return Err(String::from("error: only `theorem` takes `--tactic-json`"));
         }
         if arguments.codegen_output.is_some() && !matches!(arguments.step, Step::Interface) {
             return Err(String::from("error: only `interface` takes `--codegen-output`"));

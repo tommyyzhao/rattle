@@ -223,6 +223,75 @@ class TheoremResources(JsonBase):
         self.assertNotIn("resource_limit", end)
 
 
+class TheoremTactics(JsonBase):
+    def setUp(self):
+        super().setUp()
+        self.exec.fail_on = "theorem"
+        self.exec.after = self.emit
+        self.row = dict(error_index=0, cause="tactic-ceiling", unit="steps",
+                        reported_ceiling=0, effective_limit=None, used=None)
+        self.data = dict(version=1, scope="direct-theorem-errors", crate="mid", tests=True,
+                         error_count=1, tactics=[self.row])
+        self.resources = None
+
+    def emit(self, n):
+        command, _ = self.exec.calls[-1]
+        if command[1] != "theorem":
+            self.assertNotIn("--tactic-json", command)
+            return
+        self.assertEqual(command.count("--tactic-json"), 1)
+        base = self.exec.words(-1, "--output")[0]
+        path = Path(base + ".tactics.json")
+        self.assertFalse(path.exists())
+        if self.data is not None:
+            path.write_text(json.dumps(self.data))
+        if self.resources is not None:
+            self.assertIn("--resource-json", command)
+            Path(base + ".resources.json").write_text(json.dumps(self.resources))
+
+    def end(self, *flags):
+        status, out, err = self.json("--tactic-json", *flags)
+        self.assertEqual(status, 101, err)
+        end = lines_of(out)[-1]
+        self.assertEqual(end["verdict"], "refused")
+        self.assertNotIn("resource_limit", end)
+        return end
+
+    def test_direct_and_mixed(self):
+        self.assertEqual(self.end()["theorem_tactics"], self.data)
+        self.row["reported_ceiling"] = 2**64 - 1
+        self.data["error_count"] = 2
+        self.resources = {k: v for k, v in self.data.items() if k != "tactics"}
+        self.resources["limits"] = [dict(error_index=1, cause="steps", limit=11, steps=10, bytes=0)]
+        end = self.end("--resource-json")
+        self.assertEqual(end["theorem_tactics"], self.data)
+        self.assertEqual(end["theorem_resources"], self.resources)
+        for count, index in [(3, 1), (2, 0)]:
+            self.resources["error_count"] = count
+            self.resources["limits"][0]["error_index"] = index
+            end = self.end("--resource-json")
+            for name in ("theorem_tactics", "theorem_resources"):
+                self.assertEqual(end[name]["status"], "unavailable")
+
+    def test_missing_invalid_and_empty(self):
+        original = self.data
+        for bad in (None, dict(original, tests=False), dict(original, crate="other"),
+                    dict(original, tactics=[self.row, self.row]),
+                    *(dict(original, tactics=[dict(self.row, **change)]) for change in (
+                        dict(used=0), dict(effective_limit=10), dict(unit="rows"), dict(error_index=1),
+                        dict(reported_ceiling=True), dict(reported_ceiling=2**64), dict(cause="steps")))):
+            self.data = bad
+            self.assertEqual(self.end()["theorem_tactics"]["status"], "unavailable")
+        self.data = dict(original, tactics=[])
+        self.assertEqual(self.end()["theorem_tactics"], self.data)
+
+    def test_interruption(self):
+        self.exec.fail_status = -9
+        status, out, err = self.json("--tactic-json")
+        self.assertEqual(status, 102, err)
+        self.assertNotIn("theorem_tactics", lines_of(out)[-1])
+
+
 class BodyEnvironment(JsonBase):
     def sample(self, name):
         lookup = dict(name="ABSENT", optional=True, present=False)

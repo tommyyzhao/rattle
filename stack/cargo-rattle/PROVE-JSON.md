@@ -151,6 +151,30 @@ only direct errors from the final theorem check. Earlier failures, retries,
 rewritten errors, other proof steps and host resource usage are outside
 this scope.
 
+Use `cargo rattle prove --tactic-json --message-format json` for refusals
+where a tactic stopped at its own ceiling. A matching compiler and checker
+are required. The driver requests `rattle theorem --tactic-json` on project
+theorems and reads a fresh `OUTPUT.tactics.json` only on exit 1. The
+`prove-finished` verdict remains `refused` with exit status 101. This
+option can be used alongside `--resource-json` and cannot be combined
+with `--check-kit`.
+
+The optional `theorem_tactics` object uses the same version 1 header,
+scope, error numbering, size limit and unavailable status as
+`theorem_resources`. Its ordered `tactics` array replaces `limits`.
+Each entry identifies one direct, unreclassified checker finding.
+
+    {"error_index":0,"cause":"tactic-ceiling","unit":"steps","reported_ceiling":2,"effective_limit":null,"used":null}
+
+`reported_ceiling` is the unsigned 64-bit step count named by the
+selected diagnostic. An enclosing allowance can constrain the work,
+and a retry can retain a finding from a different attempt. The checker
+does not attribute effective allowance or actual usage to this finding,
+so both fields stay null. These entries never populate `resource_limit`.
+An empty array says nothing about recovered failures or nested findings.
+If both reports validate but disagree on error count or assign both
+causes to one error index, the driver marks both unavailable.
+
 When a compiler step dies by signal or exits with a status of 128 or higher,
 the driver reports `"failed"` with `exit_status` 102. The optional version 1
 field `compiler_returncode` preserves the child's return code. On Linux,

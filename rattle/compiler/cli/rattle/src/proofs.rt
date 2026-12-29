@@ -388,12 +388,46 @@ fn write_resources(arguments: &Arguments<'_>, errors: &[prover::Error]) -> Resul
     disk::write(&format!("{}.resources.json", arguments.output), report.as_bytes())
 }
 
+/// The selected tactic finding may come from a different attempt than the
+/// task's final counters. Only the stated ceiling belongs to this finding.
+#[unconfined]
+fn write_tactics(arguments: &Arguments<'_>, errors: &[prover::Error]) -> Result<(), String> {
+    use crate::contract_list::json::Object;
+    let mut rows = Vec::new();
+    for (index, error) in errors.iter().enumerate() {
+        let prover::Error::Antt(raw) = error else { continue };
+        let Some(ceiling) = raw.tactic_ceiling() else { continue };
+        rows.push(
+            Object::new()
+                .number("error_index", index)
+                .text("cause", "tactic-ceiling")
+                .text("unit", "steps")
+                .json("reported_ceiling", &ceiling.to_string())
+                .json("effective_limit", "null")
+                .json("used", "null")
+                .end(),
+        );
+    }
+    let report = Object::new()
+        .number("version", 1)
+        .text("scope", "direct-theorem-errors")
+        .text("crate", arguments.crate_name)
+        .flag("tests", arguments.tests == Tests::Kept)
+        .number("error_count", errors.len())
+        .list("tactics", &rows)
+        .end();
+    disk::write(&format!("{}.tactics.json", arguments.output), report.as_bytes())
+}
+
 #[unconfined]
 pub fn theorem(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String>
     panics_only_if { AnttMayPanic }
 {
     if arguments.resource_json {
         disk::remove_old(&format!("{}.resources.json", arguments.output))?;
+    }
+    if arguments.tactic_json {
+        disk::remove_old(&format!("{}.tactics.json", arguments.output))?;
     }
     if arguments.lints_json {
         disk::remove_old(&format!("{}.lints.json", arguments.output))?;
@@ -490,6 +524,9 @@ pub fn theorem(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String>
         Err(errors) => {
             if arguments.resource_json {
                 write_resources(arguments, &errors)?;
+            }
+            if arguments.tactic_json {
+                write_tactics(arguments, &errors)?;
             }
             Err(sources.render(&errors))
         }

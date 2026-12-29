@@ -103,7 +103,7 @@ The seed came from the x86-64 bootstrap, which takes hours in Docker: `stage1.sh
 ## Checking theorem resource reports
 
 Keep the compiler paired with the `libantt_link.dylib` built from the same
-sources. The compiler imports a new versioned resource accessor. A mismatched
+sources. The compiler imports versioned run-limit and tactic-ceiling accessors. A mismatched
 older library can pass the link step and fail when macOS starts the executable.
 Keep a bootstrap compiler and its own library together in a separate folder.
 Build the new library first with `python3 build-antt.py`, use it for
@@ -111,8 +111,11 @@ Build the new library first with `python3 build-antt.py`, use it for
 
 Run `python3 test-theorem-resources.py build/pin` in this directory with the
 compiler layer prepared. It checks the core prerequisites and the same
-identity theorem under default and restricted budgets, plus ordinary
-refusal and stale-output cases. See the [proof driver format](../stack/cargo-rattle/PROVE-JSON.md#the-last-line)
+identity theorem under default and restricted budgets. It also checks an
+`omega` call under its own ceiling, an ordinary refusal and stale-output
+cleanup. Use `--tactic-json` on the theorem step for the reported ceiling
+and `--resource-json` for direct run limits. Neither flag changes a proof
+budget. See the [proof driver format](../stack/cargo-rattle/PROVE-JSON.md#the-last-line)
 for the scope of these observations.
 
 ## Comparing native standard-library contracts

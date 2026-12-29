@@ -11,6 +11,7 @@ use antt_elab::elab::error::ElabError;
 use antt_elab::elab::error::ElabErrorKind;
 use antt_elab::elab::error::Limit;
 use antt_elab::matter::Data;
+use antt_elab::matter::any_tactic::Finding;
 use antt_elab::report::INTERNAL_NOTE;
 use antt_elab::report::is_a_warning;
 use antt_elab::session::ModuleReport;
@@ -127,6 +128,18 @@ impl ResourceLimit {
     }
 }
 
+/// A tactic can stop without exhausting the enclosing task. Do not attach the
+/// task's counters to a finding, as retries can replace the diagnostic alone.
+fn tactic_ceiling(error: &ElabError) -> Option<u64> {
+    if error.reclassed() || error.limit.is_some() {
+        return None;
+    }
+    match error.message.matter()?.by_a_tactic()?.as_a::<Finding>()? {
+        Finding::BrokeOffAtItsCeiling { ceiling, .. } => Some(*ceiling),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub struct Error {
     location_id: u32,
@@ -134,6 +147,7 @@ pub struct Error {
     range: Option<Range<u32>>,
     is_undefined: bool,
     resource_limit: Option<Box<ResourceLimit>>,
+    tactic_ceiling: Option<u64>,
     message: String,
 }
 
@@ -164,6 +178,16 @@ impl Error {
 
     pub fn resource_limit(&self) -> Option<&ResourceLimit> {
         self.resource_limit.as_deref()
+    }
+
+    /// A separate ABI from run limits. Word zero indicates the presence of
+    /// the diagnostic's step ceiling, and word one holds its full value.
+    pub fn tactic_word_v1(&self, word: u8) -> u64 {
+        match word {
+            0 => u64::from(self.tactic_ceiling.is_some()),
+            1 => self.tactic_ceiling.unwrap_or_default(),
+            _ => 0,
+        }
     }
 
     /// Scalar ABI for the compiler's borrowed Error. Word zero holds the cause
@@ -208,6 +232,7 @@ impl Error {
             range: Some(range),
             is_undefined: false,
             resource_limit: None,
+            tactic_ceiling: None,
             message: message.to_string(),
         }
     }
@@ -218,6 +243,7 @@ impl Error {
             range: None,
             is_undefined: false,
             resource_limit: None,
+            tactic_ceiling: None,
             message,
         }
     }
@@ -290,6 +316,7 @@ pub(crate) fn errors_in(
         errors.push(Error {
             is_undefined: error.hosts() == Some(UNDEFINED),
             resource_limit: ResourceLimit::of(error),
+            tactic_ceiling: tactic_ceiling(error),
             ..error_at(error.span, explain(error))
         });
     }
@@ -404,9 +431,23 @@ fn resource_words_keep_empty_zero_and_maximum_separate() {
 }
 
 #[test]
+fn tactic_words_keep_absent_zero_and_maximum_separate() {
+    let mut error = Error::without_location("the call's work took more than 10 steps".into());
+    assert_eq!(error.tactic_word_v1(0), 0);
+    for ceiling in [0, 1, u64::MAX] {
+        error.tactic_ceiling = Some(ceiling);
+        assert_eq!(error.tactic_word_v1(0), 1);
+        assert_eq!(error.tactic_word_v1(1), ceiling);
+        assert_eq!(error.tactic_word_v1(2), 0);
+        assert_eq!(error.resource_word_v1(0), 0);
+    }
+}
+
+#[test]
 fn limit_figures_are_never_inferred_from_text() {
     let text = "step limit of 100 reached";
     let error = ElabError::new(ElabErrorKind::Scope, Span::default(), text);
+    assert_eq!(tactic_ceiling(&error), None);
     assert_eq!(ResourceLimit::of(&error), None);
     let limited = ElabError::new(ElabErrorKind::ResourceLimit, Span::default(), text)
         .limited_by(Some(Limit::Toil));

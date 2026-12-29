@@ -18,14 +18,23 @@ pub struct ResourceLimit {
 #[derive(Debug, Drop)]
 pub enum Error {
     /// antt rejected part of a file, a snippet or a definition.
-    Rejected { location: Location, message: String, resource: Option<Box<ResourceLimit>> },
+    Rejected { location: Location, message: String, resource: Option<Box<ResourceLimit>>, tactic_ceiling: Option<u64> },
     /// A definition cites an item that doesn't exist.
-    Undefined { location: Location, message: String, resource: Option<Box<ResourceLimit>> },
+    Undefined { location: Location, message: String, resource: Option<Box<ResourceLimit>>, tactic_ceiling: Option<u64> },
     /// Anything with no location, like interfaces that disagree.
-    Other { message: String, resource: Option<Box<ResourceLimit>> },
+    Other { message: String, resource: Option<Box<ResourceLimit>>, tactic_ceiling: Option<u64> },
 }
 
 impl Error {
+    /// The ceiling named by a direct tactic refusal, in steps. No usage is implied.
+    pub fn tactic_ceiling(&self) -> Option<u64> {
+        match self {
+            Error::Rejected { tactic_ceiling, .. }
+            | Error::Undefined { tactic_ceiling, .. }
+            | Error::Other { tactic_ceiling, .. } => *tactic_ceiling,
+        }
+    }
+
     pub fn resource_limit(&self) -> Option<&ResourceLimit> {
         match self {
             Error::Rejected { resource, .. }

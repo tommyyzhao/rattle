@@ -9470,7 +9470,7 @@ def _contract_lint_report(path, name, tests, mode, shown):
     return data
 
 
-def _theorem_resources(path, name, tests):
+def _theorem_resources(path, name, tests, *, tactics=False):
     """Only direct checker observations, never amounts guessed from flags or diagnostics."""
     raw = read_regular(path, 1 << 20)
     if raw is None:
@@ -9491,24 +9491,33 @@ def _theorem_resources(path, name, tests):
     def natural(x):
         return type(x) is int and 0 <= x < 2**64
 
-    fields = {"version", "scope", "crate", "tests", "error_count", "limits"}
+    key = "tactics" if tactics else "limits"
+    fields = {"version", "scope", "crate", "tests", "error_count", key}
     if (not isinstance(data, dict) or data.keys() != fields
             or type(data["version"]) is not int or data["version"] != 1
             or data["scope"] != "direct-theorem-errors"
             or data["crate"] != name or data["tests"] is not tests
-            or not natural(data["error_count"]) or not isinstance(data["limits"], list)):
+            or not natural(data["error_count"]) or not isinstance(data[key], list)):
         return None
     last = -1
     causes = ("steps", "toil", "memory-limit", "rows", "stack", "ids", "term-arena", "memory", "unknown")
-    for row in data["limits"]:
-        if (not isinstance(row, dict) or row.keys() != {"error_index", "cause", "limit", "steps", "bytes"}
-                or row["cause"] not in causes or not natural(row["error_index"])
-                or not last < row["error_index"] < data["error_count"]
+    for row in data[key]:
+        if (not isinstance(row, dict) or not natural(row.get("error_index"))
+                or not last < row["error_index"] < data["error_count"]):
+            return None
+        last = row["error_index"]
+        if tactics:
+            if (row.keys() != {"error_index", "cause", "unit", "reported_ceiling", "effective_limit", "used"}
+                    or row["cause"] != "tactic-ceiling" or row["unit"] != "steps"
+                    or not natural(row["reported_ceiling"])
+                    or row["effective_limit"] is not None or row["used"] is not None):
+                return None
+        elif (row.keys() != {"error_index", "cause", "limit", "steps", "bytes"}
+                or row["cause"] not in causes
                 or any(row[k] is not None and not natural(row[k]) for k in ("limit", "steps", "bytes"))
                 or (row["cause"] == "memory" and row["limit"] is not None)
                 or (row["cause"] in ("ids", "term-arena") and row["bytes"] is not None)):
             return None
-        last = row["error_index"]
     return data
 
 
@@ -9635,14 +9644,17 @@ class Prove:
         # The kit's recheck recipe must run unchanged. Only project theorem
         # invocations have a selected crate and a driver-owned sidecar.
         lint = self.reporter.contract_lint if argv[0] == "theorem" and self.current_crate is not None else None
-        resources = None
-        if argv[0] == "theorem" and self.current_crate is not None and getattr(self.args, "resource_json", False):
-            resources = Path(str(outputs[0]) + ".resources.json")
-            try:
-                resources.unlink(missing_ok=True)
-            except OSError as error:
-                raise Refused("cannot clear the resource report for %s: %s" % (what, error))
-            argv = argv + ["--resource-json"]
+        reports = {}
+        if argv[0] == "theorem" and self.current_crate is not None:
+            for kind in ("resource", "tactic"):
+                if getattr(self.args, kind + "_json", False):
+                    path = Path(str(outputs[0]) + "." + kind + "s.json")
+                    try:
+                        path.unlink(missing_ok=True)
+                    except OSError as error:
+                        raise Refused("cannot clear the %s report for %s: %s" % (kind, what, error))
+                    reports[kind] = path
+                    argv = argv + ["--" + kind + "-json"]
         if lint is not None:
             name, tests = self.current_crate, "--tests" in argv
             sidecar = Path(str(outputs[0]) + ".lints.json")
@@ -9668,10 +9680,21 @@ class Prove:
             else:
                 self.cache.keep(*kept)  # a step that ended, well or refused, has left a cache that is whole
         text = out_text, err_text
-        if resources is not None and status == 1:
-            report = _theorem_resources(resources, self.current_crate, "--tests" in argv)
-            self.reporter.theorem_resources = report if report is not None else {
-                "version": 1, "crate": self.current_crate, "tests": "--tests" in argv, "status": "unavailable"}
+        if reports and status == 1:
+            tests = "--tests" in argv
+            unavailable = {"version": 1, "crate": self.current_crate, "tests": tests, "status": "unavailable"}
+            for kind, path in reports.items():
+                report = _theorem_resources(path, self.current_crate, tests, tactics=kind == "tactic")
+                if kind == "tactic":
+                    self.reporter.theorem_tactics = report or unavailable
+                else:
+                    self.reporter.theorem_resources = report or unavailable
+            resources, tactics = self.reporter.theorem_resources, self.reporter.theorem_tactics
+            if resources and tactics and "limits" in resources and "tactics" in tactics:
+                indices = {r["error_index"] for r in resources["limits"]}
+                if (resources["error_count"] != tactics["error_count"]
+                        or any(r["error_index"] in indices for r in tactics["tactics"])):
+                    self.reporter.theorem_resources = self.reporter.theorem_tactics = unavailable
         if lint is not None:
             report = _contract_lint_report(sidecar, name, tests, lint["mode"], self.shown)
             if report is not None:
@@ -10679,6 +10702,7 @@ class JsonReport:
         self.contract_lint = None
         self.body_env = None
         self.theorem_resources = None
+        self.theorem_tactics = None
         self.crate = None
         self.broken_by = None  # (function, how, goal, block) -> the entry of `broken by`, or None
         self.goal_ids = {}  # (crate, function, goal_name) -> unique id in this step, or None if ambiguous
@@ -10769,6 +10793,8 @@ class JsonReport:
             line["contract_lint"] = self.contract_lint
         if self.body_env is not None:
             line["body_env"] = self.body_env
+        if verdict == "refused" and exit_status == 101 and self.theorem_tactics is not None:
+            line["theorem_tactics"] = self.theorem_tactics
         if verdict == "refused" and exit_status == 101 and self.theorem_resources is not None:
             report = self.theorem_resources
             line["theorem_resources"] = report
@@ -11786,7 +11812,7 @@ def cmd_prove(args):
     if unfold_seconds is not None and (not math.isfinite(unfold_seconds) or unfold_seconds < 0):
         die("--unfold-seconds must be a non-negative number")
     if getattr(args, "check_kit", False):
-        if getattr(args, "resource_json", False):
+        if getattr(args, "resource_json", False) or getattr(args, "tactic_json", False):
             die("--check-kit does not run project theorems")
         if getattr(args, "observe_body_env", False):
             die("--check-kit does not run project bodies")
@@ -17370,6 +17396,8 @@ def main():
                    "and a last one for the end (stack/cargo-rattle/PROVE-JSON.md); the status lines stay on stderr")
     p.add_argument("--resource-json", action="store_true",
                    help="include direct checker resource observations on a project theorem refusal in JSON")
+    p.add_argument("--tactic-json", action="store_true",
+                   help="include direct tactic ceiling findings on a project theorem refusal in JSON")
     p.add_argument("--observe-body-env", action="store_true",
                    help="include project bodies environment lookups in the JSON verdict and record")
     p.add_argument("--lint-contracts", choices=("basic", "more"),

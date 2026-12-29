@@ -1008,6 +1008,14 @@ unsafe extern "C" fn rattle_shim_antt_3a_3afacade_3a_3aresource_5fword_5fv1_d884
 }
 
 #[unsafe(no_mangle)]
+unsafe extern "C" fn rattle_shim_antt_3a_3afacade_3a_3atactic_5fword_5fv1_79cb090a1909db7c(a0: *const Box<::antt_facade::Error>, a1: u8) -> u64 {
+    { type Declared = ::antt_facade::Error; fn check<T: Sized>() {} check::<Declared>() }
+    fn declared<'l0>(a0: &'l0 ::antt_facade::Error, a1: u8) -> u64 { ::antt_facade::Error::tactic_word_v1(a0, a1) }
+    let result = unsafe { declared(&**a0, a1) };
+    result
+}
+
+#[unsafe(no_mangle)]
 unsafe extern "C" fn rattle_shim_antt_3a_3afacade_3a_3alocation_5fid_697576bc3cd3ffee(a0: *const Box<::antt_facade::Error>) -> u32 {
     { type Declared = ::antt_facade::Error; fn check<T: Sized>() {} check::<Declared>() }
     fn declared<'l0>(a0: &'l0 ::antt_facade::Error) -> u32 { ::antt_facade::Error::location_id(a0) }

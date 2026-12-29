@@ -134,7 +134,21 @@ fn a_step_limit_bounds_the_project_check() {
         assert_eq!(error.resource_word_v1(1), steps);
         assert_eq!(Some(error.resource_word_v1(2)), limit.steps);
         assert_eq!(Some(error.resource_word_v1(3)), limit.bytes);
+        assert_eq!(error.tactic_word_v1(0), 0);
     }
+}
+
+#[test]
+fn a_tactic_ceiling_is_not_a_project_limit() {
+    let claims = state("n ≤ n + 1").unwrap();
+    for ceiling in [1, 2, 1] {
+        let text = format!("{BY_OMEGA} steps {ceiling}");
+        let error = prove("First", &claims, &text).unwrap_err();
+        assert_eq!(error.tactic_word_v1(0), 1, "{}", error.message());
+        assert_eq!(error.tactic_word_v1(1), ceiling);
+        assert_eq!(error.resource_limit(), None);
+    }
+    prove("First", &claims, BY_OMEGA).unwrap();
 }
 
 #[test]
@@ -149,6 +163,7 @@ fn rejects_a_claim_that_became_false() {
     prove("First", &state("n ≤ n + 1").unwrap(), BY_OMEGA).unwrap();
 
     let error = prove("First", &state("n + 1 ≤ n").unwrap(), BY_OMEGA).unwrap_err();
+    assert_eq!(error.tactic_word_v1(0), 0);
     assert_eq!(error.location_id(), PROOF_FILE);
     assert_eq!(error.resource_limit(), None);
     assert_eq!(error.resource_word_v1(0), 0);

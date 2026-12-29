@@ -46,7 +46,8 @@ class TheoremResources(unittest.TestCase):
                     specs.extend(["--antt", f"{prefix}{rel}={base / rel}"])
         self.run_step("contracts", "core", out / "core.contracts", [*libraries, lib, *specs])
         tactic = out / "Lib.antt"
-        tactic.write_text("pub from native.List use lengths as default_tactic\n")
+        imports = "pub from native.List use lengths as default_tactic\n"
+        tactic.write_text(imports)
         source = out / "app.rt"
         source.write_text("fn f(x: u8) -> u8 ensures { result ≡ x } { x } fn main() {}\n")
         args = [*libraries, source, "--interface", out / "core.interface",
@@ -55,7 +56,9 @@ class TheoremResources(unittest.TestCase):
             dest = out / f"bounded-{i}"
             step = [*args, "--step-limit", str(limit)]
             plain = self.run_step("theorem", "app", out / f"plain-{i}", step, 1)
-            self.assertEqual(self.run_step("theorem", "app", dest, [*step, "--resource-json"], 1), plain)
+            both = [*step, "--resource-json", "--tactic-json"]
+            self.assertEqual(self.run_step("theorem", "app", dest, both, 1), plain)
+            self.assertEqual(json.loads(Path(str(dest) + ".tactics.json").read_bytes())["tactics"], [])
             report = json.loads(Path(str(dest) + ".resources.json").read_bytes())
             self.assertEqual((report["version"], report["scope"], report["crate"], report["tests"]),
                              (1, "direct-theorem-errors", "app", False))
@@ -66,16 +69,38 @@ class TheoremResources(unittest.TestCase):
                 self.assertIs(type(finding["bytes"]), int)
         dest = out / "default"
         side = out / "default.resources.json"
+        calls = out / "default.tactics.json"
+        reports = [*args, "--resource-json", "--tactic-json"]
+        # The claim is true. Only the individual call's ceiling prevents
+        # omega from proving it. Do not borrow the task's step count.
+        claim = imports + "from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌\n" + \
+            "pub bounded : (n : ℕ) → n ≤ n + 1\nbounded = omega"
+        for ceiling in (1, 2, 1):
+            tactic.write_text(f"{claim} steps {ceiling}\n")
+            plain = self.run_step("theorem", "app", out / "plain", args, 1)
+            self.assertEqual(self.run_step("theorem", "app", dest, reports, 1), plain)
+            report = json.loads(calls.read_bytes())
+            self.assertEqual(report, dict(
+                version=1, scope="direct-theorem-errors", crate="app", tests=False, error_count=1,
+                tactics=[dict(error_index=0, cause="tactic-ceiling", unit="steps",
+                              reported_ceiling=ceiling, effective_limit=None, used=None)]), plain)
+            self.assertEqual(json.loads(side.read_bytes())["limits"], [])
+        tactic.write_text(claim + "\n")
         side.write_text("stale")
-        self.run_step("theorem", "app", dest, [*args, "--resource-json"])
+        calls.write_text("stale")
+        self.run_step("theorem", "app", dest, reports)
         self.assertFalse(side.exists())
+        self.assertFalse(calls.exists())
+        tactic.write_text(imports)
         source.write_text("fn f(x: u8) -> u8 ensures { ⊥ } { x } fn main() {}\n")
-        failure = self.run_step("theorem", "app", dest, [*args, "--resource-json"], 1)
+        failure = self.run_step("theorem", "app", dest, reports, 1)
         self.assertIn("has goals that its tactic doesn't prove", failure)
         self.assertEqual(json.loads(side.read_bytes())["limits"], [])
+        self.assertEqual(json.loads(calls.read_bytes())["tactics"], [])
         source.write_text("fn broken(\n")
-        self.run_step("theorem", "app", dest, [*args, "--resource-json"], 1)
+        self.run_step("theorem", "app", dest, reports, 1)
         self.assertFalse(side.exists())
+        self.assertFalse(calls.exists())
 
 
 if __name__ == "__main__":

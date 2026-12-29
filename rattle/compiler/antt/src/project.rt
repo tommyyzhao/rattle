@@ -762,7 +762,7 @@ impl Project {
             return Ok(axioms);
         }
         let message = String::from("the last check of a build can't leave a library for others");
-        Err(vec![Error::Other { message, resource: None }])
+        Err(vec![Error::Other { message, resource: None, tactic_ceiling: None }])
     }
 }
 

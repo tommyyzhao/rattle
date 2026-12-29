@@ -511,20 +511,26 @@ pub fn read_error(raw: &facade::Error, found: Option<Location>) -> Error
 {
     let message = String::from(facade::message(raw));
     let resource = read_resource(raw);
+    let tactic_ceiling = if facade::tactic_word_v1(raw, 0) == 1 {
+        Some(facade::tactic_word_v1(raw, 1))
+    } else {
+        None
+    };
     let Some(location) = found else {
-        return Error::Other { message, resource };
+        return Error::Other { message, resource, tactic_ceiling };
     };
 
     if facade::is_undefined(raw) {
-        Error::Undefined { location, message, resource }
+        Error::Undefined { location, message, resource, tactic_ceiling }
     } else if facade::has_range(raw) {
         Error::Rejected {
             location: location.slice(facade::start(raw), facade::end(raw)),
             message: advised(message),
             resource,
+            tactic_ceiling,
         }
     } else {
-        Error::Rejected { location, message, resource }
+        Error::Rejected { location, message, resource, tactic_ceiling }
     }
 }
 

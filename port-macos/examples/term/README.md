@@ -14,10 +14,14 @@ empty input case. The SHA-256 of the file is
 `825622e6e670d53d94afc3761b0940bcdbbd734f487a052e03d312b3e3a3fd4c`.
 The exhaustive portion covers all trees of one through seven nodes over
 the literals i32 minimum, −1, 0, 1 and i32 maximum at budgets 0 through 8.
-The native test also runs three cases outside the replay file. Two select
+
+The native test also runs nine cases outside the replay file. Two select
 literals at indices 4,096 and 8,190 after skipping a deep branch. The third
-rejects 8,192 separate roots. Keeping these cases separate preserves the
-published file and its digest.
+rejects 8,192 separate roots. Three full trees place the root at index
+8,191 and exercise both addition operands and all three conditional operands
+at their highest possible indices. Each tree returns a value at depth three
+and reports exhaustion at depth two. These extra cases leave the published
+file and its digest unchanged.
 
 Each line starts with a depth budget from 0 through 32 and a postfix
 expression of at most 8,192 tokens. A decimal literal must fit in an i32.

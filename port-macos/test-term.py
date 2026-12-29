@@ -97,6 +97,21 @@ def index_cases():
     # Both vectors reach the limit before the parser rejects the extra roots.
     yield "1" + " 1" * 8192, "invalid"
 
+    # A lazy conditional returns its last literal in two levels. Padding its
+    # unused branch places the outer operator at 8191 without consuming depth.
+    # The two children of + are at 8189 and 8190. For ? the condition
+    # is at 8188 and each of the two runs selects a different child.
+    for value, suffix, answer in ((7, "11 +", 18), (0, "7 9 ?", 7), (1, "7 9 ?", 9)):
+        # Each addition contributes two tokens. Start with a four-token
+        # conditional when the skipped branch needs an even number of nodes.
+        padding = 8192 - 3 - len(suffix.split())
+        start = "0" if padding % 2 else "0 0 0 ?"
+        skipped = start + " 0 +" * ((padding - len(start.split())) // 2)
+        expression = f"1 {skipped} {value} ? {suffix}"
+        assert len(expression.split()) == 8192
+        yield f"3 {expression}", answer
+        yield f"2 {expression}", "exhausted"
+
 
 def check(work, lines, expected):
     data = ("\n".join(lines) + "\n").encode()

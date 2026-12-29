@@ -117,11 +117,77 @@ class ExportTests(unittest.TestCase):
         reordered = contracts["compare"](old, self.snapshot(build, "reordered"))
         self.assertEqual(reordered["records"], [])
         self.assertEqual(reordered["changed_streams"], ["std"])
+        self.assertTrue(reordered["stream_details"]["std"]["order_only"])
         self.assertTrue(reordered["review_required"])
         self.write("std", self.impl, dict(other, path="std::second::check"))
         replaced = contracts["compare"](old, self.snapshot(build, "replaced"))
         self.assertEqual([(r["path"], r["change"]) for r in replaced["records"]],
                          [("std::other::check", "removed"), ("std::second::check", "added")])
+
+    def test_header_lookup_review(self):
+        build = self.build_inputs()
+        stream = self.root / "core.jsonl"
+        first, middle = stream.read_bytes().split(b"\n", 1)
+        absent = dict(name="MODE", optional=True, present=False)
+        present = dict(absent, present=True)
+
+        def snapshot(name, **fields):
+            header = dict(json.loads(first), **fields)
+            stream.write_bytes(json.dumps(header).encode() + b"\n" + middle)
+            return self.snapshot(build, name)
+
+        def details(old, new):
+            diff = contracts["compare"](old, new)
+            self.assertTrue(diff["review_required"])
+            self.assertEqual(diff["records"], [])
+            detail = diff["stream_details"]["core"]
+            self.assertFalse(detail["order_only"])
+            self.assertEqual(detail["header_fields_changed"], ["header_env_lookups"])
+            return detail["header_env"]
+
+        empty = snapshot("empty", header_env_lookups=[])
+        for i, value in enumerate([{}, {"header_env_lookups": None},
+                                   {"header_env_lookups": [dict(absent, present=0)]}]):
+            delta = details(snapshot(f"unknown{i}", **value), empty)
+            self.assertFalse(delta["old_available"])
+            self.assertTrue(delta["new_available"])
+            for key in ("order_only", "added", "removed"):
+                self.assertIsNone(delta[key])
+        twice = snapshot("twice", header_env_lookups=[absent, absent])
+        self.assertEqual(details(empty, twice)["added"], [dict(absent, count=2)])
+        once = snapshot("once", header_env_lookups=[absent])
+        self.assertEqual(details(twice, once)["removed"], [dict(absent, count=1)])
+        both = snapshot("both", header_env_lookups=[absent, present])
+        reverse = snapshot("reverse", header_env_lookups=[present, absent])
+        self.assertTrue(details(both, reverse)["order_only"])
+        self.assertEqual(details(twice, both)["added"], [dict(present, count=1)])
+        self.assertFalse(details(twice, both)["order_only"])
+
+    def test_metadata_changes_do_not_display_values(self):
+        build = self.build_inputs()
+        old = self.snapshot(build, "old")
+        stream = self.root / "core.jsonl"
+        lines = stream.read_bytes().split(b"\n")
+        lines[0] = json.dumps(dict(json.loads(lines[0]), extension="private-value")).encode()
+        lines[-2] = json.dumps(dict(json.loads(lines[-2]), extra=None)).encode()
+        stream.write_bytes(b"\n".join(lines))
+        (build / "global.interface").write_bytes(b"change")
+        diff = contracts["compare"](old, self.snapshot(build, "new"))
+        self.assertNotIn("private-value", json.dumps(diff))
+        self.assertEqual(diff["manifest_fields_changed"], ["crates", "interfaces_sha256"])
+        self.assertEqual(diff["changed_interfaces"], ["global.interface"])
+        detail = diff["stream_details"]["core"]
+        self.assertEqual(detail["header_fields_changed"], ["extension"])
+        self.assertEqual(detail["footer_fields_changed"], ["extra"])
+        self.assertFalse(detail["order_only"])
+        self.assertEqual(diff["records"], [])
+        raw = old / "manifest.json"
+        copy = self.root / "reserialized"
+        shutil.copytree(old, copy)
+        (copy / raw.name).write_bytes(raw.read_bytes() + b"\n")
+        diff = contracts["compare"](old, copy)
+        self.assertTrue(diff["review_required"])
+        self.assertTrue(diff["manifest_serialization_only"])
 
     def test_comparison_exit_status_and_stale_manifest(self):
         build = self.build_inputs()
@@ -138,6 +204,7 @@ class ExportTests(unittest.TestCase):
         self.assertFalse(json.loads(equal.stdout)["review_required"])
         changed = run(new)
         self.assertEqual(changed.returncode, 1, changed.stderr)
+        self.assertEqual(json.loads(changed.stdout)["manifest_fields_changed"], ["compiler_sha256"])
         self.assertEqual(json.loads(changed.stdout)["changed_streams"], [])
         self.assertTrue(json.loads(changed.stdout)["review_required"])
         stream = new / "core.jsonl"

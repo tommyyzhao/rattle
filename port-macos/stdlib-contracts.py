@@ -6,6 +6,7 @@ Run against a freshly built native.py compiler folder with its interfaces and
 libantt_link.dylib. This captures source contracts, never a proof verdict.
 """
 import argparse
+from collections import Counter
 import hashlib
 import json
 import os
@@ -121,7 +122,7 @@ def index_method(row, declarations, implementations):
         declarations[name] = (arity, [dict(c, inherited=True) for c in row["clauses"]])
 
 
-def inspect(path, crate, declarations, implementations, records):
+def inspect(path, crate, declarations, implementations, records, metadata=None):
     counts = dict(types=0, functions=0, clauses=0)
     seen = set()
     checksum = hashlib.sha256()
@@ -140,6 +141,8 @@ def inspect(path, crate, declarations, implementations, records):
                 if (reason != "crate" or row["crate"] != crate or row["target"] != TARGET
                         or row["tests"] is not False or type(row.get("unconfined")) is not bool):
                     raise ValueError(f"{crate}: unexpected contract header or target")
+                if metadata is not None:
+                    metadata[crate] = dict(header=row, header_hash=hashlib.sha256(line).digest())
             elif reason in ("type", "function"):
                 if not isinstance(row["path"], str) or not row["path"]:
                     raise ValueError(f"{crate}: invalid {reason} path")
@@ -166,6 +169,8 @@ def inspect(path, crate, declarations, implementations, records):
             elif reason == "contracts-finished":
                 if row["crate"] != crate or any(type(row[k]) is not int or row[k] != n for k, n in counts.items()):
                     raise ValueError(f"{crate}: inconsistent contract totals")
+                if metadata is not None:
+                    metadata[crate].update(footer=row, footer_hash=hashlib.sha256(line).digest())
                 finished = True
             else:
                 raise ValueError(f"{crate}: unexpected contract record {reason}")
@@ -174,9 +179,9 @@ def inspect(path, crate, declarations, implementations, records):
     return {**counts, "incomplete_functions": incomplete, "sha256": checksum.hexdigest()}
 
 
-def inspect_library(folder, records=None):
+def inspect_library(folder, records=None, metadata=None):
     declarations, implementations = {}, []
-    exports = {name: inspect(folder / f"{name}.jsonl", name, declarations, implementations, records)
+    exports = {name: inspect(folder / f"{name}.jsonl", name, declarations, implementations, records, metadata)
                for name in LIBRARY.split(",")}
     for name, source, arity, inherited in implementations:
         if source not in declarations:
@@ -208,23 +213,73 @@ def review_input(folder):
                   manifest["crate_list_sha256"], *interfaces.values(), *(sources or {}).values()]:
         if not isinstance(value, str) or not re.fullmatch("[0-9a-f]{64}", value):
             raise ValueError(f"{folder}: invalid input hash")
-    records = {}
-    streams = inspect_library(folder, records)
+    records, metadata = {}, {}
+    streams = inspect_library(folder, records, metadata)
     # Compare JSON types too. Python equality alone accepts true for 1.
     if json.dumps(manifest["crates"], sort_keys=True) != json.dumps(streams, sort_keys=True):
         raise ValueError(f"{folder}: manifest does not match contract streams")
-    return hashlib.sha256(raw).hexdigest(), streams, records, sources
+    return hashlib.sha256(raw).hexdigest(), streams, records, sources, manifest, metadata
+
+
+def changed_fields(old, new):
+    # Preserve missing vs null and Boolean vs numeric differences.
+    return sorted(k for k in old.keys() | new.keys() if k not in old or k not in new
+                  or json.dumps(old[k], sort_keys=True) != json.dumps(new[k], sort_keys=True))
+
+
+def lookup_delta(old, new):
+    def observations(header):
+        rows = header.get("header_env_lookups")
+        if not isinstance(rows, list):
+            return None
+        result = []
+        for row in rows:
+            if (not isinstance(row, dict) or not isinstance(row.get("name"), str)
+                    or type(row.get("optional")) is not bool or type(row.get("present")) is not bool):
+                return None
+            result.append((row["name"], row["optional"], row["present"]))
+        return result
+
+    def counts(delta):
+        return [dict(name=name, optional=optional, present=present, count=count)
+                for (name, optional, present), count in sorted(delta.items())]
+
+    a, b = observations(old), observations(new)
+    if a is None or b is None:
+        return dict(old_available=a is not None, new_available=b is not None,
+                    added=None, removed=None, order_only=None)
+    left, right = Counter(a), Counter(b)
+    return dict(old_available=True, new_available=True, added=counts(right - left),
+                removed=counts(left - right), order_only=a != b and left == right)
+
+
+def stream_detail(old, new, records_changed):
+    header = changed_fields(old["header"], new["header"])
+    footer = changed_fields(old["footer"], new["footer"])
+    # Validation admits exactly one header and footer and unique keyed rows
+    # in between. If all their raw hashes match, only row order can differ.
+    same_header = old["header_hash"] == new["header_hash"]
+    same_footer = old["footer_hash"] == new["footer_hash"]
+    return dict(header_fields_changed=header, footer_fields_changed=footer,
+                header_serialization_only=not same_header and not header,
+                footer_serialization_only=not same_footer and not footer,
+                header_env=lookup_delta(old["header"], new["header"]),
+                order_only=same_header and same_footer and not records_changed)
 
 
 def compare(before, after):
-    old_hash, old_streams, old, old_sources = review_input(before)
-    new_hash, new_streams, new, new_sources = review_input(after)
+    old_hash, old_streams, old, old_sources, old_manifest, old_meta = review_input(before)
+    new_hash, new_streams, new, new_sources, new_manifest, new_meta = review_input(after)
     changed_sources = None
     if old_sources is not None and new_sources is not None:
         changed_sources = sorted(k for k in old_sources if old_sources[k] != new_sources[k])
     streams = sorted(name for name in old_streams if old_streams[name] != new_streams[name])
     keys = old.keys() | new.keys()
     direct = {key for key in keys if old.get(key) != new.get(key)}
+    changed_crates = {key[0] for key in direct}
+    details = {name: stream_detail(old_meta[name], new_meta[name], name in changed_crates)
+               for name in streams}
+    fields = changed_fields(old_manifest, new_manifest)
     functions = {path for _, reason, path in direct if reason == "function"}
     changes = []
     for key in sorted(keys):
@@ -241,6 +296,10 @@ def compare(before, after):
                             changed_declarations=inherited))
     return dict(schema="rattle.stdlib-contract-diff.v1", old_manifest_sha256=old_hash,
                 new_manifest_sha256=new_hash, changed_streams=streams, records=changes,
+                stream_details=details, manifest_fields_changed=fields,
+                manifest_serialization_only=old_hash != new_hash and not fields,
+                changed_interfaces=changed_fields(old_manifest["interfaces_sha256"],
+                                                  new_manifest["interfaces_sha256"]),
                 changed_sources=changed_sources, review_required=old_hash != new_hash or changed_sources is None)
 
 

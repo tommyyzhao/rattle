@@ -204,6 +204,19 @@ changes. The report follows explicit `contract_from` links only. It cannot
 recover [omitted methods](../rattle/docs/CONTRACTS-JSON.md#what-isnt-in-the-list)
 or establish semantic equivalence. Verify the tool inputs separately.
 
+When the reviewer requests review and `records` is empty, start with
+`manifest_fields_changed` and `changed_interfaces`. A byte change with
+identical parsed fields sets `manifest_serialization_only`. For each
+changed stream, `stream_details` lists changed header and footer fields
+and whether only their serialization changed. Stream `order_only` means
+the same raw lines were reordered. These cases still require review.
+
+Within each detail, `header_env` compares observed lookup names, optional
+flags and presence flags with multiplicity. Its own `order_only` concerns
+just that sequence. If either list is absent or malformed, its availability
+flag is false and the deltas and ordering result are null. This describes
+header observations only. Body checks and purity require separate evidence.
+
 ## Tests
 
 - On Apple Silicon with `build/rattle-a64` and the ARM64 source tree ready,

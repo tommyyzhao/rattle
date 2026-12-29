@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Exercise the actual ELF to Mach-O conversion with sparse virtual segments.
+mod mac;
+
+use arm64_macho::PAGE;
+use object::Field;
+
+const REACH: u64 = 1 << 32;
+
+fn store(bytes: &mut [u8], at: usize, n: u64) {
+    bytes[at..at + 8].copy_from_slice(&n.to_le_bytes());
+}
+
+fn converts(constants: u64, variables: u64, backward: bool, offset: usize) -> bool {
+    let code = PAGE + constants;
+    let pc = code + offset as u64;
+    let table = code + PAGE + variables.div_ceil(PAGE) * PAGE;
+    let mut elf = vec![0u8; 2 * PAGE as usize];
+    let at = PAGE as usize + offset;
+    store(&mut elf, 24, pc);
+    store(&mut elf, 32, 64);
+    store(&mut elf, 56, 3);
+    for i in 0..3 {
+        let header = 64 + 56 * i;
+        store(&mut elf, header, 1); // PT_LOAD
+        store(&mut elf, header + 8, PAGE);
+        store(&mut elf, header + 16, [PAGE, code, code + PAGE][i]);
+        store(&mut elf, header + 32, if i == 1 { offset as u64 + 8 } else { 0 });
+        store(&mut elf, header + 40, [constants, PAGE, variables][i]);
+    }
+    let target = if backward { PAGE } else { table };
+    let high = Field::PageHigh(16).value(pc, target);
+    let low = Field::PageLow(16).value(pc + 4, target);
+    elf[at..at + 4].copy_from_slice(&high.to_le_bytes());
+    elf[at + 4..at + 8].copy_from_slice(&low.to_le_bytes());
+    mac::made_of(&elf, "reach", &["write"], None, &[], true).is_some()
+}
+
+fn main() {
+    // The first code word can reach exactly 4 GiB backwards, but not forwards.
+    assert!(converts(PAGE, REACH - 2 * PAGE, false, 0));
+    assert!(converts(REACH, PAGE, true, 0));
+    assert!(!converts(PAGE, REACH - PAGE, false, 0));
+    assert!(!converts(REACH + PAGE, PAGE, true, 0));
+    // One byte past the last safe data segment pushes the table to the next 16 KiB page.
+    assert!(!converts(PAGE, REACH - 2 * PAGE + 1, false, 0));
+    // ADRP changes its origin after 4 KiB of code, before the next macOS page.
+    assert!(converts(REACH, PAGE, true, 4088));
+    assert!(!converts(REACH, PAGE, true, 4096));
+    println!("Mach-O ADRP reach checks passed");
+}

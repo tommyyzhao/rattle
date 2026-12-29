@@ -85,8 +85,15 @@ pub fn made_of(
     if k.address != c.address.checked_add(in_pages(c.size.max(1))?)? || v.address != k.address.checked_add(in_pages(k.size.max(1))?)? {
         return None;
     }
-    v.address.checked_add(in_pages(v.size.max(1))?)?;
+    let table = v.address.checked_add(in_pages(v.size.max(1))?)?;
     let entry = u64_at(program, 24)?.checked_sub(c.address)?;
+    // ADRP uses signed 21-bit distances in 4 KiB pages, even on a 16 KiB system.
+    // Bound both extremes before publishing the already relocated words. Zero-filled
+    // data can put the import table out of reach even when the file is small.
+    let last = k.address.checked_add(k.stored.saturating_sub(1))?;
+    if table / 4096 - k.address / 4096 >= 1 << 20 || last / 4096 - c.address / 4096 > 1 << 20 {
+        return None;
+    }
     let image = Image {
         constants: Segment { bytes: bytes_of(program, c)?, size: c.size },
         code: Segment { bytes: bytes_of(program, k)?, size: k.size },

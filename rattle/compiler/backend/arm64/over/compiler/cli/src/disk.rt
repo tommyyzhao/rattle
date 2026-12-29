@@ -471,7 +471,7 @@ fn make_for_mac(partial: &str, path: &str, linked: &mac::Linked<'_>) -> Result<(
         None => path,
     };
     let Some(whole) = mac::executable(&program, name, linked) else {
-        return Err(format!("error: {path} can't be made an executable for macOS: its segments aren't laid out as the linker does it or ask for more than 16 KiB alignment, it has 128 MiB of code or more, or 2 GiB from the link step, it calls more than 2048 foreign functions, or a function's name has a zero byte or 4095 bytes or more"));
+        return Err(format!("error: {path} can't be made an executable for macOS: its segments aren't laid out as the linker does it or ask for more than 16 KiB alignment, it has 128 MiB of code or more, or 2 GiB from the link step, its code cannot reach all data and imports with ADRP, it calls more than 2048 foreign functions, or a function's name has a zero byte or 4095 bytes or more"));
     };
     drop(program);
     let write = || -> io::Result<()> {

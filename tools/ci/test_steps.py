@@ -1,11 +1,14 @@
 # Copyright 2026 Open Rattle contributors
 # SPDX-License-Identifier: Apache-2.0
 """steps.py and check.py: the first stage is written once, and the jobs of ci.yml run exactly its groups."""
+import io
 import re
 import subprocess
 import sys
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -17,6 +20,59 @@ import check as C  # noqa: E402
 
 PLAN = P.build(["antt/Cargo.lock", "stack/log/a.rs", ".github/workflows/ci.yml"], "pull_request",
                {"core": ("antt/crates/core", set()), "cli": ("antt/crates/cli", {"core"})}, root=ROOT, timings={"antt": {"core": 1.0, "cli": 1.0}})
+
+
+class LocalPlan(unittest.TestCase):
+    def run_plan(self, **results):
+        def run(args, **kwargs):
+            code, out, err = results.get(args[1], (0, "", ""))
+            done = subprocess.CompletedProcess(args, code, out, err)
+            if kwargs["check"]:
+                done.check_returncode()
+            return done
+
+        results.setdefault("merge-base", (0, "a" * 40 + "\n", ""))
+        results.setdefault("merge-tree", (0, "b" * 40 + "\n", ""))
+        err = io.StringIO()
+        with mock.patch.object(C, "fetch", return_value="refs/check/main"), \
+                mock.patch.object(subprocess, "run", side_effect=run), \
+                mock.patch.object(P, "load_graph", return_value={}), \
+                mock.patch.object(P, "build", return_value={}) as build, \
+                redirect_stderr(err), redirect_stdout(io.StringIO()):
+            code = C.main(["--plan"])
+        return code, err.getvalue(), build
+
+    def test_only_merge_tree_exit_one_reports_a_conflict(self):
+        code, err, build = self.run_plan(**{"merge-tree": (1, "b" * 40, "")})
+        self.assertEqual(code, 1)
+        self.assertIn("does not merge cleanly", err)
+        build.assert_not_called()
+
+    def test_git_errors_prevent_planning(self):
+        for command, status, out, diagnostic in [
+            ("merge-base", 1, "", ""),
+            ("merge-base", 0, "", ""),
+            ("merge-tree", 129, "", "option inconnue"),
+            ("merge-tree", 128, "", "invalid ref"),
+            ("merge-tree", 0, "", ""),
+            ("merge-tree", 0, "b" * 40 + "\nextra", ""),
+            ("diff", 128, "partial.rs\n", "bad object"),
+        ]:
+            with self.subTest(command=command, status=status, out=out):
+                code, err, build = self.run_plan(**{command: (status, out, diagnostic)})
+                self.assertEqual(code, 2)
+                self.assertIn("git " + command, err)
+                self.assertIn(diagnostic, err)
+                self.assertNotIn("does not merge cleanly", err)
+                build.assert_not_called()
+
+    def test_clean_merge_including_empty_diff(self):
+        for width, files in [(40, []), (64, ["a.rs", "b.rs"])]:
+            oid = "a" * width + "\n"
+            code, err, build = self.run_plan(**{"merge-base": (0, oid, ""), "merge-tree": (0, oid, ""),
+                                               "diff": (0, "\n".join(files), "")})
+            self.assertEqual((code, err), (0, ""))
+            build.assert_called_once_with(files, "pull_request", {})
 
 
 class Steps(unittest.TestCase):

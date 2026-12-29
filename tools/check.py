@@ -14,7 +14,8 @@ change can affect (tools/ci/plan.py), and runs the checks that the first stage o
 CI runs for those, all of them in one go. Commit first: CI sees commits, not your
 working tree. A step that cannot run on this machine (a tool is not installed) is
 printed as NOT RUN with the reason; CI runs it. Exit status: 0 passed, 1 failed,
-2 could not start.
+2 could not start. A merge conflict counts as a failure. Missing history or
+a Git error while computing the comparison means the checks could not start.
 
 CI uses the same file: each first-stage job runs one group with
 `tools/check.py --ci --group NAME --base SHA --plan-file plan.json`.
@@ -25,6 +26,7 @@ Use a full clone: in a `--depth 1` clone the history that the fork-changes step 
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -104,12 +106,24 @@ def summary(results, head, group=None):
     return "\n".join(lines) + "\n"
 
 
-def local_plan(main_ref):
+def comparison_id(result):
+    result.check_returncode()
+    oid = result.stdout.strip()
+    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", oid):
+        raise ValueError(f"git {result.args[1]} did not return a single object ID")
+    return oid
+
+
+def local_comparison(main_ref):
+    common = git("merge-base", main_ref, "HEAD", check=False)
+    if common.returncode == 1 and not common.stderr.strip():
+        raise ValueError("git merge-base found no common ancestor with main; check the clone's history")
+    base = comparison_id(common)
     tree = git("merge-tree", "--write-tree", "--no-messages", main_ref, "HEAD", check=False)
-    if tree.returncode:
+    if tree.returncode == 1:
         return None, None
-    files = [f for f in git("diff", "--name-only", "--no-renames", main_ref, tree.stdout.split()[0]).stdout.splitlines() if f]
-    return files, planner.build(files, "pull_request", planner.load_graph(ROOT / "antt"))
+    diff = git("diff", "--name-only", "--no-renames", main_ref, comparison_id(tree))
+    return base, [f for f in diff.stdout.splitlines() if f]
 
 
 def main(argv):
@@ -139,11 +153,18 @@ def main(argv):
         if main_ref is None:
             print("check: could not fetch main from GitHub, so what your change is compared with is unknown", file=sys.stderr)
             return 2
-        base = git("merge-base", main_ref, "HEAD", check=False).stdout.strip()
-        files, plan = local_plan(main_ref)
-        if not base or plan is None:
+        try:
+            base, files = local_comparison(main_ref)
+        except subprocess.CalledProcessError as e:
+            print(f"check: git {e.cmd[1]} failed (exit {e.returncode}): {e.stderr.strip()}", file=sys.stderr)
+            return 2
+        except (ValueError, OSError) as e:
+            print(f"check: {e}", file=sys.stderr)
+            return 2
+        if files is None:
             print("check: your branch does not merge cleanly into main; merge main into it first", file=sys.stderr)
             return 1
+        plan = planner.build(files, "pull_request", planner.load_graph(ROOT / "antt"))
         upstream = fetch(S.UPSTREAM, "refs/check/upstream")
         if args.plan:
             print(json.dumps({k: v for k, v in plan.items() if k != "areas"}, indent=2))

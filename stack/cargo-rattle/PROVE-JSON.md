@@ -293,6 +293,14 @@ An invalid report stops the run. A valid sibling can still appear in the
 failure diagnostic. A failed bodies step or changed bodies artifact
 invalidates both entries for that invocation.
 
+To summarize one binary, follow its `programs` order once. A caller with
+zero includes can depend on a crate with two identical frames. Count both
+frames for each binary that uses that crate, even when two paths in one
+binary lead to it. Before combining the two kinds of evidence, require
+matching program order, kit inventory and both digests for each paired
+invocation. Keep any unmatched observation separate and mark the gap.
+Neither a missing sibling nor an unobserved kit crate counts as zero.
+
 These counts exclude speculative file prefetch and discarded expansions.
 They contain neither included paths nor file contents. The invocation
 digest does not bind arbitrary external file bytes. `whole_program` stays

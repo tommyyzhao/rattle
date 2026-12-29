@@ -472,14 +472,45 @@ class BodyFiles(JsonBase):
         self.assertFalse(files["whole_program"])
         self.assertIn("std", files["kit_unobserved"])
         self.assertEqual(files["programs"], env["programs"])
+        self.assertEqual(files["kit_unobserved"], env["kit_unobserved"])
+        for name in ("mid", "a", "b", "one", "two"):
+            for key in ("inputs_sha256", "bodies_sha256"):
+                self.assertEqual(files["project"][name][key], env["project"][name][key])
         for root in ("one", "two"):
             self.assertEqual(files["programs"][root].count("mid"), 1)
             self.assertEqual(files["project"][root]["report"]["count"], 0)
+            # Both roots see the same two frames once each, despite two paths through the diamond.
+            frames = [frame for name in files["programs"][root] if name in files["project"]
+                      for frame in files["project"][name]["report"]["frames"]]
+            self.assertEqual(frames, self.sample("mid")["frames"])
         shared = files["project"]["mid"]
         self.assertEqual(shared["report"], self.sample("mid"))
         self.assertEqual(shared["status"], "observed")
-        for key in ("inputs_sha256", "bodies_sha256"):
-            self.assertEqual(shared[key], env["project"]["mid"][key])
+
+    def test_shared_missing_file_report_preserves_only_the_observed_sibling(self):
+        self.pkg = self.package(self.work / "pair", {
+            "mid": ("lib", ["std"], {}), "one": ("bin", ["mid"], {}), "two": ("bin", ["mid"], {})})
+
+        def omit_files(n):
+            self.observe(n)
+            if self.exec.steps()[-1] == "bodies" and self.exec.words(-1, "--crate-name") == ["mid"]:
+                Path(self.exec.words(-1, "--output")[0] + ".files.json").unlink()
+
+        self.exec.after = omit_files
+        status, out, err = self.json("--observe-body-env", "--observe-body-files", "--no-cache")
+        self.assertNotEqual(status, 0, err)
+        end = lines_of(out)[-1]
+        files, env = end["body_files"], end["body_env"]
+        self.assertEqual(files["programs"], env["programs"])
+        for root in ("one", "two"):
+            self.assertEqual(files["programs"][root].count("mid"), 1)
+            # Both binaries ran their own bodies steps before the shared dependency.
+            self.assertEqual(files["project"][root]["status"], "observed")
+            self.assertEqual(files["project"][root]["report"]["count"], 0)
+            self.assertEqual(env["project"][root]["status"], "observed")
+        self.assertEqual(files["project"]["mid"], {"status": "unavailable"})
+        self.assertEqual(env["project"]["mid"]["report"], BodyEnvironment.sample("mid"))
+        self.assertFalse((self.pkg / "target/prove/record.json").exists())
 
     def test_files_only_and_incomplete(self):
         status, out, err = self.json()

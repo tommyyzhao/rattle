@@ -10099,8 +10099,17 @@ class Prove:
                     probe_lib.write_bytes(probe_bytes)
                     probe_argv = _unfold_probe_argv(argv, self.path(probe_lib), probe_out)
                     command = [str(self.compiler.exe)] + probe_argv
+                    # Candidates share a scratch path. Only this run's theorem counts.
+                    probe_out.unlink(missing_ok=True)
                     status, out_text, err_text = _prove_exec(
                         command, cwd, self.env(), "unfolding suggestion for %s" % what)
+                    if status == 0:
+                        try:
+                            info = probe_out.lstat()
+                        except FileNotFoundError:
+                            continue
+                        if not stat.S_ISREG(info.st_mode) or not info.st_size:
+                            continue
                     if _unfold_closed(status, out_text, err_text, function, goal["name"]):
                         entry = {"spec": spec["name"], "module": spec["module"], "text": paste_text}
                         if self.json is not None:
@@ -11989,15 +11998,11 @@ def _unfold_snippet(existing_lib, answer, needs_module, spec):
 
 
 def _unfold_probe_argv(argv, probe_lib_rel, probe_out):
-    """Copy `argv` for an isolated unfold probe: redirects `--output` and `Lib.antt` to scratch files
-    and drops `--then-typing` (a suggestion only needs `theorem`)."""
+    """Redirect the theorem output and Lib.antt. A library's own contracts require --then-typing."""
     words = [str(a) for a in argv]
     out, replaced_lib = [], False
     i = 0
     while i < len(words):
-        if words[i] == "--then-typing":
-            i += 1
-            continue
         if words[i] == "--output" and i + 1 < len(words):
             out += ["--output", str(probe_out)]
             i += 2
@@ -12016,32 +12021,33 @@ def _unfold_probe_argv(argv, probe_lib_rel, probe_out):
 
 
 def _unfold_closed(status, out_text, err_text, function, goal_name):
-    """True only when the probe actually proved `(function, goal_name)`: either status 0 without a
-    no-proof compiler note, or a non-zero exit whose ONLY diagnostics are open-goal blocks and
-    `(function, goal_name)` is no longer among them."""
-    text = (out_text, err_text)
-    if any(_COMPILER_NOTE.match(ln) for t in text for ln in t.splitlines()):
-        return False
+    """Check probe diagnostics. The caller also checks the theorem file on success."""
     if status == 0:
-        return True
-    if status < 0 or status >= 128 or status in (_STEP_LIMIT, _STEP_EDITED):
+        return not any(_COMPILER_NOTE.match(line) or line.startswith(("error:", "error[", "found "))
+                       for stream in (out_text, err_text) for line in stream.splitlines())
+    if status != 1 or out_text:
         return False
-    saw_goal_block = False
-    remaining = set()
-    for chunk in text:
-        blocks, _ = _blocks_of(chunk)
-        for lines in blocks:
-            block = _parse_block(lines)
-            heading = _GOALS_HEAD.match(block["message"])
-            if not heading:
-                return False  # any syntax, import, type or scope error rejects the probe
-            goals = _parse_goals(block["body"], heading.group(1))
-            if not goals:
-                return False
-            saw_goal_block = True
-            for g in goals:
-                remaining.add((heading.group(1), g["name"]))
-    return saw_goal_block and (function, goal_name) not in remaining
+
+    # Sources::render caps the displayed diagnostics but reports the full
+    # error count. A missing goal in a truncated list is inconclusive.
+    blocks, rest = _blocks_of(err_text)
+    count = len(blocks)
+    summary = "found 1 error" if count == 1 else f"found {count} errors"
+    if not count or rest != [summary] or not err_text.rstrip().endswith(summary):
+        return False
+    for lines in blocks:
+        block = _parse_block(lines)
+        heading = _GOALS_HEAD.match(block["message"])
+        if block["severity"] != "error" or not heading:
+            return False
+        if any(_BLOCK_HEAD.match(line) or _COMPILER_NOTE.match(line) for line in lines[1:]):
+            return False
+        goals = _parse_goals(block["body"], heading.group(1))
+        if not goals or len(goals) != sum(line.startswith("goal ") for line in block["body"]):
+            return False
+        if any(not g["text"] or (heading.group(1), g["name"]) == (function, goal_name) for g in goals):
+            return False
+    return True
 
 
 def _scan_foreign(crate):

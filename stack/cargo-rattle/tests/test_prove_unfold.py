@@ -148,12 +148,10 @@ class ProbeExec(Exec):
         accepted = self.accept_spec if isinstance(self.accept_spec, (list, tuple, set)) else (
             [self.accept_spec] if self.accept_spec else [])
         if any(("unfolding %s\n" % spec) in lib_text for spec in accepted):
-            if callable(self.remaining_err):
-                rem = self.remaining_err(lib_text)
-                if rem:
-                    return 1, "", rem
-            elif self.remaining_err:
-                return 1, "", self.remaining_err
+            rem = self.remaining_err(lib_text) if callable(self.remaining_err) else self.remaining_err
+            if rem:
+                count = sum(line.startswith("error: ") for line in rem.splitlines())
+                return 1, "", rem + ("\nfound 1 error\n" if count == 1 else f"\nfound {count} errors\n")
             out_path.parent.mkdir(parents=True, exist_ok=True)
             out_path.write_bytes(b"out")
             return 0, "", ""
@@ -277,12 +275,11 @@ class Suggestions(ProveBase):
 
     def test_probe_syntax_or_import_error_with_other_open_goal_is_never_treated_as_closed(self):
         pkg = self.make_demo()
-        # Includes BOTH a real open-goal block for `other` (missing `dbl-returns`) AND a non-goal
-        # compiler error — `saw_goal_block` is true, so only the non-goal-block guard stops this.
+        # The total matches. One non-goal diagnostic still invalidates the report.
         probe = ProbeExec(
             OPEN_TWO,
             accept_spec="beta_spec",
-            probe_error="error: level parameter `𝓁` is already in scope\n --> proofs/Lib.antt:5:1\n\n" + ONLY_OTHER,
+            probe_error="error: level parameter `𝓁` is already in scope\n --> proofs/Lib.antt:5:1\n\n" + ONLY_OTHER + "\nfound 2 errors\n",
         )
         status, _, err = self.run_with_probe(pkg, probe)
         self.assertEqual(status, 101)
@@ -536,7 +533,34 @@ class Suggestions(ProveBase):
         self.assertNotEqual(suggestion["goal_id"], other["id"])
         self.assertEqual(end["verdict"], "refused")
 
-    def test_library_probe_strips_then_typing(self):
+    def test_truncated_error_report_cannot_support_a_suggestion(self):
+        # Sources::render prints at most 100 diagnostics, then the total count.
+        shown = "\n".join(ONLY_OTHER.replace("`other`", f"`other{i}`") for i in range(100))
+        probe = ProbeExec(OPEN_SINGLE, probe_error=shown + "\nfound 101 errors\n")
+        status, out, _ = self.run_with_probe(self.make_demo(), probe, "--message-format", "json")
+        self.assertEqual(status, 101)
+        self.assertTrue(probe.probes)
+        self.assertEqual([json.loads(line)["reason"] for line in out.splitlines()], ["goal", "prove-finished"])
+        self.assertTrue(cargo_rattle._unfold_closed(1, "", shown + "\nfound 100 errors\n", "dbl", "returns"))
+
+    def test_zero_exit_cannot_reuse_an_earlier_candidates_theorem(self):
+        class MissingOutput(ProbeExec):
+            def __call__(self, command, cwd, env, what):
+                result = super().__call__(command, cwd, env, what)
+                if what.startswith("unfolding suggestion"):
+                    if len(self.probes) == 1:
+                        Path(command[command.index("--output") + 1]).write_bytes(b"stale")
+                        return 1, "", "error: refused\n"
+                    return 0, "", ""
+                return result
+
+        probe = MissingOutput(OPEN_SINGLE)
+        status, out, _ = self.run_with_probe(self.make_demo(), probe, "--message-format", "json")
+        self.assertEqual(status, 101)
+        self.assertGreater(len(probe.probes), 1)
+        self.assertNotIn("unfold-suggestion", out)
+
+    def test_library_probe_preserves_then_typing(self):
         pkg = self.package(self.work / "p_lib", {
             "demo": ("lib", ["std"], {
                 "specs/Lib.antt": SPECS_MULTI,
@@ -551,8 +575,13 @@ class Suggestions(ProveBase):
                               and "_unfold" not in Path(c[c.index("--output") + 1]).parts]
         probe_theorem_calls = [c for c, _ in probe.calls if c[1] == "theorem"
                                and "_unfold" in Path(c[c.index("--output") + 1]).parts]
-        self.assertTrue(real_theorem_calls and "--then-typing" in real_theorem_calls[0])
-        self.assertTrue(probe_theorem_calls and all("--then-typing" not in c for c in probe_theorem_calls))
+        self.assertEqual(len(real_theorem_calls), 1)
+        self.assertIn("--then-typing", real_theorem_calls[0])
+        self.assertTrue(probe_theorem_calls)
+        for command in probe_theorem_calls:
+            self.assertIn("--then-typing", command)
+            self.assertIn("--contracts", command)
+        self.assertNotIn("typing", [c[1] for c, _ in probe.calls])
 
     def test_time_budget_stops_unfolding_and_reports_untried_goals(self):
         pkg = self.make_demo()
@@ -598,8 +627,29 @@ class GoalLinks(unittest.TestCase):
 class Controls(ProveBase):
     """Planted-fault controls proving the tests above catch broken guards."""
 
+    def test_only_complete_goal_reports_support_partial_closure(self):
+        # Two goals in a single diagnostic count as one error.
+        block = ONLY_OTHER + "    goal check : x = x\n"
+        report = block + "\nfound 1 error\n"
+        closed = cargo_rattle._unfold_closed
+        self.assertTrue(closed(1, "", report, "dbl", "returns"))
+        self.assertFalse(closed(1, "", report, "other", "check"))
+        for bad in (block, block + "\nfound 2 errors\n", "extra\n" + report,
+                    report + "error: interrupted\n", report + "found 1 error\n",
+                    report.replace("goal check :", "goal check"),
+                    "error: limit exceeded\n\n" + block + "\nfound 2 errors\n"):
+            with self.subTest(bad=bad):
+                self.assertFalse(closed(1, "", bad, "dbl", "returns"))
+        self.assertFalse(closed(1, "unexpected output", report, "dbl", "returns"))
+        for status in (-11, 2, 3, 4, 137):
+            self.assertFalse(closed(status, "", report, "dbl", "returns"))
+        for bad in ("note: this build checks no proof", "error: broken"):
+            self.assertFalse(closed(0, bad, "", "dbl", "returns"))
+            self.assertFalse(closed(0, "", bad, "dbl", "returns"))
+        self.assertTrue(closed(0, "", "warning: unused\n", "dbl", "returns"))
+
     def test_without_the_error_block_guard_a_syntax_error_would_be_reported_as_closed(self):
-        err = "error: unknown identifier `oops`\n --> proofs/Lib.antt:2:1\n\n" + ONLY_OTHER
+        err = "error: unknown identifier `oops`\n --> proofs/Lib.antt:2:1\n\n" + ONLY_OTHER + "\nfound 2 errors\n"
         self.assertFalse(cargo_rattle._unfold_closed(1, "", err, "dbl", "returns"))
         # Planted fault: skipping non-goal error blocks (`continue` instead of `return False`)
         # leaves `saw_goal_block = True` and `("dbl", "returns") not in remaining`.
@@ -641,6 +691,12 @@ class RealUnfold(unittest.TestCase):
         self.work = Path(self.dir.name)
 
     def test_real_compiler_suggests_working_unfolding_and_leaves_files_untouched(self):
+        self.check_unfolding("main")
+
+    def test_real_library_suggestion_survives_typing(self):
+        self.check_unfolding("lib")
+
+    def check_unfolding(self, root):
         pkg = self.work / "demo"
         write(pkg / "Rattle.json", json.dumps({
             "name": "demo", "version": "0.1.0",
@@ -653,7 +709,7 @@ class RealUnfold(unittest.TestCase):
             "unfoldable pub triple_spec : ℕ → ℕ\n"
             "triple_spec x = x + x + x\n"
         ))
-        write(pkg / "src/main.rt", (
+        write(pkg / f"src/{root}.rt", (
             '#![targets("x86_64-linux")]\n\n'
             "#[total]\n"
             "pub fn dbl(x: u32) -> u32\n"
@@ -662,8 +718,7 @@ class RealUnfold(unittest.TestCase):
             "{\n"
             "    x + x\n"
             "}\n\n"
-            "#[unconfined]\n"
-            "fn main() {}\n"
+            + ("#[unconfined]\nfn main() {}\n" if root == "main" else "")
         ))
         write(pkg / "proofs/Lib.antt", "pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic\n")
         before = snapshot_tree(pkg)

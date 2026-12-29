@@ -63,9 +63,18 @@ append two LF characters before the block. Use the block's UTF-8 bytes as given.
 reuse earlier imports and declarations. This list describes the checked context, which may
 include more than the minimum needed. An empty list means no earlier blocks were used.
 Older producers can omit the field, in which case the prerequisites are unknown.
-On this line, `provenance.probe` is `exit_zero` when the probe succeeded or `remaining_goals_text`
-when the probe failed with other open goals and the target disappeared from the parsed diagnostics.
-Neither changes the original run's verdict.
+The `provenance.probe` field distinguishes two kinds of evidence.
+
+- `exit_zero` requires a successful theorem step with a fresh, nonempty theorem file.
+- `remaining_goals_text` means the step still failed, but the target declaration and goal
+  were absent from a report containing only other open goals. The reported error count
+  must match the number of diagnostic blocks. One block can list several goals.
+  A missing count or a truncated report prevents this suggestion.
+
+For a library the probe preserves `--then-typing` when checking its own contracts.
+The probe does not run the subsequent typing step. Apply the suggestion and run
+`cargo rattle prove` again to check the whole change. Neither kind of suggestion
+changes the original run's verdict.
 The driver omits a suggestion if the crate, declaration and goal name do not identify exactly
 one goal in the current compiler step. Omitted blocks do not enter later JSON probes.
 Goal IDs remain unique across the whole run.

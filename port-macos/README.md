@@ -305,9 +305,9 @@ current limits of the command-line report, see
   ```sh
   receipts=$(mktemp -d)
   for shard in 0 1 2; do
-    python3 check-o3.py first_programs "$shard/3" --record "$receipts" || exit 1
+    python3 check-o3.py first_programs "$shard/3" --source-tree --record "$receipts" || exit 1
   done
-  python3 check-o3.py first_programs --verify "$receipts" 3
+  python3 check-o3.py first_programs --source-tree --verify "$receipts" 3
   ```
 
   Verification recomputes the sorted round-robin assignments and checks the
@@ -317,9 +317,10 @@ current limits of the command-line report, see
   when present, and the signals fixture's expected output, when selected,
   are also hashed. An empty shard, skip, difference,
   duplicate receipt or changed plan fails. Diagnostic `--allow-skipped` runs
-  cannot record results. Use a clean, stable checkout. This check assumes
-  trusted workers and does not snapshot transitive inputs, prove correctness
-  or detect reuse of a complete prior run with identical inputs.
+  cannot record results. The optional `--source-tree` flag also binds the
+  directories described below. Supply it on every shard and during verification.
+  This check assumes trusted workers and a stable checkout. It cannot prove
+  correctness or detect reuse of a complete prior run with identical inputs.
   Run `python3 test-o3-shards.py` for the accounting tests.
 - `samples-mac.sh` compares the programs in `tests/first_programs` with their expected output.
 - `python3 differ.py [SUBSTRING]` compares the macOS and Linux builds from
@@ -342,8 +343,8 @@ current limits of the command-line report, see
   to select every discovered root.
 
   ```sh
-  python3 differ.py first_programs --inventory selection.json
-  python3 differ.py first_programs --expect selection.json --record comparison.json
+  python3 differ.py first_programs --source-tree --inventory selection.json
+  python3 differ.py first_programs --source-tree --expect selection.json --record comparison.json
   ```
 
   The inventory lists each relative root, source SHA-256 and execution
@@ -359,10 +360,30 @@ current limits of the command-line report, see
   across targets, whose executable bytes normally differ. A report can
   contain `different` or `skipped` rows. Require exit zero and all rows
   `same` before counting a successful comparison. A runner failure or
-  changed selection can leave no report. The inventory covers root files
-  and the named fixtures only. Keep imported modules, libraries, tools
-  and environment fixed separately. This check assumes a stable checkout
-  and cannot detect an edit restored between reads.
+  changed selection can leave no report.
+
+  **Source directories for both runners.** Without `--source-tree`,
+  version 1 selects program roots and the named fixtures. The flag opts
+  into version 2 selections and reports or shard receipts. Mixing modes
+  fails verification. Each scan includes the entire test tree, the
+  checkout's `rattle/third_party`, and the effective `library`, `logic`
+  and generated `build` directories. For `differ.py` these are under
+  `build/tree`. For `check-o3.py` the latter three come from the ARM64
+  overlay in `build/arm64/rattle`. Use a complete checkout and keep
+  reports and other outputs outside these directories. An unrelated file
+  added anywhere in them changes the inventory even with a substring filter.
+
+  The `rattle.source-tree.v1` object gives one SHA-256 per directory.
+  It covers sorted entry names, file bytes, link targets and their contents.
+  Relative links retain their spelling. Absolute links are expressed
+  relative to the checkout, so recreate them when moving a build.
+  The scan refuses missing, cyclic or external links, links through a
+  symlinked parent, special files and ambiguous case-folded names.
+  It rereads the trees before and after a recorded run. File timestamps
+  and permissions do not participate. Keep inputs stable throughout.
+  An edit restored between scans can escape detection. This directory
+  inventory cannot account for arbitrary reads elsewhere, prove which
+  files built a precompiled library or identify the execution environment.
 - `prover-mac.sh` runs the prover's own tests, in `tests/prover`.
 - `bash elf.sh build/rattle` uses the separate ELF-producing compiler and
   source tree from `build.sh`. It checks the x86-64 ELF headers of all the

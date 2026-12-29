@@ -5,8 +5,9 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
-from o3_shards import assigned, canonical, plan, record, verify
+from o3_shards import assigned, canonical, digest, plan, record, verify
 
 
 class Coverage(unittest.TestCase):
@@ -74,6 +75,33 @@ class Coverage(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify(self.folder, self.run)
             (self.folder / "1.json").unlink()
+
+    def test_source_tree_receipts_bind_modules_and_overlay(self):
+        repo = self.folder.resolve()
+        port = repo / "port-macos"
+        tree = port / "build/arm64/rattle"
+        tests = repo / "rattle/tests"
+        for path in (tests, repo / "rattle/third_party", tree / "library", tree / "logic", tree / "build"):
+            path.mkdir(parents=True)
+        main = tests / "main.rt"
+        main.write_text("fn main() {}")
+        folder = repo / "receipts"
+
+        def current(enabled=True):
+            # Stand in for the absent compiler and artifacts only.
+            with patch("o3_shards.digest", side_effect=lambda p: digest(p) if p.exists() else "tool"), \
+                    patch("o3_shards.subprocess.check_output", return_value="rev"):
+                return plan(port, tests, [main], "", 1, source_tree=enabled)
+
+        record(folder, current(), 0, [("main.rt", "same")])
+        verify(folder, current())
+        with self.assertRaises(ValueError):
+            verify(folder, current(False))
+        for path in (tests / "helper.rt", tree / "library/extra.rt", tree / "build/generated.rt"):
+            path.write_text("changed")
+            with self.assertRaises(ValueError):
+                verify(folder, current())
+            path.unlink()
 
 
 if __name__ == "__main__":

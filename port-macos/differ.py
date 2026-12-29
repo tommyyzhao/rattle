@@ -16,7 +16,7 @@ import tempfile
 from check_elf import check_elf
 from differ_run import read, run, summary
 from edge_outcome import outcome
-from o3_shards import canonical, digest
+from o3_shards import canonical, digest, source_snapshot
 
 P = Path(__file__).resolve().parent
 TREE = P / "build/tree"
@@ -36,7 +36,7 @@ def discover(want):
                 yield root
 
 
-def inventory(roots):
+def inventory(roots, *, source_tree=False):
     """Portable case identities, independent of the local executable names."""
     programs = {}
     for root in sorted(roots):
@@ -51,6 +51,9 @@ def inventory(roots):
         programs[root] = case
     if not programs:
         sys.exit("no matching test programs")
+    if source_tree:
+        return {"schema": "rattle.differ-selection.v2", "programs": programs,
+                "sources": source_snapshot(P.parent, TREE, TREE / "tests")}
     return {"schema": "rattle.differ-selection.v1", "programs": programs}
 
 
@@ -107,8 +110,8 @@ def describe(result):
     return f"{status} stdout={result.stdout[-150:]!r} stderr={result.stderr[-200:]!r}"
 
 
-def compare(roots, out, *, expect=None, record=None, want=None):
-    selected = inventory(roots)
+def compare(roots, out, *, expect=None, record=None, want=None, source_tree=False):
+    selected = inventory(roots, source_tree=source_tree)
     selection = canonical(selected)
     if expect is not None and expect.read_bytes() != selection:
         raise ValueError("test selection differs from the reviewed inventory")
@@ -156,10 +159,11 @@ def compare(roots, out, *, expect=None, record=None, want=None):
             different += 1
             print(f"DIFF  {name} {names[name]}: mac {describe(mac[name])} x86 {describe(x86)}")
     final = discover(want) if want is not None else selected["programs"]
-    if inventory(final) != selected:
+    if inventory(final, source_tree=source_tree) != selected:
         raise ValueError("test selection changed during comparison")
     if record is not None:
-        write_new(record, {"schema": "rattle.differ.v1", "selection_sha256": selection_hash,
+        write_new(record, {"schema": "rattle.differ.v2" if source_tree else "rattle.differ.v1",
+                           "selection_sha256": selection_hash,
                            "matched_expectation": expect is not None,
                            "selection": selected, "results": rows})
     if not cases:
@@ -175,15 +179,17 @@ def main():
     parser.add_argument("--inventory", type=Path, help="write a new selection file without running programs")
     parser.add_argument("--expect", type=Path, help="require the exact reviewed selection before compiling")
     parser.add_argument("--record", type=Path, help="write a new per-program comparison report")
+    parser.add_argument("--source-tree", action="store_true", help="include source directory hashes in the selection")
     args = parser.parse_args()
     selected = sorted(discover(args.substring))
     if args.inventory is not None:
         if args.expect is not None or args.record is not None:
             parser.error("--inventory cannot be combined with --expect or --record")
-        write_new(args.inventory, inventory(selected))
+        write_new(args.inventory, inventory(selected, source_tree=args.source_tree))
         return 0
     with tempfile.TemporaryDirectory(prefix="differ-", dir=P / "build") as folder:
-        return compare(selected, Path(folder), expect=args.expect, record=args.record, want=args.substring)
+        return compare(selected, Path(folder), expect=args.expect, record=args.record, want=args.substring,
+                       source_tree=args.source_tree)
 
 
 if __name__ == "__main__":

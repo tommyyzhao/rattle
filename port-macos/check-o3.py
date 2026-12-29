@@ -10,6 +10,7 @@ from signal_test import run_signals
 here = os.path.dirname(os.path.realpath(__file__)); tests = os.path.realpath(f"{here}/../rattle/tests")
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--allow-skipped", action="store_true")
+parser.add_argument("--source-tree", action="store_true", help="bind shard receipts to the complete source directories")
 mode = parser.add_mutually_exclusive_group()
 mode.add_argument("--record", type=Path, metavar="DIR")
 mode.add_argument("--verify", nargs=2, metavar=("DIR", "COUNT"))
@@ -18,6 +19,8 @@ args = parser.parse_intermixed_args()
 allow_skipped = args.allow_skipped
 if (args.record or args.verify) and allow_skipped:
     parser.error("diagnostic runs cannot record or verify shards")
+if args.source_tree and not (args.record or args.verify):
+    parser.error("--source-tree requires --record or --verify")
 selectors = [a for a in args.filters if re.fullmatch(r"\d+/\d+", a)]
 substrings = [a for a in args.filters if a not in selectors]
 if len(selectors) > 1 or (args.verify and selectors) or len(substrings) > 1:
@@ -40,7 +43,7 @@ if not roots:
 
 
 def current_plan(count):
-    return o3_shards.plan(Path(here), tests, inventory, want, count)
+    return o3_shards.plan(Path(here), tests, inventory, want, count, source_tree=args.source_tree)
 
 
 if args.verify:

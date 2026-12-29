@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Exercise process results and suite accounting without needing Docker or a compiler."""
 import json
+import os
 from pathlib import Path
 import signal
 import subprocess
@@ -17,6 +18,125 @@ from differ_run import Result, read, run
 
 def python(code, **options):
     return run([sys.executable, "-c", code], **options)
+
+
+class SourceTree(unittest.TestCase):
+    root = "tests/example/main.rt"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name).resolve()
+        self.port = self.layout("original")
+        self.tests = self.port.parent / "rattle/tests"
+        self.module = self.tests / "example/helper.rt"
+        for name, value in (("P", self.port), ("TREE", self.port / "build/tree")):
+            change = patch.object(differ, name, value)
+            change.start()
+            self.addCleanup(change.stop)
+
+    def layout(self, name):
+        port = self.folder / name / "port-macos"
+        tree = port / "build/tree"
+        tree.mkdir(parents=True)
+        sources = port.parent / "rattle"
+        for role in ("tests", "library", "logic", "third_party"):
+            (sources / role).mkdir(parents=True)
+        for role in ("tests", "library", "logic"):
+            (tree / role).symlink_to(port / "../rattle" / role)
+        (tree / "build").mkdir()
+        (sources / "third_party/main.rt").write_text("mod helper;\nfn main() {}\n")
+        (sources / "tests/example").mkdir()
+        (sources / self.root).symlink_to("../../third_party/main.rt")
+        (sources / "tests/example/helper.rt").write_bytes(b"before")
+        return port
+
+    def selected(self):
+        return differ.inventory([self.root], source_tree=True)
+
+    def test_relocation_aliases_and_directory_entries(self):
+        original = self.selected()
+        moved = self.layout("moved")
+        with patch.object(differ, "P", moved), patch.object(differ, "TREE", moved / "build/tree"):
+            self.assertEqual(self.selected(), original)
+        main = self.tests / "example/main.rt"
+        content = main.read_bytes()
+        main.unlink()
+        main.write_bytes(content)
+        self.assertEqual(self.selected()["programs"], original["programs"])
+        self.assertNotEqual(self.selected(), original)
+        previous = self.selected()
+        for role in ("library", "logic", "build"):
+            (differ.TREE / role / "extra").write_bytes(b"")
+            changed = self.selected()
+            self.assertNotEqual(previous, changed)
+            previous = changed
+
+    def test_import_drift_refused_before_compilation(self):
+        before = differ.inventory([self.root])
+        review = self.folder / "review"
+        differ.write_new(review, self.selected())
+        stamp = self.module.stat()
+        self.module.write_bytes(b"after!")
+        os.utime(self.module, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        self.assertEqual(before, differ.inventory([self.root]))
+        with patch.object(differ, "compile_pair") as compiler:
+            for enabled in (True, False):
+                with self.assertRaisesRegex(ValueError, "reviewed inventory"):
+                    differ.compare([self.root], self.folder, source_tree=enabled, expect=review)
+            compiler.assert_not_called()
+
+    def test_import_drift_during_comparison_prevents_publication(self):
+        def change(*args):
+            self.module.write_bytes(b"after!")
+            return "skipped"
+
+        report = self.folder / "report"
+        with patch.object(differ, "compile_pair", change):
+            with self.assertRaisesRegex(ValueError, "changed during comparison"):
+                differ.compare([self.root], self.folder, source_tree=True, record=report)
+        self.assertFalse(report.exists())
+
+    def test_bad_links_and_special_files(self):
+        link = self.tests / "extra"
+        outside = self.folder / "outside"
+        outside.touch()
+        for target in ("missing", "extra", ".", outside, "../../outside"):
+            with self.subTest(target=target):
+                link.symlink_to(target)
+                with self.assertRaises((OSError, ValueError)):
+                    self.selected()
+                link.unlink()
+        os.mkfifo(link)
+        with self.assertRaisesRegex(ValueError, "unsupported"):
+            self.selected()
+
+    def test_source_alias_and_cycle(self):
+        alias = self.tests / "alias"
+        alias.symlink_to("example")
+        previous = self.selected()
+        (alias / "helper.rt").write_bytes(b"after!")
+        self.assertNotEqual(previous, self.selected())
+        (self.tests / "example/back").symlink_to("../alias")
+        with self.assertRaisesRegex(ValueError, "cycle"):
+            self.selected()
+
+    def test_different_discovery_tree(self):
+        link = differ.TREE / "tests"
+        link.unlink()
+        link.mkdir()
+        (link / "example").mkdir()
+        (link / "example/main.rt").write_text("fn main() {}")
+        with self.assertRaisesRegex(ValueError, "different directories"):
+            self.selected()
+
+    def test_ambiguous_case(self):
+        alias = self.tests / "EXAMPLE"
+        if alias.exists():
+            self.skipTest("case-insensitive filesystem")
+        alias.mkdir()
+        with self.assertRaisesRegex(ValueError, "ambiguous"):
+            self.selected()
 
 
 class Differential(unittest.TestCase):

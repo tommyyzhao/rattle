@@ -267,6 +267,15 @@ current limits of the command-line report, see
   writes one byte per line. Zero means above the limit, one means at or
   below it, and two means a zero denominator or a limit over one million.
   Both Rattle builds are unproved. This is an execution test only.
+- `python3 test-fields.py` checks the [field decoder](examples/rate/fields.rs)
+  on Apple Silicon. A signed adjustment must lie between a narrow floor
+  and a signed 64-bit ceiling. An unsigned counter must fit both a narrow
+  allowance and a 64-bit remaining budget. Each narrow value uses the
+  low 8, 16, 32 or 64 bits of a decimal wire word. The test exercises
+  each 8-bit comparison exhaustively, then checks wider boundaries and
+  random words. Both Rattle generators and rustc must agree with Python
+  on all 313,308 results. The shared Rust-dialect fixture tests execution
+  only. It does not prove a guard or guarantee calls survive optimization.
 - On Apple Silicon, `python3 test-ffi.py` uses the native compiler in
   `build/rattle-a64`, rustc with edition 2024 and Apple Clang. It compiles
   the same caller with rustc and Rattle against a shared C library. The

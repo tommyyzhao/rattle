@@ -887,6 +887,58 @@ class StepSettings(JsonBase):
         self.assertCountEqual([s["crate"] for s in steps if s["command"] == "bodies"], ["first", "second", "shared"])
         self.assertCountEqual([s["crate"] for s in steps if s["command"] == "verdict"], ["first", "second"])
 
+    def test_diamond_steps_and_each_programs_verdict_inputs(self):
+        crates = {
+            "alpha": ("bin", ["top"], {}), "beta": ("bin", ["top"], {}),
+            "top": ("lib", ["mid", "side"], {}), "mid": ("lib", ["leaf"], {}),
+            "side": ("lib", ["leaf"], {}), "leaf": ("lib", ["std"], {}),
+            "spare": ("lib", ["std"], {}),
+        }
+        kit = ["core", "os", "access", "global", "alloc", "heap", "std"]
+        shared = ["leaf", "mid", "side", "top"]
+        # Select roots independently of the driver. A self-consistent trace can omit a whole crate.
+        for label, flags, early, programs in [
+            ("all", [], shared + ["alpha", "beta", "spare"], ["alpha", "beta"]),
+            ("one", ["--bin", "alpha"], shared + ["alpha"], ["alpha"]),
+            ("libs", ["--lib"], ["leaf", "mid", "side", "spare", "top"], []),
+            ("refusal", [], shared + ["alpha", "beta", "spare"], ["alpha", "beta"]),
+        ]:
+            with self.subTest(label=label):
+                expected = []
+                for name in early:
+                    phases = (["interface", "bodies", "tests", "theorem"] if name in programs else
+                              ["interface", "tests", "contracts", "theorem", "typing"])
+                    expected.extend((name, phase) for phase in phases)
+                if programs:
+                    expected.extend((name, "bodies") for name in shared)
+                    expected.extend((name, "verdict") for name in programs)
+                self.exec.calls.clear()
+                self.exec.fail_at = None
+                if label == "refusal":
+                    expected = expected[:expected.index(("mid", "bodies")) + 1]
+                    self.exec.fail_at = len(expected)
+                pkg = self.package(self.work / label, crates)
+                code, out, err = self.prove(pkg, "--message-format", "json", "--diagnostic-context", *flags)
+                self.assertEqual(code, 101 if label == "refusal" else 0, err)
+                end = lines_of(out)[-1]
+                steps = end["step_settings"]["steps"]
+                self.assertEqual([(s["crate"], s["command"], s["tests"]) for s in steps],
+                                 [(name, "theorem" if phase == "tests" else phase, phase == "tests")
+                                  for name, phase in expected])
+                self.assertEqual(len(steps), len(self.exec.calls))
+                if label == "refusal":
+                    self.assertEqual((end["verdict"], steps[-1]["state"]), ("refused", "returned"))
+                for i, (name, phase) in enumerate(expected):
+                    args = self.exec.calls[i][0]
+                    self.assertEqual(self.exec.words(i, "--crate-name"), [name])
+                    self.assertEqual((args[1], "--tests" in args), (steps[i]["command"], steps[i]["tests"]))
+                    if phase == "verdict":
+                        self.assertEqual([Path(w).name for w in self.exec.words(i, "--bodies")],
+                                         [c + ".rtb" for c in kit + shared + [name]])
+                        self.assertEqual([Path(w).name for w in args if w.endswith((".theorem", ".typing"))],
+                                         [c + ".theorem" for c in kit] + [c + ".typing" for c in shared]
+                                         + [name + ".theorem"])
+
     def test_nonzero_return_and_missing_output_cannot_count_as_completed(self):
         for status in (0, 1):
             self.exec.calls.clear()

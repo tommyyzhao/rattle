@@ -55,20 +55,31 @@ def stamp(it):
     return (it.st_dev, it.st_ino, it.st_size, it.st_mtime_ns, it.st_ctime_ns)
 
 class Sources:
-    """Share only the initial scans of one crate's parallel steps."""
+    """Keep the first source snapshot across a crate's parallel steps and link."""
     def __init__(self):
         self.lock = Lock()
         self.snapshot = None
+        self.changed = False
+
+    @staticmethod
+    def scan(path):
+        files = sorted(os.path.join(at, f) for at, _, names in os.walk(path) for f in names)
+        return [(f, stamp(os.stat(f))) for f in files]
 
     def digest(self, path):
         with self.lock:
-            files = sorted(os.path.join(at, f) for at, _, names in os.walk(path) for f in names)
-            snapshot = [(f, stamp(os.stat(f))) for f in files]
+            snapshot = self.scan(path)
             if snapshot != self.snapshot:
-                rows = [(os.path.relpath(f, path), file_hash(f)) for f in files]
+                if self.snapshot is not None:
+                    self.changed = True
+                rows = [(os.path.relpath(f, path), file_hash(f)) for f, _ in snapshot]
                 self.value = hashlib.sha256(repr(rows).encode()).hexdigest()
+                self.path = path
                 self.snapshot = snapshot
             return self.value
+
+    def unchanged(self):
+        return not self.changed and self.snapshot is not None and self.scan(self.path) == self.snapshot
 
 # Only this invocation shares digests. In particular, an output verified by
 # its producer is usually an input to several later steps.
@@ -103,33 +114,54 @@ def run(name, step, *options, codegen=None, sources=None):
         files = [digest for p in reads if (digest := input_hash(p, optional=True, sources=scan)) is not None]
         return hashlib.sha256(repr([words, input_hash(compiler), files]).encode()).hexdigest()
     def outputs(): return "".join("\n" + input_hash(f, refresh=True) for f in made)
+    def changed(what):
+        print(f"{name} {step}: inputs changed during build ({what}), retry", file=sys.stderr)
+        failed.append((name, step))
+    def check_sources():
+        # A source may have changed after its last compile, including on
+        # a cache hit. Do this after workers finish, before publishing.
+        for crate, scan in source_sets.items():
+            if not scan.unchanged():
+                changed(crate)
+                return False
+        if input_hash(compiler) != compiler_hash:
+            changed("compiler")
+            return False
+        return True
     before = inputs(sources)
-    if all(map(os.path.isfile, [key, *made])) and not any(os.path.islink(f) for f in made) and open(key).read() == before + outputs(): return
+    if all(map(os.path.isfile, [key, *made])) and not any(os.path.islink(f) for f in made) and open(key).read() == before + outputs():
+        if step == "link": check_sources()
+        return
     # Without its key first, so that a run which stops here leaves nothing that the next one would keep.
     if os.path.exists(key): os.remove(key)
     ran.append(to)
     def compile_step(output, *extra):
-        return subprocess.run([compiler, step, "--library-crates", "core,os,access,heap,global,alloc,std",
+        result = subprocess.run([compiler, step, "--library-crates", "core,os,access,heap,global,alloc,std",
             "--crate-name", name, "--output", output, *target, *options, *extra], cwd=tree, capture_output=True, text=True)
+        if result.returncode or result.stderr.strip():
+            print(f"{name} {step}: exit {result.returncode}\n{result.stderr[-2000:]}", flush=True)
+        if result.returncode:
+            failed.append((name, step))
+            return False
+        # Re-read source bytes independently of the initial shared scan.
+        if inputs() != before:
+            changed("step inputs")
+            return False
+        return True
     if codegen:
         # A compiler failure must leave both installed interfaces intact.
         # If interrupted between renames, the missing key forces a retry.
         with tempfile.TemporaryDirectory(dir=out) as stage:
             interface, rtc = f"{stage}/{name}.interface", f"{stage}/{name}.rtc"
-            result = compile_step(interface, "--codegen-output", rtc)
-            if not result.returncode:
-                os.replace(interface, to)
-                os.replace(rtc, codegen)
-    else:
-        result = compile_step(to)
-    if result.returncode or result.stderr.strip():
-        print(f"{name} {step}: exit {result.returncode}\n{result.stderr[-2000:]}", flush=True)
-    if result.returncode: failed.append((name, step)); return
+            if not compile_step(interface, "--codegen-output", rtc): return
+            os.replace(interface, to)
+            os.replace(rtc, codegen)
+    elif not compile_step(to):
+        return
     if step == "link":
+        if not check_sources(): return
         os.chmod(to, 0o755)
         os.replace(to, made[0])
-    # Always read source bytes afresh after compiling, even if the initial scan was shared.
-    if inputs() != before: return
     with open(key, "w") as file: file.write(before + outputs())
 
 def interfaces(name):
@@ -148,11 +180,12 @@ def after(name, steps, sources):
             sources=sources, codegen=f"{out}/{name}.codegen-interface" if step == "interface" and writes_both else None)
 
 started = time.time()
-input_hash(compiler)  # Avoid racing to hash the same compiler on the first two workers.
+compiler_hash = input_hash(compiler)
+source_sets = {name: Sources() for name in order}
 with ThreadPoolExecutor(jobs) as pool:
     objects = []
     for name in order:
-        sources = Sources()
+        sources = source_sets[name]
         done[name] = [pool.submit(after, name, [step], sources) for step in ("interface", *([] if writes_both else ["codegen-interface"]))]
         objects.append(pool.submit(after, name, ["bodies" if optimized else "object"], sources))
     for f in objects: f.result()

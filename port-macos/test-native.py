@@ -18,6 +18,8 @@ if step == "link":
     to.write_bytes(b"partial")
     if os.getenv("BREAK_LINK"): sys.exit(1)
     to.write_bytes(Path(args[-1]).read_bytes())
+    if os.getenv("EDIT_LINK_INPUT"):
+        Path(args[-1]).write_bytes(b"other")
 elif step == "interface":
     source = Path(args[args.index("--codegen-output") - 1])
     to.write_bytes(source.read_bytes())
@@ -39,6 +41,8 @@ else:
         old = source.stat()
         source.write_bytes(b"other")
         os.utime(source, ns=(old.st_atime_ns, old.st_mtime_ns))
+if step == os.getenv("LATE_EDIT"):
+    Path("src/main.rt").write_bytes(b"other")
 '''
 
 class Cache(unittest.TestCase):
@@ -64,6 +68,7 @@ class Cache(unittest.TestCase):
         else:
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn(f", {steps} steps,", result.stdout)
+        return result
 
     def test_failed_second_interface_write(self):
         self.build(4)
@@ -116,21 +121,60 @@ class Cache(unittest.TestCase):
     def test_body_changed_during_object(self):
         # The object saw the original bytes. A concurrent same-size edit
         # with restored mtime must still prevent publication of its key.
-        self.build(4, EDIT_BODY="yes")
+        result = self.build(EDIT_BODY="yes")
+        self.assertIn("inputs changed", result.stderr)
         self.assertFalse((self.root / "out/example.object.key").exists())
-        self.build(2)
+        self.assertFalse(self.exe.exists())
+        self.build(3)
         self.assertEqual(self.exe.read_text(), "first")
         self.build(0)
 
     def test_source_replaced_between_steps(self):
         # With one worker, interface reads "first" and bodies reads "other".
         # The replacement has the same length and modification time.
-        self.build(4, EDIT_SOURCE="yes")
+        result = self.build(EDIT_SOURCE="yes")
+        self.assertIn("inputs changed", result.stderr)
         self.assertFalse((self.root / "out/example.interface.key").exists())
-        self.assertEqual((self.root / "out/example.interface").read_text(), "first")
-        self.assertEqual(self.exe.read_text(), "other")
-        self.build(1)
+        self.assertFalse(self.exe.exists())
+        self.build(4)
         self.assertEqual((self.root / "out/example.interface").read_text(), "other")
+        self.assertEqual(self.exe.read_text(), "other")
+        self.build(0)
+
+    def test_edit_after_source_steps(self):
+        for step in ("object", "link"):
+            with self.subTest(step=step):
+                self.src.write_text("first")
+                self.build(4)
+                self.src.write_text("again")
+                result = self.build(LATE_EDIT=step)
+                self.assertIn("inputs changed", result.stderr)
+                self.assertEqual(self.exe.read_text(), "first")
+                self.assertFalse((self.exe.parent / "example.link.key").exists())
+                self.build(4)
+                self.assertEqual(self.exe.read_text(), "other")
+                self.build(0)
+
+    def test_object_changed_inside_link(self):
+        self.build(4)
+        self.src.write_text("again")
+        result = self.build(EDIT_LINK_INPUT="yes")
+        self.assertIn("inputs changed", result.stderr)
+        self.assertEqual(self.exe.read_text(), "first")
+        self.assertFalse((self.exe.parent / "example.link.key").exists())
+        self.build(2)
+        self.assertEqual(self.exe.read_text(), "again")
+        self.build(0)
+
+    def test_edit_before_cached_link(self):
+        self.build(4)
+        # Rebuild the same object bytes, so the link itself is a cache hit.
+        (self.exe.parent / "example.object.key").unlink()
+        result = self.build(LATE_EDIT="object")
+        self.assertIn("inputs changed", result.stderr)
+        self.assertEqual(self.exe.read_text(), "first")
+        self.build(4)
+        self.assertEqual(self.exe.read_text(), "other")
         self.build(0)
 
     def test_restored_body(self):

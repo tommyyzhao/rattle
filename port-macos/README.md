@@ -105,6 +105,12 @@ image, damaged executable or interrupted link forces a new link.
 Each invocation hashes the outputs it validates or writes. Later steps can
 reuse those digests while the file identity, size, modification time and
 change time match. The next invocation validates the bytes again.
+If the driver detects an input change during compilation, it fails the
+build. It checks each crate's source file list and file metadata again
+before installing or accepting a cached executable. Retry once edits
+have stopped. Keep build outputs outside crate source directories.
+For release builds use an immutable checkout and a private output
+directory. The checks cannot prevent an edit after the final scan.
 Run `python3 test-native.py` for the cache regression tests.
 
 Run `./compile.sh --incremental example.rt build/example` to build once and

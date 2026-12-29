@@ -1595,6 +1595,45 @@ fn proof_inputs_track_creation_and_removal_even_after_close() {
     assert!(workspace.proof_inputs().is_err());
 }
 
+#[test]
+fn proof_publication_reuses_saved_text_only_after_checking_every_byte() {
+    let folder = Folder::new(&[]);
+    let mut workspace = Workspace::default();
+    workspace.root = folder.0.clone();
+    let path = folder.0.join("lib.rt");
+    let mut text = vec![b' '; 65537];
+    fs::write(&path, &text).unwrap();
+    workspace.open.insert(path.clone(), crate::workspace::Open {
+        uri: folder.uri("lib.rt"),
+        version: Value::Null,
+        source: std::rc::Rc::new(Source::new("unsaved".to_owned())),
+    });
+    let inputs = workspace.proof_inputs().unwrap();
+    let saved = inputs[&path].as_ref().unwrap();
+    assert!(workspace.unchanged(&inputs));
+    assert_eq!(workspace.source(&path).unwrap().text, "unsaved");
+    workspace.open.clear();
+    assert!(workspace.unchanged(&inputs));
+    assert!(std::rc::Rc::ptr_eq(&workspace.source(&path).unwrap(), saved));
+    for index in [0, 65535, 65536] {
+        text[index] = b'x';
+        fs::write(&path, &text).unwrap();
+        assert!(!workspace.unchanged(&inputs));
+        assert_eq!(workspace.source(&path).unwrap().text.as_bytes(), text);
+        text[index] = b' ';
+    }
+    fs::write(&path, &text[..65536]).unwrap();
+    assert!(!workspace.unchanged(&inputs));
+    text.push(b' ');
+    fs::write(&path, &text).unwrap();
+    assert!(!workspace.unchanged(&inputs));
+    text.pop();
+    text[65536] = 0xff;
+    fs::write(&path, &text).unwrap();
+    assert!(!workspace.unchanged(&inputs));
+    assert!(workspace.source(&path).is_none());
+}
+
 #[cfg(unix)]
 #[test]
 fn proof_ranges_distinguish_same_named_files_and_mixed_unicode() {

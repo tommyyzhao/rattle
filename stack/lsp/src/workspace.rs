@@ -6,7 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::{self, ErrorKind};
+use std::io::{self, ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::SystemTime;
@@ -106,10 +106,33 @@ impl Workspace {
 
     /// Check the original paths even if the user closed a buffer during the run.
     pub fn unchanged(&mut self, inputs: &SavedInputs) -> bool {
+        let mut buffer = [0; 64 * 1024];
         inputs.iter().all(|(path, before)| {
-            self.holds(path) && self.proof_source(path).is_ok_and(|now| {
-                now.as_ref().map(|s| &s.text) == before.as_ref().map(|s| &s.text)
-            })
+            self.read.remove(path);
+            if !self.holds(path) {
+                return false;
+            }
+            let Some(saved) = before else {
+                return matches!(path.try_exists(), Ok(false));
+            };
+            // A timestamp cannot certify equality. Compare with the saved bytes
+            // directly, so a dirty or closed buffer needs no second parse.
+            let Ok(about) = fs::metadata(path) else { return false };
+            if !about.is_file() || about.len() > MAX_FILE || about.len() != saved.text.len() as u64 {
+                return false;
+            }
+            let Ok(mut file) = fs::File::open(path) else { return false };
+            for chunk in saved.text.as_bytes().chunks(buffer.len()) {
+                let part = &mut buffer[..chunk.len()];
+                if file.read_exact(part).is_err() || part != chunk {
+                    return false;
+                }
+            }
+            if !matches!(file.read(&mut buffer[..1]), Ok(0)) {
+                return false;
+            }
+            self.read.insert(path.clone(), ((about.modified().ok(), about.len()), Rc::clone(saved)));
+            true
         })
     }
 

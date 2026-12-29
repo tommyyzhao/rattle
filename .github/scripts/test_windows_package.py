@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Tests of windows_package.py: the package it lays out, what its check refuses, and the sources it copies for the DLL."""
 import contextlib
+import hashlib
 import io
 import os
 import sys
@@ -18,11 +19,14 @@ COMMIT = "0123456789abcdef0123456789abcdef01234567"
 
 
 def fake_build(folder):
-    """What bootstrap/windows.sh writes: two programs and the 28 files of std/ under their first names."""
+    """What bootstrap/windows.sh writes: two programs, the library artifacts and their trait contracts."""
     folder = Path(folder)
     (folder / "std").mkdir(parents=True)
     (folder / "rattle.exe").write_bytes(b"MZ rattle")
     (folder / "rattle_host.dll").write_bytes(b"MZ host")
+    (folder / "std/contracts.jsonl").write_bytes(
+        b'{"version":1,"reason":"function","owner":{"kind":"trait"},"path":"core::Trait::windows",'
+        b'"parameters":[],"clauses_complete":true,"clauses":[]}\n')
     for crate in wp.CRATES:
         for old, _ in wp.STD_NAMES:
             (folder / "std" / f"{crate}.{old}").write_bytes(f"{crate} {old}".encode())
@@ -88,6 +92,21 @@ def rewrite(zip_path, change):
             z.writestr(name, data)
 
 
+def rewrite_with_sums(archive, name, data):
+    """Keep the manifest consistent so only the check on the file itself can fail."""
+    def change(members):
+        path = f"{wp.NAME}/{name}"
+        if data is None:
+            members.pop(path, None)
+        else:
+            members[path] = data
+        sums = f"{wp.NAME}/SHA256SUMS"
+        members[sums] = "".join(
+            f"{hashlib.sha256(content).hexdigest()} *{member.split('/', 1)[1]}\n"
+            for member, content in sorted(members.items()) if member != sums).encode()
+    rewrite(archive, change)
+
+
 def stops(call):
     """What the call stops with (the text of its SystemExit), or "" if it did not stop. Any other exception is a failure of the test."""
     try:
@@ -119,6 +138,21 @@ class Package(unittest.TestCase):
         for name in ("rattle.exe", "rattle_host.dll", "cargo-rattle.exe", "std/core.rti", "std/std.rtb", "std/os.rtc", "std/heap.rto", "std/core.rts", "std/std.rts"):
             self.assertIn(f"{wp.NAME}/{name}", names)
         self.assertFalse(any("prove" in n for n in names), "the Windows package has no prove/")
+
+    def test_contracts_are_preserved_and_listed_in_both_manifests(self):
+        data = (self.run_.build / "std/contracts.jsonl").read_bytes()
+        line = hashlib.sha256(data).hexdigest().encode() + b" *std/contracts.jsonl"
+        with zipfile.ZipFile(self.zip) as z:
+            self.assertEqual(z.read(f"{wp.NAME}/std/contracts.jsonl"), data)
+            for name in ("BUILD-INFO.md", "SHA256SUMS"):
+                self.assertIn(line, z.read(f"{wp.NAME}/{name}").splitlines())
+
+    def test_pack_requires_nonempty_contracts(self):
+        contracts = self.run_.build / "std/contracts.jsonl"
+        contracts.unlink()
+        self.assertIn("std/contracts.jsonl", stops(self.run_.pack))
+        contracts.touch()
+        self.assertIn("std/contracts.jsonl", stops(self.run_.pack))
 
     def test_the_same_input_gives_the_same_bytes(self):
         first = self.zip.read_bytes()
@@ -177,6 +211,12 @@ class Check(unittest.TestCase):
         rewrite(self.zip, lambda m: m.update({f"{wp.NAME}/rattle.exe": b"MZ other"}))
         self.assertIn("SHA256SUMS does not match rattle.exe", check_says(self.zip))
 
+    def test_check_requires_nonempty_contracts_even_when_sums_match(self):
+        for data, problem in ((None, "missing"), (b"", "empty")):
+            with self.subTest(problem=problem):
+                rewrite_with_sums(self.zip, "std/contracts.jsonl", data)
+                self.assertIn(f"std/contracts.jsonl is {problem}", check_says(self.zip))
+
     def test_a_missing_file_is_refused(self):
         rewrite(self.zip, lambda m: m.pop(f"{wp.NAME}/std/core.rtb"))
         self.assertIn("std/core.rtb is missing", check_says(self.zip))
@@ -186,12 +226,7 @@ class Check(unittest.TestCase):
         self.assertIn("SHA256SUMS does not match extra.txt", check_says(self.zip))
 
     def test_a_program_that_is_not_a_windows_program_is_refused(self):
-        def change(m):
-            m[f"{wp.NAME}/rattle.exe"] = b"\x7fELF"
-            lines = m[f"{wp.NAME}/SHA256SUMS"].decode().splitlines()
-            m[f"{wp.NAME}/SHA256SUMS"] = "".join(
-                (f"{wp.sha256(b'\x7fELF')} *rattle.exe\n" if l.endswith(" *rattle.exe") else l + "\n") for l in lines).encode()
-        rewrite(self.zip, change)
+        rewrite_with_sums(self.zip, "rattle.exe", b"\x7fELF")
         self.assertIn("rattle.exe is not a Windows program", check_says(self.zip))
 
     def test_a_zip_with_a_symlink_in_the_folder_is_not_written(self):
@@ -219,12 +254,7 @@ class Check(unittest.TestCase):
         self.assertIn("link is a symlink", check_says(self.zip))
 
     def test_a_version_file_of_the_wrong_shape_is_refused(self):
-        def change(m):
-            m[f"{wp.NAME}/VERSION"] = b"version 1\n"
-            lines = m[f"{wp.NAME}/SHA256SUMS"].decode().splitlines()
-            m[f"{wp.NAME}/SHA256SUMS"] = "".join(
-                (f"{wp.sha256(b'version 1\n')} *VERSION\n" if l.endswith(" *VERSION") else l + "\n") for l in lines).encode()
-        rewrite(self.zip, change)
+        rewrite_with_sums(self.zip, "VERSION", b"version 1\n")
         self.assertIn("VERSION is not the three lines", check_says(self.zip))
 
 

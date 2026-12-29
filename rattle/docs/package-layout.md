@@ -31,6 +31,7 @@ The archives keep which files are executable. There are no hard links, no absolu
 | `cargo-rattle` | the tool for projects: `new`, `build`, `run`, `prove`, ...; a Python 3.11 script |
 | `antt`, `antt-core`, `lib/` | AnTT: the checker, its second kernel and the library that it checks, the same files as in `antt-x86_64-linux.tar.gz` of the release, with `NOTICE-antt.md`. Only in the Linux package |
 | `std/` | the standard library as the compiler reads it: `NAME.rtb .rtc .rtg .rti .rto .rts` for each of `access alloc core global heap os std` |
+| `std/contracts.jsonl` | the target's standard library trait method contracts for `cargo rattle contracts` |
 | `prove/source/` | the sources that the proofs of the standard library read |
 | `prove/prebuilt/` | the checked proofs of the standard library and the logic: `library/`, `checked_logic/`, `checked_linux_logic/` |
 | `prove/KIT.json` | every file of `prove/` with its size and SHA-256; `cargo-rattle prove` checks them first and refuses a kit that differs |
@@ -43,6 +44,10 @@ The archives keep which files are executable. There are no hard links, no absolu
 `rattle.exe` instead of `rattle`, `rattle_host.dll` beside it, `cargo-rattle.exe` (a launcher that starts `cargo-rattle` with the Python beside it or on the
 path), `cargo-rattle` and `cargo-rattle.cmd`, `build.cmd`, and **no `prove/`**: nothing is proved on Windows, and `cargo-rattle prove` says so and exits with 1.
 A tool must not expect `prove/` there.
+
+The Windows CI test ZIP also carries `std/contracts.jsonl` and includes the optimized
+`.rts` objects. Its packer and checker require a nonempty export. The export lets
+the driver look up inherited contracts and carries no proof of them.
 
 **`antt-x86_64-linux`, `antt-x86_64-windows`, `antt-aarch64-macos`:** `antt` or `antt.exe` (the checker), `antt-core` or `antt-core.exe` (the second, slow kernel), `lib/` (the
 library, with its `antt-project.json`), `examples/`, `licenses/`, `LICENSE`, `NOTICE` and the four text files.

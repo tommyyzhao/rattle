@@ -47,7 +47,7 @@ HOST_SOURCES = (
 )
 REQUIRED = (
     "rattle.exe", "rattle_host.dll", "cargo-rattle.exe", "cargo-rattle", "cargo_rattle.py", "cargo-rattle.cmd", "build.cmd", "hello.rt",
-    "VERSION", "README.md", "BUILD-INFO.md", "SHA256SUMS", "LICENSE", "NOTICE",
+    "VERSION", "README.md", "BUILD-INFO.md", "SHA256SUMS", "LICENSE", "NOTICE", "std/contracts.jsonl",
 ) + tuple(f"std/{c}.{ext}" for c in CRATES for _, ext in STD_NAMES)
 
 
@@ -140,6 +140,9 @@ def pack(args):
     for needed in ("rattle.exe", "rattle_host.dll"):
         if not (build / needed).is_file():
             fail(f"{build / needed} is not there: run bootstrap/windows.sh first")
+    contracts = build / "std/contracts.jsonl"
+    if not contracts.is_file() or not contracts.stat().st_size:
+        fail("missing or empty std/contracts.jsonl: run bootstrap/windows.sh first")
     if not Path(args.launcher).is_file():
         fail(f"no launcher at {args.launcher}")
     if not re.fullmatch(r"[0-9a-f]{40}", args.commit):
@@ -152,6 +155,7 @@ def pack(args):
     shutil.copyfile(build / "rattle.exe", package / "rattle.exe")
     shutil.copyfile(build / "rattle_host.dll", package / "rattle_host.dll")
     shutil.copyfile(args.launcher, package / "cargo-rattle.exe")
+    shutil.copyfile(contracts, package / "std/contracts.jsonl")
     for crate in CRATES:
         for old, new in STD_NAMES:
             source = build / "std" / f"{crate}.{old}"
@@ -185,9 +189,10 @@ def pack(args):
         + "".join(f"{h} *{n}\n" for n, h in sums)
         + "```\n"
     )
-    (package / "BUILD-INFO.md").write_text(info, encoding="utf-8", newline="\n")
-    sums = sorted((p.relative_to(package).as_posix(), sha256(p.read_bytes()))
-                  for p in package.rglob("*") if p.is_file() and p.name != "SHA256SUMS")
+    info_bytes = info.encode("utf-8")
+    (package / "BUILD-INFO.md").write_bytes(info_bytes)
+    sums.append(("BUILD-INFO.md", sha256(info_bytes)))
+    sums.sort()
     (package / "SHA256SUMS").write_text("".join(f"{h} *{n}\n" for n, h in sums), encoding="utf-8", newline="\n")
     archive = out / f"{NAME}.zip"
     epoch = args.epoch if args.epoch is not None else int(subprocess.run(
@@ -216,6 +221,8 @@ def check(path):
     for needed in REQUIRED:
         if needed not in files:
             problems.append(f"{needed} is missing")
+    if files.get("std/contracts.jsonl") == b"":
+        problems.append("std/contracts.jsonl is empty")
     for exe in ("rattle.exe", "rattle_host.dll", "cargo-rattle.exe"):
         if exe in files and files[exe][:2] != b"MZ":
             problems.append(f"{exe} is not a Windows program (no MZ at the start)")

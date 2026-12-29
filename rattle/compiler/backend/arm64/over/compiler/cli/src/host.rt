@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The port's native compiler has a Mach-O linker and uses macOS paths.
+
+pub fn target() -> &'static str {
+    "aarch64-macos"
+}
+
+pub fn links_windows() -> bool {
+    false
+}
+
+pub fn splits_at_backslash() -> bool {
+    false
+}
+
+pub fn how_to_get_memory() -> &'static str {
+    "close programs that use much memory, or raise the limit on it (ulimit -v)"
+}

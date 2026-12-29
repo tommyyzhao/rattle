@@ -43,6 +43,14 @@ yourself for a compiler build with `native.py`, first run
 from this directory. Without that flag a partial tree is allowed for
 building applications with an existing compiler.
 
+The native compiler in `build/rattle-a64` builds and links arm64 Mach-O
+executables. These two steps default to `aarch64-macos` and reject other
+targets before compiling or opening objects. The front end still understands
+all three names in `--print target-list`. Its first entry and `--print cfg`
+describe the default for `build`. Other steps retain their existing defaults.
+Run `python3 test-macos-target.py` with the arm64 source tree prepared to
+check the reported target, file headers, execution and refusal paths.
+
 What to know before you use it:
 
 - **No proof covers the code that `-O3` makes for arm64**, nor a compiler that is built with it. `check-o3.py`, `edges.py` and the self-build test it.
@@ -78,7 +86,11 @@ The seed came from the x86-64 bootstrap, which takes hours in Docker: `stage1.sh
 - `samples-mac.sh` compares the programs in `tests/first_programs` with their expected output.
 - `differ.py` compiles test programs both natively and for x86-64 Linux, runs both, and compares them. It needs Docker. Of 748 programs, 10 differ: 5 use calls or socket options that are only Linux's, 2 don't run under Rosetta, and 3 depend on the type depth, on where pages lie or on multicast.
 - `prover-mac.sh` runs the prover's own tests, in `tests/prover`.
-- `elf.sh` has a native compiler build x86-64 Linux executables, which can be compared with those of the original.
+- `bash elf.sh build/rattle` uses the separate ELF-producing compiler and
+  source tree from `build.sh`. It checks the x86-64 ELF headers of all the
+  samples before installing them in `build/elf`. Run `python3 test-elf.py`
+  for the staging and failure controls. Header checks alone cannot establish
+  that a sample runs correctly on Linux.
 
 ## Limits
 

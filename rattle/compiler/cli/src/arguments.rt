@@ -23,7 +23,7 @@ usage: rattle STEP --crate-name NAME --output FILE [OPTION]... INPUT...
 lists their codes.
 
 --print answers a question about the compiler, and runs no step:
-  target-list      each name that --target takes, with the default first
+  target-list      each name that --target takes, with the default for build first
   compiler-path    the file that this compiler runs from
   cfg              each condition that holds in a crate's `.rs` files, as `cfg(..)` takes it; it
                    reads --feature, --no-debug-assertions and --tests as a step does
@@ -191,8 +191,8 @@ options of link and verdict:
 
 option of the steps that read source and write no proof (interface, codegen-interface, shims,
 mir, bodies, expand, test-list, contract-list, and object with --baseline or -O3), and of link:
-  --target NAME     x86_64-linux (default), aarch64-macos, which only the compiler that port-macos builds
-                    makes code for, or x86_64-windows, for which a file NAME.windows.rt
+  --target NAME     x86_64-linux (default except for build and link in the native macOS port,
+                    which require aarch64-macos), or x86_64-windows, for which a file NAME.windows.rt
                     takes the place of NAME.rt where both are there. A step that makes or checks
                     a proof refuses it, since nothing models Windows yet. build takes it only in a
                     rattle that runs on Windows, with --unproved and either --baseline or -O3, and says
@@ -396,6 +396,11 @@ impl<'a> Arguments<'a> {
             seed: None,
         };
 
+        // The macOS port replaces the executable backend. Other steps can
+        // still read source for a different target, including proof inputs.
+        if matches!(arguments.step, Step::Build | Step::Link) {
+            arguments.target = default_build_target();
+        }
         while let Some((position, word)) = words.next() {
             if word.starts_with("-O") || word.as_str() == "--baseline" {
                 arguments.set_level(word.as_str())?;
@@ -694,6 +699,15 @@ impl<'a> Arguments<'a> {
     /// is parsed so that `link_windows` can take it (the other programs refuse it when they link), with or without an
     /// `--image`, which for Windows is a DLL.
     fn check_target(&self, links_windows: bool) -> Result<(), String> {
+        if matches!(self.step, Step::Build | Step::Link)
+            && matches!(default_build_target(), BuildTarget::Arm64Macos)
+            && !matches!(self.target, BuildTarget::Arm64Macos)
+        {
+            return Err(format!(
+                "error: this macOS compiler requires --target aarch64-macos for build and link, got {}",
+                self.target.name()
+            ));
+        }
         let reads_source = match self.step {
             Step::Build
             | Step::Interface
@@ -1202,6 +1216,14 @@ fn parse_processor(word: &str) -> Result<bool, String> {
 
 /// Each target's name. The first is the default.
 pub(crate) const TARGETS: &[&str] = &["x86_64-linux", "x86_64-windows", "aarch64-macos"];
+
+pub(crate) fn default_build_target() -> BuildTarget {
+    if host::target() == "aarch64-macos" {
+        BuildTarget::Arm64Macos
+    } else {
+        BuildTarget::X64Linux
+    }
+}
 
 fn parse_target(word: &str) -> Result<BuildTarget, String> {
     BuildTarget::named(word).ok_or_else(|| format!("error: unknown target `{word}`"))

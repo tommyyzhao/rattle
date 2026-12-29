@@ -60,3 +60,22 @@ The [test runner](test-atomic.py) checks the helper's release stores and acquire
 8, 16, 32 and 64 bits in three generated layouts. It also checks neighboring slots and both
 message exchanges. The instruction check is local to [the helper](atomic/helper/lib.rt).
 It does not inspect every instruction of the threaded exchange or exercise Linux x86-64.
+
+## Strong compare and exchange
+
+Run `python3 test-compare-exchange.py --rustc rustc` in the same directory on
+Apple Silicon. Omit `--rustc rustc` to run just the Rattle checks. The
+[test](test-compare-exchange.py) uses the same source and independently
+computed output for Rust and three Rattle builds (baseline, optimized and
+optimized with the proved generator). All three Rattle builds skip program proofs.
+
+For each unsigned width from 8 through 64 bits, the test pairs all five
+success orderings with each of Relaxed, Acquire and SeqCst on failure.
+It checks a top-bit mismatch, a successful replacement, a successful
+same-value write and a reset. Each check includes the returned variant,
+the full old value, the new value and both adjacent words. Separate compiler
+invocations must reject Release and AcqRel as literal failure orderings.
+
+The calls run in one thread. They test value semantics and diagnostics.
+They cannot establish atomicity under contention, visibility between threads,
+progress or any particular hardware instruction sequence.

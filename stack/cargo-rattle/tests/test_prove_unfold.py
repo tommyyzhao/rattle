@@ -349,10 +349,21 @@ class Suggestions(ProveBase):
         self.assertEqual(end["verdict"], "refused")
         self.assertEqual(sugg["version"], 1)
         self.assertEqual(sugg["goal_id"], goal["id"])
+        self.assertEqual(sugg["provenance"], {"probe": "exit_zero"})
         self.assertEqual((sugg["crate"], sugg["declaration"], sugg["name"]), ("demo", "dbl", "returns"))
         self.assertEqual((sugg["spec"], sugg["module"], sugg["file"]),
                          ("beta_spec", "Rattle.demo.specs", "proofs/Lib.antt"))
         self.assertIn("unfolding beta_spec\ndbl-returns known = grind\n", sugg["text"])
+
+    def test_json_partial_probe_uses_remaining_goal_text(self):
+        probe = ProbeExec(OPEN_TWO, accept_spec="beta_spec", remaining_err=ONLY_OTHER)
+        status, out, _ = self.run_with_probe(self.make_demo(), probe, "--message-format", "json")
+        self.assertEqual(status, 101)
+        goal, other, suggestion, end = map(json.loads, out.splitlines())
+        self.assertEqual(suggestion["provenance"], {"probe": "remaining_goals_text"})
+        self.assertEqual(suggestion["goal_id"], goal["id"])
+        self.assertNotEqual(suggestion["goal_id"], other["id"])
+        self.assertEqual(end["verdict"], "refused")
 
     def test_library_probe_strips_then_typing(self):
         pkg = self.package(self.work / "p_lib", {

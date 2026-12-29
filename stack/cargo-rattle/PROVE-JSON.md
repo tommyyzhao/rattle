@@ -9,7 +9,9 @@ $ cargo rattle prove --message-format json > goals.jsonl
 ```
 
 Every line has `reason` and `version`. `version` is `1`. A reader skips a line whose `reason` it does not
-know, and refuses a `version` that it does not know.
+know, and refuses a `version` that it does not know. This fork adds an optional `provenance` object to
+goals and unfolding suggestions in version 1. Readers should ignore unknown fields. Treat missing
+provenance as unknown, including on older version 1 streams.
 
 | `reason` | One line for | When |
 |---|---|---|
@@ -34,6 +36,13 @@ know, and refuses a `version` that it does not know.
 | `notes` | The lines that the compiler printed under the goal, such as a tactic's reason and the values that break the goal, without their `--` |
 | `paste` | The texts that the compiler says to put into `proofs/`, each with `purpose` (`"answer"`, `"default_tactic"`, `"invariants"`, `"other"`), `file` (as the compiler names it: `"proofs/"` stands for any file there) and `text`. An `answer` is only on the goal that it answers |
 | `broken_by` | `null`, or the values that the tactic printed for this goal, in the user's names, and what `prove` knows of them (below). `--no-values` leaves it `null` |
+| `provenance` | How the driver inferred the status, extracted values and observed any replay (below) |
+
+On a goal, `provenance.status` is `text_heading` for an unanswered goal, `text_limit_words` for
+a limit phrase in a tactic note, or `text_fallback` for the remaining refusals. These are inferences
+from compiler output. A phrase such as “gave up” cannot establish a resource type or a limit value.
+`provenance.values` is `text_notes` when the driver extracted values, including when it later ran them.
+`provenance.replay` is `unproved_run` only when the driver reports a run. Each is null when absent.
 
 The names `id`, `kind`, `severity`, `code`, `declaration` and `message` are those of an entry in
 [the diagnostic index](../../rfcs/0000-diagnostic-index.md), so that a producer inside the compiler can fill the
@@ -46,6 +55,9 @@ immediately before unfolding probes run), one line per goal closed by unfolding 
 specs of the crate. It has `goal_id` (the `id` of the preceding `goal` line), `crate`, `declaration`, `name`,
 `spec` (the spec function unfolded), `module` (its AnTT module), `file` (`"proofs/Lib.antt"`), and `text`
 (the exact pasteable proof block checked by the compiler).
+On this line, `provenance.probe` is `exit_zero` when the probe succeeded or `remaining_goals_text`
+when the probe failed with other open goals and the target disappeared from the parsed diagnostics.
+Neither changes the original run's verdict.
 
 An `error` line has `id`, `kind` (`"error"`), `severity` (`"error"` or `"warning"`), `code` (or `null`), `crate`,
 `message` (the first line), `file`, `line` and `column` (or `null`), and `rendered`, the compiler's whole text for it.
@@ -126,6 +138,6 @@ error: `midpoint` has goals that its tactic doesn't prove
 What `prove --message-format json` prints for that, one object on each line:
 
 ```json
-{"reason":"goal","version":1,"id":0,"kind":"goal","severity":"error","code":"rattle.open-goal","status":"refused","crate":"mid","declaration":"midpoint","declaration_at":{"line":3,"column":1},"name":"overflow_add-result","message":"(args.a + args.b) < (2 ^ 32)","file":"src/main.rt","line":8,"column":5,"facts":[{"name":"this-call","text":"ThisCall","given":false},{"name":"args","text":"{ a : \u2115; b : \u2115; }","given":false},{"name":"requires","text":"\u27e6a \u2264 b\u27e7 where a = args.a, b = args.b","given":false},{"name":"ranges","text":"{ a : args.a < (2 ^ 32); b : args.b < (2 ^ 32); }","given":false}],"notes":["change the statement, or bring in a hypothesis that rules out the values shown \u2014 `grind_qf`: the goal does not follow.","The hypotheses hold, and the goal fails, where it asks for `Prim.Native.Nat.\u25cc<\u25cc (Prim.Native.Nat.\u25cc+\u25cc known.args.a known.args.b) (Prim.Native.Nat.\u25cc^\u25cc 2 32)`, at `known.args.a`","= `2147483648`, `known.args.b` = `2147483648`"],"paste":[{"purpose":"answer","file":"proofs/","text":"from RattleGenerated.Prelude use ThisTarget\nmod proofs \u2983this_target : ThisTarget\u2984 where\nfrom Rattle.mid.crate.needs use midpoint-overflow_add-result-goal\npub midpoint-overflow_add-result {\ud835\udcc1} : midpoint-overflow_add-result-goal {\ud835\udcc1}\n-- A tactic sees inside an `unfoldable` spec only with the line `unfolding NAME` here.\nmidpoint-overflow_add-result known = grind_qf\n"}],"broken_by":{"how":"fits","function":"midpoint","place":"src/main.rt:8","what":"\"`+` stays in range\"","values":[{"name":"a","value":"2147483648","prover":"known.args.a","group":"arg"},{"name":"b","value":"2147483648","prover":"known.args.b","group":"arg"}],"caveat":null,"ran":null,"claim":{"claim":"(a + b) < (2 ^ 32)","numbers":"(2147483648 + 2147483648) < (2 ^ 32)"},"text":"values at this goal: in `midpoint` (src/main.rt:8), \"`+` stays in range\" does not follow. a = 2147483648, b = 2147483648 fit everything that is known here, and the claim `(a + b) < (2 ^ 32)` is false for them ((2147483648 + 2147483648) < (2 ^ 32)). Either the code is wrong there, or an invariant or a `requires` is missing."}}
+{"reason":"goal","version":1,"id":0,"kind":"goal","severity":"error","code":"rattle.open-goal","status":"refused","crate":"mid","declaration":"midpoint","declaration_at":{"line":3,"column":1},"name":"overflow_add-result","message":"(args.a + args.b) < (2 ^ 32)","file":"src/main.rt","line":8,"column":5,"facts":[{"name":"this-call","text":"ThisCall","given":false},{"name":"args","text":"{ a : \u2115; b : \u2115; }","given":false},{"name":"requires","text":"\u27e6a \u2264 b\u27e7 where a = args.a, b = args.b","given":false},{"name":"ranges","text":"{ a : args.a < (2 ^ 32); b : args.b < (2 ^ 32); }","given":false}],"notes":["change the statement, or bring in a hypothesis that rules out the values shown \u2014 `grind_qf`: the goal does not follow.","The hypotheses hold, and the goal fails, where it asks for `Prim.Native.Nat.\u25cc<\u25cc (Prim.Native.Nat.\u25cc+\u25cc known.args.a known.args.b) (Prim.Native.Nat.\u25cc^\u25cc 2 32)`, at `known.args.a`","= `2147483648`, `known.args.b` = `2147483648`"],"paste":[{"purpose":"answer","file":"proofs/","text":"from RattleGenerated.Prelude use ThisTarget\nmod proofs \u2983this_target : ThisTarget\u2984 where\nfrom Rattle.mid.crate.needs use midpoint-overflow_add-result-goal\npub midpoint-overflow_add-result {\ud835\udcc1} : midpoint-overflow_add-result-goal {\ud835\udcc1}\n-- A tactic sees inside an `unfoldable` spec only with the line `unfolding NAME` here.\nmidpoint-overflow_add-result known = grind_qf\n"}],"broken_by":{"how":"fits","function":"midpoint","place":"src/main.rt:8","what":"\"`+` stays in range\"","values":[{"name":"a","value":"2147483648","prover":"known.args.a","group":"arg"},{"name":"b","value":"2147483648","prover":"known.args.b","group":"arg"}],"caveat":null,"ran":null,"claim":{"claim":"(a + b) < (2 ^ 32)","numbers":"(2147483648 + 2147483648) < (2 ^ 32)"},"text":"values at this goal: in `midpoint` (src/main.rt:8), \"`+` stays in range\" does not follow. a = 2147483648, b = 2147483648 fit everything that is known here, and the claim `(a + b) < (2 ^ 32)` is false for them ((2147483648 + 2147483648) < (2 ^ 32)). Either the code is wrong there, or an invariant or a `requires` is missing."},"provenance":{"status":"text_fallback","values":"text_notes","replay":null}}
 {"reason":"prove-finished","version":1,"verdict":"refused","exit_status":101,"goals":1,"errors":0,"message":null}
 ```

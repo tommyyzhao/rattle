@@ -410,6 +410,8 @@ class Json(Setup):
         self.probe("4294967295\n")
         first, second = self.goals("c03-distance")
         entry = first["broken_by"]
+        self.assertEqual(first["provenance"]["values"], "text_notes")
+        self.assertIsNone(first["provenance"]["replay"])
         self.assertEqual(entry["how"], "fits")
         self.assertEqual([(v["name"], v["value"], v["prover"], v["group"]) for v in entry["values"]],
                          [("a", "0", "known.args.a", "arg"), ("b", "1", "known.args.b", "arg")])
@@ -421,6 +423,8 @@ class Json(Setup):
         self.probe("4294967295\n")
         first, second = self.goals("c03-distance")
         ran = second["broken_by"]["ran"]
+        self.assertEqual(second["provenance"]["values"], "text_notes")
+        self.assertEqual(second["provenance"]["replay"], "unproved_run")
         self.assertEqual(second["broken_by"]["how"], "ran")
         self.assertEqual((ran["call"], ran["returned"], ran["holds"], ran["expected"]),
                          ("distance(0, 1)", "4294967295", False, None))

@@ -204,6 +204,7 @@ class Goals(JsonBase):
         self.says(OPEN)
         first, second, end = lines_of(self.json()[1])
         self.assertEqual((first["status"], second["status"]), ("open", "open"))
+        self.assertEqual(first["provenance"], {"status": "text_heading", "values": None, "replay": None})
         self.assertEqual((first["name"], second["name"]), ("overflow_add-result", "returns"))
         self.assertEqual(first["declaration"], "double")
         self.assertEqual(second["message"], "⟦result ≡ x + x⟧ where x = args.x, result = args.x + args.x")
@@ -229,6 +230,8 @@ class Goals(JsonBase):
         self.assertEqual(first["status"], "refused")
         self.assertEqual(first["notes"], ["`grind_qf`: the goal does not follow."])
         self.assertEqual(second["status"], "timed_out")
+        self.assertEqual(first["provenance"]["status"], "text_fallback")
+        self.assertEqual(second["provenance"]["status"], "text_limit_words")
         self.assertEqual(len(second["notes"]), 1)
 
     def test_the_place_is_the_line_of_the_goal_and_its_first_character_that_is_not_blank(self):

@@ -9431,8 +9431,7 @@ class Prove:
 
     def broken_by_goal(self, function, how, goal, block):
         """The `broken_by` entry of one goal that a step printed (see `BrokenBy`), or None."""
-        notes = goal["notes"]
-        if how.startswith("proofs/") or any(_LIMIT_WORDS.search(n) for n in notes):
+        if _goal_status(how, goal["notes"])[0] != "refused":
             return None
         file, line, _ = self.reporter.place(block, goal["line"])
         _, fn_line, fn_column = self.reporter.place(block)
@@ -9548,7 +9547,7 @@ class Prove:
                         suggestions[(function, goal["name"])] = entry
                         accumulated_lib = probe_text
                         if self.json is not None:
-                            self.json.unfold_suggestion_line(function, goal["name"], entry)
+                            self.json.unfold_suggestion_line(function, goal["name"], entry, status)
                         else:
                             print("help: `%s-%s` closes by unfolding `%s` — paste this into proofs/Lib.antt:"
                                   % (function, goal["name"], entry["spec"]), file=sys.stderr)
@@ -10165,6 +10164,15 @@ _PASTE_NAME = re.compile(r"^pub (\S+) ")
 _LIMIT_WORDS = re.compile(r"ran out of steps|gave up|step limit|time limit|timed out", re.I)
 
 
+def _goal_status(how, notes):
+    """Return the inferred status and the text evidence used by both reporting paths."""
+    if how.startswith("proofs/"):
+        return "open", "text_heading"
+    if any(_LIMIT_WORDS.search(n) for n in notes):
+        return "timed_out", "text_limit_words"
+    return "refused", "text_fallback"
+
+
 def _blocks_of(text):
     """(blocks, rest): each block is the lines of one `error:` or `warning:` up to the next empty line;
     `rest` is the other lines (`found 2 errors`, a `note:`)."""
@@ -10305,8 +10313,8 @@ class JsonReport:
         for goal in goals:
             file, line, column = self.place(block, goal["line"])
             notes = goal["notes"]
-            status = "open" if how.startswith("proofs/") else (
-                "timed_out" if any(_LIMIT_WORDS.search(n) for n in notes) else "refused")
+            status, basis = _goal_status(how, notes)
+            broken = self.broken_by(function, how, goal, block) if self.broken_by else None
             self.goal_ids[(self.crate, function, goal["name"])] = self.ids
             self.emit({
                 "reason": "goal", "id": self.ids, "kind": "goal", "severity": "error", "code": "rattle.open-goal",
@@ -10314,14 +10322,17 @@ class JsonReport:
                 "declaration_at": {"line": fn_line, "column": fn_column},
                 "name": goal["name"], "message": goal["text"], "file": file, "line": line, "column": column,
                 "facts": goal["facts"], "notes": notes, "paste": goal["paste"],
-                "broken_by": self.broken_by(function, how, goal, block) if self.broken_by else None})
+                "broken_by": broken,
+                "provenance": {"status": basis, "values": "text_notes" if broken else None,
+                               "replay": "unproved_run" if broken and broken["how"] == "ran" else None}})
             self.ids += 1
             self.goals += 1
 
-    def unfold_suggestion_line(self, function, goal_name, entry):
+    def unfold_suggestion_line(self, function, goal_name, entry, probe_status):
         """Emit a verified unfolding suggestion after its `goal` line, referencing that goal's `id`."""
         self.emit({
             "reason": "unfold-suggestion",
+            "provenance": {"probe": "exit_zero" if probe_status == 0 else "remaining_goals_text"},
             "goal_id": self.goal_ids.get((self.crate, function, goal_name)),
             "crate": self.crate,
             "declaration": function,

@@ -6,7 +6,7 @@ from Arm64.Decode use
     addv_8b, branch_nonzero, ccmp, cnt_8b, sub, sub_immediate, udiv,
     arithmetic, fadd, fcmp, fcvt, fcvtzs, fdiv, fmadd, fmul, frintm, frintn, frintp, frintz, fsqrt, fsub, mrs_nzcv,
     msr_nzcv, scvtf, single,
-    Instr, Logic, ShiftBy, Size, Sum, adcs, add, adds, adr, ands, asrv, bfm, bits16, bits32, bits64,
+    Instr, Logic, ShiftBy, Size, Sum, adcs, add, adds, adr, and, ands, asrv, bfm, bits16, bits32, bits64,
     bits8, br, branch, branch_if, casal, cfinv, clz, cmeq_2d, csel, csinc, decode, decode_more, dup_2d, eor,
     extr, fmov_from_d, fmov_from_s, fmov_to_d, hint, ldaddal, ldr, ldrsw_literal, ldur_q, logic, lslv, lsrv,
     madd, movk, movz, msub, orr, post, pre, rbit, rorv, sbcs, sbfm, sdiv, shift_by, str, stur_q, subs,
@@ -39,6 +39,9 @@ mod _ (d n m : ℕ) (are_numbers : (d < 32) × (n < 32) × (m < 32)) where
   pub is_eor : decode (three_registers 0xCA000000 d n m) ≡ some (logic eor d n m)
   is_eor = grind_qf only are_numbers
 
+  pub is_and : decode (three_registers 0x8A000000 d n m) ≡ some (logic and d n m)
+  is_and = grind_qf only are_numbers
+
   pub is_ands : decode (three_registers 0xEA000000 d n m) ≡ some (logic ands d n m)
   is_ands = grind_qf only are_numbers
 
@@ -47,6 +50,9 @@ mod _ (d n m : ℕ) (are_numbers : (d < 32) × (n < 32) × (m < 32)) where
 
   pub is_adds : decode (three_registers 0xAB000000 d n m) ≡ some (sum adds d n m)
   is_adds = grind_qf only are_numbers
+
+  pub is_sub : decode (three_registers 0xCB000000 d n m) ≡ some (sum sub d n m)
+  is_sub = grind_qf only are_numbers
 
   pub is_subs : decode (three_registers 0xEB000000 d n m) ≡ some (sum subs d n m)
   is_subs = grind_qf only are_numbers

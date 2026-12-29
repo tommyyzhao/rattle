@@ -2,9 +2,9 @@
 
 -- Instructions on general registers.
 
-from Arm64.Decode use add, logic, orr, sum
+from Arm64.Decode use add, and, eor, logic, movz, orr, sub, sum
 from Arm64.State use reg
-from Prim.Native.Nat use bit_or, ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
 from Rattle.arm64_performs.specs.Lemmas.Stepping use Lies, forgets, goes, granted, moves_on, reads, sets
 from Rattle.arm64_performs.specs.Shown use From, Stands, permissions
 from Rattle.assembler.specs.Follows use arrives
@@ -13,13 +13,14 @@ from Rattle.x64.specs.Exec use exec, meaning
 from Rattle.x64.specs.State use State
 from Rattle.x64.specs.Values use alu_val
 from Rattle.x64.types use A64-Type as A64, AluOp, Inst, Keeps, Op-Type as Op, Rm
-from Rattle.x64_theory.specs.Lemmas.Alu use add_is
+from Rattle.x64_theory.specs.Lemmas.Alu use add_is, alu_val_cut, sub_is, xor_same
 from RattleFunction.Processor use Image, plain
 from RattleLemmas.Instructions use perform
 from RattleLemmas.Widths use w64
 from RattleLists.Cases use same_some
-from native.Bits use zero-bit_or
-from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from native.Bits use bit_and-mod-two-pow, bit_or-mod-two-pow, bit_xor-mod-two-pow, zero-bit_or
+from std.Bool use false
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
 
 abbrev r : ℕ → Reg
 r n = record { n = n }
@@ -58,3 +59,87 @@ mod _ (image : Image) (pc : ℕ) where
       same =
           omega only (reads d are_ours.0 stands, reads n are_ours.1 stands)
           ∙ sym (add_is w64 (core.gpr d) (core.gpr n))
+
+  pub sub_word : (d n : ℕ)
+      → (d < 16) × (n < 16)
+      → Lies image pc (sum sub d d n)
+      → From image pc
+          (exec (Inst.A64 (A64.Coded Keeps.Quiet (Op.Alu AluOp.Sub Width.W64 (r d) (Rm.Reg (r n))))) (pc + 4))
+  unfolding exec perform meaning
+  sub_word d n are_ours it readable writable core cpu after well stands ran =
+      goes it stands.is_at refl (arrives (
+        subst (λ (last : State). Stands last.core last.pc _) (same_some ran)
+          (forgets (sets (moves_on it stands) same (granted (permissions (plain readable writable)) stands)))))
+    where
+      same : (reg cpu.registers d + (2 ^ 64 - 1 - reg cpu.registers n) + 1) % 2 ^ 64 % 2 ^ 64
+          ≡ alu_val AluOp.Sub 0 w64 (core.gpr d) (core.gpr n)
+      same =
+          omega only (reads d are_ours.0 stands, reads n are_ours.1 stands, well.0 n)
+          ∙ sym (sub_is w64 (core.gpr d) (core.gpr n) (well.0 n))
+
+  pub and_word : (d n : ℕ)
+      → (d < 16) × (n < 16)
+      → Lies image pc (logic and d d n)
+      → From image pc
+          (exec (Inst.A64 (A64.Coded Keeps.Quiet (Op.Alu AluOp.And Width.W64 (r d) (Rm.Reg (r n))))) (pc + 4))
+  unfolding exec perform meaning
+  and_word d n are_ours it readable writable core cpu after _ stands ran =
+      goes it stands.is_at refl (arrives (
+        subst (λ (last : State). Stands last.core last.pc _) (same_some ran)
+          (forgets (sets (moves_on it stands) same (granted (permissions (plain readable writable)) stands)))))
+    where
+      same : bit_and (reg cpu.registers d) (reg cpu.registers n) % 2 ^ 64
+          ≡ alu_val AluOp.And 0 w64 (core.gpr d) (core.gpr n)
+      same =
+          ap (λ (x : ℕ). x % 2 ^ 64) (ap₂ bit_and (reads d are_ours.0 stands) (reads n are_ours.1 stands))
+          ∙ bit_and-mod-two-pow 64 (core.gpr d) (core.gpr n)
+          ∙ sym (alu_val_cut AluOp.And false w64 (core.gpr d) (core.gpr n))
+
+  pub or_word : (d n : ℕ)
+      → (d < 16) × (n < 16)
+      → Lies image pc (logic orr d d n)
+      → From image pc
+          (exec (Inst.A64 (A64.Coded Keeps.Quiet (Op.Alu AluOp.Or Width.W64 (r d) (Rm.Reg (r n))))) (pc + 4))
+  unfolding exec perform meaning
+  or_word d n are_ours it readable writable core cpu after _ stands ran =
+      goes it stands.is_at refl (arrives (
+        subst (λ (last : State). Stands last.core last.pc _) (same_some ran)
+          (forgets (sets (moves_on it stands) same (granted (permissions (plain readable writable)) stands)))))
+    where
+      same : bit_or (reg cpu.registers d) (reg cpu.registers n) % 2 ^ 64
+          ≡ alu_val AluOp.Or 0 w64 (core.gpr d) (core.gpr n)
+      same =
+          ap (λ (x : ℕ). x % 2 ^ 64) (ap₂ bit_or (reads d are_ours.0 stands) (reads n are_ours.1 stands))
+          ∙ bit_or-mod-two-pow 64 (core.gpr d) (core.gpr n)
+          ∙ sym (alu_val_cut AluOp.Or false w64 (core.gpr d) (core.gpr n))
+
+  pub xor_word : (d n : ℕ)
+      → (d < 16) × (n < 16)
+      → Lies image pc (logic eor d d n)
+      → From image pc
+          (exec (Inst.A64 (A64.Coded Keeps.Quiet (Op.Alu AluOp.Xor Width.W64 (r d) (Rm.Reg (r n))))) (pc + 4))
+  unfolding exec perform meaning
+  xor_word d n are_ours it readable writable core cpu after _ stands ran =
+      goes it stands.is_at refl (arrives (
+        subst (λ (last : State). Stands last.core last.pc _) (same_some ran)
+          (forgets (sets (moves_on it stands) same (granted (permissions (plain readable writable)) stands)))))
+    where
+      same : bit_xor (reg cpu.registers d) (reg cpu.registers n) % 2 ^ 64
+          ≡ alu_val AluOp.Xor 0 w64 (core.gpr d) (core.gpr n)
+      same =
+          ap (λ (x : ℕ). x % 2 ^ 64) (ap₂ bit_xor (reads d are_ours.0 stands) (reads n are_ours.1 stands))
+          ∙ bit_xor-mod-two-pow 64 (core.gpr d) (core.gpr n)
+          ∙ sym (alu_val_cut AluOp.Xor false w64 (core.gpr d) (core.gpr n))
+
+  -- The encoder uses MOVZ instead of EOR when the two sources coincide.
+  pub xor_self_word : (d : ℕ)
+      → d < 16
+      → Lies image pc (movz d 0 0)
+      → From image pc
+          (exec (Inst.A64 (A64.Coded Keeps.Quiet (Op.Alu AluOp.Xor Width.W64 (r d) (Rm.Reg (r d))))) (pc + 4))
+  unfolding exec perform meaning
+  xor_self_word d _ it readable writable core cpu after _ stands ran =
+      goes it stands.is_at refl (arrives (
+        subst (λ (last : State). Stands last.core last.pc _) (same_some ran)
+          (forgets (sets (moves_on it stands) (sym (xor_same w64 (core.gpr d)))
+            (granted (permissions (plain readable writable)) stands)))))

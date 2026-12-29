@@ -156,6 +156,34 @@ class VerdictTests(unittest.TestCase):
                     check_report(report, 0, "solution")
                 obj[key] = original
 
+    def test_clean_solution_cannot_contradict_explicit_evidence(self):
+        report = observation("solution")
+        report.update(only=None, axioms=[], axioms_only_in_dependencies=[])
+        report["trust"]["native_extensions"] = []
+        report["sums"]["modules_with_errors_among_dependencies"] = 0
+        self.assertIsNone(check_report(report, 0, "solution"))
+        for section, key, value in (
+            (None, "only", "one"),
+            (None, "folder", "src"),
+            (None, "axioms", ["a"]),
+            (None, "axioms_only_in_dependencies", ["d.a"]),
+            (None, "axioms_not_accepted", ["d.a"]),
+            ("trust", "native_extensions", ["nat"]),
+            ("trust", "native_extensions", None),
+            ("trust", "elaboration_from_cache", ["m"]),
+            ("trust", "interfaces", {"files": []}),
+            ("sums", "modules_with_errors_among_dependencies", 1),
+            ("sums", "modules_at_a_limit_among_dependencies", 1),
+            ("sums", "modules_over_axioms_not_accepted", 1),
+            ("sums", "modules_at_a_limit_among_dependencies", False),
+        ):
+            with self.subTest(key=key, value=value):
+                report = observation("solution")
+                target = report if section is None else report[section]
+                target[key] = value
+                with self.assertRaisesRegex(ValueError, key):
+                    check_report(report, 0, "solution")
+
     def test_missing_and_malformed_data(self):
         report = observation("solution")
         with self.assertRaisesRegex(ValueError, "case"):

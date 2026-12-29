@@ -36,6 +36,12 @@ def check_report(report, status, case) -> None:
     if type(status) is not int or status != exit_status:
         raise ValueError(f"expected exit {exit_status}, got {status!r}")
     _expect("report", report, exit_status=exit_status, verdict=verdict, caught=[])
+    # Reduced observations can omit these fields. A full report must still
+    # describe the whole exercise, with no failures hidden in dependencies.
+    if "only" in report:
+        _expect("report", report, only=None)
+    if "folder" in report:
+        raise ValueError("report.folder restricts the check to part of the project")
 
     draft = case == "draft"
     solution = case == "solution"
@@ -54,6 +60,10 @@ def check_report(report, status, case) -> None:
         admitted=int(solution),
         not_admitted=refused,
     )
+    for field in ("modules_with_errors_among_dependencies", "modules_at_a_limit_among_dependencies",
+                  "modules_over_axioms_not_accepted"):
+        if field in report["sums"]:
+            _expect("sums", report["sums"], **{field: 0})
     library = _one(report, "libraries")
     _expect("library", library, not_checked=None, files_that_are_no_modules=[])
     module = _one(report, "modules")
@@ -83,6 +93,14 @@ def check_report(report, status, case) -> None:
         _expect(
             "trust", report.get("trust"), clean=True, assumed=[], on_trust_by_module=[]
         )
+        for field in ("native_extensions", "elaboration_from_cache"):
+            if field in report["trust"]:
+                _expect("trust", report["trust"], **{field: []})
+        if "interfaces" in report["trust"]:
+            raise ValueError("trust.interfaces contradicts a clean check")
+        for field in ("axioms", "axioms_only_in_dependencies", "axioms_not_accepted"):
+            if field in report:
+                _expect("report", report, **{field: []})
         # AnTT omits admitted declarations with no notes.
         if module.get("declaration_reports") == []:
             return

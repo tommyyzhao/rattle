@@ -7,6 +7,12 @@ The exercises and the report reader of the [agent tools RFC](../../../rfcs/0000-
 - `strict.py` runs AnTT on one project and passes only what it accepts in full (below).
 - `reader.py` serves one saved report over MCP, read-only (below). `fixtures/` holds the reports that its tests read.
 
+`verdict.py` accepts the reduced observations used by the exercise tests. When
+present, project scope and dependency counts must agree with a complete run.
+For a solution, evidence of native extensions, cached elaboration, imported
+interfaces or assumed axioms disqualifies the result even if the summary says
+`clean`. Run the independent strict check before counting a solution.
+
 Run the tests from the root of the repository:
 
 ```sh

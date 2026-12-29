@@ -155,6 +155,12 @@ def judge(data: bytes, status: int) -> tuple[list[str], list[str], dict]:
         raise NoResult("the report does not say which libraries it covers")
     against(failures, "checks of a part of the project", int(report["only"] is not None))
     against(failures, "checks of a part of the project", int("folder" in report))
+    for field, label in (
+        ("modules_with_errors_among_dependencies", "dependency modules with errors"),
+        ("modules_at_a_limit_among_dependencies", "dependency modules at a limit"),
+        ("modules_over_axioms_not_accepted", "modules over unaccepted axioms"),
+    ):
+        against(failures, label, _count(sums.get(field, 0)))
     for library in libraries:
         if not isinstance(library, dict) or "not_checked" not in library:
             raise NoResult("the report does not say whether each library was checked")
@@ -187,6 +193,9 @@ def judge(data: bytes, status: int) -> tuple[list[str], list[str], dict]:
 
     against(distrust, "names assumed", len(_items(trust, "assumed")))
     against(distrust, "native extensions", len(_items(trust, "native_extensions")))
+    against(distrust, "cached elaborations", len(_items(trust, "elaboration_from_cache", absent_is_empty=True)))
+    against(distrust, "checks using interfaces", int("interfaces" in trust))
+    against(distrust, "unaccepted axioms", len(_items(report, "axioms_not_accepted", absent_is_empty=True)))
     against(distrust, "modules with items taken on trust", len(_items(trust, "on_trust_by_module")))
     against(distrust, "axioms used", len(_items(report, "axioms", absent_is_empty=True)))
     against(

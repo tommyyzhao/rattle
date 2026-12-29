@@ -8,11 +8,15 @@ pub enum Fault {
     Overflow,
 }
 
+// The count stays usize. Only indices of nodes below MAX_NODES are narrowed.
+type NodeId = u16;
+const MAX_NODES: usize = 8192;
+
 #[derive(Clone, Copy)]
 enum Term {
     Literal(i32),
-    Add(usize, usize),
-    IfZero(usize, usize, usize),
+    Add(NodeId, NodeId),
+    IfZero(NodeId, NodeId, NodeId),
 }
 
 // Each operator consumes its operands. No index can be reused as a child,
@@ -25,9 +29,9 @@ pub fn evaluate(line: &str) -> Result<i32, Fault> {
         return Err(Fault::Invalid);
     }
     let mut nodes = Vec::new();
-    let mut roots: Vec<usize> = Vec::new();
+    let mut roots: Vec<NodeId> = Vec::new();
     for word in words {
-        if nodes.len() == 8192 {
+        if nodes.len() >= MAX_NODES {
             return Err(Fault::Invalid);
         }
         let term = if word == "+" {
@@ -43,7 +47,7 @@ pub fn evaluate(line: &str) -> Result<i32, Fault> {
             let Ok(n) = word.parse::<i32>() else { return Err(Fault::Invalid) };
             Term::Literal(n)
         };
-        roots.push(nodes.len());
+        roots.push(nodes.len() as NodeId);
         nodes.push(term);
     }
     if roots.len() != 1 {
@@ -52,12 +56,12 @@ pub fn evaluate(line: &str) -> Result<i32, Fault> {
     visit(&nodes, roots[0], depth)
 }
 
-fn visit(nodes: &[Term], root: usize, depth: u8) -> Result<i32, Fault> {
+fn visit(nodes: &[Term], root: NodeId, depth: u8) -> Result<i32, Fault> {
     if depth == 0 {
         return Err(Fault::Exhausted);
     }
     let child = depth - 1;
-    match nodes[root] {
+    match nodes[root as usize] {
         Term::Literal(n) => Ok(n),
         Term::Add(left, right) => {
             let a = visit(nodes, left, child)?;

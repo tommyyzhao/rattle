@@ -14,6 +14,10 @@ empty input case. The SHA-256 of the file is
 `825622e6e670d53d94afc3761b0940bcdbbd734f487a052e03d312b3e3a3fd4c`.
 The exhaustive portion covers all trees of one through seven nodes over
 the literals i32 minimum, −1, 0, 1 and i32 maximum at budgets 0 through 8.
+The native test also runs three cases outside the replay file. Two select
+literals at indices 4,096 and 8,190 after skipping a deep branch. The third
+rejects 8,192 separate roots. Keeping these cases separate preserves the
+published file and its digest.
 
 Each line starts with a depth budget from 0 through 32 and a postfix
 expression of at most 8,192 tokens. A decimal literal must fit in an i32.
@@ -30,5 +34,8 @@ only `z` if the result is zero or only `n` otherwise.
 Parsing validates even the unselected branch. It stores nodes in a flat
 array and removes each operand from the stack as it builds a parent. This
 prevents cycles and shared subtrees, so a visited node is evaluated once.
+The parser checks the node count before assigning each index. Counts use
+`usize` and indices use `u16` because even the last index is at most 8,191.
+If the input limit changes, check that the index type still covers it.
 Addition reports the first error from left to right. The depth budget is
 per path. It does not limit the input bytes read by the batch adapter.

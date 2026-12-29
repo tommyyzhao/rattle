@@ -88,6 +88,16 @@ def corpus():
     return lines, expected, rows
 
 
+def index_cases():
+    # Keep these separate from the pinned replay corpus. The skipped subtree
+    # puts the selected literal at index 4096 or 8190, and its parent one later.
+    for index in (4096, 8190):
+        skipped = "0" + " 0 +" * ((index - 2) // 2)
+        yield f"2 1 {skipped} 17 ?", 17
+    # Both vectors reach the limit before the parser rejects the extra roots.
+    yield "1" + " 1" * 8192, "invalid"
+
+
 def check(work, lines, expected):
     data = ("\n".join(lines) + "\n").encode()
     wanted = "".join(f"{value}\n" for value in expected).encode()
@@ -120,5 +130,6 @@ if __name__ == "__main__":
     if parser.parse_args().emit_corpus:
         sys.stdout.buffer.write(rows)
     else:
+        extra_lines, extra_expected = zip(*index_cases())
         with tempfile.TemporaryDirectory() as folder:
-            check(Path(folder), lines, expected)
+            check(Path(folder), lines + extra_lines, expected + extra_expected)

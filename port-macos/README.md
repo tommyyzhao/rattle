@@ -90,6 +90,10 @@ For a compiler build, `native.py` passes nonempty `RATTLE_VERSION` and
 `RATTLE_COMMIT` to the compiler's own `cli` crate. Both enter its cache
 keys. Set them explicitly from a clean checkout and record their values.
 Without them the corresponding fields in `--version` remain unknown.
+`test-native-options.py` uses a small substitute for the compiler's
+`cli` and `rattle` crates to check that changing either input updates
+the executable and clearing both restores the original bytes. This
+exercises warm cache invalidation. Clean compiler builds are still needed.
 
 Use two separate clean checkouts of one commit with the same seed,
 target, Rust toolchain and worker count. Keep the seed and its own

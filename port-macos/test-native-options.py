@@ -13,6 +13,57 @@ here = Path(__file__).resolve().parent
 tests = here.parent / "rattle/tests"
 
 
+def compiler_identity(out, flags):
+    # Exercise the seed-only cli path without rebuilding the full compiler.
+    # Keep both sources fixed as the build identity changes and then resets.
+    with tempfile.TemporaryDirectory() as folder:
+        project = Path(folder).resolve()
+        driver = project / "native.py"
+        shutil.copyfile(here / "native.py", driver)
+        cli = project / "cli/src/lib.rt"
+        main = project / "rattle/src/main.rt"
+        cli.parent.mkdir(parents=True)
+        main.parent.mkdir(parents=True)
+        cli.write_text("""pub fn version() -> &'static str { option_env!("RATTLE_VERSION").unwrap_or("?") }
+pub fn commit() -> &'static str { option_env!("RATTLE_COMMIT").unwrap_or("?") }
+""")
+        main.write_text("""#[unconfined]
+fn main() { println!("{} {}", cli::version(), cli::commit()); }
+""")
+        seed = project / "seed/crates.txt"
+        seed.parent.mkdir()
+        lines = (here / "seed/crates.txt").read_text().splitlines()
+        seed.write_text("".join(line + "\n" for line in lines if line.split()[0] not in ("cli", "rattle"))
+                        + f"cli {cli} core std\nrattle {main} core std cli\n")
+        env = os.environ.copy()
+        env.setdefault("RATTLE", str(here / "build/rattle-a64"))
+        env.setdefault("TREE", str(here / "build/arm64/rattle"))
+        env.pop("RATTLE_VERSION", None)
+        env.pop("RATTLE_COMMIT", None)
+        exe = out / "rattle"
+        original = None
+        for version, commit in [(None, None), ("v1", None), ("v1", "abc"), ("v2", "abc"),
+                                ("v2", "def"), (None, "def"), ("", ""), (None, None)]:
+            values = {"RATTLE_VERSION": version, "RATTLE_COMMIT": commit}
+            build_env = {**env, **{k: v for k, v in values.items() if v is not None}}
+            build = subprocess.run([sys.executable, driver, out, "rattle", *flags], env=build_env,
+                                   capture_output=True, timeout=120)
+            if build.returncode:
+                raise ValueError(f"compiler identity: {build.stdout[-1500:]!r} {build.stderr[-500:]!r}")
+            expected = f"{version or '?'} {commit or '?'}\n".encode()
+            actual = subprocess.check_output([exe], timeout=15)
+            if actual != expected:
+                raise ValueError(f"compiler identity: expected {expected!r}, got {actual!r}")
+            if original is None:
+                original = exe.read_bytes()
+            elif not version and not commit:
+                if exe.read_bytes() != original:
+                    raise ValueError("clearing version and commit did not restore the unversioned executable")
+                if version is None and b", 0 steps," not in build.stdout:
+                    raise ValueError("switching from empty to unset rebuilt the compiler fixture")
+        print(f"{flags or ['--baseline']}: compiler identity and reset passed")
+
+
 def exercise(out, flags):
     def check(name, folder, options, *, dependencies=(), expected=None, warm=False, reject=None):
         source = folder / "src"
@@ -121,3 +172,4 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="rattle-options-") as folder:
         for flags in ([], ["-O3"]):
             exercise(Path(folder), flags)
+            compiler_identity(Path(folder), flags)

@@ -111,6 +111,9 @@ kept (Inst.A64 (A64.Store w m r)) next c h =
       (IfSome-bind (Kept c) (λ s. Kept c s.core) (perform (released (width w) m r) c) _
         (perform-Kept (released (width w) m r) c (released-sound w m r) h) λ d k. k)
 kept (Inst.A64 (A64.Far r)) next c h = tt
+kept (Inst.A64 (A64.From _ _ _)) next c h = tt
+kept (Inst.A64 (A64.Via _ _ _ _)) next c h = tt
+kept (Inst.A64 (A64.Joined _)) next c h = tt
 
 pub exec-Kept : (i : Inst) (next : ℕ) (c : Core) (s : State)
     → IsWellFormed c

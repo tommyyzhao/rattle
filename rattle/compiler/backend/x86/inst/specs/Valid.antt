@@ -220,4 +220,8 @@ Valid (Inst.Pop r) = Gpr r
 Valid (Inst.A64 (A64.Coded k o)) = (has_op Coding.Plain o ≡ true) × RealOp Coding.Plain o
 Valid (Inst.A64 (A64.Store w m r)) = RealMem m × Gpr r
 Valid (Inst.A64 (A64.Far r)) = Gpr r
+-- Do not let a form without an execution rule fall through to Unit.
+Valid (Inst.A64 (A64.From _ _ _)) = false ≡ true
+Valid (Inst.A64 (A64.Via _ _ _ _)) = false ≡ true
+Valid (Inst.A64 (A64.Joined _)) = false ≡ true
 Valid _ = Unit {0}

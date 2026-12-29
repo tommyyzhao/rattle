@@ -254,6 +254,9 @@ after (Inst.A64 (A64.Store w m r)) next c h =
         (perform-Left (released (width w) m r) c (tt, tt))
         λ d k. (k, λ l. l))
 after (Inst.A64 (A64.Far r)) next c h = tt
+after (Inst.A64 (A64.From _ _ _)) next c h = tt
+after (Inst.A64 (A64.Via _ _ _ _)) next c h = tt
+after (Inst.A64 (A64.Joined _)) next c h = tt
 
 mod _ (i : Inst) (next : ℕ) (c : Core) (s : State) (h : Valid i) (e : exec i next c ≡ some s) where
   pub exec-Left : Left c s.core

@@ -22,7 +22,7 @@ from RattleLemmas.Processor use at, load, set_flags, set_gpr, set_high, store
 from RattleLemmas.Widths use Width, bytes
 from RattleLemmas.Words use displace, low_part
 from native.Bool use eqb, ltb
-from std.Bool use Bool, cond, false, true
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
 from std.List use [], ◌∷◌
 from std.Option use Option, none, some
 from X86.State.Control use Flag
@@ -71,11 +71,33 @@ shown (Op.Three _ _ _ _ _) f = record f { pf = none }
 shown (Op.Bit _ _ _ _) f = record f { pf = none }
 shown _ f = f
 
+-- A narrow comparison preserves carry and zero. A test only preserves zero.
+abbrev order_flags : Op → Flags → Flags
+order_flags (Op.Alu AluOp.Cmp _ _ _) f = record undefined { cf = f.cf; zf = f.zf }
+order_flags (Op.AluTo AluOp.Cmp _ _ _) f = record undefined { cf = f.cf; zf = f.zf }
+order_flags (Op.AluImm AluOp.Cmp _ _) f = record undefined { cf = f.cf; zf = f.zf }
+order_flags _ f = record undefined { zf = f.zf }
+
+-- Unordered sets PF, CF and ZF on x86. After a bare FCMP, V denotes
+-- unordered, N and the complement of C denote less, and Z denotes equal.
+abbrev ordered_bit : Option Bool → Option Bool → Option Bool
+ordered_bit (some unordered) (some bit) = some (not unordered && bit)
+ordered_bit _ _ = none
+
+abbrev lean_flags : Op → Flags → Flags
+lean_flags (Op.Ucomis _ _ _) f =
+    let less = ordered_bit f.pf f.cf in
+    record { cf = less; pf = f.pf; zf = ordered_bit f.pf f.zf; sf = less; of = f.pf }
+lean_flags _ f = undefined
+
 -- The flags that an arm64 form of the operation leaves.
 abbrev pub a64_flags : Keeps → Op → Flags → Flags
 a64_flags Keeps.Quiet op f = undefined
 a64_flags Keeps.Signs op f = without Flag.cf (shown op f)
 a64_flags Keeps.Full op f = shown op f
+a64_flags Keeps.Order op f = order_flags op f
+a64_flags Keeps.Fits op f = record undefined { zf = f.of >>= λ overflow. some (not overflow) }
+a64_flags Keeps.Lean op f = lean_flags op f
 
 -- A store of w bits that comes after all that is before it.
 abbrev pub released : Width → Mem → Reg → Micro
@@ -87,6 +109,10 @@ a64_exec (A64.Coded k op) next c = exec_op op c >>= λ d. some (at next (set_fla
 a64_exec (A64.Store w m r) next c = only_if (eqb (address c.gpr m % bytes (width w)) 0) c >>= λ e.
     perform (released (width w) m r) e >>= λ d. some (at next d)
 a64_exec (A64.Far r) next c = none  -- until the linker fills it in
+-- No execution rule yet for fused operands or raw joined words. Valid rejects these too.
+a64_exec (A64.From _ _ _) next c = none
+a64_exec (A64.Via _ _ _ _) next c = none
+a64_exec (A64.Joined _) next c = none
 
 -- `next` is the address after the instruction. Only VEX reaches the bits above 128.
 unfoldable pub exec : Inst → (next : ℕ) → Core → Option State

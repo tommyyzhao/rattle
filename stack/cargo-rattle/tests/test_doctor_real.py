@@ -404,6 +404,18 @@ class TrialTests(unittest.TestCase):
         self.assertIn("@@@", results[0][2])
         self.assertNotIn("prove", steps)
 
+    def test_trial_run_checks_the_whole_answer(self):
+        answer = self.RUN[2]
+        for out in ("142\n", answer.replace("42", "420"), answer + "unexpected\n", answer.rstrip()):
+            with self.subTest(out=out):
+                results, steps = self.trial({"run": (0, "", out, 0.2)})
+                self.assertEqual(results[0][0], "error")
+                self.assertIn("instead of its answer", results[0][2])
+                self.assertNotIn("exit status: 1", results[0][2])
+                self.assertNotIn("prove", steps)
+        results, _ = self.trial({"run": (0, "", answer.replace("\n", "\r\n"), 0.2)}, windows=True)
+        self.assertEqual(results[0][0], "ok")
+
     def test_a_failed_build_stops_the_trial(self):
         results, steps = self.trial({"build": (1, "error: expected `u8`", "", 0.2)})
         self.assertEqual(steps, ["new", "build"])
@@ -417,13 +429,53 @@ class TrialTests(unittest.TestCase):
         self.assertEqual(results[0][0], "error")
         self.assertIn("it took more than 180 seconds", results[0][2])
         self.assertNotIn("failed", results[0][2])
+        self.assertNotIn("signal", results[0][2])
+        self.assertNotIn("exit status", results[0][2])
 
-    def test_a_killed_proof_is_a_lack_of_memory(self):
-        said = "error: the theorem of `hello` crashed (signal: 9, SIGKILL)"
-        results, _ = self.trial({"run": self.RUN, "prove": (102, said, "", 14.0)})
-        self.assertEqual(results[0][0], "ok")
-        self.assertEqual(results[1][0], "error")
-        self.assertIn("lack of memory", results[1][3])
+    def test_failed_launch_is_not_a_signal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            compiler = _fake_compiler(tmp)
+            with mock.patch.object(cargo_rattle.subprocess, "Popen", side_effect=OSError("cannot launch")):
+                results = cargo_rattle._doctor_trial(compiler)
+        self.assertIn("cannot start", results[0][2])
+        self.assertNotIn("signal", results[0][2])
+        self.assertEqual(results[0][3].count("cargo rattle new"), 1)
+        results, _ = self.trial({"new": (-1, "it said nothing", "", 0.2)})
+        self.assertIn("signal: 1", results[0][2])
+
+    def test_a_signal_and_an_exit_cannot_identify_the_cause(self):
+        for step in ("new", "build", "run", "prove"):
+            for status, observed in ((-9, "signal: 9"), (137, "exit status: 137")):
+                with self.subTest(step=step, status=status):
+                    results, steps = self.trial({"run": self.RUN, step: (status, "it said nothing", "", 0.2)})
+                    self.assertEqual(steps[-1], step)
+                    failure = cargo_rattle._doctor_json(results)["checks"][int(step == "prove")]
+                    self.assertEqual(failure["status"], "error")
+                    self.assertIn(observed, failure["detail"])
+                    if status == 137:
+                        self.assertNotIn("SIGKILL", failure["detail"])
+                    self.assertIn("cancellation", failure["remedy"])
+                    self.assertIn("memory", failure["remedy"])
+                    self.assertNotIn("for lack of memory", cargo_rattle._doctor_text(results))
+
+    def test_diagnostic_text_is_not_the_trial_process_status(self):
+        for step in ("build", "prove"):
+            for said in ("error: the theorem of `hello` crashed (signal: 9, SIGKILL)",
+                         "note: child avoided SIGKILL earlier", "fatal: cannot allocate memory"):
+                with self.subTest(step=step, said=said):
+                    results, _ = self.trial({"run": self.RUN, step: (102, said, "", 0.2)})
+                    _, _, detail, remedy = results[int(step == "prove")]
+                    self.assertIn(said, detail)
+                    self.assertIn("exit status: 102", detail)
+                    self.assertIn("cargo rattle " + step, remedy)
+                    self.assertNotIn("cancellation", remedy)
+                    self.assertNotIn("for lack of memory", remedy)
+
+    def test_windows_exit_137_is_an_ordinary_exit(self):
+        results, _ = self.trial({"build": (137, "it said nothing", "", 0.2)}, windows=True)
+        self.assertIn("exit status: 137", results[0][2])
+        self.assertNotIn("cancellation", results[0][3])
+        self.assertIn("TEMP", results[0][3])
 
     def test_a_failed_proof(self):
         results, _ = self.trial({"run": self.RUN, "prove": (1, "error: no proof", "", 3.0)})

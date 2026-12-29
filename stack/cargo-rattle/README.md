@@ -317,7 +317,15 @@ line says so and how to get to Linux (`wsl --install`).
 
 The exit status is 0 when there is no error, so a machine that passes can build, run and (on Linux) prove
 a new package; a warning (no C compiler, little memory) does not stop that. It is 101 otherwise.
-`--quick` leaves the trial package out, and `--json` prints the same lines for a tool.
+The trial compares the complete greeting and answer, including the final
+newline, accepting LF or CRLF. `--quick` leaves the trial package out, and
+`--json` prints the same lines for a tool.
+
+On Unix, a trial can end with a signal such as `SIGKILL` or return an exit
+status such as 137. Either can have several causes. Check the job log for
+cancellation and system logs for memory pressure before changing memory
+limits. A signal mentioned in a compiler message may refer to a child
+process. A timeout reports the driver's time limit separately.
 
 On Linux the memory check starts with `MemAvailable`. Under the standard
 `/sys/fs/cgroup` mount it also checks each visible cgroup v2 limit from the

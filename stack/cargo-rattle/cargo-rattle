@@ -13123,7 +13123,7 @@ def _stop_tree(proc):
 def _doctor_step(args, cwd, compiler):
     """One command of this script, started in `cwd` with `compiler`: (exit status, the line that says
     what went wrong, what it printed, seconds). A step that takes too long is stopped, with what it
-    started, and has no status."""
+    started, and has no status. A process that could not start also has no status."""
     # The trial folder is deleted at the end: a proof cache kept for it would never be used or removed, and
     # neither would the record that `prove` keeps for `status`. Both go to a folder of the trial's own.
     with tempfile.TemporaryDirectory(prefix="rattle-doctor-home-", ignore_cleanup_errors=True) as home:
@@ -13135,7 +13135,7 @@ def _doctor_step(args, cwd, compiler):
                                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                     start_new_session=not IS_WINDOWS)
         except OSError as e:
-            return -1, "cannot start %s: %s" % (sys.executable, e), "", 0.0
+            return None, "cannot start %s: %s" % (sys.executable, e), "", 0.0
         try:
             out, err = proc.communicate(timeout=_DOCTOR_SECONDS)
         except subprocess.TimeoutExpired:
@@ -13148,8 +13148,26 @@ def _doctor_step(args, cwd, compiler):
     return proc.returncode, (errors or said or ["it said nothing"])[-1], out, time.time() - start
 
 
-_LOW_MEMORY = ("the system stopped it for lack of memory (the proof of the smallest package needs about "
-               "1.2 GiB): close programs, or use a machine with more memory")
+def _doctor_trial_error(step, status, said):
+    """Report the trial process's status separately from anything its children printed."""
+    label = "Trial proof" if step == "prove" else "Trial build"
+    what = step if status is None else step + " failed"
+    detail = "%s: %s" % (what, said)
+    # A successful run can still have printed the wrong answer.
+    if status:
+        detail += " (%s)" % exit_text(status)
+    if not IS_WINDOWS and status in (-9, 137):
+        remedy = ("check the job log for cancellation and the system log for memory pressure. "
+                  "The process status alone does not establish the cause")
+    else:
+        retry = "`cargo rattle new hello`"
+        if step != "new":
+            retry += " and `cargo rattle %s` in the new folder" % step
+        remedy = "run %s to read the whole message" % retry
+        if step != "prove":
+            remedy += (". If the temporary folder is full or does not allow programs to run "
+                       "(a `noexec` mount), set TMPDIR (TEMP on Windows) to another folder")
+    return "error", label, detail, remedy
 
 
 def _doctor_trial(compiler):
@@ -13167,25 +13185,18 @@ def _doctor_trial(compiler):
         package = Path(base) / "hello"
         for args in (["new", "hello"], ["build"], ["run"]):
             status, said, out, _ = _doctor_step(args, Path(base) if args[0] == "new" else package, compiler)
-            if status == 0 and args[0] == "run" and "42" not in out:
-                status, said = 1, "the program printed %r instead of its answer" % out.strip()[:60]
+            if status == 0 and args[0] == "run" and out.replace("\r\n", "\n") != "Hello, Rattle! Twice 21 is 42.\n":
+                said = "the program printed %r instead of its answer" % out[:60]
+                return [_doctor_trial_error("run", status, said), skipped]
             if status != 0:
-                what = "%s failed" % args[0] if status is not None else args[0]
-                fix = (_LOW_MEMORY if status in (-9, 137) or "SIGKILL" in said else
-                       "run `cargo rattle new hello` and `cargo rattle %s` yourself to read the whole "
-                       "message. The trial uses the temporary folder: if it is full, or does not allow "
-                       "programs to run (a `noexec` mount), set TMPDIR (TEMP on Windows) to another folder"
-                       % args[0])
-                return [("error", "Trial build", "%s: %s" % (what, said), fix), skipped]
+                return [_doctor_trial_error(args[0], status, said), skipped]
         build = ("ok", "Trial build", "a new package built and ran", None)
         if IS_WINDOWS:
             return [build, ("skip", "Trial proof", "proofs need Linux (see Proof kit)", None)]
         status, said, _, seconds = _doctor_step(["prove"], package, compiler)
         if status == 0:
             return [build, ("ok", "Trial proof", "a new package was proved in %.0f s" % seconds, None)]
-        fix = (_LOW_MEMORY if status in (-9, 137) or "SIGKILL" in said else
-               "run `cargo rattle new hello` and `cargo rattle prove` yourself to read the whole message")
-        return [build, ("error", "Trial proof", "%s: %s" % ("prove failed" if status else "prove", said), fix)]
+        return [build, _doctor_trial_error("prove", status, said)]
 
 
 def _run_doctor_checks(quick=False):

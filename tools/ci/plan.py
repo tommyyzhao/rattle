@@ -4,7 +4,7 @@
 """What a change touches, and so which jobs CI has to run.
 
     python3 tools/ci/plan.py --event pull_request [--out plan.json]
-    git diff --name-only A B | python3 tools/ci/plan.py --event merge_group --stdin
+    git diff --name-only --no-renames -z A B | python3 tools/ci/plan.py --event merge_group --stdin -z
 
 Reads the changed paths, sorts each into an area, and prints a JSON plan:
 which antt crates and stack crates are affected (the dependency graph, with
@@ -442,11 +442,40 @@ def render_summary(plan):
         if len(areas) > 80:
             out.append(f"- and {len(areas) - 80} more")
         out += ["", "</details>", ""]
-    return "\n".join(out)
+    # A path can contain a line break. Escape it only for display.
+    return "\n".join(line if not line or line.isprintable() else repr(line)[1:-1] for line in out)
 
 
 def git(*args, check=True, cwd=ROOT):
     return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=check)
+
+
+def nul_paths(data):
+    """Parse Git's unquoted paths without translating CR, LF or Unicode separators."""
+    if not data:
+        return []
+    if not data.endswith(b"\0") or data.startswith(b"\0") or b"\0\0" in data:
+        raise ValueError("invalid NUL-delimited path list")
+    return data[:-1].decode("utf-8").split("\0")
+
+
+def diff_paths(base, head, root):
+    done = subprocess.run(["git", "diff", "--name-only", "--no-renames", "-z", base, head, "--"],
+                          cwd=root, capture_output=True, check=True)
+    return nul_paths(done.stdout)
+
+
+def stdin_paths(data, nul):
+    """Legacy line input cannot reliably represent Git's quoted names."""
+    try:
+        if nul:
+            return nul_paths(data)
+        names = data.decode("utf-8").replace("\r\n", "\n").split("\n")
+        if b"\0" in data or any(name.startswith('"') for name in names):
+            return None
+        return [name for name in names if name]
+    except ValueError:
+        return None
 
 
 def changed_files(event, base, head, root=ROOT):
@@ -461,8 +490,10 @@ def changed_files(event, base, head, root=ROOT):
         base = "HEAD^1"
     if not base:
         return None
-    done = git("diff", "--name-only", "--no-renames", base, head or "HEAD", check=False, cwd=root)
-    return None if done.returncode else [f for f in done.stdout.splitlines() if f]
+    try:
+        return diff_paths(base, head or "HEAD", root)
+    except (subprocess.CalledProcessError, ValueError):
+        return None
 
 
 def controls_before(event, base, root=ROOT):
@@ -489,16 +520,22 @@ def main(argv):
     ap.add_argument("--event", default="pull_request", choices=["pull_request", "merge_group", "push", "workflow_dispatch", "schedule"])
     ap.add_argument("--base")
     ap.add_argument("--head")
-    ap.add_argument("--stdin", action="store_true", help="read the changed paths from standard input")
+    ap.add_argument("--stdin", action="store_true", help="read one path per line (Git-quoted paths select everything)")
+    ap.add_argument("-z", "--nul", action="store_true", help="with --stdin, read NUL-terminated paths from git diff -z")
     ap.add_argument("--root", help="the tree to judge (default: the one this file is in); the plan's code stays the one that runs")
     ap.add_argument("--draft", action="store_true", help="a draft pull request: the heavy stage is not required")
     ap.add_argument("--out", help="write the JSON plan here")
     ap.add_argument("--summary", help="append a Markdown summary to this file")
     ap.add_argument("--github-output", help="append the outputs for $GITHUB_OUTPUT to this file")
     args = ap.parse_args(argv)
+    if args.nul and not args.stdin:
+        ap.error("-z requires --stdin")
     root = Path(args.root).resolve() if args.root else ROOT
     graph = load_graph(root / "antt")
-    files = [l for l in sys.stdin.read().splitlines() if l] if args.stdin else changed_files(args.event, args.base, args.head, root)
+    if args.stdin:
+        files = stdin_paths(sys.stdin.buffer.read(), args.nul)
+    else:
+        files = changed_files(args.event, args.base, args.head, root)
     if args.event in ("push", "workflow_dispatch", "schedule") and not args.stdin:
         files = None  # main and manual runs test everything
     if files is None:

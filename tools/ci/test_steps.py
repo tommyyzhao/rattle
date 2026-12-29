@@ -56,23 +56,29 @@ class LocalPlan(unittest.TestCase):
             ("merge-tree", 128, "", "invalid ref"),
             ("merge-tree", 0, "", ""),
             ("merge-tree", 0, "b" * 40 + "\nextra", ""),
-            ("diff", 128, "partial.rs\n", "bad object"),
+            ("diff", 128, b"partial.rs\0", b"bad object"),
         ]:
             with self.subTest(command=command, status=status, out=out):
                 code, err, build = self.run_plan(**{command: (status, out, diagnostic)})
                 self.assertEqual(code, 2)
                 self.assertIn("git " + command, err)
-                self.assertIn(diagnostic, err)
+                self.assertIn(diagnostic.decode() if isinstance(diagnostic, bytes) else diagnostic, err)
                 self.assertNotIn("does not merge cleanly", err)
                 build.assert_not_called()
 
     def test_clean_merge_including_empty_diff(self):
-        for width, files in [(40, []), (64, ["a.rs", "b.rs"])]:
+        for width, files in [(40, []), (64, ["a\nb.rs", "café.rs", "hello\rworld.rs"])]:
             oid = "a" * width + "\n"
             code, err, build = self.run_plan(**{"merge-base": (0, oid, ""), "merge-tree": (0, oid, ""),
-                                               "diff": (0, "\n".join(files), "")})
+                                               "diff": (0, b"".join(f.encode() + b"\0" for f in files), b"")})
             self.assertEqual((code, err), (0, ""))
             build.assert_called_once_with(files, "pull_request", {})
+
+    def test_local_comparison_refuses_unreadable_or_truncated_path_lists(self):
+        for raw in (b"bad\xff.rs\0", b"good.rs\0partial", b"\0"):
+            code, err, build = self.run_plan(diff=(0, raw, b""))
+            self.assertEqual(code, 2, err)
+            build.assert_not_called()
 
 
 class Steps(unittest.TestCase):

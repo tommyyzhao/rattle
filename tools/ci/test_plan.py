@@ -3,6 +3,7 @@
 """plan.py: a change selects what it can break, and when unsure, everything."""
 import json
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -27,6 +28,41 @@ TIMINGS = {"antt": {"core": 100.0, "elab": 600.0, "cli": 50.0, "lone": 20.0}}
 def plan(files, event="pull_request", graph=GRAPH, timings=TIMINGS, root=ROOT, draft=False, pinned=False):
     """`pinned=False`: whatever tools/ci/compiler.json says today, a plan is tested as if no compiler were pinned."""
     return P.build(files, event, graph, root=root, timings=timings, draft=draft, pinned=pinned)
+
+
+class ChangedPaths(unittest.TestCase):
+    def test_git_quoting_cannot_change_the_plan(self):
+        from test_unread import make_repo
+        # splitlines() would turn this single change into two documentation paths.
+        path = "antt/README.md\u2028docs/code.rs"
+        tmp, root = make_repo({}, {path: "sample"})
+        self.addCleanup(tmp.cleanup)
+        for setting in ("true", "false"):
+            subprocess.run(["git", "config", "core.quotePath", setting], cwd=root, check=True)
+            files = P.changed_files("merge_group", "HEAD^", "HEAD", root)
+            self.assertEqual(files, [path])
+            self.assertIn("stage1-rust", plan(files)["required"])
+        self.assertEqual(P.changed_files("merge_group", "HEAD", "HEAD", root), [])
+        self.assertIsNone(P.changed_files("merge_group", "absent", "HEAD", root))
+
+    def test_stdin_modes_preserve_names_and_reject_ambiguous_input(self):
+        names = ["a\tb", 'a"b', "café", "a\\b", "a\nb", "a\rb", "a\u2028b"]
+        data = b"".join(s.encode() + b"\0" for s in names)
+        self.assertEqual(P.stdin_paths(data, nul=True), names)
+        self.assertEqual(P.stdin_paths(b"", nul=True), [])
+        self.assertEqual(P.stdin_paths("a b\r\ncafé\u2028x\nlast".encode(), nul=False), ["a b", "café\u2028x", "last"])
+        for raw in (b"ok\0partial", b"a\0\0", b"bad\xff\0"):
+            self.assertIsNone(P.stdin_paths(raw, nul=True))
+        for raw in (b'normal\n"quoted\\tpath"\n', b"bad\xff", b"a\0b"):
+            self.assertIsNone(P.stdin_paths(raw, nul=False))
+
+    def test_line_breaks_are_escaped_only_in_the_summary(self):
+        name = "unknown\nsecond line"
+        result = plan([name])
+        self.assertIn(name, result["areas"])
+        summary = P.render_summary(result)
+        self.assertNotIn(name, summary)
+        self.assertIn("unknown\\nsecond line", summary)
 
 
 class Selection(unittest.TestCase):

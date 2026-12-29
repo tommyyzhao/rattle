@@ -122,8 +122,7 @@ def local_comparison(main_ref):
     tree = git("merge-tree", "--write-tree", "--no-messages", main_ref, "HEAD", check=False)
     if tree.returncode == 1:
         return None, None
-    diff = git("diff", "--name-only", "--no-renames", main_ref, comparison_id(tree))
-    return base, [f for f in diff.stdout.splitlines() if f]
+    return base, planner.diff_paths(main_ref, comparison_id(tree), ROOT)
 
 
 def main(argv):
@@ -156,7 +155,8 @@ def main(argv):
         try:
             base, files = local_comparison(main_ref)
         except subprocess.CalledProcessError as e:
-            print(f"check: git {e.cmd[1]} failed (exit {e.returncode}): {e.stderr.strip()}", file=sys.stderr)
+            diagnostic = e.stderr.decode("utf-8", "replace") if isinstance(e.stderr, bytes) else e.stderr
+            print(f"check: git {e.cmd[1]} failed (exit {e.returncode}): {diagnostic.strip()}", file=sys.stderr)
             return 2
         except (ValueError, OSError) as e:
             print(f"check: {e}", file=sys.stderr)

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Check the journal against the independent workflow grammar and Python CRC-32."""
+import fcntl
 from pathlib import Path
 import struct
 import subprocess
@@ -106,17 +107,62 @@ def check(exe, path):
     call("S2", want="S1S2")
     assert path.read_bytes() == encode("S1S2")
 
-    # Writers presenting the same completion must not both report success.
-    path.unlink()
-    writers = [subprocess.Popen([exe, path, "S1"], stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE) for _ in range(2)]
-    for writer in writers:
-        writer.communicate(timeout=10)
-    assert sorted(w.returncode for w in writers) == [0, 1]
-    assert path.read_bytes() == encode("S1")
-    call(want="S1")
+    # Deduplicate the shared record header for siblings in the grammar.
+    partial = {}
+    for history in valid:
+        if history:
+            complete = encode(history)
+            for missing in range(1, 9):
+                partial[complete[:-missing]] = history[:-2]
+    assert len(partial) == 1040
+    for data, prefix in partial.items():
+        path.write_bytes(data)
+        call(want=prefix)
+        assert path.read_bytes() == data
+
+    # Race file creation, then queue conflicting writers behind an existing
+    # lock. The winner may replace a torn event with a different legal one.
+    def race(initial, events):
+        path.unlink()
+        writers = []
+        try:
+            def launch():
+                for event in events:
+                    writers.append(subprocess.Popen([exe, path, event], stdout=subprocess.PIPE,
+                                                    stderr=subprocess.PIPE))
+            if initial is None:
+                launch()
+            else:
+                path.write_bytes(initial)
+                with path.open("r+b") as held:
+                    fcntl.flock(held, fcntl.LOCK_EX)
+                    launch()
+                    try:
+                        writers[0].wait(timeout=0.1)
+                    except subprocess.TimeoutExpired:
+                        pass
+                    assert all(w.poll() is None for w in writers)
+                    assert path.read_bytes() == initial
+            results = [w.communicate(timeout=10) for w in writers]
+            statuses = [w.returncode for w in writers]
+            assert sorted(statuses) == [0, 1], (statuses, results)
+            won = statuses.index(0)
+            event = events[won]
+            assert results[won] == ((valid[event] + "\n").encode(), b"")
+            assert not results[1-won][0] and results[1-won][1]
+            assert path.read_bytes() == encode(event)
+            call(want=event)
+        finally:
+            for writer in writers:
+                if writer.poll() is None:
+                    writer.kill()
+                writer.communicate()
+
+    race(None, ("S1", "S1"))
+    race(b"", ("S1", "F1"))
+    race(encode("S1")[:4], ("S1", "F1"))
     print(f"{len(valid)} histories, {len(whole)} cuts and byte flips, "
-          "360 final-record mutations, terminal tails and writers passed")
+          f"360 final-record mutations, {len(partial)} partial records, terminal tails and writers passed")
 
 
 if __name__ == "__main__":

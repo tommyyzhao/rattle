@@ -83,8 +83,10 @@ The test compares the binary format with Python's CRC-32, reconstructs
 every valid history, cuts a longest history at every byte and checks
 recovery and repair. It flips every bit at every cut of a second record.
 Changing an S to a C before any checksum byte arrives can leave a valid
-partial record. The test also rejects trailing bytes after each terminal
-outcome and checks two concurrent writers presenting the same event.
+partial record. The test checks all 1,040 distinct valid torn histories
+and rejects trailing bytes after each terminal outcome. It races two
+writers creating the same file and checks conflicting writers behind a
+held lock on both an empty journal and a torn first record.
 
 ## Restart the transit pipeline
 

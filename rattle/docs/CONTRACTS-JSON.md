@@ -152,6 +152,50 @@ Function paths must be unique across the visited crates. A type imported
 by several crates can occur once per crate. Counts cannot detect a change
 in clause text or replacement with a different unique path.
 
+### Implementation inventory in cargo-rattle
+
+For a target-specific inventory, pass the target explicitly, for example
+`cargo rattle contracts --target aarch64-macos --message-format json`.
+Provide a compiler and standard library for that target. The driver passes
+this flag to dependency interface steps and to every contract listing.
+Switching targets invalidates cached dependency interfaces. Omitting the
+flag keeps the package's usual step defaults, which can differ from the
+native build default on Apple Silicon. The reported target describes
+the compiler invocation and cannot certify the supplied interfaces.
+
+The version 1 `contracts-finished` record also has `implementation_scan`.
+Its scope is `contract-list-headers` and `complete` is always false. Read
+it only after a successful exit. Missing or null means unavailable.
+
+The `crates` array covers the same visited crates as `read_scan`, in the
+same order. Selecting a binary keeps dependency declarations in this
+inventory without adding them to the ordinary declaration counts.
+Each entry gives `package`, `package_version`, `crate`, `kind`, the reported
+`target` and `tests`, the crate's `marks` and `unconfined` flag, and
+`settings` restricted to explicit `proved` and `unproved` keys. A missing
+target, test mode or confinement flag is recorded as null. The driver
+rejects conflicting reported targets, missing or incorrect targets when
+it passed an explicit target flag, and a reported test mode inconsistent
+with the command for that crate.
+
+Each entry's `functions` array follows the compiler's order. It records
+`path`, `implementation`, `extern`, `test_only`, `from_macro`, `marks`,
+`contract_from` and `clauses_complete` **before** the driver fills in trait
+clauses. A selected function can therefore have more clauses in its
+ordinary record. `body_location` says whether the compiler reported a body
+span. Macro-generated definitions can lack one. The inventory omits
+headers, clause text and source locations.
+
+Use `implementation` to distinguish a `foreign` contract from a `written`
+function with the same C ABI. A `linked` declaration needs separate
+evidence of its provider. An `intrinsic` or `system_call` declaration
+does not establish that the program uses it. Keep crate defaults and
+function marks separate. A mark states what the author requested.
+This scan cannot establish reachability, proof success, host effects or
+purity. It excludes prebuilt dependencies, including standard library
+interfaces. The source-based `foreign_scan` in the proof report has a
+different scope.
+
 ## `function`
 
 | Key | Holds |
@@ -165,7 +209,7 @@ in clause text or replacement with a different unique path.
 | `exported` | Whether other crates can reach it. A `pub` function in a private module isn't exported |
 | `test_only` | Whether only the test build has it |
 | `async`, `unsafe`, `const`, `extern` | The first three are `true` or `false`, and `extern` is an ABI or `null` |
-| `implementation` | `written`, `required` (by each `impl` of its trait), `foreign` (its contract is an axiom), `linked`, `intrinsic` or `system_call` |
+| `implementation` | `written`, `required` (by each `impl` of its trait), `foreign` (its contract is an axiom), `linked`, `intrinsic`, `system_call` or `derived` |
 | `marks` | Those written on it: `total`, `partial`, `never_panics`, `unconfined`. The crate's marks hold for it too, but `partial` takes back the crate's `total` |
 | `generics` | Each type and const parameter with `name` and `kind`, and a const's `type`. Those of the `impl` or the trait come first |
 | `bounds` | What the compiler assumes of them, wherever it is written, resolved: `T: core::clone::Clone` |

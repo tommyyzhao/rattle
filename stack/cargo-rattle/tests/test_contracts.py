@@ -57,7 +57,9 @@ class Lister(Fake):
         if self.refusal:
             return 1, "", self.refusal
         name = command[command.index("--crate-name") + 1]
-        text = "".join(json.dumps(line, ensure_ascii=False) + "\n" for line in self.lists.get(name, listed(crate=name)))
+        default = listed(crate=name)
+        default[0]["tests"] = "--tests" in command
+        text = "".join(json.dumps(line, ensure_ascii=False) + "\n" for line in self.lists.get(name, default))
         out = Path(cwd) / command[command.index("--output") + 1]
         out.write_bytes(text.encode("utf-8"))
         return 0, "", ""
@@ -152,6 +154,111 @@ class ContractsTests(Case):
             scan = lines[-1]["read_scan"]
             self.assertIs(scan["complete"], False)
             self.assertEqual(scan["crates"][0]["calls"], expected)
+
+    def test_implementation_scan_keeps_dependency_declarations_separate_from_abi(self):
+        folder = self.two_crates()
+        manifest = folder / "Rattle.json"
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        data["crates"]["app_a"]["unproved"] = ["io-error"]
+        data["crates"]["app_b"]["proved"] = False
+        manifest.write_text(json.dumps(data), encoding="utf-8")
+        rows = listed("one_of_each::getpid", crate="app_a")
+        rows[0].update(marks=["total"], unconfined=True)
+        rows[1].update(header="private header", path="app_a::getpid")
+        for kind, abi in (("linked", "Rattle"), ("intrinsic", None), ("system_call", None), ("written", "C")):
+            rows.insert(-1, dict(rows[1], path="app_a::" + kind, implementation=kind, extern=abi,
+                                 from_macro=kind == "written", marks=["partial"] if kind == "written" else [],
+                                 clauses=[]))
+        rows[-1]["functions"] = 5
+        self.fake.lists["app_a"] = rows
+        self.fake.lists["app_b"] = listed("one_of_each::impl-Iterator-for-Countdown::next", crate="app_b")
+        self.fake.lists["app"] = listed("one_of_each::midpoint", crate="app")
+        self.fake.lists["app"][0]["tests"] = True
+        self.fake.lists["app"][1]["test_only"] = True
+        for target in ("x86_64-linux", "aarch64-macos"):
+            for records in self.fake.lists.values():
+                records[0]["target"] = target
+            code, lines, err = self.json(folder, "--bin", "app", "--tests")
+            self.assertEqual(code, 0, err)
+            self.assertEqual((lines[-1]["crates"], lines[-1]["functions"]), (1, 1))
+            scan = lines[-1]["implementation_scan"]
+            self.assertEqual(scan["scope"], "contract-list-headers")
+            self.assertIs(scan["complete"], False)
+            a, b, app = scan["crates"]
+            self.assertEqual([(c["crate"], c["target"], c["tests"]) for c in scan["crates"]],
+                             [("app_a", target, False), ("app_b", target, False), ("app", target, True)])
+            self.assertEqual((a["package"], a["package_version"], a["kind"]), ("app", "0.1.0", "lib"))
+            self.assertEqual(a["settings"], {"unproved": ["io-error"]})
+            self.assertEqual(b["settings"], {"proved": False})
+            self.assertEqual((a["marks"], a["unconfined"]), (["total"], True))
+            self.assertEqual([(f["implementation"], f["extern"]) for f in a["functions"]],
+                             [("foreign", "C"), ("linked", "Rattle"), ("intrinsic", None),
+                              ("system_call", None), ("written", "C")])
+            written = a["functions"][-1]
+            self.assertEqual((written["marks"], written["from_macro"], written["body_location"]),
+                             (["partial"], True, False))
+            inherited = b["functions"][0]
+            self.assertEqual((inherited["contract_from"], inherited["clauses_complete"]), (NEXT, False))
+            self.assertIs(app["functions"][0]["test_only"], True)
+            self.assertNotIn("private header", json.dumps(lines))
+            self.assertNotIn("clauses", a["functions"][0])
+
+    def test_dependency_implementation_evidence_cannot_silently_disappear(self):
+        folder = self.two_crates()
+        for field, value in (("implementation", None), ("implementation", "future"), ("extern", 0),
+                             ("test_only", 1), ("marks", [1]), ("clauses_complete", None),
+                             ("from_macro", 1), ("body", False)):
+            with self.subTest(field=field, value=value):
+                rows = listed("one_of_each::getpid", crate="app_a")
+                rows[1][field] = value
+                self.fake.lists["app_a"] = rows
+                code, lines, err = self.json(folder, "--bin", "app")
+                self.assertNotEqual(code, 0, err)
+                self.assertIsNone(lines[-1]["implementation_scan"])
+                self.assertIn("app_a", lines[-1]["message"])
+        rows = listed("one_of_each::getpid", crate="app_a")
+        del rows[0]["target"]
+        del rows[0]["tests"]
+        self.fake.lists["app_a"] = rows
+        code, lines, err = self.json(folder, "--bin", "app")
+        self.assertEqual(code, 0, err)
+        first = lines[-1]["implementation_scan"]["crates"][0]
+        self.assertIsNone(first["target"])
+        self.assertIsNone(first["tests"])
+        self.assertEqual(first["functions"][0]["implementation"], "foreign")
+
+    def test_inconsistent_contract_target_or_test_mode_withholds_both_scans(self):
+        folder = self.two_crates()
+        rows = listed("one_of_each::getpid", crate="app_a")
+        self.fake.lists["app_a"] = rows
+        for target, tests in (("aarch64-macos", False), ("x86_64-linux", True), ("x86_64-linux", 0)):
+            rows[0].update(target=target, tests=tests)
+            code, lines, err = self.json(folder, "--bin", "app")
+            self.assertNotEqual(code, 0, err)
+            self.assertIsNone(lines[-1]["implementation_scan"])
+            self.assertIsNone(lines[-1]["read_scan"])
+        for target in ("x86_64-linux", None):
+            rows[0].update(target=target, tests=False)
+            code, lines, err = self.json(folder, "--bin", "app", "--target", "aarch64-macos")
+            self.assertNotEqual(code, 0, err)
+            self.assertIn("target", lines[-1]["message"])
+            self.assertIsNone(lines[-1]["implementation_scan"])
+
+    def test_explicit_contract_target_rebuilds_dependency_interfaces_only_on_change(self):
+        folder = self.two_crates()
+        for target, rebuilt in (("x86_64-linux", 2), ("aarch64-macos", 2), ("aarch64-macos", 0),
+                                ("x86_64-windows", 2), ("x86_64-linux", 2)):
+            for name in ("app_a", "app_b", "app"):
+                self.fake.lists[name] = listed(crate=name)
+                self.fake.lists[name][0]["target"] = target
+            self.fake.calls.clear()
+            code, lines, err = self.json(folder, "--bin", "app", "--target", target)
+            self.assertEqual(code, 0, err)
+            self.assertEqual(len(self.fake.commands("interface")), rebuilt)
+            self.assertEqual(len(self.fake.commands("contract-list")), 3)
+            for command, _ in self.fake.calls:
+                self.assertEqual(command[command.index("--target") + 1], target)
+            self.assertTrue(all(c["target"] == target for c in lines[-1]["implementation_scan"]["crates"]))
 
     def test_dependency_header_lookups_keep_duplicates_and_omit_values(self):
         folder = self.two_crates()
@@ -268,6 +375,8 @@ class ContractsTests(Case):
         self.assertEqual(code, 0, err)
         (made,) = [it for it in lines if it["reason"] == "function"]
         self.assertTrue(made["clauses_complete"])
+        before = lines[-1]["implementation_scan"]["crates"][-1]["functions"][0]
+        self.assertIs(before["clauses_complete"], False)
         self.assertEqual([(c["text"], c["inherited"], c["at"]["file"]) for c in made["clauses"]],
                          [("result ≡ factor", True, "src/there.rt")])
         self.assertEqual([p["name"] for p in made["parameters"]], ["self", "factor"])
@@ -304,6 +413,7 @@ class ContractsTests(Case):
         self.fake.refusal = "error: nothing named `Missing` is in scope\n --> src/main.rt:3:5\n  |\n\nfound 1 error\n"
         code, lines, _ = self.json(folder)
         self.assertEqual(code, 101)
+        self.assertIsNone(lines[-1]["implementation_scan"])
         self.assertEqual([line["reason"] for line in lines], ["error", "contracts-finished"])
         self.assertEqual((lines[0]["file"], lines[0]["line"], lines[-1]["errors"]), ("src/main.rt", 3, 1))
         code, out, err = self.contracts(folder)

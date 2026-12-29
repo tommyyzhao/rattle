@@ -21,18 +21,21 @@ class BuildChecker(unittest.TestCase):
             driver = root / "build-antt.py"
             shutil.copyfile(HERE / driver.name, driver)
             crate = root / "antt-link"
-            dep = crate / "facade"
+            dep = root / "dependency"
             (dep / "src").mkdir(parents=True)
-            (crate / "src").mkdir()
+            (crate / "src").mkdir(parents=True)
+            (crate / "facade").symlink_to("../dependency", target_is_directory=True)
             shutil.copyfile(HERE / "antt-link/rust-toolchain.toml", crate / "rust-toolchain.toml")
             (crate / "Cargo.toml").write_text(
                 '[package]\nname = "antt-link"\nversion = "0.1.0"\nedition = "2024"\n'
-                '[lib]\ncrate-type = ["staticlib"]\n[dependencies]\nfacade = { path = "facade" }\n')
-            (dep / "Cargo.toml").write_text('[package]\nname = "facade"\nversion = "0.1.0"\nedition = "2024"\n')
+                '[lib]\ncrate-type = ["staticlib"]\n[dependencies]\nfacade = { path = "facade" }\n'
+                '[workspace]\nexclude = ["facade"]\n')
+            (dep / "Cargo.toml").write_text(
+                '[package]\nname = "facade"\nversion = "0.1.0"\nedition = "2024"\n[workspace]\n')
             (crate / "src/lib.rs").write_text(
-                '#[unsafe(no_mangle)] pub extern "C" fn sample() -> i32 { facade::sample() }\n')
+                '#[unsafe(no_mangle)] pub extern "C" fn sample(x: i32) -> i32 { facade::sample(x) }\n')
             source = dep / "src/lib.rs"
-            source.write_text('pub fn sample() -> i32 { 11 + file!().len() as i32 }\n')
+            source.write_text('#[inline(never)] pub fn sample(x: i32) -> i32 { x + file!().len() as i32 }\n')
             target = root / "custom output"
             env = dict(os.environ, CARGO_NET_OFFLINE="true", CARGO_TARGET_DIR=str(target))
             subprocess.run(["cargo", "generate-lockfile"], cwd=crate, env=env, check=True)
@@ -51,14 +54,15 @@ class BuildChecker(unittest.TestCase):
             # A different checkout path and a fresh Cargo directory, including
             # the copied path dependency and the stale default library.
             other = root / "a second checkout"
-            shutil.copytree(crate, other / "antt-link")
+            shutil.copytree(crate, other / "antt-link", symlinks=True)
+            shutil.copytree(dep, other / "dependency")
             shutil.copyfile(driver, other / driver.name)
             independent = dict(env, CARGO_TARGET_DIR=str(other / "empty target"))
             path = subprocess.check_output([sys.executable, other / driver.name], env=independent, text=True)
             rebuilt = Path(path.strip())
             self.assertTrue(rebuilt.is_relative_to(other))
             self.assertEqual(rebuilt.read_bytes(), original)
-            source.write_text("pub fn sample() -> i32 { 22 }\n")
+            source.write_text("pub fn sample(x: i32) -> i32 { x + 22 }\n")
             self.assertNotEqual(build().read_bytes(), original)
             self.assertEqual(old.read_bytes(), b"stale")
             (crate / "Cargo.lock").unlink()

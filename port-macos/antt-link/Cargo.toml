@@ -14,6 +14,7 @@ mimalloc = { version = "0.1.52", features = ["v2"] }
 
 [workspace]
 members = ["facade"]
+exclude = ["antt"]
 
 [profile.release]
 codegen-units = 16

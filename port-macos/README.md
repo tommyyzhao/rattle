@@ -96,6 +96,11 @@ Cargo build still uses its cache and cannot establish reproducibility.
 The dylib build uses the nightly pinned in `antt-link/rust-toolchain.toml`
 with `-Ztrim-paths` and `profile.release.trim-paths="all"` so that Rust
 source locations use package paths instead of the absolute checkout path.
+Keep the checked-in `antt-link/antt` symlink to the repository's AnTT tree.
+This gives the facade workspace-relative dependency paths while AnTT keeps
+its own workspace settings. With paths outside the workspace Cargo can
+assign different crate identifiers in different checkouts, even with
+source location trimming.
 Record `rustc -vV` and `cargo -V` from `antt-link`, the SDK and linker,
 the checkout path, the seed and library hashes and any build overrides.
 In each prepared arm64 tree run the following from `port-macos` with

@@ -69,9 +69,63 @@ class Differential(unittest.TestCase):
         with patch.object(differ_run, "run", return_value=Result(None, b"partial", b"")):
             differ_run.collect(self.folder, self.folder, {"t7": None})
         self.assertEqual(read(self.folder, "t7"), Result(None, b"partial", b""))
-        for name, status in [("t6", 124), ("t7", False), ("t7", 256)]:
-            (self.folder / "t7.json").write_text(json.dumps({"case": name, "returncode": status}))
+        record = json.loads((self.folder / "t7.json").read_text())
+        for name, status in [("t6", 124), ("t7", False), ("t7", 256), ("t7", -128), ("t7", 1.0)]:
+            (self.folder / "t7.json").write_text(json.dumps(dict(record, case=name, returncode=status)))
             with self.assertRaises(ValueError):
+                read(self.folder, "t7")
+
+    def test_duplicate_case_or_status_is_ambiguous(self):
+        child = subprocess.run([sys.executable, differ_run.__file__, self.folder, self.folder],
+                               input=b'{"t7": null, "t7": "ready"}', capture_output=True, timeout=10)
+        self.assertNotEqual(child.returncode, 0)
+        self.assertIn(b"duplicate key", child.stderr)
+        with patch.object(differ_run, "run", return_value=Result(143, b"ok", b"")):
+            differ_run.collect(self.folder, self.folder, {"t7": None})
+        status = self.folder / "t7.json"
+        original = status.read_text()
+        for extra in ['"case":"t6"', '"returncode":-15']:
+            status.write_text("{" + extra + "," + original[1:])
+            with self.assertRaisesRegex(ValueError, "duplicate key"):
+                read(self.folder, "t7")
+
+    def test_status_binds_both_streams(self):
+        result = Result(0, b"\xffabc", b"warn")
+        with patch.object(differ_run, "run", return_value=result):
+            differ_run.collect(self.folder, self.folder, {"t7": None})
+        self.assertEqual(read(self.folder, "t7"), result)
+        for suffix in ("out", "err"):
+            stream = self.folder / f"t7.{suffix}"
+            original = stream.read_bytes()
+            for changed in (original[:-1], b"X" + original[1:]):
+                stream.write_bytes(changed)
+                with self.assertRaises(ValueError):
+                    read(self.folder, "t7")
+            stream.write_bytes(original)
+
+    def test_interrupted_replacement_cannot_reuse_old_status(self):
+        with patch.object(differ_run, "run", return_value=Result(124, b"old", b"old")):
+            differ_run.collect(self.folder, self.folder, {"t7": None})
+        with patch.object(differ_run, "run", side_effect=OSError("interrupted")):
+            with self.assertRaises(OSError):
+                differ_run.collect(self.folder, self.folder, {"t7": None})
+        with self.assertRaises(FileNotFoundError):
+            read(self.folder, "t7")
+
+    def test_interrupted_publication_leaves_no_readable_result(self):
+        for cut in ("t7.err", "t7.json.tmp"):
+            with patch.object(differ_run, "run", return_value=Result(124, b"old", b"old")):
+                differ_run.collect(self.folder, self.folder, {"t7": None})
+            # Block the next write after one or both streams have changed.
+            blocked = self.folder / cut
+            blocked.unlink(missing_ok=True)
+            blocked.mkdir()
+            with patch.object(differ_run, "run", return_value=Result(143, b"new", b"new")):
+                with self.assertRaises(OSError):
+                    differ_run.collect(self.folder, self.folder, {"t7": None})
+            blocked.rmdir()
+            self.assertFalse((self.folder / "t7.json").exists())
+            with self.assertRaises(FileNotFoundError):
                 read(self.folder, "t7")
 
     def test_guest_ready_and_term(self):

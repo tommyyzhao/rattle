@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Use the same process API on macOS and in the Linux container."""
+from hashlib import sha256
 import json
 from pathlib import Path
 import subprocess
@@ -29,21 +30,43 @@ def run(command, ready=None, timeout=60):
         return Result(child.returncode, child.stdout, child.stderr)
 
 
+def unique_keys(pairs):
+    record = {}
+    for key, value in pairs:
+        if key in record:
+            raise ValueError(f"duplicate key: {key}")
+        record[key] = value
+    return record
+
+
 def collect(programs, results, cases):
     for name, ready in cases.items():
+        # Only a published status makes the two byte streams readable as a pair.
+        status = results / f"{name}.json"
+        status.unlink(missing_ok=True)
         result = run([programs / name], ready.encode() if ready is not None else None)
         (results / f"{name}.out").write_bytes(result.stdout)
         (results / f"{name}.err").write_bytes(result.stderr)
-        (results / f"{name}.json").write_text(json.dumps({"case": name, "returncode": result.returncode}))
+        pending = results / f"{name}.json.tmp"
+        pending.write_text(json.dumps({"case": name, "returncode": result.returncode,
+                                       "stdout_sha256": sha256(result.stdout).hexdigest(),
+                                       "stderr_sha256": sha256(result.stderr).hexdigest()}))
+        pending.replace(status)
 
 
 def read(results, name):
-    record = json.loads((results / f"{name}.json").read_text())
-    status = record["returncode"]
-    if record["case"] != name or (status is not None and (type(status) is not int or not -127 <= status <= 255)):
+    record = json.loads((results / f"{name}.json").read_text(), object_pairs_hook=unique_keys)
+    if not isinstance(record, dict) or record.get("case") != name or "returncode" not in record:
         raise ValueError(f"invalid process result for {name}: {record}")
-    return Result(status, (results / f"{name}.out").read_bytes(), (results / f"{name}.err").read_bytes())
+    status = record["returncode"]
+    if status is not None and (type(status) is not int or not -127 <= status <= 255):
+        raise ValueError(f"invalid process result for {name}: {record}")
+    out = (results / f"{name}.out").read_bytes()
+    err = (results / f"{name}.err").read_bytes()
+    if record.get("stdout_sha256") != sha256(out).hexdigest() or record.get("stderr_sha256") != sha256(err).hexdigest():
+        raise ValueError(f"inconsistent process output for {name}")
+    return Result(status, out, err)
 
 
 if __name__ == "__main__":
-    collect(Path(sys.argv[1]), Path(sys.argv[2]), json.load(sys.stdin))
+    collect(Path(sys.argv[1]), Path(sys.argv[2]), json.load(sys.stdin, object_pairs_hook=unique_keys))

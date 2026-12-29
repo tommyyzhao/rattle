@@ -279,6 +279,10 @@ or establish semantic equivalence. Verify the tool inputs separately.
   exits show agreement only. The six documented first-program panics
   require matching SIGILL, panic diagnostics and the checked-in stdout.
   Other signals, timeouts, skips, missing results and empty runs fail.
+  Each comparison needs a fresh results directory and successful guest
+  completion. The guest publishes each status after both streams, with
+  SHA-256 digests of their bytes. The reader rejects duplicate JSON keys
+  and mismatched streams. Digests alone cannot show that a run is fresh.
   Run `python3 test-differ.py` for local controls without Docker.
 - `prover-mac.sh` runs the prover's own tests, in `tests/prover`.
 - `bash elf.sh build/rattle` uses the separate ELF-producing compiler and

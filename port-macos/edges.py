@@ -3,9 +3,9 @@
 """edges.py: builds each program of edges/ with rustc and with compile.sh, runs each of its cases with both, and compares
 what they print, and where and why they panic. Arguments name programs, or else all are run. It needs rustc, and
 build/rattle-a64."""
-import glob, itertools, os, subprocess, sys, tempfile
+import glob, itertools, json, os, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
-from edge_outcome import outcome
+from edge_outcome import EdgeRunError, run_case
 here = os.path.dirname(os.path.realpath(__file__)); COUNTS = {"signs": 120, "guards": 9 * 60, "adapters": 20 * 12, "divides": 7 * 40, "rounds": 11 * 8, "found": 10 * 8, "ways": 4 * 43 * 8, "main": 3 + 12 * 8, "searches": 8 * 3, "checks": 8 * 15 * 12, "blocks": 8 * 32 * 14, "pages": 6 * 11, "held": 17 * 120, "floats": 240, "finds": 480, "lanes": 240, "states": 360, "ranges": 26 * 150, "nests": 43 * 150, "narrows": 1600, "falls": 7 * 24 * 10, "rows": (7 * 52 + 2 * 20 + 30 + 24) * 6, "quotients": 23, "sums": 23 * 160, "dots": 5 * 22 + 6, "slots": 11 * 7, "descent": sum(range(2, 15))}
 COUNTS["equality"] = 8
 COUNTS["wrapshift"] = 8
@@ -41,11 +41,9 @@ with tempfile.TemporaryDirectory() as to, ThreadPoolExecutor(4) as pool:
         if program == "pages":
             env["DYLD_INSERT_LIBRARIES"] = f"{to}/pages.dylib"
         try:
-            r = subprocess.run([f"{to}/{program}-{runtime}", str(case)], capture_output=True,
-                               timeout=60, env=env)
-            return outcome(r, runtime, program)
-        except (ValueError, subprocess.TimeoutExpired) as error:
-            sys.exit(f"{program} case {case} ({runtime}): {error}")
+            return run_case([f"{to}/{program}-{runtime}", str(case)], runtime, program, case, env=env)
+        except EdgeRunError as error:
+            sys.exit(json.dumps(error.record, sort_keys=True))
     def one(case): return run(*case, "rust"), run(*case, "rattle")
     # Executor.map eagerly queues the iterable on older Python versions.
     # Keep a small batch and only the first five diagnostics.

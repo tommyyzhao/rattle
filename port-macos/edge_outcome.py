@@ -2,6 +2,47 @@
 """Termination policy for the macOS edges suite. Rust supplies the reference outcome."""
 import re
 import signal
+import subprocess
+import time
+
+
+class EdgeRunError(Exception):
+    """The child did not yield a comparable result."""
+
+    def __init__(self, record):
+        self.record = record
+        super().__init__(record["kind"])
+
+
+def run_case(command, runtime, program, case, *, env=None, timeout=60):
+    """Compare only normal results and recognized panics. Record observed failures."""
+    start = time.monotonic_ns()
+    status = signum = detail = None
+    try:
+        result = subprocess.run(command, capture_output=True, timeout=timeout, env=env)
+    except subprocess.TimeoutExpired as exc:
+        # The runner killed the child. Do not attribute that signal to the program.
+        kind, stderr = "wall_timeout", exc.stderr or b""
+    except OSError as exc:
+        kind, stderr = "host_error", b""
+        detail = str(exc)
+    else:
+        try:
+            return outcome(result, runtime, program)
+        except ValueError as exc:
+            status, stderr = result.returncode, result.stderr
+            detail = str(exc)
+            if status < 0:
+                kind, signum = "signal", -status
+            else:
+                kind = "nonzero_exit" if status else "unexpected_stderr"
+    raise EdgeRunError({
+        "schema": "rattle.edge-run-failure.v1", "program": program, "case": case,
+        "runtime": runtime, "kind": kind, "returncode": status, "signal": signum,
+        "wall_limit_seconds": timeout, "elapsed_ns": time.monotonic_ns() - start,
+        "stderr_head_hex": stderr[:240].hex(), "stderr_truncated": len(stderr) > 240,
+        "detail": detail,
+    })
 
 
 def outcome(result, runtime, program):

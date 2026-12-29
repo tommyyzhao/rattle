@@ -29,6 +29,22 @@ This fork joins [rattle-foundation/rattle](https://github.com/rattle-foundation/
 ./fuzz.py 200 5000                   # random loops, against rustc without its optimizer
 ```
 
+If a child in `edges.py` fails to produce a comparable result, the runner exits
+nonzero and writes a JSON object with schema `rattle.edge-run-failure.v1` to stderr.
+Use `program`, `case` (zero-based), `runtime` and `kind` to identify the failure.
+Kinds are `wall_timeout`, `host_error`, `signal`, `nonzero_exit` and
+`unexpected_stderr` (exit zero with diagnostic output). Recognized panics still
+participate in the Rust comparison.
+
+`returncode` uses Python's negative signal convention. It is null for a runner
+timeout or host error. Only signal deaths set `signal` to a positive number.
+SIGKILL alone cannot identify memory exhaustion. `elapsed_ns` measures host
+wall time for this attempt, including launch and result processing.
+`wall_limit_seconds` is the subprocess timeout. `stderr_head_hex` encodes up to
+240 observed bytes, with `stderr_truncated` indicating more. Treat `detail` as
+optional human-readable context. Build failures and comparison mismatches keep
+their own diagnostics. This record gives no proof status, CPU time or peak RSS.
+
 | File | What it does |
 |---|---|
 | `from-seed.sh` | Builds this tree's compiler from an older native one. The seed only makes stage 1. |

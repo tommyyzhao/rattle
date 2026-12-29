@@ -267,6 +267,30 @@ class NotUsed(CacheBase):
         self.again(pkg, "--no-cache")
         self.assertEqual(self.exec.restored(), [False, False, False])
 
+    def test_failed_fresh_run_leaves_the_warm_cache_intact(self):
+        pkg = self.program()
+        record = pkg / "target/prove/record.json"
+
+        def contents():
+            return {p.relative_to(self.store): p.read_bytes()
+                    for entry in self.entries() for p in entry.rglob("*") if p.is_file()}
+
+        for failure in (1, -9):
+            with self.subTest(failure=failure):
+                self.assertEqual(self.again(pkg)[0], 0)
+                self.assertTrue(record.is_file())
+                warm = contents()
+                self.assertTrue(warm)
+                self.exec.fail_on, self.exec.fail_status = "theorem", failure
+                status, err = self.again(pkg, "--no-cache", "-j", "2")
+                self.assertNotEqual(status, 0, err)
+                self.assertEqual(self.exec.restored(), [False])
+                self.assertFalse(record.exists())
+                self.assertEqual(contents(), warm)
+                self.exec.fail_on = None
+                self.assertEqual(self.again(pkg)[0], 0)
+                self.assertEqual(self.exec.restored(), [True, True, True])
+
     def test_the_environment_can_turn_it_off(self):
         os.environ["CARGO_RATTLE_PROVE_CACHE"] = "0"
         pkg = self.program()

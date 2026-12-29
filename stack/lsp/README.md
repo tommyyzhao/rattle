@@ -90,10 +90,15 @@ lsp --goals cargo rattle prove --message-format json -- rattle mir ...
 - One run at a time: a new save ends the run that is going, and everything that it started, and begins again.
   The command `rattle.goals.stop` (`workspace/executeCommand`) ends it and starts none, and `rattle.goals.run`
   starts one without a save. The editor extension has both as commands.
-- The command prints the lines that [stack/cargo-rattle/PROVE-JSON.md](../cargo-rattle/PROVE-JSON.md) describes. A
-  line of another version, a run with no last line and a last line that is not `proved` or `refused` show no
-  goals, and the server says why. A goal outside the workspace, or on a line that the file does not have, is
-  only said in the log.
+- The command prints the [version 1 proof stream](../cargo-rattle/PROVE-JSON.md). Wrappers must preserve
+  the command's exit status and keep other output on stderr. The server requires UTF-8, at most 8 MiB
+  of stdout, one final `prove-finished` line, matching goal and diagnostic counts, and an `exit_status`
+  matching the process. It skips unknown version 1 events before the final line. Invalid JSON, another
+  version or extra records after the verdict invalidate the result.
+- A `proved` result requires exit 0, no open goals and no errors. Counted warnings are allowed.
+  Only `refused` with exit 101 (ordinary refusal) or 3 (compiler limit) can supply proof actions.
+  A run that observed changing inputs, crashed or timed out cannot supply them. A goal outside the
+  workspace or on a nonexistent line of the saved file appears only in the log.
 - Each goal is a problem from its line to the end of the line, with the function, the goal's name and what it
   says. Hover on that line shows the goal, what may be used and what the compiler said under it. The action
   "Add the answer of goal ... to proofs/Lib.antt" puts the answer that the compiler printed into that file of

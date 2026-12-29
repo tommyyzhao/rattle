@@ -81,35 +81,96 @@ pub struct Report {
     pub end: Option<(String, Option<String>)>,
     /// How many lines were not read: not JSON, or of a version or a reason that is not known.
     pub skipped: usize,
+    exit_status: Option<i32>,
+    problem: Option<&'static str>,
 }
 
-/// Reads what a run printed. A line that is not understood is counted and left out.
+#[derive(Debug, PartialEq)]
+pub enum Verdict {
+    Proved,
+    Refused,
+}
+
+impl Report {
+    /// Only a complete report from the command that actually ran can supply editor actions.
+    pub fn verdict(&self, code: Option<i32>) -> Result<Verdict, String> {
+        if let Some(problem) = self.problem {
+            return Err(problem.to_owned());
+        }
+        let Some((verdict, message)) = &self.end else {
+            return Err("the run ended without its last line".to_owned());
+        };
+        if code.is_none() || code != self.exit_status {
+            return Err("the command's exit status disagrees with the report".to_owned());
+        }
+        match verdict.as_str() {
+            "proved" if code == Some(0) && self.goals.is_empty() && !self.others.iter().any(|o| o.is_error) => Ok(Verdict::Proved),
+            "proved" => Err("the report claims success despite a failure or open goals".to_owned()),
+            // 101 is an ordinary refusal and 3 a compiler limit. A changed
+            // input (4) or an older driver's crash (102) cannot supply edits.
+            "refused" if matches!(code, Some(101 | 3)) => Ok(Verdict::Refused),
+            "refused" => Err("the command did not exit with a proof refusal or compiler limit".to_owned()),
+            _ => Err(match message {
+                Some(why) => format!("the run says {verdict}: {why}"),
+                None => format!("the run says {verdict}"),
+            }),
+        }
+    }
+}
+
+/// Unknown version-1 events can be skipped. A broken record or a different
+/// protocol version leaves no reliable verdict, even if a footer follows.
 pub fn read(report: &str) -> Report {
     let mut read = Report::default();
     for line in report.lines().filter(|line| !line.trim().is_empty()) {
+        if read.end.is_some() {
+            read.problem = Some("more output followed the final proof verdict");
+            break;
+        }
         let Ok(line) = json::decode(line) else {
             read.skipped += 1;
+            read.problem = Some("the proof report contains invalid JSON");
             continue;
         };
         if line.get("version").and_then(Value::as_f64) != Some(VERSION) {
             read.skipped += 1;
+            read.problem = Some("the proof report has an unsupported version");
             continue;
         }
         match line.get("reason").and_then(Value::as_str) {
             Some("goal") => match goal(&line) {
                 Some(goal) => read.goals.push(goal),
-                None => read.skipped += 1,
+                None => {
+                    read.skipped += 1;
+                    read.problem = Some("the proof report contains an unreadable goal");
+                }
             },
             Some("error") => match other(&line) {
                 Some(other) => read.others.push(other),
-                None => read.skipped += 1,
+                None => {
+                    read.skipped += 1;
+                    read.problem = Some("the proof report contains an unreadable diagnostic");
+                }
             },
             Some("prove-finished") => {
-                let verdict = line.get("verdict").and_then(Value::as_str);
-                let message = line.get("message").and_then(Value::as_str).map(str::to_owned);
-                read.end = verdict.map(|verdict| (verdict.to_owned(), message));
+                let Some(verdict) = text(&line, "verdict") else {
+                    read.problem = Some("the final line lacks a verdict");
+                    break;
+                };
+                if line.get("goals").and_then(Value::as_f64) != Some(read.goals.len() as f64)
+                    || line.get("errors").and_then(Value::as_f64) != Some(read.others.len() as f64)
+                {
+                    read.problem = Some("the final counts disagree with the proof report");
+                }
+                read.exit_status = line.get("exit_status").and_then(Value::as_f64)
+                    .filter(|n| *n >= 0.0 && *n <= 255.0 && n.fract() == 0.0).map(|n| n as i32);
+                read.end = Some((verdict, text(&line, "message")));
             }
-            _ => read.skipped += 1,
+            Some(_) => read.skipped += 1,
+            None => {
+                read.skipped += 1;
+                read.problem = Some("a proof record lacks a reason");
+            }
         }
     }
     read
@@ -287,6 +348,7 @@ fn in_own_group(_: &mut Command) {}
 /// A run that ended, with what it printed.
 pub struct Ended {
     pub report: String,
+    pub code: Option<i32>,
     /// The end of what it said on standard error.
     pub said: String,
     pub took: Duration,
@@ -358,19 +420,21 @@ impl Goals {
         let Some(running) = &mut self.running else {
             return Ok(None);
         };
-        if let Ok(None) = running.program.0.try_wait() {
+        let status = running.program.0.try_wait();
+        if let Ok(None) = status {
             return Ok(None);
         }
         let Some(Running { scratch, began, .. }) = self.running.take() else {
             return Ok(None);
         };
+        let code = status?.and_then(|s| s.code());
         let report = text_of(&scratch.file("out"), MAX_REPORT, false)?;
         let said = text_of(&scratch.file("said"), MAX_SAID, true)?;
-        Ok(Some(Ended { report, said, took: began.elapsed() }))
+        Ok(Some(Ended { report, code, said, took: began.elapsed() }))
     }
 }
 
-/// A file as text, with what is beyond `most` bytes left out: its end if `end`, its start if not.
+/// Read the whole proof report or fail. Only the stderr tail may be lossy.
 fn text_of(path: &Path, most: u64, end: bool) -> io::Result<String> {
     let mut bytes = Vec::new();
     let mut file = File::open(path)?;
@@ -380,6 +444,12 @@ fn text_of(path: &Path, most: u64, end: bool) -> io::Result<String> {
             io::Seek::seek(&mut file, io::SeekFrom::Start(length - most))?;
         }
     }
-    file.take(most).read_to_end(&mut bytes)?;
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    file.take(most + 1).read_to_end(&mut bytes)?;
+    if end {
+        return Ok(String::from_utf8_lossy(&bytes).into_owned());
+    }
+    if bytes.len() as u64 > most {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "the proof report exceeds the size limit"));
+    }
+    String::from_utf8(bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }

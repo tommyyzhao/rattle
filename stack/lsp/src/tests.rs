@@ -11,7 +11,7 @@ use json::Value;
 
 use crate::check::PAUSE;
 use crate::commands;
-use crate::goals::{answer, hover, read, Insert, Status};
+use crate::goals::{answer, hover, read, Insert, Status, Verdict};
 use crate::lexer::{lex, Kind};
 use crate::lookup::{completions, definitions, Found};
 use crate::place::{path_of, uri_of, Lines};
@@ -982,14 +982,23 @@ fn goal_line(file: &str, line: usize, column: usize, status: &str, name: &str, a
 }
 
 fn finished(verdict: &str) -> String {
-    format!(r#"{{"reason":"prove-finished","version":1,"verdict":"{verdict}","exit_status":0,"goals":0,"errors":0,"message":null}}"#)
+    let (status, goals) = match verdict {
+        "refused" => (101, 1),
+        "proved" => (0, 0),
+        _ => (1, 0),
+    };
+    format!(r#"{{"reason":"prove-finished","version":1,"verdict":"{verdict}","exit_status":{status},"goals":{goals},"errors":0,"message":null}}"#)
 }
 
 const LIB: &str = "fn f(a: u8) -> u8 {\n    a + 1\n}\n";
 
 /// A stand-in for `cargo rattle prove --message-format json`: it counts its runs and prints `goals.jsonl`.
 #[cfg(unix)]
-const PROVE: [&str; 3] = ["sh", "-c", "echo run >> ran; cat goals.jsonl"];
+const PROVE: [&str; 3] = ["sh", "-c", r#"echo run >> ran; cat goals.jsonl
+case "$(tail -n 1 goals.jsonl)" in
+    *'"exit_status":101,'*) exit 101 ;;
+    *'"exit_status":1,'*) exit 1 ;;
+esac"#];
 
 #[cfg(unix)]
 fn write(editor: &Editor, path: &str, text: &str) {
@@ -1287,6 +1296,7 @@ fn a_proof_that_is_done_or_that_did_not_say_clears_the_goals_and_says_why() {
     };
     let proved = then(&mut editor, format!("{}\n", finished("proved")));
     assert!(last_shown(&proved).contains(r#""diagnostics":[]"#) && !proved.iter().any(|m| m.contains("showMessage")), "{proved:?}");
+    assert!(proved.iter().any(|m| m.contains("reported success for the saved inputs")), "{proved:?}");
 
     // A run that was cut off, one that has no verdict that is known, and one that stopped at a limit: each
     // shows no goal, and says that it does not tell what is proved.
@@ -1305,6 +1315,78 @@ fn a_proof_that_is_done_or_that_did_not_say_clears_the_goals_and_says_why() {
 
 #[cfg(unix)]
 #[test]
+fn only_a_consistent_final_report_can_publish_a_proof_result() {
+    let proved = finished("proved");
+    let goal = goal_line("src/lib.rt", 2, 5, "open", "g", true);
+    let refused = format!("{goal}\n{}", finished("refused"));
+    let mut editor = Editor::started(&PROVE, &[], &[("src/lib.rt", LIB)], "{}");
+    for text in [
+        format!("{proved}\n{proved}"),
+        format!("{proved}\n{goal}"),
+        format!("{refused}\n{proved}"),
+        format!("{refused}\n{{"),
+        format!("bad json\n{proved}"),
+        format!("{}\n{proved}", goal.replace(r#""version":1"#, r#""version":2"#)),
+        format!("{goal}\n{}", proved.replace(r#""goals":0"#, r#""goals":1"#)),
+        proved.replace(r#""errors":0"#, r#""errors":1"#),
+        proved.replace(r#""goals":0"#, r#""goals":false"#),
+        proved.replace(r#""exit_status":0"#, r#""exit_status":1"#),
+        refused.replace(r#""goals":1"#, r#""goals":2"#),
+    ] {
+        write(&editor, "goals.jsonl", &text);
+        editor.tell("textDocument/didSave", "src/lib.rt", "}");
+        let messages = run_ends(&mut editor);
+        assert!(messages.iter().any(|m| m.contains("did not tell what is proved")), "{text}: {messages:?}");
+        assert!(!messages.iter().any(|m| m.contains("reported success") || m.contains("The proof run ended:") ||
+            m.contains("publishDiagnostics")), "{messages:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_command_that_fails_after_reporting_success_cannot_claim_a_proof() {
+    let mut editor = Editor::started(&["sh", "-c", "cat goals.jsonl; exit 1"], &[], &[("src/lib.rt", LIB)], "{}");
+    write(&editor, "goals.jsonl", &finished("proved"));
+    editor.tell("textDocument/didSave", "src/lib.rt", "}");
+    let messages = run_ends(&mut editor);
+    assert!(messages.iter().any(|m| m.contains("did not tell what is proved")), "{messages:?}");
+    assert!(!messages.iter().any(|m| m.contains("reported success")), "{messages:?}");
+}
+
+#[test]
+fn a_report_counts_repeated_goal_names_and_keeps_distinct_answers() {
+    let first = goal_line("a.rt", 2, 3, "open", "g", true).replace("a < 255", "∀x:ℕ. x ≥ 0");
+    let second = goal_line("b.rt", 2, 3, "open", "g", false).replace(r#""id":0"#, r#""id":1"#);
+    let extra = r#"{"reason":"future-event","version":1}"#;
+    let end = finished("refused").replace(r#""goals":1"#, r#""goals":2"#);
+    let stream = format!("{first}\n{second}\n{extra}\n{end}\n\n");
+    let report = read(&stream);
+    assert_eq!(report.verdict(Some(101)), Ok(Verdict::Refused));
+    assert_eq!(report.skipped, 1);
+    assert_eq!(report.goals[0].facts[0].1, "∀x:ℕ. x ≥ 0");
+    assert_eq!(report.goals[0].paste.len(), 1);
+    assert!(report.goals[1].paste.is_empty());
+    assert_eq!(report.goals[1].file, "b.rt");
+    assert!(report.verdict(None).is_err());
+    assert!(report.verdict(Some(0)).is_err());
+    for status in [3, 4, 102] {
+        let changed = stream.replace(r#""exit_status":101"#, &format!(r#""exit_status":{status}"#));
+        assert_eq!(read(&changed).verdict(Some(status)).is_ok(), status == 3);
+    }
+}
+
+#[test]
+fn proof_success_allows_counted_warnings_but_no_errors() {
+    let warning = r#"{"reason":"error","version":1,"severity":"warning","message":"unused"}"#;
+    let end = finished("proved").replace(r#""errors":0"#, r#""errors":1"#);
+    let report = format!("{warning}\n{end}");
+    assert_eq!(read(&report).verdict(Some(0)), Ok(Verdict::Proved));
+    assert!(read(&report.replace("warning", "error")).verdict(Some(0)).is_err());
+    assert!(read(&report.replace(r#""severity":"warning""#, r#""severity":"unknown""#)).verdict(Some(0)).is_err());
+}
+
+#[cfg(unix)]
+#[test]
 fn a_goal_that_is_outside_the_workspace_or_has_no_text_is_not_shown() {
     let mut editor = Editor::started(&PROVE, &[], &[("src/lib.rt", LIB), ("goals.jsonl", "")], "{}");
     let lines = [
@@ -1314,7 +1396,7 @@ fn a_goal_that_is_outside_the_workspace_or_has_no_text_is_not_shown() {
         // An error of a step with a place is a problem, and one with none is only said.
         r#"{"reason":"error","version":1,"id":1,"kind":"error","severity":"warning","code":null,"message":"unused","file":"src/lib.rt","line":1,"column":4,"rendered":""}"#.to_owned(),
         r#"{"reason":"error","version":1,"id":2,"kind":"error","severity":"error","code":null,"message":"no place","file":null,"line":null,"column":null,"rendered":""}"#.to_owned(),
-        finished("refused"),
+        finished("refused").replace(r#""goals":1,"errors":0"#, r#""goals":3,"errors":2"#),
     ];
     write(&editor, "goals.jsonl", &format!("{}\n", lines.join("\n")));
     editor.open("src/lib.rt", LIB);

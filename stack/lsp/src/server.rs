@@ -312,7 +312,7 @@ impl Server {
         match self.goals.start(&self.workspace.root).and_then(|()| self.goals.end()) {
             Ok(None) => {}
             Ok(Some(ended)) => messages.extend(self.publish_goals(&ended)),
-            Err(e) => messages.push(shown_message(1, &format!("The proof run could not start: {e}"))),
+            Err(e) => messages.push(shown_message(1, &format!("The proof run could not be completed: {e}"))),
         }
         messages
     }
@@ -368,15 +368,14 @@ impl Server {
         let secs = ended.took.as_secs_f64();
         let log = |text: &str| notification("window/logMessage", object([("type", number(3)), ("message", string(text))]));
         let mut messages = Vec::new();
-        let verdict = report.end.as_ref().map(|(verdict, _)| verdict.as_str());
         if report.skipped > 0 {
-            let text = format!("{} lines of the proof run were not read: they are not of version 1 of the format, or not known.", report.skipped);
+            let text = format!("{} lines of the proof report were skipped.", report.skipped);
             messages.push(log(&text));
         }
         let (mut now, mut shown, mut said) = (HashMap::<String, Vec<Value>>::new(), Vec::new(), Vec::new());
-        match verdict {
-            Some("proved") => messages.push(log(&format!("The proof run ended: everything is proved on disk ({secs:.1}s)."))),
-            Some("refused") => {
+        match report.verdict(ended.code) {
+            Ok(goals::Verdict::Proved) => messages.push(log(&format!("The proof command reported success for the saved inputs ({secs:.1}s)."))),
+            Ok(goals::Verdict::Refused) => {
                 for goal in &report.goals {
                     match self.place_of(&goal.file, goal.line, goal.column) {
                         Some((path, uri, range, line)) => {
@@ -404,13 +403,8 @@ impl Server {
                 }
                 messages.push(log(&format!("The proof run ended: {} open goals ({secs:.1}s).", report.goals.len())));
             }
-            _ => {
+            Err(why) => {
                 // It did not say what is proved or not, so what was shown is gone and says nothing.
-                let why = match &report.end {
-                    Some((verdict, Some(why))) => format!("the run says {verdict}: {why}"),
-                    Some((verdict, None)) => format!("the run says {verdict}"),
-                    None => "the run ended without its last line".to_owned(),
-                };
                 let tail: String = ended.said.chars().rev().take(MAX_LOGGED).collect::<Vec<_>>().into_iter().rev().collect();
                 messages.push(shown_message(2, &format!("The proof run did not tell what is proved: {why}.")));
                 messages.push(log(&format!("{}\n{tail}", why)));

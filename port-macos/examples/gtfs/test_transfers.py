@@ -6,6 +6,7 @@ import random
 import sqlite3
 import subprocess
 import sys
+import tempfile
 
 here = Path(__file__).resolve().parent
 
@@ -45,8 +46,8 @@ def feed(folder):
         trips = {row["trip_id"]: row["route_id"] for row in csv.DictReader(f)}
     with (folder / "stop_times.txt").open(encoding="utf-8-sig", newline="") as f:
         edges = {(trips[row["trip_id"]], row["stop_id"]) for row in csv.DictReader(f)}
-    if any(not key or any(c in " \t\r\n\v\f" for c in key) for pair in edges for key in pair):
-        raise ValueError("feed needs nonempty identifiers without ASCII whitespace")
+    if any(not key or any(c in " \t\r\n\f" for c in key) for pair in edges for key in pair):
+        raise ValueError("feed needs nonempty identifiers without record or field separators")
     return sorted(edges), sorted({r for r, _ in edges})
 
 
@@ -60,7 +61,37 @@ def synthetic(seed):
     return edges, [rng.choice(routes) for _ in range(500)]
 
 
+def check_cutoff(exe):
+    # split_ascii_whitespace keeps vertical tabs and nonbreaking spaces in identifiers.
+    routes = ["A", "B", "r\u00a0x", "r\vx", "é"]
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        (root / "trips.txt").write_text("route_id,trip_id\n" + "".join(
+            f"{route},{i}\n" for i, route in enumerate(routes)), encoding="utf-8")
+        (root / "stop_times.txt").write_text(
+            "trip_id,stop_id\n0,hub\n1,hub\n1,hub\n0,東\n2,東\n3,東\n4,東\n", encoding="utf-8")
+        pairs, names = feed(root)
+    assert names == sorted(routes)
+    queries = ["A", "B", "missing", "r\u00a0x", "A", "r\vx", "é", "B", "A"]
+    expected = oracle(pairs, queries)
+    assert expected == sql(pairs, queries)
+    assert expected.startswith("B r\vx r\u00a0x é\nA\n\n".encode())
+    for order in (pairs, pairs[::-1]):
+        for n in (8, 9):
+            data = batch(order * 2, queries[:n]).replace(b" ", b"\t").replace(b"\n", b"\r\n")
+            want = oracle(pairs, queries[:n])
+            assert expected.startswith(want)
+            for flags in ([], ["--scan"], ["--index"]):
+                for raw in (data.rstrip(b"\r\n"), data + b" \t\r\n"):
+                    result = subprocess.run([exe, *flags], input=raw, capture_output=True, timeout=10, check=True)
+                    assert result.stdout == want and not result.stderr, (n, flags, result)
+                for suffix in (b"Q A extra", b"E late hub", b"Q \xff"):
+                    result = subprocess.run([exe, *flags], input=data + suffix, capture_output=True, timeout=10)
+                    assert result.returncode == 1 and not result.stdout, (n, flags, suffix, result)
+
+
 def check(exe, feeds):
+    check_cutoff(exe)
     edges = [("A", "東"), ("A", "東"), ("B", "東"), ("Z", "南"), ("C,1", "東"),
              ("métro", "東"), ("métro", "駅"), ("A", "駅"), ("終", "東")]
     long_id = "駅" * 24000
@@ -90,7 +121,7 @@ def check(exe, feeds):
     for flags in (["--bad"], [b"\xff"], ["--scan", "--index"]):
         result = subprocess.run([exe, *flags], input=b"Q A\n", capture_output=True, timeout=10)
         assert result.returncode == 2 and not result.stdout and result.stderr, result
-    print(f"{len(cases)} batches, four layouts, automatic and forced plans, invalid inputs passed")
+    print(f"{len(cases)} batches, four layouts, automatic and forced plans, UTF-8 cutoff and invalid inputs passed")
 
 
 if __name__ == "__main__":

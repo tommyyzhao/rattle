@@ -60,9 +60,12 @@ python3 examples/gtfs/test_transfers.py build/transfers
 
 The first query prints `A C`. The second prints a blank line. Use one
 UTF-8 record per line, all `E route stop` records before any `Q route`
-records. Separate fields with spaces or tabs. Blank lines are ignored.
-Identifiers are case-sensitive tokens without whitespace. Each result
-contains space-separated route IDs in UTF-8 byte order without duplicates.
+records. End records with LF or CRLF. The final newline is optional.
+Spaces, tabs, form feeds and carriage returns separate fields. Blank lines
+are ignored. Identifiers are case-sensitive. Nonbreaking spaces and
+vertical tabs are part of an identifier, including in the Python feed
+projection. Each result contains space-separated route IDs in UTF-8 byte
+order without duplicates.
 Unknown routes and routes without neighbors produce empty lines.
 Malformed records fail before any output. The program reads the entire
 batch into memory.

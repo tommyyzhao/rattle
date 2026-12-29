@@ -4,6 +4,20 @@ use helper::probe;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 
+macro_rules! show_tags {
+    ($name:ident, $word:ty) => {{
+        let mut slots: [$word; 9] = [0x5a, 0, 0x5a, 0, 0x5a, 0, 0x5a, 0, 0x5a];
+        let p = slots.as_mut_ptr();
+        let values = unsafe { helper::$name(p.add(1), p.add(3), p.add(5), p.add(7)) };
+        println!("{} {} {} {}", values.0, values.1, values.2, values.3);
+        // A matching permutation of stores and loads also fools the tuple.
+        // Read the original slots independently, including their neighbours.
+        for i in 0usize..9 {
+            println!("{}", slots[i] as u64);
+        }
+    }};
+}
+
 fn main() {
     let mut a = 0u8;
     let mut b = 0u16;
@@ -11,6 +25,12 @@ fn main() {
     let mut d = 0u64;
     let result = unsafe { probe(&raw mut a, &raw mut b, &raw mut c, &raw mut d) };
     println!("{}", result);
+    println!("{} {} {} {}", a, b, c, d);
+
+    show_tags!(tags8, u8);
+    show_tags!(tags16, u16);
+    show_tags!(tags32, u32);
+    show_tags!(tags64, u64);
 
     let payload = AtomicU64::new(0);
     let flag = AtomicU64::new(0);

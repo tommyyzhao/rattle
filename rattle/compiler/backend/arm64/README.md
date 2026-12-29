@@ -37,7 +37,10 @@ These are tests, and no proof.
 - **Scalar atomics on Apple Silicon.** After building the native compiler and its source layer, run
   `RATTLE="$PWD/port-macos/build/native-o3/rattle" python3 port-macos/test-atomic.py` from the repository root.
   The test checks a signed helper in baseline, optimized, specialized and mixed builds. It looks for
-  the eight ordered accesses inside the final executable, then runs a bounded two-thread message exchange.
+  the eight ordered accesses inside the final executable. Separate same-width helpers write four
+  distinct values, including a high bit, and return each load widened to u64. The driver checks the
+  ordered results, the caller's independent readback of the slots and adjacent guard words, and the
+  result of a bounded two-thread message exchange.
   The baseline ABI passes the address in X7, the store value in X6 and the load result in X0.
   The generator uses LDAR for atomic loads, including the initial read of a retry loop, and STLR for
   release stores. Sequentially consistent stores retain the existing swap path. Ordinary loads and

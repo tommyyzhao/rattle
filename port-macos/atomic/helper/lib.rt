@@ -16,3 +16,33 @@ pub unsafe fn probe(a: *mut u8, b: *mut u16, c: *mut u32, d: *mut u64) -> u64 {
             + atomic_load(d as *const u64)
     }
 }
+
+// Keep the same-width pointers independent across the call boundary. A sum
+// cannot distinguish a permutation of the loads.
+macro_rules! tagged {
+    ($name:ident, $word:ty, $high:literal) => {
+        /// Each pointer must name a distinct, aligned, writable word.
+        #[inline(never)]
+        pub unsafe fn $name(a: *mut $word, b: *mut $word, c: *mut $word, d: *mut $word)
+            -> (u64, u64, u64, u64)
+        {
+            unsafe {
+                atomic_store(a, $high);
+                atomic_store(b, 0x22 as $word);
+                atomic_store(c, 0x33 as $word);
+                atomic_store(d, 0x44 as $word);
+                (
+                    atomic_load(a as *const $word) as u64,
+                    atomic_load(b as *const $word) as u64,
+                    atomic_load(c as *const $word) as u64,
+                    atomic_load(d as *const $word) as u64,
+                )
+            }
+        }
+    };
+}
+
+tagged!(tags8, u8, 0x81u8);
+tagged!(tags16, u16, 0x8123u16);
+tagged!(tags32, u32, 0x81234567u32);
+tagged!(tags64, u64, 0x8123456789abcdefu64);

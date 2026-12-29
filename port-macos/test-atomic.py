@@ -31,6 +31,23 @@ def code_words(binary):
         return struct.unpack(f"<{size // 4}I", f.read(size))
 
 
+def check_output(binary):
+    expected = [("sum", "7777801475"), ("probe slots", "137 23451 123456789 7654321098")]
+    for width, high in [(8, 0x81), (16, 0x8123), (32, 0x81234567), (64, 0x8123456789ABCDEF)]:
+        tags = [high, 0x22, 0x33, 0x44]
+        expected.append((f"u{width} loads", " ".join(map(str, tags))))
+        for i in range(9):
+            value = tags[i // 2] if i % 2 else 0x5A
+            expected.append((f"u{width} slot {i}", str(value)))
+    expected.append(("messages", "10000"))
+    lines = run(binary, timeout=20).splitlines(keepends=True)
+    if len(lines) != len(expected):
+        raise ValueError(f"{binary}: expected {len(expected)} lines, got {len(lines)}")
+    for (label, value), line in zip(expected, lines):
+        if line != (value + "\n").encode():
+            raise ValueError(f"{binary}: {label} expected {value}, got {line!r}")
+
+
 def check(binary, layout):
     run("codesign", "-v", binary)
     # Anchor on the second distinctive immediate in helper::probe. Refuse an
@@ -61,10 +78,8 @@ def check(binary, layout):
         # B/BL, BR/BLR/RET. Conditional overflow checks can branch to a panic.
         if word & 0x7C000000 == 0x14000000 or word & 0xFE000000 == 0xD6000000:
             raise ValueError(f"{binary}: unexpected control transfer in probe")
-    output = run(binary, timeout=20)
-    if output != b"7777801475\n10000\n":
-        raise ValueError(f"{binary}: unexpected output {output!r}")
-    print(f"{binary.name} in {binary.parent.name}: eight ordered accesses, 10000 messages")
+    check_output(binary)
+    print(f"{binary.name} in {binary.parent.name}: eight ordered accesses, four tag checks, 10000 messages")
 
 
 def check_decline(fast, declining):

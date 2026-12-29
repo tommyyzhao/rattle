@@ -397,6 +397,26 @@ name of its lint, such as `unused_variables`),
 (`exit_status`, `output`) and `watch-stopped`. Each line of a `watch` has the `cycle` it belongs to. A
 reader skips a `reason` that it does not know.
 
+In version 1, `check-finished.source_lint` reports the source lint step for
+that check or watch cycle. A missing field (older driver) or `null` (no
+resolved crate order) gives no coverage information. Otherwise `policy`
+is `allow`, `warn` or `deny`, and `crates` maps each selected crate name,
+including dependencies, to these fields.
+
+- `state` is `not-run` if checking stopped before the step, `excluded` for
+  downloaded crates, `disabled` for local crates under `allow`, `failed`
+  if linting could not finish, `denied` for a recognized lint error or a
+  warning under `deny`, and `ok` for an accepted result.
+- `cached` says whether the driver reused previous output. `exit_status`
+  is the lint process status, or `null` when no status was obtained this cycle.
+- `warnings` counts recognized warning headers in the lint text before
+  quiet mode or error handling. It is `null` without output to analyze and
+  can be partial on failure. The outer count covers displayed diagnostics.
+
+A best-effort lint failure can still yield `verdict: checks`. Zero warnings
+alone cannot establish coverage. The driver parses diagnostic text and
+does not certify cache freshness, proof status or contract linting here.
+
 ## Print the contracts
 
 `cargo rattle contracts` prints each function of the package with its header and its clauses, as the compiler

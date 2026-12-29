@@ -155,6 +155,7 @@ class CheckTests(Case):
         code, out, err = self.run_in(self.folder, "check", "--compiler", str(self.compiler), "--message-format", "json")
         self.assertNotEqual(code, 0)
         self.assertIn("not readable", err)
+        self.assertIsNone(json.loads(out.splitlines()[-1])["source_lint"])
 
 
 class WarningTests(Case):
@@ -245,6 +246,50 @@ class WarningTests(Case):
         self.fake.refuses = None  # and nothing was kept of it
         self.assertEqual(self.check()[2].count("unused variable"), 2)
 
+    def lint_json(self, *args, expected=0):
+        code, out, err = self.check("--message-format", "json", *args)
+        self.assertEqual(code, expected, err)
+        end = json.loads(out.splitlines()[-1])
+        self.assertEqual(end["reason"], "check-finished")
+        return end, end["source_lint"]["crates"]["hello"]
+
+    def test_json_keeps_partial_lint_failure_distinct_from_zero_warnings(self):
+        self.fake.refuses = warning(2) + "error: later failure\n"
+        end, row = self.lint_json("--warnings", "deny")
+        self.assertEqual((end["verdict"], end["warnings"], end["source_lint"]["policy"]), ("checks", 0, "deny"))
+        self.assertEqual(row, {"state": "failed", "cached": False, "exit_status": 1, "warnings": 1})
+        self.fake.refuses = None
+        self.edit("fn main() {}\n")
+        end, row = self.lint_json()
+        self.assertEqual(end["warnings"], 0)
+        self.assertEqual(row, {"state": "ok", "cached": False, "exit_status": 0, "warnings": 0})
+
+    def test_json_lint_policy_cache_and_source_edits(self):
+        end, row = self.lint_json("-q")
+        self.assertEqual((end["warnings"], row["warnings"], row["cached"]), (0, 2, False))
+        _, row = self.lint_json("--warnings", "deny", expected=101)
+        self.assertEqual(row, {"state": "denied", "cached": True, "exit_status": None, "warnings": 2})
+        _, row = self.lint_json("--warnings", "allow")
+        self.assertEqual(row, {"state": "disabled", "cached": False, "exit_status": None, "warnings": None})
+        self.edit("fn main() { DENIED }\n")
+        _, row = self.lint_json(expected=101)
+        self.assertEqual(row, {"state": "denied", "cached": False, "exit_status": 1, "warnings": 0})
+        self.edit("fn main() { BAD }\n")
+        _, row = self.lint_json(expected=101)
+        self.assertEqual(row["state"], "not-run")
+        self.assertIsNone(row["warnings"])
+
+    def test_json_lint_launch_failure_keeps_the_attempt(self):
+        def cannot_launch(command, cwd):
+            if command[1] == "lint":
+                raise SystemExit("could not start lint")
+            return self.fake(command, cwd)
+
+        with mock.patch.object(cargo_rattle, "run_compiler", cannot_launch):
+            end, row = self.lint_json(expected=1)
+        self.assertEqual(end["verdict"], "failed")
+        self.assertEqual(row, {"state": "failed", "cached": False, "exit_status": None, "warnings": None})
+
     def test_a_package_in_a_folder_of_yours_is_looked_at_and_a_downloaded_one_is_not(self):
         source = self.work / "extra"
         write(source / "Rattle.json", json.dumps({"name": "extra", "version": "1.2.3", "crates": {
@@ -265,6 +310,10 @@ class WarningTests(Case):
             code, _, err = self.check()
             self.assertEqual(code, 0, err)
             self.assertEqual([c[c.index("--crate-name") + 1] for c in self.fake.commands("lint")], looked_at)
+            end, _ = self.lint_json()
+            extra = end["source_lint"]["crates"]["extra"]
+            self.assertEqual(extra["state"], "ok" if entry == near else "excluded")
+            self.assertEqual(extra["warnings"], 1 if entry == near else None)
 
     def test_json_has_a_line_for_each_with_the_name_of_the_lint(self):
         code, out, _ = self.check("--message-format", "json")
@@ -462,6 +511,7 @@ class WatchTests(Case):
         lines = [json.loads(l) for l in out.getvalue().splitlines()]
         finished = [l for l in lines if l["reason"] == "check-finished"]
         self.assertEqual([(l["cycle"], l["verdict"]) for l in finished], [(1, "checks"), (2, "refused")])
+        self.assertEqual([l["source_lint"]["crates"]["hello"]["state"] for l in finished], ["ok", "not-run"])
         self.assertTrue(all(l["proved"] is False for l in finished))
         self.assertEqual(lines[-1]["reason"], "watch-stopped")
         self.assertIn("error", [l["reason"] for l in lines])

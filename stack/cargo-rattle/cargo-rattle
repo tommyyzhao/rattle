@@ -7300,37 +7300,47 @@ class Build:
             self.remember(name, key, wanted)
         return True
 
-    def lint(self, order):
+    def lint(self, order, coverage=None):
         """Show the warnings of `rattle lint` for each crate of `order` that is in a folder of yours, and not for a
         package that was downloaded. The step reads only the crate's text, so it comes after the steps that find
         errors. What it said is kept: a crate that did not change shows its warnings again, as in Cargo.
         False when a `#[deny(..)]` or `--warnings deny` makes a warning an error."""
         wanted = getattr(self.args, "warnings", "warn")
-        if wanted == "allow":
-            return True
         ok, found = True, 0
         for name in order:
             crate = self.project.crates[name]
+            row = coverage[name] if coverage is not None else {}
             if crate.package.source != "path":
+                row["state"] = "excluded"
                 continue
+            if wanted == "allow":
+                row["state"] = "disabled"
+                continue
+            # Keep an interrupted lookup or launch distinct from an unvisited crate.
+            row["state"] = "failed"
             file = self.out / (name + ".lints")
             key = self.key([name], ["lint"])
             kept = read_regular(file, _LINTS_MOST) if self.is_fresh(file.name, key, [file]) else None
-            denied = False
+            status = None
             if kept is not None:
                 said = kept.decode("utf-8", "replace")
+                row["cached"] = True
             else:
                 status, _, said = self.run(
                     [str(self.compiler.exe), "lint", "--crate-name", name] + self.target_flags()
                     + self.project.feature_flags([name]) + ["--output", self.path(file), self.path(crate.root)])
-                denied = any(m.group(1) == "error" for m in _LINT.finditer(said))
+                row["exit_status"] = status
                 if status == 0:
                     self.remember(file.name, key, [file])
-                elif not denied:  # an older compiler, or a file that it cannot read: the crate itself checks
-                    print("note: `rattle lint` could not run on `%s`, so none of its warnings are shown: %s"
-                          % (name, (said.strip().splitlines() or ["it said nothing"])[0]), file=sys.stderr)
-                    continue
-            found += sum(m.group(1) == "warning" for m in _LINT.finditer(said))
+            denied = any(m.group(1) == "error" for m in _LINT.finditer(said))
+            count = sum(m.group(1) == "warning" for m in _LINT.finditer(said))
+            row["warnings"] = count
+            if status and not denied:
+                print("note: `rattle lint` could not run on `%s`, so none of its warnings are shown: %s"
+                      % (name, (said.strip().splitlines() or ["it said nothing"])[0]), file=sys.stderr)
+                continue
+            row["state"] = "denied" if denied or (wanted == "deny" and count) else "ok"
+            found += count
             if denied or wanted == "deny" or not self.quiet:
                 self.show_output("", said)
             if denied:
@@ -11604,6 +11614,7 @@ class CheckResult:
 
     def __init__(self):
         self.ok = False
+        self.source_lint = None  # unknown until the crate order has been resolved
         self.blocks = []  # the compiler's errors and warnings, as _parse_block reads them
         self.problem = None  # why no check could run (no compiler, Rattle.json is broken): text
         self.seconds = 0.0
@@ -11725,7 +11736,10 @@ def check_once(args, out_name="check"):
                 guard(job.project, job.out / ".fingerprint")
                 job.drop_links()
             order = crate_order(job.project, pick_targets(job.project, args, "check"))
-            res.ok = job.steps(order, "bodies") and job.lint(order)
+            rows = {name: {"state": "not-run", "cached": False, "exit_status": None, "warnings": None}
+                    for name in order}
+            res.source_lint = {"policy": getattr(args, "warnings", "warn"), "crates": rows}
+            res.ok = job.steps(order, "bodies") and job.lint(order, rows)
     except SystemExit as stop:
         res.problem = _problem_text(stop.code)
     except KeyboardInterrupt:
@@ -11757,6 +11771,7 @@ class CheckReport(JsonReport):
 
     def check_finished(self, res, exit_status):
         self.emit({"reason": "check-finished", "verdict": res.verdict, "proved": False, "exit_status": exit_status,
+                   "source_lint": res.source_lint,
                    "errors": len(res.errors), "warnings": len(res.warnings),
                    "seconds": round(res.seconds, 3), "message": res.problem})
 

@@ -35,6 +35,9 @@ const BYTES_PER_WORKER: usize = 65536;
 #[unconfined]
 pub fn bodies(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String> {
     let mut environment = BodyEnvironment::new();
+    if arguments.body_files_json {
+        disk::remove_old(&format!("{}.files.json", arguments.output))?;
+    }
     if arguments.body_env_json {
         disk::remove_old(&format!("{}.env.json", arguments.output))?;
     }
@@ -67,9 +70,60 @@ pub fn bodies(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String> {
         let report = body_environment(arguments, &session, &environment);
         outcome = disk::write(&format!("{}.env.json", arguments.output), report.as_bytes());
     }
+    if arguments.body_files_json && outcome.is_ok() {
+        let report = body_files(arguments, &session);
+        outcome = disk::write(&format!("{}.files.json", arguments.output), report.as_bytes());
+    }
     // The process is about to exit, so freeing these would only waste time.
     std::mem::forget((session, bodies));
     outcome
+}
+
+#[never_panics]
+fn body_files(arguments: &Arguments<'_>, session: &Session) -> String {
+    // Whereabouts::of_function has no included files. Even calls in functions
+    // have to resolve during header expansion to obtain a file's contents.
+    let (mut frames, mut count) = (Vec::new(), 0usize);
+    let (mut missing, mut truncated) = (false, false);
+    for expansion in session.expansions() {
+        let (text, bytes) = expansion.origins.file_reads();
+        if text == 0 && bytes == 0 {
+            continue;
+        }
+        if frames.len() >= 4096 {
+            truncated = true;
+            break;
+        }
+        // An expansion can generate several items. Never attribute all reads
+        // to the first one when the owner is ambiguous.
+        let items = session.items_in(expansion.id);
+        let item = match items.as_slice() {
+            [(id, _)] => session.items().find(*id),
+            _ => None,
+        };
+        missing = missing || item.is_none();
+        count = count.saturating_add(text).saturating_add(bytes);
+        frames.push(
+            Json::new()
+                .text_or_null("crate", item.map(|it| it.krate()))
+                .text_or_null("path", item.map(|it| it.path().as_str()))
+                .number("include_str", text)
+                .number("include_bytes", bytes)
+                .end(),
+        );
+    }
+    Json::new()
+        .number("version", 1)
+        .text("scope", "retained-header-expansions")
+        .text("crate", arguments.crate_name)
+        .text("target", arguments.target.name())
+        .flag("tests", !matches!(arguments.tests, driver::Tests::Erased))
+        .flag("truncated", truncated)
+        .flag("unresolved_owner", missing)
+        .flag("whole_program", false)
+        .number("count", count)
+        .list("frames", &frames)
+        .end()
 }
 
 #[never_panics]

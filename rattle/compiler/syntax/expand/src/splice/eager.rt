@@ -102,6 +102,13 @@ impl Expander {
         let question = question_of(built_in, arguments, cause)?;
 
         let (answer, mut out) = (scope.answer(&question)?, TokenBuf::new());
+        // Loading a source can prefetch unused literals. Count only actual questions.
+        let reads = &mut self.traces.file_reads;
+        match &question {
+            Question::Text(_) => reads.0 = reads.0.saturating_add(1),
+            Question::Bytes(_) => reads.1 = reads.1.saturating_add(1),
+            _ => {}
+        }
         if matches!(&question, Question::Line(_) | Question::Column(_)) {
             push_one(&format!("{answer}u32"), Origin::Source, &mut out)?;
         } else if matches!(&question, Question::Bytes(_)) {

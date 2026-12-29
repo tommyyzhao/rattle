@@ -121,6 +121,8 @@ impl Stamp {
 pub(crate) struct Traces {
     /// Successful expansion retains lookup order, optionality and presence, never the value.
     pub(crate) environment: Vec<(String, bool, bool)>,
+    /// Successful include_str! and include_bytes! answers. Retain no paths or payloads.
+    pub(crate) file_reads: (usize, usize),
     /// Those after the item's, in order, each with its first trace.
     runs: Vec<(Trace, Run)>,
     /// No trace from this one on means anything.
@@ -131,6 +133,7 @@ impl Traces {
     pub(crate) fn new(item_len: usize) -> Self {
         Traces {
             environment: Vec::new(),
+            file_reads: (0, 0),
             runs: Vec::new(),
             next: in_item(item_len),
         }

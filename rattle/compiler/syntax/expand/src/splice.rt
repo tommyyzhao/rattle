@@ -123,6 +123,10 @@ impl Origins {
     pub fn environment(&self) -> &[(String, bool, bool)] {
         &self.traces.environment
     }
+
+    pub fn file_reads(&self) -> (usize, usize) {
+        self.traces.file_reads
+    }
 }
 
 /// Expands one item. Its result depends only on the item and on the macros that it finds, unless it

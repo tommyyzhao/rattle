@@ -89,6 +89,33 @@ purity. The scope excludes discarded attempts, failed expansions, proof
 steps, file reads and other invocations. Run the native regression with
 `python3 port-macos/test-body-env.py BUILD` on an Apple Silicon build.
 
+### Observed file includes during a bodies step
+
+`rattle bodies --body-files-json --output NAME.rtb` writes a separate
+`NAME.rtb.files.json` on success. It can run alongside `--body-env-json`.
+Use fresh, distinct output paths and discard all reports on failure.
+Bind them to the same invocation and input snapshot as the bodies.
+
+Version 1 identifies the `crate`, `target`, `tests` and scope
+`retained-header-expansions`. Even calls inside function bodies have
+to resolve during header expansion to obtain included files. Each
+entry in `frames` is one retained expansion with at least one successful
+`include_str` or `include_bytes` answer. The two fields count each kind
+separately. The report omits included file names and contents. The
+owner `crate` and qualified item `path` describe the expansion's single
+item when known. An ambiguous or missing owner gives null for both
+fields and sets `unresolved_owner`. The report retains up to 4,096
+nonempty frames. `count` sums the retained observations, including
+repeats. Treat `truncated` or `unresolved_owner` as incomplete evidence.
+
+The driver can prefetch literal paths before macro expansion, even in
+comments or inactive code. A prefetch alone does not count here. Keep
+the separate source input inventory for reproducibility. A positive
+count witnesses dependence on file includes in this scope. Zero does
+not certify purity. `whole_program` is always false. Other invocations,
+discarded expansions and proof steps are outside this report. Run
+`python3 port-macos/test-body-files.py BUILD` with a native compiler.
+
 ### Dependency inventory in cargo-rattle
 
 This fork adds `read_scan` to the final `contracts-finished` record from

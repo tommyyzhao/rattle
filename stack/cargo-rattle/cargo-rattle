@@ -9381,9 +9381,7 @@ class Prove:
             if status == _STEP_EDITED:
                 raise Refused("the %s found a file that changed while it ran" % what, _EXIT_EDITED)
             if status < 0 or status >= 128:
-                raise Refused("the %s crashed (%s): that is a fault of the compiler, or it ran out of stack "
-                              "or memory, and it is no refusal of your code. Report it with the crate that "
-                              "does it" % (what, exit_text(status)), _EXIT_CRASHED)
+                raise CompilerCrash(what, status)
             self.hint(text)
             if not self.older_compiler:
                 self.unfold_suggestions(argv, cwd, what, text)
@@ -10153,6 +10151,14 @@ class Refused(Exception):
         self.code = FAILED if code is None else code
 
 
+class CompilerCrash(Exception):
+    def __init__(self, what, returncode):
+        super().__init__("the %s crashed (%s): that is a fault of the compiler, or it ran out of stack "
+                         "or memory, and it is no refusal of your code. Report it with the crate that "
+                         "does it" % (what, exit_text(returncode)))
+        self.returncode = returncode
+
+
 class StepTimedOut(Exception):
     """A step ran longer than `_BUILD_SECONDS`. `prove` stops, and words it as it always did."""
 
@@ -10372,9 +10378,11 @@ class JsonReport:
         self.ids += 1
         self.errors += 1
 
-    def finish(self, verdict, exit_status, message=None, assumed=None, alone=None):
+    def finish(self, verdict, exit_status, message=None, assumed=None, alone=None, compiler_returncode=None):
         line = {"reason": "prove-finished", "verdict": verdict, "exit_status": exit_status,
                 "goals": self.goals, "errors": self.errors, "message": message}
+        if compiler_returncode is not None:
+            line["compiler_returncode"] = compiler_returncode
         if verdict == "timed_out":
             line["resource_limit"] = {"source": "driver", "cause": "wall", "unit": "seconds",
                                       "limit": _BUILD_SECONDS, "used": None}
@@ -11337,13 +11345,14 @@ def _foreign_assumed(project, args):
         return []
 
 
-def _prove_json_end(job, wants_json, verdict, exit_status, message=None, assumed=None, alone=None):
+def _prove_json_end(job, wants_json, verdict, exit_status, message=None, assumed=None, alone=None,
+                    compiler_returncode=None):
     """The last line of `--message-format json`, whatever way `prove` ended. A command that stopped before
     its steps (no proof kit, a bad setting) has no job to count with, and still says how it ended."""
     if not wants_json:
         return
     report = job.json if job is not None and job.json is not None else JsonReport(None, str)
-    report.finish(verdict, exit_status, message, assumed, alone)
+    report.finish(verdict, exit_status, message, assumed, alone, compiler_returncode)
 
 
 def cmd_prove(args):
@@ -11370,6 +11379,10 @@ def cmd_prove(args):
         print("\ninterrupted", file=sys.stderr)
         _prove_json_end(job, wants_json, "failed", _BUILD_INTERRUPTED, "interrupted")
         sys.exit(_BUILD_INTERRUPTED)
+    except CompilerCrash as why:
+        print("error: %s, so nothing is proved" % why, file=sys.stderr)
+        _prove_json_end(job, wants_json, "failed", _EXIT_CRASHED, str(why), compiler_returncode=why.returncode)
+        sys.exit(_EXIT_CRASHED)
     except Refused as why:
         print("error: %s, so nothing is proved" % why, file=sys.stderr)
         if job is not None and job.step_failed and job.json is None and not job.older_compiler:

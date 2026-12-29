@@ -410,6 +410,29 @@ class Ending(JsonBase):
         self.assertEqual(end["resource_limit"], {"source": "compiler", "cause": "unknown",
                                                  "unit": None, "limit": None, "used": None})
 
+    def test_compiler_crash_is_a_failed_run_even_with_a_step_budget(self):
+        self.exec.fail_on = "theorem"
+        for child in (-11, -9, 128, 137):
+            with self.subTest(child=child):
+                self.exec.fail_status = child
+                status, out, err = self.json("--step-limit", "12345")
+                ends = [line for line in lines_of(out) if line["reason"] == "prove-finished"]
+                end, = ends
+                self.assertEqual((status, end["exit_status"], end["verdict"]), (102, 102, "failed"))
+                self.assertEqual(end["compiler_returncode"], child)
+                self.assertIn("crashed", end["message"])
+                self.assertIn(end["message"], err)
+                self.assertNotIn("resource_limit", end)
+
+    def test_child_exit_102_is_not_the_drivers_crash_status(self):
+        self.exec.fail_on = "theorem"
+        self.exec.fail_status = 102
+        status, out, _ = self.json("--step-limit", "12345")
+        end = lines_of(out)[-1]
+        self.assertEqual((status, end["exit_status"], end["verdict"]), (101, 101, "refused"))
+        self.assertNotIn("compiler_returncode", end)
+        self.assertNotIn("resource_limit", end)
+
     def test_the_flag_has_two_values(self):
         status, out, err = self.prove(self.pkg, "--message-format", "xml")
         self.assertNotEqual(status, 0)

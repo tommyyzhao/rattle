@@ -108,6 +108,15 @@ For a compiler limit (exit 3), the existing verdict remains `"refused"`. The obj
 cannot say which budget ran out. `used` is null in both cases. A goal's text or the time
 budget for optional unfolding suggestions cannot produce a terminal resource attribution.
 
+When a compiler step dies by signal or exits with a status of 128 or higher,
+the driver reports `"failed"` with `exit_status` 102. The optional version 1
+field `compiler_returncode` preserves the child's return code. On Linux,
+`-9` means SIGKILL and `137` means a numeric exit. Neither establishes which
+resource, if any, ran out. There is no `resource_limit` for a crash.
+Earlier builds labeled driver status 102 as `"refused"` and omitted the child
+code. Treat that combination as a failed run with unknown child status.
+An ordinary child exit of 102 follows the usual refusal path with driver status 101.
+
 `verdict` is `"proved"`, `"refused"` (a step failed: goals or errors came before), `"timed_out"` (a step ran for
 more than an hour) or `"failed"` (`prove` could not start or was stopped: `message` says why). `exit_status` is
 the status of `cargo rattle prove`. `goals` and `errors` count the lines above. Nothing is proved unless the verdict

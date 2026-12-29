@@ -66,6 +66,7 @@ pub use records::records_length;
 pub use report::Error;
 pub use report::NO_LOCATION;
 pub use report::Report;
+pub use report::ResourceLimit;
 pub use term::Fields;
 pub use term::Preorder;
 pub use term::Term;

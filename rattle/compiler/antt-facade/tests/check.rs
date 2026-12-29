@@ -116,10 +116,21 @@ fn a_step_limit_bounds_the_project_check() {
         project
     };
     check(project(), "normal-steps").unwrap();
-    let mut bounded = project();
-    bounded.set_step_limit(1);
-    let error = check(bounded, "one-step").unwrap_err();
-    assert!(error.message().contains("step limit"), "{}", error.message());
+    for steps in [1, 2] {
+        let mut bounded = project();
+        bounded.set_step_limit(steps);
+        let error = check(bounded, &format!("steps-{steps}")).unwrap_err();
+        assert!(
+            error.message().contains("step limit"),
+            "{}",
+            error.message()
+        );
+        let limit = error.resource_limit().expect("typed step limit");
+        assert_eq!(limit.cause, "steps");
+        assert_eq!(limit.limit, Some(steps));
+        assert!(limit.steps.is_some());
+        assert!(limit.bytes.is_some());
+    }
 }
 
 #[test]
@@ -135,6 +146,7 @@ fn rejects_a_claim_that_became_false() {
 
     let error = prove("First", &state("n + 1 ≤ n").unwrap(), BY_OMEGA).unwrap_err();
     assert_eq!(error.location_id(), PROOF_FILE);
+    assert_eq!(error.resource_limit(), None);
 }
 
 #[test]

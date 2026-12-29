@@ -9,6 +9,8 @@ use std::ops::Range;
 
 use antt_elab::elab::error::ElabError;
 use antt_elab::elab::error::ElabErrorKind;
+use antt_elab::elab::error::Limit;
+use antt_elab::matter::Data;
 use antt_elab::report::INTERNAL_NOTE;
 use antt_elab::report::is_a_warning;
 use antt_elab::session::ModuleReport;
@@ -80,12 +82,58 @@ impl Report {
     }
 }
 
+/// A limit reported by AnTT. A cause can survive even when its figures are unavailable.
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+pub struct ResourceLimit {
+    /// AnTT's report spelling, such as `steps`, `toil` or `memory-limit`.
+    pub cause: &'static str,
+    /// The bound actually crossed, which may differ from the requested budget.
+    pub limit: Option<u64>,
+    pub steps: Option<u64>,
+    pub bytes: Option<u64>,
+}
+
+impl ResourceLimit {
+    fn of(error: &ElabError) -> Option<Box<Self>> {
+        let cause = error.limit?;
+        // A withheld definition requests a retry, not a larger budget.
+        if cause == Limit::Body {
+            return None;
+        }
+        let mut result = Self {
+            cause: cause.name(),
+            limit: None,
+            steps: None,
+            bytes: None,
+        };
+        // A nested diagnostic may describe a different task. Only take the
+        // direct finding's figures when they agree with the cause of refusal.
+        if !error.reclassed()
+            && let Some(matter) = error.message.matter()
+        {
+            matter.fields(&mut |_, field| {
+                if let Data::LimitMet(met) = field.data()
+                    && met.limit() == cause
+                {
+                    let figures = met.figures();
+                    result.limit = (cause != Limit::Memory).then_some(figures.limit);
+                    result.steps = Some(figures.steps);
+                    result.bytes =
+                        (!matches!(cause, Limit::Arena | Limit::Ids)).then_some(figures.bytes);
+                }
+            });
+        }
+        Some(Box::new(result))
+    }
+}
+
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub struct Error {
     location_id: u32,
     /// The bytes at fault, if the error is in a file or a snippet.
     range: Option<Range<u32>>,
     is_undefined: bool,
+    resource_limit: Option<Box<ResourceLimit>>,
     message: String,
 }
 
@@ -114,6 +162,10 @@ impl Error {
         &self.message
     }
 
+    pub fn resource_limit(&self) -> Option<&ResourceLimit> {
+        self.resource_limit.as_deref()
+    }
+
     pub(crate) fn has_location(&self) -> bool {
         self.location_id != NO_LOCATION
     }
@@ -123,6 +175,7 @@ impl Error {
             location_id,
             range: Some(range),
             is_undefined: false,
+            resource_limit: None,
             message: message.to_string(),
         }
     }
@@ -132,6 +185,7 @@ impl Error {
             location_id: NO_LOCATION,
             range: None,
             is_undefined: false,
+            resource_limit: None,
             message,
         }
     }
@@ -203,6 +257,7 @@ pub(crate) fn errors_in(
     for error in found.chain(&module.stopped).filter(|error| is_cause(error)) {
         errors.push(Error {
             is_undefined: error.hosts() == Some(UNDEFINED),
+            resource_limit: ResourceLimit::of(error),
             ..error_at(error.span, explain(error))
         });
     }
@@ -274,4 +329,20 @@ fn is_level(blank: &str) -> bool {
 
 fn is_cause(error: &ElabError) -> bool {
     error.kind != ElabErrorKind::DependsOnUnadmitted
+}
+
+#[test]
+fn limit_figures_are_never_inferred_from_text() {
+    let text = "step limit of 100 reached";
+    let error = ElabError::new(ElabErrorKind::Scope, Span::default(), text);
+    assert_eq!(ResourceLimit::of(&error), None);
+    let limited = ElabError::new(ElabErrorKind::ResourceLimit, Span::default(), text)
+        .limited_by(Some(Limit::Toil));
+    let info = ResourceLimit::of(&limited).unwrap();
+    assert_eq!(info.cause, "toil");
+    assert_eq!((info.limit, info.steps, info.bytes), (None, None, None));
+    assert_eq!(
+        ResourceLimit::of(&limited.limited_by(Some(Limit::Body))),
+        None
+    );
 }

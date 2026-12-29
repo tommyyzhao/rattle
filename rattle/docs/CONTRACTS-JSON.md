@@ -29,6 +29,26 @@ A **type** is `{"written", "resolved"}`. `written` is the source's text, or `nul
 | `built_in_reads` | Each call of `include_str!`, `include_bytes!`, `include!`, `file!`, `line!`, `column!`, `module_path!`, `env!` or `option_env!`, with `macro`, `text` and `at`. Such a call can give something else in a copy of the crate. One in the rules of a `macro_rules!` is there once, and `in_rules_of` names that macro. A call that another crate's macro writes isn't there |
 | `package`, `package_version`, `kind`, `settings` | Only from `cargo rattle`: `kind` is `lib` or `bin`, and `settings` are the crate's other keys in `Rattle.json`. There, not in a mark, a crate says that it or a module of it is left unproved: `"proved": false` or `"unproved": ["io-error"]` |
 
+`built_in_reads` describes calls written in the source. An empty list
+cannot establish that compilation used no files or build variables.
+For example, this macro builds a call to `env!` during expansion.
+
+```rattle
+macro_rules! read_mode {
+    ($name:ident) => { $name!("MODE") };
+}
+
+fn main() -> u8 {
+    read_mode!(env).len() as u8
+}
+```
+
+Changing the value supplied for `MODE` from `A` to `BCD` changes the
+return value from 1 to 3. Neither the rule nor its invocation contains
+a literal `env!` call. Moving the rule into a dependency can leave both
+crates' lists empty. Tools that require complete read accounting need
+evidence from macro expansion as well.
+
 ## `function`
 
 | Key | Holds |

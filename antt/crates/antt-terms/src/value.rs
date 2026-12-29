@@ -96,3 +96,25 @@ impl<'v> Tables<'v> for Store<'v> {
         }
     }
 }
+
+#[test]
+fn step_refusal_reports_the_active_ceiling_and_completed_charges() {
+    let limits = Limits::on(crate::stack::StackBudget::UNLIMITED).with_max_steps(10);
+    for (ceiling, charge, expected_limit, expected_steps) in [
+        (20, 4, 10, 7),  // One charge would cross the task limit.
+        (9, 3, 9, 7),    // A caller set a lower ceiling.
+        (6, 1, 6, 7),    // It can even be below the work already done.
+        (10, 3, 10, 10), // Reaching the limit exactly still succeeds.
+    ] {
+        let refusal = Store::run(limits, |store| {
+            store.step_by(7);
+            store.set_step_ceiling(ceiling);
+            store.step_by(charge);
+            store.step();
+        })
+        .unwrap_err();
+        assert_eq!(refusal.resource, Resource::Steps);
+        assert_eq!(refusal.limit, expected_limit);
+        assert_eq!(refusal.steps, expected_steps);
+    }
+}

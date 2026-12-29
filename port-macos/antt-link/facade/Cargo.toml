@@ -6,6 +6,10 @@ edition = "2024"
 [lib]
 path = "../../../rattle/compiler/antt-facade/src/lib.rs"
 
+[[test]]
+name = "check"
+path = "../../../rattle/compiler/antt-facade/tests/check.rs"
+
 [dependencies]
 antt-elab = { path = "../antt/crates/antt-elab" }
 antt-meter = { path = "../antt/crates/antt-meter" }

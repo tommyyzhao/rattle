@@ -219,6 +219,13 @@ header observations only. Body checks and purity require separate evidence.
 
 ## Tests
 
+Run `cargo test --locked -p antt-facade --lib --test check` in
+`antt-link` to test the Rust checker boundary, including typed resource
+limits. Run `cargo test --locked -p antt-terms --lib` in the repository's
+`antt` directory to exercise step charges and active ceilings. For the
+current limits of the command-line report, see
+[the proof JSON format](../stack/cargo-rattle/PROVE-JSON.md#the-last-line).
+
 - On Apple Silicon with `build/rattle-a64` and the ARM64 source tree ready,
   run `THREADS=2 python3 test-examples.py`. It builds temporary executables
   for byte search, transit joins and transfers, integer inference, workflow

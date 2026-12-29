@@ -115,6 +115,15 @@ For a compiler limit (exit 3), the existing verdict remains `"refused"`. The obj
 cannot say which budget ran out. `used` is null in both cases. A goal's text or the time
 budget for optional unfolding suggestions cannot produce a terminal resource attribution.
 
+An AnTT step exhaustion can also reach the driver as compiler exit 1.
+For example, the native theorem step can reject a valid identity function
+under `--step-limit 1` with a completed, empty lint report. The driver then
+reports `"refused"` with status 101 and no typed `resource_limit`. Absence
+of this field does not rule out exhaustion. Do not infer a cause or usage
+from the requested limit or parse a diagnostic to fill this gap. A task
+can have a lower active ceiling, and a multi-step charge can fail before
+the completed step count reaches that ceiling.
+
 When a compiler step dies by signal or exits with a status of 128 or higher,
 the driver reports `"failed"` with `exit_status` 102. The optional version 1
 field `compiler_returncode` preserves the child's return code. On Linux,

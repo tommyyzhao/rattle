@@ -623,6 +623,14 @@ class Ending(JsonBase):
         self.assertIn("cargo rattle: the interface of `mid` took more than 3600 seconds", plain[2])
         self.assertEqual(plain[1], "")
 
+    def test_an_ordinary_refusal_cannot_supply_a_typed_limit_from_prose(self):
+        self.says("error: in its elaboration: stopped at the step limit "
+                  "(1 steps a task, where the default is 50000000)\n")
+        status, out, _ = self.json("--step-limit", "1")
+        end = lines_of(out)[-1]
+        self.assertEqual((status, end["verdict"]), (101, "refused"))
+        self.assertNotIn("resource_limit", end)
+
     def test_a_compiler_limit_does_not_imply_the_configured_step_limit(self):
         self.exec.fail_on = "theorem"
         self.exec.fail_status = 3

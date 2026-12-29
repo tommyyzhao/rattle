@@ -121,7 +121,7 @@ impl Report {
 }
 
 fn too_large() -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, "the proof report exceeds the size limit")
+    io::Error::new(io::ErrorKind::InvalidData, "the full proof stream exceeds the editor's 8 MiB limit. Run the proof command separately to inspect its complete output")
 }
 
 /// Stage the whole verdict before publishing any diagnostics. Count bytes,

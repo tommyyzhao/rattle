@@ -99,6 +99,12 @@ lsp --goals cargo rattle prove --message-format json -- rattle mir ...
   of stdout, one final `prove-finished` line, matching goal and diagnostic counts, and an `exit_status`
   matching the process. It skips unknown version 1 events before the final line. Invalid JSON, another
   version or extra records after the verdict invalidate the result.
+- The 8 MiB limit covers the **entire stream**, including line endings and
+  the final event. A project can exceed it even if every crate's observation
+  report is within its own limit. Run large `--observe-body-env` or
+  `--observe-body-files` checks separately and keep the complete output and
+  exit status. For editing, use the goals command above without those options.
+  A missing observation field gives no evidence about reads.
 - A `proved` result requires exit 0, no open goals and no errors. Counted warnings are allowed.
   Only `refused` with exit 101 (ordinary refusal) or 3 (compiler limit) can supply proof actions.
   A run that observed changing inputs, crashed or timed out cannot supply them. A goal outside the

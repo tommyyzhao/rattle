@@ -1335,7 +1335,9 @@ fn the_report_limit_counts_every_byte_before_publishing() {
     assert_eq!(report.verdict(Some(101)), Ok(Verdict::Refused));
     assert_eq!(report.goals[0].paste.len(), 1);
     bytes.push(b'\n');
-    assert_eq!(read_report(bytes.as_slice()).unwrap_err().kind(), io::ErrorKind::InvalidData);
+    let error = read_report(bytes.as_slice()).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert!(error.to_string().contains("8 MiB"));
 
     let mut late = format!("{goal}\n{footer}\n").into_bytes();
     late.push(0xff);

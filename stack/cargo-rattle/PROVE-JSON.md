@@ -223,6 +223,13 @@ is present only when there is such a library. `--check-kit` prints no JSON.
 
 ### Environment observations in project bodies
 
+The [language server](../lsp/README.md#open-proof-goals) accepts at most
+8 MiB across all stdout events. The driver combines the requested reports
+from multiple crates into one final event and escapes non-ASCII names.
+Even individually valid reports can exceed the editor limit in aggregate.
+Capture the full stream and exit status separately for large observation
+runs. A failed run may have no saved proof record.
+
 Use `cargo rattle prove --observe-body-env --message-format json` with a
 compiler supporting `bodies --body-env-json`. This adds `body_env` to
 `prove-finished` and, on success, to the proof record. Without the option

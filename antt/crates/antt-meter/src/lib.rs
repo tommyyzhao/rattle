@@ -29,8 +29,8 @@
 #![cfg_attr(windows, allow(dead_code))]
 
 use std::fs::File;
-#[cfg(not(any(target_os = "macos", windows)))]
-use std::io::Read;
+#[cfg(any(test, not(any(target_os = "macos", windows))))]
+use std::io::{BufRead, BufReader};
 use std::path::Path;
 #[cfg(test)]
 use std::sync::atomic::AtomicU32;
@@ -87,14 +87,24 @@ pub fn resident() -> Option<u64> {
     return resident_by_proc();
 }
 
+#[cfg(any(test, not(any(target_os = "macos", windows))))]
+fn vm_rss_bytes<R: BufRead>(mut reader: R) -> Option<u64> {
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        if reader.read_until(b'\n', &mut line).ok()? == 0 {
+            return None;
+        }
+        if line.starts_with(b"VmRSS:") {
+            return kib_after(&line, b"VmRSS:")?.checked_mul(1024);
+        }
+    }
+}
+
 #[cfg(not(any(target_os = "macos", windows)))]
 fn resident_by_proc() -> Option<u64> {
-    let mut text = [0u8; 4096];
-    let n = (std::fs::File::open("/proc/self/status")
-        .ok()?
-        .read(&mut text))
-    .ok()?;
-    kib_after(&text[..n], b"VmRSS:")?.checked_mul(1024)
+    let file = std::fs::File::open("/proc/self/status").ok()?;
+    vm_rss_bytes(BufReader::new(file))
 }
 
 /// How many bytes this process may still take: up to `limit`, and so that a tenth of all that it can have stays free. Under a limit on its address space (`ulimit -v`), a quarter of what
@@ -411,6 +421,21 @@ mod tests {
     fn alone_with_what_is_resident() -> std::sync::MutexGuard<'static, ()> {
         static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
         ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    #[test]
+    fn vm_rss_is_found_past_a_long_groups_line() {
+        let mut status = b"Name:\tantt\nGroups:\t".to_vec();
+        for g in 0..2000 {
+            status.extend_from_slice(format!("{g} ").as_bytes());
+        }
+        status.extend_from_slice(b"\nVmRSS:\t   67584 kB\nVmHWM:\t   99999 kB\n");
+        assert!(status.len() > 8192);
+        assert_eq!(
+            vm_rss_bytes(BufReader::new(status.as_slice())),
+            Some(67_584 * 1024)
+        );
+        assert_eq!(vm_rss_bytes(BufReader::new(&b"Name:\tantt\n"[..])), None);
     }
 
     #[test]

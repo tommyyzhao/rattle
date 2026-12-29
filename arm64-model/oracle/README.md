@@ -78,6 +78,19 @@ The seed, function count and input count reproduce the sequence. The
 first 36 inputs per function include every pair from six edge values.
 The fixed functions include an empty body and 32 nested calls.
 
+For each edge pair the initial NZCV rotates through all 16 flag values
+across every 16 consecutive functions. A single run still uses just one
+initial flag value for each pair in each function. To exercise all 576
+combinations for **each** of the 11 fixed functions, run
+
+    for seed in {1..16}; do
+        python3 -I oracle/functions.py --functions 11 --count 36 --seed "$seed" || exit 1
+    done
+
+These instructions preserve the flags. Changing the initial flags alone
+must leave the arithmetic result unchanged and the final NZCV equal to
+the initial NZCV. This check does not exercise conditional branches.
+
 [Functions.lean](../test/A64Test/Functions.lean) defines the input language.
 Each function takes unsigned 64-bit x and y. Operations change x, with
 arithmetic wrapping at 64 bits. The letters in a diagnostic mean

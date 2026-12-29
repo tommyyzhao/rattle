@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 """Reject broken observations. Independently plant call bugs in disposable model copies."""
+import itertools
+import random
 import shutil
 import subprocess
 import sys
@@ -11,6 +13,41 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import functions  # noqa: E402
+
+
+class TestInputs(unittest.TestCase):
+    def cases(self, seed, size, count):
+        rng = random.Random(seed)
+        functions.programs(rng, size)
+        rows = iter(functions.inputs(rng, size, count, seed))
+        for i in range(size):
+            self.assertEqual(next(rows), f"{i} {count}\n")
+            yield [tuple(map(int, next(rows).split())) for _ in range(count)]
+        self.assertIsNone(next(rows, None))
+
+    def test_default_edge_flags(self):
+        pairs = list(itertools.product(functions.EDGES, repeat=2))
+        expected = set(itertools.product(functions.EDGES, functions.EDGES, range(16)))
+        seen = set()
+        for i, cases in enumerate(self.cases(1, 64, 128)):
+            self.assertEqual([(x, y) for x, y, _ in cases[:len(pairs)]], pairs)
+            self.assertEqual(sorted(f for _, _, f in cases), sorted(list(range(16)) * 8))
+            seen.update(cases[:len(pairs)])
+            if i % 16 == 15:
+                self.assertEqual(seen, expected)
+                seen.clear()
+
+    def test_fixed_programs_across_seeds(self):
+        # Holding the program and both operands fixed must still vary the flags.
+        pairs = list(itertools.product(functions.EDGES, repeat=2))
+        fixed = 11
+        seen = [set() for _ in range(fixed)]
+        for seed in range(1, 17):
+            for i, cases in enumerate(self.cases(seed, fixed, len(pairs))):
+                seen[i].update(cases)
+        expected = set(itertools.product(functions.EDGES, functions.EDGES, range(16)))
+        for cases in seen:
+            self.assertEqual(cases, expected)
 
 
 class TestFunctions(unittest.TestCase):

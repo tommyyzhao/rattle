@@ -70,13 +70,16 @@ def build(directory, ops):
     return binary
 
 
-def inputs(rng, nprograms, count):
+def inputs(rng, nprograms, count, seed):
     for i in range(nprograms):
         yield f"{i} {count}\n"
+        # Every 16 functions cover all NZCV values for each edge pair.
+        # Rotate across seeds too, so fixed programs see each value.
+        offset = (i + seed - 1) % 16
         pairs = itertools.chain(itertools.product(EDGES, repeat=2),
                                 ((rng.getrandbits(64), rng.getrandbits(64)) for _ in range(count)))
         for j, (x, y) in enumerate(itertools.islice(pairs, count)):
-            yield f"{x} {y} {j % 16}\n"
+            yield f"{x} {y} {(j + offset) % 16}\n"
 
 
 def check_cases(data, output, ops, count):
@@ -100,9 +103,9 @@ def check_cases(data, output, ops, count):
         raise RuntimeError("unexpected trailing cases")
 
 
-def compare(binary, oracle, rng, ops, count):
+def compare(binary, oracle, rng, ops, count, seed):
     # Keep the processes separate. No model-produced bytes are executed.
-    data = "".join(inputs(rng, len(ops), count))
+    data = "".join(inputs(rng, len(ops), count, seed))
     native = subprocess.run([binary], input=data, capture_output=True, text=True, timeout=120)
     if native.returncode:
         raise RuntimeError(f"native runner exited {native.returncode}: {native.stderr}")
@@ -135,7 +138,7 @@ def main():
     print(f"{sys.platform} {platform.machine()}, seed {args.seed}, "
           f"max depth {max(p.count('c') for p in ops)}", flush=True)
     with tempfile.TemporaryDirectory() as tmp:
-        return compare(build(Path(tmp), ops), args.oracle, rng, ops, args.count)
+        return compare(build(Path(tmp), ops), args.oracle, rng, ops, args.count, args.seed)
 
 
 if __name__ == "__main__":

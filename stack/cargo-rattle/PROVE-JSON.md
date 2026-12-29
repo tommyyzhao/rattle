@@ -72,6 +72,8 @@ Goal IDs remain unique across the whole run.
 
 An `error` line has `id`, `kind` (`"error"`), `severity` (`"error"` or `"warning"`), `code` (or `null`), `crate`,
 `message` (the first line), `file`, `line` and `column` (or `null`), and `rendered`, the compiler's whole text for it.
+For project steps, `crate` names the crate being checked. A dependency's bodies step names
+that dependency, and a whole-program verdict names the program being judged.
 Text that is not in an `error:` or `warning:` block, such as `found 1 error`, goes to standard error.
 
 ## `broken_by`

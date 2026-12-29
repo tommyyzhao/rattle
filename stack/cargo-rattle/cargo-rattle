@@ -9859,13 +9859,16 @@ class Prove:
     def feature_flags(self, name):
         return self.project.feature_flags([name])
 
+    def select_crate(self, name):
+        """Keep counterexample replay and JSON diagnostics on the same project crate."""
+        self.current_crate = name
+        self.reporter.crate = name
+
     def prove_crate(self, item):
         crate, pc = item["crate"], item["pc"]
         name, root = crate.name, self.path(crate.root)
         feats = self.feature_flags(name)
-        self.current_crate = name
-        if self.json is not None:
-            self.json.crate = name
+        self.select_crate(name)
         pc.folder.mkdir(parents=True, exist_ok=True)
         specs, impls, proofs = self.groups(crate)
         before = [d for d in item["deps"]]
@@ -9938,6 +9941,7 @@ class Prove:
 
     def verdict(self, item):
         crate, pc = item["crate"], item["pc"]
+        self.select_crate(crate.name)
         order = self.postorder(crate.name)
         files = []
         bodies = []
@@ -9967,6 +9971,7 @@ class Prove:
             done.add(c)
             item = self.items[c]
             crate, pc = item["crate"], item["pc"]
+            self.select_crate(c)
             self.run_step(["bodies", "--crate-name", c, "--threads", 1, "--output", pc.rtb]
                           + self.feature_flags(c) + self.interface_words(item, codegen=True)
                           + ["--export-output", pc.rtg, self.path(crate.root)],

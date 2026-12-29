@@ -312,6 +312,40 @@ class Other(JsonBase):
 
 
 class Ending(JsonBase):
+    def fail_step(self, step, crate):
+        def fail(i):
+            if self.exec.steps()[-1] == step and self.exec.words(i - 1, "--crate-name") == [crate]:
+                self.exec.fail_at = i
+        self.exec.after = fail
+
+    def test_verdict_error_names_the_program_that_failed(self):
+        self.pkg = self.package(self.work / "bins", {
+            name: ("bin", ["std"], {}) for name in ("alpha", "beta", "gamma")
+        })
+        self.fail_step("verdict", "beta")
+        self.exec.fail_status = 3
+        status, out, err = self.json()
+        self.assertEqual(status, 3, err)
+        attempted = [self.exec.words(i, "--crate-name") for i, step in enumerate(self.exec.steps())
+                     if step == "verdict"]
+        self.assertEqual(attempted, [["alpha"], ["beta"]])
+        error, end = lines_of(out)
+        self.assertEqual((error["reason"], error["crate"]), ("error", "beta"))
+        self.assertEqual((end["verdict"], end["exit_status"]), ("refused", 3))
+
+    def test_late_bodies_error_names_the_dependency(self):
+        self.pkg = self.package(self.work / "deps", {
+            "helper": ("lib", ["std"], {}),
+            "app": ("bin", ["helper", "std"], {}),
+        })
+        self.fail_step("bodies", "helper")
+        status, out, err = self.json()
+        self.assertEqual(status, 101, err)
+        self.assertNotIn("verdict", self.exec.steps())
+        error, end = lines_of(out)
+        self.assertEqual((error["reason"], error["crate"]), ("error", "helper"))
+        self.assertEqual(end["verdict"], "refused")
+
     def test_a_proof_ends_with_one_line_that_says_proved(self):
         status, out, err = self.json()
         self.assertEqual(status, 0, err)

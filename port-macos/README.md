@@ -118,8 +118,10 @@ steps enable runtime checks and Rust-style narrowing casts, as in `rattle build`
 This also applies to extra dependencies and when selecting the proved generator.
 Generator selection alone gives no application verdict. The seed manifest's
 bootstrap settings are unchanged. With a current native compiler, run
-`python3 test-native-extra.py` to check both generators against a narrowing
-cast, sign extension and a deliberate overflow in a dependency.
+`python3 test-native-extra.py` to check narrowing and sign extension in a
+dependency. Each generator returns 1,572,864 words for comparison, covering
+all 16-bit values and selected 32-bit ranges under four discarded prefixes.
+The test also requires an overflow diagnostic at the expected source line.
 
 `compile.sh` uses Python 3 to check the standard library cache. Its stamp
 tracks the compiler, crate list, target flags, cache helper, library source

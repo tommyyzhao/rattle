@@ -7811,13 +7811,21 @@ def _scan_text(scan, file, folder, text, path, defaults, root_folder, read, in_t
                 name = lexemes[i + 1][0]
                 # a `.rs` file may move a module with `#[path]`; a `.rt` file's is ignored by the compiler
                 moved = is_rs and any(b[:1] == ["path"] for b in outer)
-                inner_folder = None if (moved or folder is None) else folder / name
+                # A conditional path can redirect an inline module's children too.
+                # Keep observations from the default route, but even an empty
+                # file there cannot settle what the compiler selected.
+                if is_rs and any(("path", "=") in zip(b, b[1:]) for b in outer if b[:1] == ["cfg_attr"]):
+                    scan.problems.append("%s:%d: `cfg_attr` may change the path of `mod %s`"
+                                         % (rel, lexemes[i][1], name))
+                # Around::usual strips the raw prefix only for disk lookup.
+                bare = name.removeprefix("r#")
+                inner_folder = None if (moved or folder is None) else folder / bare
                 if i + 2 < n and lexemes[i + 2][0] == "{":
                     i = items(i + 3, inner_folder, path + [name], set(flags), in_test or cfg_test, True,
                               trail + (name,), doubt + here)
                 else:
                     found, why = (None, "has a `#[path]`, which this scan does not follow") if moved else (
-                        (None, "its folder is not known") if folder is None else _module_file(folder, name))
+                        (None, "its folder is not known") if folder is None else _module_file(folder, bare))
                     if found is None:
                         scan.problems.append("%s:%d: %s" % (rel, lexemes[i][1], "`mod %s;` %s" % (name, why)
                                                           if why else "no file for `mod %s;`" % name))

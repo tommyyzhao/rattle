@@ -273,6 +273,22 @@ class StatusTests(ProveBase):
         self.assertNotIn("no foreign function", cargo_rattle.status_lines(report)[1])
         self.assertIn("foreign scan incomplete", self.status())
 
+    def test_conditional_path_in_dependency_blocks_positive_function_status(self):
+        write_package(self.dir, {
+            "app": {"path": ".", "deps": ["std", "mid"]},
+            "mid": {"path": "mid", "deps": ["std", "sys"]},
+            "sys": {"path": "sys", "deps": ["std"]}}, {
+            "src/main.rt": "#[total]\nfn main() {}\n",
+            "mid/src/lib.rt": "",
+            "sys/src/lib.rt": "mod inner;\n",
+            "sys/src/inner.rs": '#[cfg_attr(unix, path = "other.rs")] mod m;\n',
+            "sys/src/inner/m.rs": "",
+            "sys/src/other.rs": 'unsafe extern "C" { fn hidden(); }\n'})
+        self.verdict()
+        self.assertEqual(self.states()["app::main"], "unproved")
+        self.assertEqual(self.report()["foreign_scan_gaps"], {"sys": "incomplete"})
+        self.assertEqual(self.stored_record()["foreign_scan"]["sys"]["state"], "incomplete")
+
     def test_status_requires_matching_recorded_foreign_scan_in_the_dependency(self):
         self.stand()
         record = self.stored_record()

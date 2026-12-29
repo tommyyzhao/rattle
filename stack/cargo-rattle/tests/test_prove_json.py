@@ -1075,6 +1075,45 @@ class Ending(JsonBase):
         record = json.loads((self.pkg / "target/prove/record.json").read_text())
         self.assertEqual(record["foreign_scan"], end["foreign_scan"])
 
+    def test_conditional_module_path_with_a_clean_default_is_incomplete(self):
+        self.source('mod sys;\nfn main() {}\n', "crates/mid/src/main.rt")
+        self.source('unsafe extern "C" { fn hidden(); }\n', "crates/mid/src/other.rs")
+        self.source("", "crates/mid/src/sys/child.rs")
+        self.source("", "crates/mid/src/sys/inline/child.rs")
+        self.source('extern "C" { fn hidden(); }\n', "crates/mid/src/other/child.rs")
+        for item in ('#[cfg_attr(unix, path = "other.rs")] mod child;',
+                     '#[cfg_attr(any(), path = "other.rs")] mod child;',
+                     '#[cfg_attr(unix, cfg_attr(unix, path = "other.rs"))] mod child;',
+                     '#[cfg_attr(unix, path = "other")] mod inline { mod child; }'):
+            with self.subTest(item=item):
+                self.source(item + "\n", "crates/mid/src/sys.rs")
+                status, out, err = self.json()
+                self.assertEqual(status, 0, err)
+                scan = lines_of(out)[-1]["foreign_scan"]["mid"]
+                self.assertEqual((scan["state"], scan["problems"], scan["names"]), ("incomplete", 1, []))
+                self.assertIn("foreign function scan incomplete", err)
+
+    def test_path_as_a_cfg_condition_does_not_redirect_a_module(self):
+        self.source("mod sys;\nfn main() {}\n", "crates/mid/src/main.rt")
+        self.source("#[cfg_attr(path, inline)] mod child;\n", "crates/mid/src/sys.rs")
+        self.source("", "crates/mid/src/sys/child.rs")
+        status, out, err = self.json()
+        self.assertEqual(status, 0, err)
+        self.assertEqual(lines_of(out)[-1]["foreign_scan"]["mid"]["state"], "observed")
+
+    def test_raw_module_names_use_bare_file_and_folder_names(self):
+        self.source("mod sys;\nfn main() {}\n", "crates/mid/src/main.rt")
+        self.source("mod r#type;\n", "crates/mid/src/sys.rs")
+        self.source("", "crates/mid/src/sys/r#type.rs")
+        self.source("mod r#match;\n", "crates/mid/src/sys/type.rs")
+        self.source('extern "C" { fn foreign(); }\n', "crates/mid/src/sys/type/match/mod.rs")
+        status, out, err = self.json()
+        self.assertEqual(status, 0, err)
+        scan = lines_of(out)[-1]["foreign_scan"]["mid"]
+        self.assertEqual(scan["state"], "observed")
+        self.assertEqual(scan["names"], ["mid::sys::r#type::r#match::foreign"])
+        self.assertEqual(scan["declarations"][0]["file"], "src/sys/type/match/mod.rs")
+
     def test_conditional_foreign_declarations_are_observations_with_uncertain_membership(self):
         self.source('mod sys;\nfn main() {}\n', "crates/mid/src/main.rt")
         self.source('extern "C" { #[cfg(any())] fn maybe(); fn always(); }\n'
@@ -1088,7 +1127,7 @@ class Ending(JsonBase):
         end = lines_of(out)[-1]
         scan = end["foreign_scan"]["mid"]
         self.assertEqual(scan["state"], "incomplete")
-        self.assertEqual((scan["macros"], scan["problems"]), (0, 0))
+        self.assertEqual((scan["macros"], scan["problems"]), (0, 1))
         self.assertIn("foreign function scan incomplete", err)
         self.assertEqual(end["assumed"], scan["names"])
         self.assertEqual(scan["names"], [d["name"] for d in scan["declarations"]])

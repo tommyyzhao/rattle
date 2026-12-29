@@ -449,6 +449,13 @@ declaration, its block or its enclosing modules, including `cfg(test)` and
 `incomplete` even when both counters are zero. A false flag only describes
 the scan. It cannot establish that the compiler selected that declaration.
 
+A `.rs` module whose `cfg_attr` can set `path` adds a scan problem even
+when the default file has no foreign declarations. The scanner keeps any
+declarations it finds along the default path as uncertain. It does not
+evaluate the condition or follow the alternative path. Raw module names
+retain their source spelling in reports, while disk lookup strips `r#`
+from each module name (`mod r#type;` can load `type.rs`).
+
 `problems` counts reported scan problems. `macros` counts macro definitions and
 item calls skipped by the scanner, including qualified calls such as
 `dep::declare!()` inside or outside a foreign block. The existing `assumed` list combines the

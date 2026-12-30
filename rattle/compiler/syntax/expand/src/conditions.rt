@@ -31,6 +31,7 @@ pub struct TestBelow {
 pub enum Platform {
     X64Linux,
     Arm64Macos,
+    Arm64Linux,
 }
 
 /// What a build chooses for one crate.
@@ -115,6 +116,7 @@ impl Configuration {
     fn os_values(&self) -> &'static [(&'static str, &'static str)] {
         match self.platform {
             Platform::Arm64Macos => MACOS_VALUES,
+            Platform::Arm64Linux => ARM64_LINUX_VALUES,
             Platform::X64Linux if self.is_windows => WINDOWS_VALUES,
             Platform::X64Linux => LINUX_VALUES,
         }
@@ -208,6 +210,15 @@ const SHARED_VALUES: &[(&str, &str)] = &[
 /// Those of `x86_64-linux`, which are `x86_64-unknown-linux-gnu`'s but for `target_env`.
 const LINUX_VALUES: &[(&str, &str)] = &[
     ("target_arch", "x86_64"),
+    ("target_env", ""),
+    ("target_family", "unix"),
+    ("target_os", "linux"),
+    ("target_vendor", "unknown"),
+];
+
+/// The Linux ARM64 bootstrap uses the same target_env as x86_64-linux.
+const ARM64_LINUX_VALUES: &[(&str, &str)] = &[
+    ("target_arch", "aarch64"),
     ("target_env", ""),
     ("target_family", "unix"),
     ("target_os", "linux"),

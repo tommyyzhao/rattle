@@ -8,4 +8,5 @@ from Rattle.resolve.types use
 from std.List use [], ◌∷◌
 
 abbrev pub format : Format Of-BuildTarget
-format = one_of [ return BuildTarget.X64Linux, return BuildTarget.X64Windows, return BuildTarget.Arm64Macos ]
+format = one_of [ return BuildTarget.X64Linux, return BuildTarget.X64Windows, return BuildTarget.Arm64Macos,
+                  return BuildTarget.Arm64Linux ]

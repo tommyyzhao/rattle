@@ -20,7 +20,7 @@ use crate::names::Names;
 use crate::{Definitions, Error, Interface};
 use base::ItemId;
 use encoding::{DecodeError, DecodeErrorKind, Decoder, Encode, Encoder};
-use expansion::{Conditions, Configuration, Tests};
+use expansion::{Conditions, Configuration, Platform, Tests};
 use std::collections::HashMap;
 use syntax::{Attribute, ExprKind, File, ItemKind};
 use types::Settings;
@@ -186,6 +186,7 @@ pub enum BuildTarget {
     X64Windows,
     /// Apple's arm64 processors, under macOS.
     Arm64Macos,
+    Arm64Linux,
 }
 
 impl BuildTarget {
@@ -194,6 +195,7 @@ impl BuildTarget {
             "x86_64-linux" => Some(BuildTarget::X64Linux),
             "x86_64-windows" => Some(BuildTarget::X64Windows),
             "aarch64-macos" => Some(BuildTarget::Arm64Macos),
+            "aarch64-linux" => Some(BuildTarget::Arm64Linux),
             _ => None,
         }
     }
@@ -203,6 +205,7 @@ impl BuildTarget {
             BuildTarget::X64Linux => "x86_64-linux",
             BuildTarget::X64Windows => "x86_64-windows",
             BuildTarget::Arm64Macos => "aarch64-macos",
+            BuildTarget::Arm64Linux => "aarch64-linux",
         }
     }
 }
@@ -212,6 +215,7 @@ impl Definitions {
     pub(crate) fn read_options(
         &mut self,
         root: &File<'_>,
+        configuration: Option<&Configuration>,
         dependencies: &[Interface],
     ) -> Outcome<()> {
         // Its two forms say different things.
@@ -219,7 +223,8 @@ impl Definitions {
         let edition = edition_of(root)?;
         self.settings = CrateSettings::new(edition);
         self.main = main_of(root);
-        self.targets = targets(root, edition, dependencies)?;
+        let arm_linux = matches!(configuration, Some(cfg) if cfg.platform == Platform::Arm64Linux);
+        self.targets = targets(root, edition, dependencies, arm_linux)?;
         Ok(())
     }
 
@@ -363,10 +368,17 @@ fn targets(
     root: &File<'_>,
     edition: Edition,
     dependencies: &[Interface],
+    arm_linux: bool,
 ) -> Outcome<Vec<BuildTarget>> {
     let Some(attribute) = only_attribute(root, "targets")? else {
         let mut supported = Vec::new();
-        for target in edition.known_targets() {
+        // Opt in only when explicitly building for the experimental target.
+        // Other builds retain the edition's existing interface bytes.
+        let mut known = edition.known_targets();
+        if arm_linux {
+            known.push(BuildTarget::Arm64Linux);
+        }
+        for target in known {
             if dependencies.iter().all(|it| it.targets().contains(&target)) {
                 supported.push(target);
             }
@@ -456,6 +468,7 @@ impl Encode for BuildTarget {
             BuildTarget::X64Linux => 0u8.encode(out),
             BuildTarget::X64Windows => 1u8.encode(out),
             BuildTarget::Arm64Macos => 2u8.encode(out),
+            BuildTarget::Arm64Linux => 3u8.encode(out),
         }
     }
 
@@ -465,6 +478,7 @@ impl Encode for BuildTarget {
             0 => Ok(BuildTarget::X64Linux),
             1 => Ok(BuildTarget::X64Windows),
             2 => Ok(BuildTarget::Arm64Macos),
+            3 => Ok(BuildTarget::Arm64Linux),
             _ => Err(input.error(DecodeErrorKind::InvalidValue)),
         }
     }

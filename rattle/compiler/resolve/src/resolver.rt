@@ -340,7 +340,7 @@ impl<'s> Resolver<'s> {
                 self.definitions.read_libraries(&sources[index]);
                 let outcome = self
                     .definitions
-                    .read_options(sources[index].file(), dependencies);
+                    .read_options(sources[index].file(), sources[index].configuration(), dependencies);
                 return self.report(sources[index].at(index), outcome);
             }
         }

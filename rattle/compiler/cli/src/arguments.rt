@@ -196,7 +196,8 @@ options of link and verdict:
 
 option of the steps that read source and write no proof (interface, codegen-interface, shims,
 mir, bodies, expand, test-list, contract-list, and object with --baseline or -O3), and of link:
-  --target NAME     x86_64-linux (default except for build and link in the native macOS port,
+  --target NAME     aarch64-linux for interface, codegen-interface and bodies only, or
+                    x86_64-linux (default except for build and link in the native macOS port,
                     which require aarch64-macos), or x86_64-windows, for which a file NAME.windows.rt
                     takes the place of NAME.rt where both are there. A step that makes or checks
                     a proof refuses it, since nothing models Windows yet. build takes it only in a
@@ -739,6 +740,13 @@ impl<'a> Arguments<'a> {
     /// is parsed so that `link_windows` can take it (the other programs refuse it when they link), with or without an
     /// `--image`, which for Windows is a DLL.
     fn check_target(&self, links_windows: bool) -> Result<(), String> {
+        if matches!(self.target, BuildTarget::Arm64Linux)
+            && !matches!(self.step, Step::Interface | Step::CodegenInterface | Step::Bodies)
+        {
+            return Err(String::from(
+                "error: aarch64-linux supports only interface, codegen-interface and bodies",
+            ));
+        }
         if matches!(self.step, Step::Build | Step::Link)
             && matches!(default_build_target(), BuildTarget::Arm64Macos)
             && !matches!(self.target, BuildTarget::Arm64Macos)
@@ -1255,7 +1263,7 @@ fn parse_processor(word: &str) -> Result<bool, String> {
 }
 
 /// Each target's name. The first is the default.
-pub(crate) const TARGETS: &[&str] = &["x86_64-linux", "x86_64-windows", "aarch64-macos"];
+pub(crate) const TARGETS: &[&str] = &["x86_64-linux", "x86_64-windows", "aarch64-macos", "aarch64-linux"];
 
 pub(crate) fn default_build_target() -> BuildTarget {
     if host::target() == "aarch64-macos" {

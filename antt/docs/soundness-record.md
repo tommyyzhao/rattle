@@ -211,7 +211,7 @@ These were found in the new elaborator alone, on made-up text, and reached the t
 | R98 | Dec 12 | in the last attempt of `search` a value at data may come from an instance that is looked up, past a listed term | S | open (listed) |
 | R99 | Dec 12 | in named blocks three small rules are not held: one name for a module, the end of a line's right to unfold, and a built-in sign above the block's own operator | N | open (listed) |
 | R100 | Dec 12 | a look-up is refused alone and passes after another that has computed its part, in two shapes | N | open (listed): narrowed on Dec 12 |
-| R101 | Dec 12 | a line that goes through a type's name brings another constructor than the term means, or passes above the line that brings the type | S | open (listed) |
+| R101 | Dec 12 | a line that goes through a type's name brings another constructor than the term means, or passes above the line that brings the type | S | open (listed). Backport on arm64-fast. Type-qualified imports use the constructor of that type or are refused (42931b32b64). |
 | R102 | Dec 12 | a `pub` signature with two `unfold … in`, the second's type naming the first, shows a private name | N | open (listed) |
 | R103 | Dec 12 | an instance that is passed on at given arguments loses them when a host lends it to a snippet, so another value is admitted | S | open (listed): narrowed on Dec 12 |
 | R104 | Dec 12 | where the stage of `simp` in the cases is cut at its count, a later attempt leaves another goal, so a value at data turns on the count | S | open (listed) |
@@ -221,7 +221,7 @@ These were found in the new elaborator alone, on made-up text, and reached the t
 | R108 | Dec 12 | a plug-in's tactic that checks a text before it looks up an instance gets one over a variable with no type, and takes another course | S | open (listed) |
 | R109 | Dec 12 | `antt fmt` reads a block's lines as the header's, so an alias that is spelled like the library changes a term | S | Dec 12 |
 | R110 | Dec 12 | behind applied names a glob drops a module's names in silence, so the prelude's are meant | S | Dec 12 |
-| R111 | Dec 12 | a glob's row that is spelled like the library covers the first name of a line below the header | S | open (listed) |
+| R111 | Dec 12 | a glob's row that is spelled like the library covers the first name of a line below the header | S | open (listed). Backport on arm64-fast. A glob cannot silently cover a library path below the header. Use `package` for the library (1892ac9fb9a). |
 | R112 | Dec 12 | the last attempt of `search` may guess a composition at a sealed type that hides data, so the guess picks a value | S | open (listed) |
 | R113 | Dec 12 | `rw` looks up no class at a place whose type has one element, so it passes over that place, and rewrites a later one | S | open (listed) |
 | R114 | Dec 13 | a blank is solved by a path at a dimension that the path ignores, so a constant takes an idle dimension; and through a `coe` a statement still goes by what has run | S | open (listed) |
@@ -241,7 +241,7 @@ These were found in the new elaborator alone, on made-up text, and reached the t
 | R128 | Dec 13 | a proof that two calls drop takes the first argument that was noted beside it, so through a tactic a value goes by the order of arguments or of `let`s | S | open (listed) |
 | R129 | Dec 13 | at a family whose index is a coercion over a path field, a compiled case names the outer variable for its own, so a clause means another term | S | open (fix) |
 | R130 | Dec 13 | past a share of steps a blank takes another spelling, which matches, derived definitions and the rule for fields read as text, so an eliminator or a type turns on a count | S | open (listed) |
-| R131 | Dec 13 | behind an applied name a library that is mounted there gets nothing from the line, so its instance is looked up anew, and the type is another | S | open (listed) |
+| R131 | Dec 13 | behind an applied name a library that is mounted there gets nothing from the line, so its instance is looked up anew, and the type is another | S | open (listed). Backport on arm64-fast. Mounted parameterized libraries behind applied names require their arguments (a2f4a005235). Nested mounts need separate coverage. |
 | R132 | Dec 14 | in the last try of `search` with its goal written out, a count at the default depth can choose the value at data | S | open (listed): also at a path in a type with loops, or in a universe, with no count and no note |
 | R133 | Dec 14 | a look-up counts a candidate as apart by a premise with no fit, which the goal may yet name, or names in a more general text, so a text and its instance take different instances | S | open (listed) |
 | R134 | Dec 14 | the start of a list in the syntax tree is cut to 32 bits, so in a group of some 300 GB a constructor reads an earlier list, and a statement means another term (shown only with narrowed counters) | S | Dec 14 |
@@ -621,7 +621,7 @@ Outputs of two states of the sources, mixed by a build, are left to the build.
 | E187 | Dec 11 | `cc` looks an entry's instance up in the call's context, past a nearer one | S | Dec 11: gone with the old elaborator |
 | E188 | Dec 11 | a plug-in's or-else leaves the text after a refused call unread | N | Dec 11: gone with the old elaborator |
 | E189 | Dec 11 | `use (M z) as Prim` among declarations makes `package.Prim.x` mean that module's `x` | S | Dec 11: gone with the old elaborator |
-| E190 | Dec 11 | a record and an applied module under one name are read by the order of lines, or by their first leaf | S | open (listed): narrowed on Dec 12 and 15 |
+| E190 | Dec 11 | a record and an applied module under one name are read by the order of lines, or by their first leaf | S | open (listed). Backport on arm64-fast. Record and applied-module paths wait for their dependencies and resolve each leaf separately (1655a53b5af). |
 | E191 | Dec 11 | inside its block a whole path to a constructor takes the block's parameter at an open type | S | open (listed): also in operator form |
 | E192 | Dec 11 | `use` lines that compose to a level past the bound lose the line in silence | S | Dec 11: gone with the old elaborator |
 | E193 | Dec 11 | a call in a type under `∨` is made on each side, and the terms are not compared | N | open (listed) |
@@ -700,7 +700,7 @@ Outputs of two states of the sources, mixed by a build, are left to the build.
 | E266 | Dec 12 | a child's `pub` line with terms passes on the parent's private type, constructor, field, `abbrev`, set or found value | N | open (listed) |
 | E267 | Dec 12 | a path behind an applied alias reached a child module with none of the arguments, so another instance was looked up | S | open (listed): narrowed on Dec 12 |
 | E268 | Dec 12 | `antt fmt` takes an operator's fixity from another section's alias of the same name, and the term changes | S | Dec 12 |
-| E269 | Dec 12 | behind a name that is both a module and a type, an operator means the module's in infix form and the member in prefix form: a false equation passes under a warning that names the member, and under an allowed axiom ⊥ is accepted from source | S | open (listed) |
+| E269 | Dec 12 | behind a name that is both a module and a type, an operator means the module's in infix form and the member in prefix form: a false equation passes under a warning that names the member, and under an allowed axiom ⊥ is accepted from source | S | open (listed). Backport on arm64-fast. Infix notation is refused if a type member and module operator disagree (13bc932b30f). |
 | E270 | Dec 13 | the editor's formatter reads the `mod` lines of an unsaved buffer's own module from the disk, so it can take another operator's fixity and change a term | S | Dec 13 |
 | E271 | Dec 13 | below a section whose line gave a mounted library's name to an applied module, `antt fmt` still reads the name as the section does, and changes a term | S | Dec 13 |
 | E272 | Dec 13 | for a file that the sources reach by a link, `antt fmt` reads the `mod` lines of another module, so it takes another operator's fixity and changes a term | S | Dec 13 |
@@ -711,15 +711,15 @@ Outputs of two states of the sources, mixed by a build, are left to the build.
 | E277 | Dec 13 | an `unfolding` line turns which side of an index equation a match solves, so a value moves along a loop | S | open (listed) |
 | E278 | Dec 13 | where a name is a type and a module, a path that a host lends behind it is passed by in operator form, so a value is another | S | open (listed) |
 | E279 | Dec 13 | a plug-in's bracket and an operator of that spelling in one header are not refused, and the plug-in's is taken | N | open (listed) |
-| E280 | Dec 14 | it stands for a class (see the head of this page); its own case: an operator that is hidden, covered further down or refused by a host leaves the table of operators, or a refused one stays and lends its level, so the text is read another way in silence, where the rules mean to refuse it; in or beneath an allowed axiom's statement ⊥ is accepted from source | F | open (listed): four cures were tried, and each refuses a notation that is defined from its own signs |
-| E281 | Dec 14 | `open … use *` lends a name that a glob would bring and the file declares further down, so a term above means the field | S | open (listed) |
+| E280 | Dec 14 | it stands for a class (see the head of this page); its own case: an operator that is hidden, covered further down or refused by a host leaves the table of operators, or a refused one stays and lends its level, so the text is read another way in silence, where the rules mean to refuse it; in or beneath an allowed axiom's statement ⊥ is accepted from source | F | open (listed). Backport on arm64-fast. The class remains open. The checker accounts for hidden operators while reading notation, including competing fixities and local binders (f962c367b19 through 750c63efb47). |
+| E281 | Dec 14 | `open … use *` lends a name that a glob would bring and the file declares further down, so a term above means the field | S | open (listed). Backport 8400ea6c209 keeps a glob from offering a name taken further down. |
 | E282 | Dec 14 | an edit that the editor offers for a hole is not as wide as the hole, so a `do` block behind it on the line moves against its lower lines, and another term changes | S | open (listed) |
 | E283 | Dec 14 | with a host's plug-ins in hand, the formatter drops the parentheses round a name that is spelled like a plug-in tactic's word, and the term changes | S | open (listed) |
 | E284 | Dec 14 | on a file's own module line the scan ends a plug-in's bracket by the counted pair, and the parse by the plug-in's extent, so a `mod` line in a comment there makes a private child nameable | N | open (listed) |
 | E285 | Dec 14 | the editor's split at a hole above a catch-all clause drops the cases of path constructors, which pass to the catch-all | S | open (listed) |
 | E286 | Dec 14 | the editor takes the names that a block's `use` line brings as free, so a split's new variable can be a constructor, and cases pass to a catch-all clause, or a helper's name hides another | S | open (listed) |
 | E287 | Dec 14 | the editor's split copies a probe's text under a pattern that binds the split variable's name anew, so the text means another term | S | open (listed) |
-| E288 | Dec 14 | a second project file below `src` mounts another folder under a library's name, so a check of the folder and a command on the file read one text two ways | S | open (listed) |
+| E288 | Dec 14 | a second project file below `src` mounts another folder under a library's name, so a check of the folder and a command on the file read one text two ways | S | open (listed). Backport on arm64-fast. Modules beneath a second project file are refused, including via source aliases (9e8d8637eb2 and 387be364549). |
 | E289 | Dec 14 | the guard against a project's path that reads as one folder and is another goes by characters alone, so `..` behind a link makes a check read another folder than the one in sight | N | open (listed) |
 | E290 | Dec 14 | paths are written raw, so control characters in a folder's real name can forge or hide lines of a check or a print on a terminal | N | open (listed) |
 | E291 | Dec 14 | a path at which AnTT can't look (too long, behind too many links, or closed to the reader) is taken as it is written, or for nothing there: a mount is served another library's folder, or an interface stands for a text that is there, so an allowed axiom reads otherwise and ⊥ is accepted; a module's second file is not read | F | open (listed): narrowed on Dec 14 to files that lie very deep, behind many links, in closed folders or below a module that does not parse |

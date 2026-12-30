@@ -1481,6 +1481,27 @@ files:
   - {"path": "rattle/library/std/src/io/shared_stream.rt", "change": "edited", "why": "A formatted line that standard output could not take stays pending, as in Rust"}
   - {"path": "rattle/library/std/src/fmt/printing.rt", "change": "edited", "why": "Say that the text comes from a macro"}
   - {"path": "rattle/library/std/src/io/streams.rt", "change": "edited", "why": "Say that the bytes do not come from a macro"}
+  - {"path": "antt/crates/antt-elab/src/fixity.rs", "change": "edited", "why": "Account for hidden operators and competing fixities when resolving notation"}
+  - {"path": "antt/crates/antt-elab/src/fixity/found.rs", "change": "edited", "why": "Account for hidden operators and competing fixities when resolving notation"}
+  - {"path": "antt/crates/antt-elab/src/lib.rs", "change": "edited", "why": "Resolve imported names consistently across types, globs and applied modules"}
+  - {"path": "antt/crates/antt-elab/src/matter/scope.rs", "change": "edited", "why": "Resolve imported names consistently across types, globs and applied modules"}
+  - {"path": "antt/crates/antt-elab/src/project/file.rs", "change": "edited", "why": "Keep source paths and aliases within one AnTT project"}
+  - {"path": "antt/crates/antt-elab/src/scope.rs", "change": "edited", "why": "Resolve imported names consistently across types, globs and applied modules"}
+  - {"path": "antt/crates/antt-elab/src/scope/guests.rs", "change": "edited", "why": "Resolve imported names consistently across types, globs and applied modules"}
+  - {"path": "antt/crates/antt-elab/src/scope/late_lines.rs", "change": "edited", "why": "Resolve imported names consistently across types, globs and applied modules"}
+  - {"path": "antt/crates/antt-elab/src/scope/means.rs", "change": "edited", "why": "Resolve imported names consistently across types, globs and applied modules"}
+  - {"path": "antt/crates/antt-elab/src/scope/members.rs", "change": "edited", "why": "Resolve imported names consistently across types, globs and applied modules"}
+  - {"path": "antt/crates/antt-elab/src/scope/named.rs", "change": "edited", "why": "Resolve imported names consistently across types, globs and applied modules"}
+  - {"path": "antt/crates/antt-elab/src/scope/optable.rs", "change": "edited", "why": "Account for hidden operators and competing fixities when resolving notation"}
+  - {"path": "antt/crates/antt-elab/src/scope/plain_names.rs", "change": "edited", "why": "Account for hidden operators and competing fixities when resolving notation"}
+  - {"path": "antt/crates/antt-elab/src/scope/unbound.rs", "change": "edited", "why": "Resolve imported names consistently across types, globs and applied modules"}
+  - {"path": "antt/crates/antt-elab/src/tests/blocks_scope.rs", "change": "edited", "why": "Test that AnTT resolves scopes, operators and project boundaries consistently"}
+  - {"path": "antt/crates/antt-elab/src/tests/fixity.rs", "change": "edited", "why": "Test that AnTT resolves scopes, operators and project boundaries consistently"}
+  - {"path": "antt/crates/antt-elab/src/tests/matter_fixity.rs", "change": "edited", "why": "Test that AnTT resolves scopes, operators and project boundaries consistently"}
+  - {"path": "antt/crates/antt-elab/src/tests/matter_scope.rs", "change": "edited", "why": "Test that AnTT resolves scopes, operators and project boundaries consistently"}
+  - {"path": "antt/crates/antt/tests/cli_project_of_the_working_directory.rs", "change": "edited", "why": "Test that AnTT resolves scopes, operators and project boundaries consistently"}
+  - {"path": "antt/docs/elaborator/codes/Scope-a-c.md", "change": "edited", "why": "Document the additional AnTT name resolution diagnostics"}
+  - {"path": "antt/docs/elaborator/codes/Scope-d-l.md", "change": "edited", "why": "Document the additional AnTT name resolution diagnostics"}
   - {"path": "antt/crates/antt-terms/src/value.rs", "change": "edited", "why": "Test AnTT budget accounting and document limits of CLI attribution (373ef822b)"}
   - {"path": "antt/crates/antt/tests/cli_print_surface.rs", "change": "edited", "why": "Check the theorem output when an imported premise becomes vacuous (ecf2e5e41)"}
   - {"path": "antt/docs/elaborator/s7-report-and-formatter.md", "change": "edited", "why": "Check the theorem output when an imported premise becomes vacuous (ecf2e5e41)"}

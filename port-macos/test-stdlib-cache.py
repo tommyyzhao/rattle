@@ -92,6 +92,15 @@ class LibraryCache(unittest.TestCase):
         self.compile(8)
         self.compile(8)
 
+    def test_independent_of_python_environment(self):
+        # Local Python startup hooks must not run on either validation path.
+        marker = self.root / "startup"
+        (self.root / "sitecustomize.py").write_text(
+            f"with open({str(marker)!r}, 'w') as stream: stream.write('loaded')\n")
+        for _ in range(2):
+            self.compile(1, PYTHONPATH=str(self.root))
+            self.assertFalse(marker.exists())
+
     def test_directory_links(self):
         modules = self.root / "external"
         modules.mkdir()

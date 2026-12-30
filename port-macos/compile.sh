@@ -30,7 +30,9 @@ exec 9>> "$std.lock"
 if [ -n "${IS_FRESH:-}" ]; then
   perl -e 'open(F, ">&=9") or die $!; flock(F, 1) or die $!'
 else
-  python3 ../../../stdlib-cache.py "$std" "$rattle" "${common[@]}"
+  # The validator uses only the standard library. Skip site initialization
+  # and keep project modules out of its import path.
+  python3 -I -S ../../../stdlib-cache.py "$std" "$rattle" "${common[@]}"
 fi
 library=(); for crate in core os access global alloc heap std; do library+=("$crate=$std/$crate.rti"); done
 exec "$rattle" build --unproved "${common[@]}" "${level[@]}" ${THREADS:+--threads "$THREADS"} --crate-name "$name" --output "$out" \

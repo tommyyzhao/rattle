@@ -4,14 +4,12 @@
 import fcntl
 import hashlib
 import os
-from pathlib import Path
-import subprocess
 import sys
 
-cache, compiler = map(Path, sys.argv[1:3])
+cache, compiler = sys.argv[1:3]
 common = sys.argv[3:]
 crates = common[common.index("--library-crates") + 1].split(",")
-manifest = Path("../../../seed/crates.txt")
+manifest = "../../../seed/crates.txt"
 
 
 def stamp(path):
@@ -46,26 +44,29 @@ def inputs():
     files = sorted(sources("library", {(root.st_dev, root.st_ino)}))
     # @executable_path follows the real compiler, even through a symlink.
     try:
-        checker = stamp(compiler.resolve().with_name("libantt_link.dylib"))
+        checker = stamp(os.path.join(os.path.dirname(os.path.realpath(compiler)), "libantt_link.dylib"))
     except FileNotFoundError:
         checker = None  # Standalone compiler.
     return digest((common, stamp(__file__), stamp(compiler), checker, stamp(manifest), files))
 
 
 def outputs(folder):
-    return digest([stamp(folder / f"{name}.{ext}") for name in crates
+    return digest([stamp(os.path.join(folder, f"{name}.{ext}")) for name in crates
                    for ext in ("rti", "rtc", "rtb", "rtg", "rto")])
 
 
 def matches(key):
     try:
-        return (cache / "stamp").read_bytes() == (key + outputs(cache)).encode()
+        with open(os.path.join(cache, "stamp"), "rb") as saved:
+            return saved.read() == (key + outputs(cache)).encode()
     except FileNotFoundError:
         return False
 
 
 def precompile(folder):
-    for line in manifest.read_text().splitlines():
+    import subprocess
+    from pathlib import Path
+    for line in Path(manifest).read_text().splitlines():
         name, root, *needs = line.split()
         if name not in crates:
             continue
@@ -75,8 +76,10 @@ def precompile(folder):
                          "--codegen-interface", folder / f"{dep}.rtc"])
 
         def run(step, ext, *options):
-            subprocess.run([compiler, step, *args, "--output", folder / f"{name}.{ext}",
-                            *options, root], check=True)
+            result = subprocess.run([compiler, step, *args, "--output", folder / f"{name}.{ext}",
+                                     *options, root])
+            if result.returncode:
+                sys.exit(result.returncode if result.returncode > 0 else 1)
 
         run("interface", "rti", "--codegen-output", folder / f"{name}.rtc")
         run("bodies", "rtb", "--export-output", folder / f"{name}.rtg")
@@ -91,21 +94,24 @@ def prepare():
     fcntl.flock(9, fcntl.LOCK_EX)
     key = inputs()
     if not matches(key):
+        # Keep filesystem helpers and process startup off the cache-hit path.
         import tempfile
-        with tempfile.TemporaryDirectory(dir=cache.parent, prefix="std.") as tmp:
+        from pathlib import Path
+        target = Path(cache)
+        with tempfile.TemporaryDirectory(dir=target.parent, prefix="std.") as tmp:
             new, old = Path(tmp) / "new", Path(tmp) / "old"
             new.mkdir()
             precompile(new)
             if inputs() != key:
                 sys.exit("standard library inputs changed during build, retry")
             (new / "stamp").write_text(key + outputs(new))
-            if cache.exists():
-                cache.rename(old)
+            if target.exists():
+                target.rename(old)
             try:
-                new.rename(cache)
+                new.rename(target)
             except OSError:
                 if old.exists():
-                    old.rename(cache)
+                    old.rename(target)
                 raise
     fcntl.flock(9, fcntl.LOCK_SH)
     if not matches(inputs()):
@@ -114,7 +120,5 @@ def prepare():
 
 try:
     prepare()
-except subprocess.CalledProcessError as error:
-    sys.exit(error.returncode if error.returncode > 0 else 1)
 except OSError as error:
     sys.exit(f"cannot prepare standard library: {error}")

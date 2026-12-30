@@ -367,6 +367,13 @@ directory. Each file gets its own Rattle source theorem and exact machine
 checks. Only a successful batch publishes its output directory. There is
 no reusable cache of core proofs between invocations.
 
+Run `python3 -Es "$l/test-batch.py" --kit rattle-linux-cli --run` to
+exercise 15 programs including wrapping, selection, and bitwise cases.
+With a previously prepared pair of `sources/` and `programs/` directories
+use `--replay PARENT` in place of `--kit rattle-linux-cli`. Replay checks
+the exact inputs, machine theorems and two agreement proofs. Omit
+`--run` to check without executing any of the example programs.
+
 The comparison regenerates both bundles from the supplied sources and
 linked bytes. AnTT checks both executions from independent machine states
 with the same 16 input bytes. It applies the first result's uniqueness

@@ -44,7 +44,7 @@ def pack(checker, archive, source=False):
                 files.append(dep)
         files.extend(Path("rattle/library/core") / p for p in ("src", "specs", "proofs"))
         files.extend(PORT / p for p in ("compile-native.sh", "host_id.py", "prove-witness.py",
-                                       "verified-batch.py", "verify-cli.py", "CLI.md"))
+                                       "verified-batch.py", "test-batch.py", "verify-cli.py", "CLI.md"))
 
     def normalize(info):
         if "__pycache__" in Path(info.name).parts or info.name.endswith((".pyc", ".DS_Store")):

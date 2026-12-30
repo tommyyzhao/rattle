@@ -24,6 +24,9 @@ ARGS = {"a": "first", "b": "second"}
 OPS = {"add": "plus", "sub": "minus", "mul": "times"}
 
 
+BITS = {"&": "and", "|": "or", "^": "xor"}
+
+
 # Decimal literals only. Bound the token length before conversion, then
 # check the exact u64 limit. No source spelling is passed through to AnTT.
 OPERAND = r"(?:[ab]|0|[1-9][0-9]{0,19})"
@@ -40,11 +43,26 @@ def operand(token):
 def with_literals(header, expressions):
     # Keep existing proof bundles byte-replayable.
     if any("(literal " in term for term in expressions):
-        return header.replace("times, choose", "times, choose, literal")
+        header = header.replace("times, choose", "times, choose, literal")
+    if any(term in ("and_ab", "or_ab", "xor_ab") for term in expressions):
+        header = header.replace("times, choose", "times, choose, and_ab, or_ab, xor_ab")
+        header += "from Prim.Native.Nat use bit_and, bit_or, bit_xor\n"
+        header += ("from native.Bits use bit_and_comm, bit_or_comm, bit_xor_comm, "
+                   "bit_and-mod-two-pow, bit_or-mod-two-pow, bit_xor-mod-two-pow\n")
     return header
 
 
+def bit_facts(expr):
+    if expr not in ("and_ab", "or_ab", "xor_ab"):
+        return ""
+    op = "bit_" + expr[:-3]
+    return f", {op}_comm a b, {op}-mod-two-pow 64 a b"
+
+
 def expression(body):
+    bits = re.fullmatch(r"a\s*([&|^])\s*b", body)
+    if bits:
+        return BITS[bits[1]] + "_ab"
     select = re.fullmatch(r"if\s+([ab])\s*<\s*([ab])\s*\{\s*([ab])\s*\}\s*else\s*\{\s*([ab])\s*\}", body)
     if select:
         return "(choose " + " ".join(ARGS[x] for x in select.groups()) + ")"
@@ -132,7 +150,7 @@ unfolding run extent value decode decode_more decode_richer load
 leaf_{index} s =
   let a = reg s.registers 7 in
   let b = reg s.registers 6 in
-  (grind_qf only (zero-bit_or a, zero-bit_or b, zero-bit_or (value a b {expr})),
+  (grind_qf only (zero-bit_or a, zero-bit_or b, zero-bit_or (value a b {expr}){bit_facts(expr)}),
     refl, omega, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl)
 """
         address = "s.registers.pc"
@@ -151,7 +169,7 @@ placed_{index} s {' '.join(names)} =
   let a = reg s.registers 7 in
   let b = reg s.registers 6 in
   rw ({', '.join(names)})
-    (grind_qf only (zero-bit_or a, zero-bit_or b, zero-bit_or (value a b {expr})),
+    (grind_qf only (zero-bit_or a, zero-bit_or b, zero-bit_or (value a b {expr}){bit_facts(expr)}),
       refl, omega, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl)
 """
     return module, len(targets)

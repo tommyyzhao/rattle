@@ -368,7 +368,10 @@ shown in the examples. The expression can chain up to 16 wrapping
 additions, subtractions or multiplications by either argument or a
 decimal `u64` constant. Write constants without a suffix, leading zeros,
 sign or separators. Alternatively, use one unsigned comparison and
-select between arguments. The checker rejects unsupported source,
+select between arguments, or use one bitwise operation on the two words.
+For the latter, follow [xor.rt](xor.rt). The expressions `a & b`, `a | b`
+and `a ^ b` have predicates `result ≡ bit_and a b`, `result ≡ bit_or a b`
+and `result ≡ bit_xor a b`, respectively. The checker rejects unsupported source,
 lowering or proof obligations.
 
 For example, [offset.rt](offset.rt) subtracts 48 after adding its two

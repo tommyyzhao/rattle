@@ -5,7 +5,7 @@ from Arm64.Decode use decode
 from Arm64.Execute use Access, Machine, access_of, execute, is_predictable, load
 from Arm64.State use reg
 from IntegerFlags.Linked use extent
-from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌^◌
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌^◌
 from native.Bool use eqb, leb, ltb
 from native.List use get_or
 from std.Bool use Bool, cond, false, true, ◌&&◌
@@ -15,6 +15,7 @@ from std.Path use ◌≡◌
 
 pub data Expr : Type 0 where
   first second : Expr
+  and_ab or_ab xor_ab : Expr
   literal : ℕ → Expr
   plus minus times : Expr → Expr → Expr
   choose : Expr → Expr → Expr → Expr → Expr
@@ -22,6 +23,9 @@ pub data Expr : Type 0 where
 unfoldable pub value : ℕ → ℕ → Expr → ℕ
 value a b first = a
 value a b second = b
+value a b and_ab = bit_and a b
+value a b or_ab = bit_or a b
+value a b xor_ab = bit_xor a b
 value a b (literal n) = n % 2 ^ 64
 value a b (plus x y) = (value a b x + value a b y) % 2 ^ 64
 value a b (minus x y) = (value a b x + 2 ^ 64 - value a b y) % 2 ^ 64

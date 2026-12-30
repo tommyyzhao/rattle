@@ -62,6 +62,10 @@ def proof(label, elf, expr, contract, header, entry, call_leaf=False, unique=Fal
     failed_write = words(code[-10:-8] + code[-6:-4])
     pc = entry + (len(code) - 11) * 4
     predicate, reason = contract
+    bit_facts = ""
+    if expr in ("and_ab", "or_ab", "xor_ab"):
+        op = "bit_" + expr[:-3]
+        bit_facts = f", {op}_comm a b, {op}-mod-two-pow 64 a b"
     agreement = ""
     if unique:
         # Every possible source result satisfying the very same clauses
@@ -111,7 +115,7 @@ stdout_{label} s payload =
    (refl, refl, refl, refl, refl, refl),
    (refl, refl, refl, refl, refl,
     ap (λ r. stored 8 buffer r {memory})
-      (grind_qf only (zero-bit_or a, zero-bit_or b, zero-bit_or result)), refl),{evidence}
+      (grind_qf only (zero-bit_or a, zero-bit_or b, zero-bit_or result{bit_facts})), refl),{evidence}
    (refl, refl, refl, refl),
    λ n bad.
      let nz : eqb (wrap (wrap (wrap n + (2 ^ 64 - 1 - 8) + 1))) 0 ≡ false = grind_qf only (bad) in

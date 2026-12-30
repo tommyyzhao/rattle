@@ -93,6 +93,8 @@ def contracts(source):
             for token in re.findall(r"[0-9]+", normalized[0]):
                 V["operand"](token)
             conditions[name] = (normalized[0], "grind_qf")
+        elif len(normalized) == 1 and re.fullmatch(r"result ≡ bit_(and|or|xor) a b", normalized[0]):
+            conditions[name] = (normalized[0], "grind_qf")
         elif normalized in (("a ≤ b → result ≡ a", "b ≤ a → result ≡ b"),
                             ("b ≤ a → result ≡ a", "a ≤ b → result ≡ b")):
             conditions[name] = (f"({normalized[0]}) × ({normalized[1]})", "(grind_qf, grind_qf)")
@@ -221,6 +223,8 @@ def source_claim(predicate):
     if " × " in predicate:
         return "smaller" if predicate.startswith("(a ≤ b") else "larger"
     rhs = predicate.removeprefix("result ≡ ")
+    if rhs.startswith("bit_"):
+        return rhs.split()[0][4:] + "_result"
     if rhs in V["ARGS"]:
         return f"(same {V['operand'](rhs)})"
     tokens = rhs.removeprefix("(").removesuffix(") % 2 ^ 64").replace("+ 2 ^ 64 -", "-").split()
@@ -259,6 +263,8 @@ def generate(stem, raw, program, postconditions=False, compose=False, stdout=Fal
             bindings[name] = (definition, source_claim(claims[name][0]), form)
             remaining = remaining[decl.end()+1:].lstrip()
     expressions = list(terms.values()) + [item[1] for item in bindings.values()]
+    if any(expr in ("and_ab", "or_ab", "xor_ab") for expr in terms.values()):
+        imports = imports.replace("smaller, larger", "smaller, larger, and_result, or_result, xor_result")
     module = V["with_literals"](imports, expressions) + f"\n-- Source SHA256 {sha256(raw).hexdigest()}\n-- Linked SHA256 {sha256(program).hexdigest()}\n"
     images = {}
     for key, label in wanted.items():

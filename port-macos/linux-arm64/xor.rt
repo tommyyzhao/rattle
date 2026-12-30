@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+#[inline(never)]
+pub fn xor_words(a: u64, b: u64) -> u64
+    ensures value { result ≡ bit_xor a b }
+{
+    a ^ b
+}

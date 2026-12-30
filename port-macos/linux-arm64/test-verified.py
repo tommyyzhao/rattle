@@ -3,6 +3,7 @@
 """Run a freshly checked function and test that invalid packages fail closed."""
 import argparse
 from pathlib import Path
+import operator
 import random
 import struct
 import subprocess
@@ -19,6 +20,29 @@ def reject(operation, diagnostic):
             raise
     else:
         raise ValueError(f"missing rejection: {diagnostic}")
+
+
+def test_bits(checker, kit, work):
+    template = (HERE / "xor.rt").read_bytes()
+    mask = (1 << 64) - 1
+    rng = random.Random(311)
+    pairs = [(0, 0), (0, 1), (mask, 1 << 63), (mask, mask)]
+    pairs += [(rng.getrandbits(64), rng.getrandbits(64)) for _ in range(124)]
+    for op, sign, expected in (("and", b"&", operator.and_), ("or", b"|", operator.or_), ("xor", b"^", operator.xor)):
+        source = template.replace(b"xor", op.encode()).replace(b" ^ ", b" " + sign + b" ")
+        out = work / op
+        if build(checker, kit, source, out, exact=True) != verify(checker, source, out, exact=True):
+            raise ValueError(f"{op} digest mismatch")
+        for a, b in pairs:
+            data = struct.pack("<QQ", a, b)
+            if subprocess.check_output([out / "program"], input=data, timeout=5) != struct.pack("<Q", expected(a, b)):
+                raise ValueError((op, a, b))
+    wrong = template.replace(b"bit_xor", b"bit_or")
+    bad = work / "wrong-bits"
+    reject(lambda: build(checker, kit, wrong, bad, exact=True), "stdout_xor_words`")
+    if bad.exists():
+        raise ValueError("published XOR with the OR contract")
+    print("384 bitwise outputs checked and the OR contract rejected for XOR", flush=True)
 
 
 def test_offset(checker, kit, work):
@@ -106,3 +130,4 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         test(args.checker.resolve(), args.kit.resolve(), Path(tmp))
         test_offset(args.checker.resolve(), args.kit.resolve(), Path(tmp))
+        test_bits(args.checker.resolve(), args.kit.resolve(), Path(tmp))

@@ -136,8 +136,12 @@ application bytes before it checks the outputs of either executable.
 ```sh
 cp -a rattle-linux fast
 install -m 755 llvm-front fast/front
-python3 "$l/bench.py" fast --native --release --skip-cache --rust-musl --compare-native rattle-linux
+python3 "$l/bench.py" fast --native --release --skip-cache --rust-musl --compare-native rattle-linux --build-trials 3
 ```
+
+The three rounds rotate which compiler runs first. Each build starts in a
+new process with its output removed. Libraries and the OS page cache can
+remain warm. The report includes all build samples and their medians.
 
 The bootstrap compiles the ARM64 encoder (`x64_encode` in the staged
 manifest), vectorizer and simplifier with `--lossy-casts`, as in a normal
@@ -384,8 +388,35 @@ the original instructions. The driver is outside the theorem and absent
 from `program`. Keep the full directory for replay. Pass the original
 source to `check`, which uses neither the compiler nor the generated
 executables. This validates the small expression model and its uniquely
-determining contract. It does not invoke Rattle's full source prover,
-authenticate the checker, or verify arbitrary Rattle programs.
+determining contract. This check trusts the checker and covers only
+the supported grammar.
+
+With a checker packaged with `--source`, add `--prove-source` to
+`verified.py build` to also run Rattle's source prover. It rebuilds
+the core logic, interface and contracts, then checks the same declaration
+with an empty main before compiling the executable. It requires the
+matching host and compiler image throughout the build. This extra check
+can take tens of minutes on a phone. The replay command checks the
+executable proofs independently and does not rerun the source prover.
+
+For a certificate that includes the UTF-8 source bytes, use the exact
+layout of `offset.rt` or `affine.rt`, including the license line and final
+LF. Both commands must request the same mode.
+
+```sh
+python3 -Es "$l/verified.py" build --exact-source --prove-source "$l/offset.rt" checked
+python3 -Es "$l/verified.py" check --exact-source "$l/offset.rt" checked
+```
+
+In this mode AnTT renders the function header, expression, decimal
+operands, clauses and punctuation from the name and syntax trees. The
+executable theorem requires equality to every byte of the input file
+and checks the rendered contract's meaning for every candidate output.
+The same modeled expression supplies the syntax and the value written
+to stdout. Noncanonical whitespace or comments fail the equality.
+The proof still relies on the selected grammar, the interpretation of
+its operations as Rattle operations and faithful file input to the checker.
+
 Use `python3 -Es "$l/test-verified.py" rattle-linux-cli` for runtime and
 mutation checks.
 
@@ -434,9 +465,14 @@ For a bundle containing the three examples in `--unique` mode, run
 sources to the local examples, reads the linked programs, regenerates all
 six proof modules, compares the saved proofs and executable bytes and
 checks 24 declarations together in one AnTT process without a cache.
-It never runs a supplied program. It does not rerun Rattle's source
-prover. Use `test-replay.py` with the same arguments to exercise the
-negative controls.
+Add `--exact-source` to replay to strengthen each regenerated process
+theorem. After checking the original archive, the replay proves equality
+to the bytes of each declaration from `#[inline(never)]` through the
+closing brace and LF. File comments, blank lines between declarations
+and the example's unconfined main are outside these byte equalities.
+The checker requires the same executable bytes in both modes. Replay
+never runs a supplied program or reruns Rattle's source prover. Use
+`test-replay.py` without the flag to exercise the negative controls.
 
 When using the hosted CLI installed with `--optimize`, pass `--strict`
 before `--call` or `--unique` to compile the application with `-O3 --no-fallback`

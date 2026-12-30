@@ -13,13 +13,16 @@ ROOT = HERE.parents[1]
 LOGIC = runpy.run_path(str(ROOT / "rattle/compiler/backend/arm64/logic.py"))
 
 
-def prove(compiler, tree, work, target, sources=HERE):
+def prove(compiler, tree, work, target, sources=HERE, *, pure=None):
     # The native Linux host uses one thread for the Rattle side of the
     # foreign interface. Both Linux targets use the Linux logic libraries.
     linux = target == "aarch64-linux"
     logic_target = "x86_64-linux" if linux else target
 
     if linux:
+        import resource
+        _, hard = resource.getrlimit(resource.RLIMIT_STACK)
+        resource.setrlimit(resource.RLIMIT_STACK, (64 << 20, hard))
         identity = runpy.run_path(str(HERE / "host_id.py"))["compiler_id"]
         initial = identity(compiler)
 
@@ -79,6 +82,15 @@ def prove(compiler, tree, work, target, sources=HERE):
                    ("a.wrapping_mul(b)", "a.wrapping_add(b)"),
                    ("if a < b", "if b < a")],
     }
+    if pure is not None:
+        # The caller accepts a single pure declaration. Use those same
+        # bytes for the theorem, without its temporary execution driver.
+        source = work / "verified.rt"
+        source.write_bytes(pure + b"\nfn main() {}\n")
+        step("theorem", "verified", work / "verified.answer",
+             [*libraries, source, "--interface", work / "core.interface",
+              "--contracts", work / "core.contracts", "--antt", f"Lib.antt={tactic}"])
+        return
     for name, changes in fixtures.items():
         body, marker, _ = (sources / f"{name}.rt").read_text().partition("#[unconfined]\nfn main()")
         if not marker or "ensures value" not in body:
@@ -101,9 +113,5 @@ if __name__ == "__main__":
     parser.add_argument("tree", type=Path, help="prepared Rattle source tree with matching logic")
     parser.add_argument("--target", choices=("aarch64-macos", "x86_64-linux", "aarch64-linux"), default="aarch64-macos")
     args = parser.parse_args()
-    if args.target == "aarch64-linux":
-        import resource
-        _, hard = resource.getrlimit(resource.RLIMIT_STACK)
-        resource.setrlimit(resource.RLIMIT_STACK, (64 << 20, hard))
     with tempfile.TemporaryDirectory() as tmp:
         prove(args.compiler.resolve(), args.tree.resolve(), Path(tmp), args.target)

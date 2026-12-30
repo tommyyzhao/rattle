@@ -215,7 +215,22 @@ process_{label} s payload =
     return result
 
 
-def generate(stem, raw, program, postconditions=False, compose=False, stdout=False, call_leaf=False, unique=False):
+def source_claim(predicate):
+    # contracts() has already consumed the entire postcondition. AnTT
+    # renders the selected constructor and checks its type independently.
+    if " × " in predicate:
+        return "smaller" if predicate.startswith("(a ≤ b") else "larger"
+    rhs = predicate.removeprefix("result ≡ ")
+    if rhs in V["ARGS"]:
+        return f"(same {V['operand'](rhs)})"
+    tokens = rhs.removeprefix("(").removesuffix(") % 2 ^ 64").replace("+ 2 ^ 64 -", "-").split()
+    op = "sub" if "-" in tokens else "mul" if "*" in tokens else "add"
+    args = [V["operand"](arg) for arg in tokens[::2]]
+    return f"({op}{len(args)} {' '.join(args)})"
+
+
+def generate(stem, raw, program, postconditions=False, compose=False, stdout=False, call_leaf=False,
+             unique=False, source=None, exact_functions=False):
     call_leaf = call_leaf or unique
     stdout = stdout or call_leaf
     terms = V["functions"](raw.decode())
@@ -228,13 +243,30 @@ def generate(stem, raw, program, postconditions=False, compose=False, stdout=Fal
         imports = READ_IMPORTS + write_image.IMPORTS
         if call_leaf:
             imports += write_image.CALL_IMPORTS
-    module = V["with_literals"](imports, terms.values()) + f"\n-- Source SHA256 {sha256(raw).hexdigest()}\n-- Linked SHA256 {sha256(program).hexdigest()}\n"
+    bindings = {}
+    if source is not None or exact_functions:
+        if not unique or (source is not None and (exact_functions or len(terms) != 1)):
+            raise ValueError("expected unique source declarations")
+        form = "definition" if exact_functions else "declaration"
+        imports += (f"from IntegerFlags.Source use {form}, holds, decimal, spelling, "
+                    "same, add2, sub2, mul2, add3, sub3, mul3, smaller, larger\n")
+        remaining = re.sub(r"\A(?://[^\n]*\n)*", "", raw.decode()).lstrip()
+        for name in terms:
+            decl = V["FUNCTION"].match(remaining)
+            if not decl or decl[1] != name or not remaining[decl.end():].startswith("\n"):
+                raise ValueError(f"{name}: expected a complete declaration followed by LF")
+            definition = remaining[:decl.end()+1].encode() if exact_functions else source
+            bindings[name] = (definition, source_claim(claims[name][0]), form)
+            remaining = remaining[decl.end()+1:].lstrip()
+    expressions = list(terms.values()) + [item[1] for item in bindings.values()]
+    module = V["with_literals"](imports, expressions) + f"\n-- Source SHA256 {sha256(raw).hexdigest()}\n-- Linked SHA256 {sha256(program).hexdigest()}\n"
     images = {}
     for key, label in wanted.items():
         data = image(symbols[key][1], stdout, call_leaf)
         images[label] = data
         if stdout:
-            module += write_image.proof(label, data, terms[label], claims[label], HEADER, ENTRY, call_leaf, unique)
+            module += write_image.proof(label, data, terms[label], claims[label], HEADER, ENTRY,
+                                        call_leaf, unique, bindings.get(label))
         else:
             module += proof(label, data, terms[label], claims.get(label), compose)
     per_function = 1 if stdout else 5 if compose else 4

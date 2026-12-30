@@ -34,7 +34,7 @@ def invoke(leaf, start):
             0xF2A0081E, 0xF800009E, *leaf, 0xD4200000)
 
 
-def proof(label, elf, expr, contract, header, entry, call_leaf=False, unique=False):
+def proof(label, elf, expr, contract, header, entry, call_leaf=False, unique=False, source=None):
     """All PCs and instructions in the proof come from the emitted file."""
     raw = words(w for w, in struct.iter_unpack("<I", elf))
     code = [w for w, in struct.iter_unpack("<I", elf[header:])]
@@ -70,6 +70,18 @@ def proof(label, elf, expr, contract, header, entry, call_leaf=False, unique=Fal
         facts = "spec.0, spec.1" if " × " in other else "spec"
         agreement = f"\n  × ((candidate : ℕ) → ({other}) → candidate ≡ result)"
         reason += f",\n   λ candidate spec. grind_qf only ({facts})"
+    binding = witness = unfold = ""
+    if source is not None:
+        if not unique:
+            raise ValueError("source binding requires contract uniqueness")
+        raw_source, claim, form = source
+        # The same expression determines both the spelling and the value
+        # in the write. Bind the predicate for *all* candidate results.
+        binding = f"""  ({form} [ {words(label.encode())} ] {claim} {expr} ≡ [ {words(raw_source)} ])
+  × ((candidate : ℕ) → holds {claim} a b candidate ≡ ({other}))
+  × """
+        witness = "refl, (λ candidate. refl), "
+        unfold = " decimal spelling"
     intro = f"""let file : List ℕ = [ {raw} ] in
   let m = entry s 0x400000 file in
   let call = trace [ {before} ] (at_pc m 0x{entry:X}) in
@@ -83,7 +95,7 @@ def proof(label, elf, expr, contract, header, entry, call_leaf=False, unique=Fal
     return f"""
 pub stdout_{label} : (s : Machine) (payload : Bytes) →
   {intro}
-  (file ≡ executable [ {words(code)} ])
+{binding}  (file ≡ executable [ {words(code)} ])
   × (request m call)
   × (output {expected} out 0x{pc:X} result){extra}
   × (exits u (trace [ {success} ] (written u 8)) 0)
@@ -92,10 +104,10 @@ pub stdout_{label} : (s : Machine) (payload : Bytes) →
   × ((n : ℕ) → eqb (wrap n) 16 ≡ false →
        exits response (trace [ {failed_read} ] (returned t payload n)) 125)
   × ({predicate}){agreement}
-unfolding load stored extent value trace emit decode decode_more decode_richer
+unfolding load stored extent value trace emit decode decode_more decode_richer{unfold}
 stdout_{label} s payload =
   {intro}
-  (refl,
+  ({witness}refl,
    (refl, refl, refl, refl, refl, refl),
    (refl, refl, refl, refl, refl,
     ap (λ r. stored 8 buffer r {memory})

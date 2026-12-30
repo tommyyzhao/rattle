@@ -1,0 +1,101 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Canonical Rattle source. Byte lists use UTF-8 with LF and a final LF.
+-- Reject overflow even if the reader failed to check the u64 bound.
+-- NUL cannot occur in a decimal literal.
+from IntegerFlags.Translation use Expr, first, second, literal, plus, minus, times, choose, value
+from Prim.Native.Nat use ℕ, suc, zero, ◌%◌, ◌/◌, ◌+◌, ◌-◌, ◌*◌, ◌^◌, ◌≤◌
+from native.Bool use ltb
+from std.Bool use cond
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Path use refl, ◌≡◌
+
+abbrev Bytes : Type 0
+Bytes = List ℕ
+
+unfoldable pub decimal : ℕ → ℕ → Bytes
+decimal zero n = [ 0 ]
+decimal (suc fuel) n = cond (ltb n 10) [ 48 + n ]
+    (decimal fuel (n / 10) ++ [ 48 + n % 10 ])
+
+unfoldable pub spelling : Expr → Bytes
+-- "a"
+spelling first = [ 97 ]
+-- "b"
+spelling second = [ 98 ]
+spelling (literal n) = cond (ltb n (2 ^ 64)) (decimal 20 n) [ 0 ]
+-- ".wrapping_add(" ")"
+spelling (plus x y) = spelling x ++ [ 46, 119, 114, 97, 112, 112, 105, 110, 103, 95, 97, 100, 100, 40 ] ++ spelling y ++ [ 41 ]
+-- ".wrapping_sub(" ")"
+spelling (minus x y) = spelling x ++ [ 46, 119, 114, 97, 112, 112, 105, 110, 103, 95, 115, 117, 98, 40 ] ++ spelling y ++ [ 41 ]
+-- ".wrapping_mul(" ")"
+spelling (times x y) = spelling x ++ [ 46, 119, 114, 97, 112, 112, 105, 110, 103, 95, 109, 117, 108, 40 ] ++ spelling y ++ [ 41 ]
+spelling (choose x y l r) =
+    -- "if " " < " " { " " } else { " " }"
+    [ 105, 102, 32 ] ++ spelling x ++ [ 32, 60, 32 ] ++ spelling y ++ [ 32, 123, 32 ] ++ spelling l ++ [ 32, 125, 32, 101, 108, 115, 101, 32, 123, 32 ] ++ spelling r ++ [ 32, 125 ]
+
+-- The postcondition arithmetic is on naturals with a final reduction.
+-- It is independent of wrapping after each source operation.
+pub data Claim : Type 0 where
+  same : Expr → Claim
+  add2 sub2 mul2 : Expr → Expr → Claim
+  add3 sub3 mul3 : Expr → Expr → Expr → Claim
+  smaller larger : Claim
+
+abbrev pub holds : Claim → ℕ → ℕ → ℕ → Type 0
+holds (same x) a b r = r ≡ value a b x
+holds (add2 x y) a b r = r ≡ (value a b x + value a b y) % 2 ^ 64
+holds (sub2 x y) a b r = r ≡ (value a b x + 2 ^ 64 - value a b y) % 2 ^ 64
+holds (mul2 x y) a b r = r ≡ (value a b x * value a b y) % 2 ^ 64
+holds (add3 x y z) a b r = r ≡ (value a b x + value a b y + value a b z) % 2 ^ 64
+holds (sub3 x y z) a b r = r ≡ (value a b x + value a b y + 2 ^ 64 - value a b z) % 2 ^ 64
+holds (mul3 x y z) a b r = r ≡ (value a b x * value a b y + value a b z) % 2 ^ 64
+holds smaller a b r = (a ≤ b → r ≡ a) × (b ≤ a → r ≡ b)
+holds larger a b r = (b ≤ a → r ≡ a) × (a ≤ b → r ≡ b)
+
+abbrev equation : Bytes → Bytes
+-- "    ensures value { result ≡ " " }\n"
+equation rhs = [ 32, 32, 32, 32, 101, 110, 115, 117, 114, 101, 115, 32, 118, 97, 108, 117, 101, 32, 123, 32, 114, 101, 115, 117, 108, 116, 32, 226, 137, 161, 32 ] ++ rhs ++ [ 32, 125, 10 ]
+
+abbrev modulo : Bytes → Bytes
+-- "(" ") % 2 ^ 64"
+modulo inner = equation ([ 40 ] ++ inner ++ [ 41, 32, 37, 32, 50, 32, 94, 32, 54, 52 ])
+
+abbrev clauses : Claim → Bytes
+clauses (same x) = equation (spelling x)
+-- " + "
+clauses (add2 x y) = modulo (spelling x ++ [ 32, 43, 32 ] ++ spelling y)
+-- " + 2 ^ 64 - "
+clauses (sub2 x y) = modulo (spelling x ++ [ 32, 43, 32, 50, 32, 94, 32, 54, 52, 32, 45, 32 ] ++ spelling y)
+-- " * "
+clauses (mul2 x y) = modulo (spelling x ++ [ 32, 42, 32 ] ++ spelling y)
+-- " + " " + "
+clauses (add3 x y z) = modulo (spelling x ++ [ 32, 43, 32 ] ++ spelling y ++ [ 32, 43, 32 ] ++ spelling z)
+-- " + " " + 2 ^ 64 - "
+clauses (sub3 x y z) = modulo (spelling x ++ [ 32, 43, 32 ] ++ spelling y ++ [ 32, 43, 32, 50, 32, 94, 32, 54, 52, 32, 45, 32 ] ++ spelling z)
+-- " * " " + "
+clauses (mul3 x y z) = modulo (spelling x ++ [ 32, 42, 32 ] ++ spelling y ++ [ 32, 43, 32 ] ++ spelling z)
+-- "    ensures left { a ≤ b → result ≡ a }\n    ensures right { b ≤ a → result ≡ b }\n"
+clauses smaller = [ 32, 32, 32, 32, 101, 110, 115, 117, 114, 101, 115, 32, 108, 101, 102, 116, 32, 123, 32, 97, 32, 226, 137, 164, 32, 98, 32, 226, 134, 146, 32, 114, 101, 115, 117, 108, 116, 32, 226, 137, 161, 32, 97, 32, 125, 10, 32, 32, 32, 32, 101, 110, 115, 117, 114, 101, 115, 32, 114, 105, 103, 104, 116, 32, 123, 32, 98, 32, 226, 137, 164, 32, 97, 32, 226, 134, 146, 32, 114, 101, 115, 117, 108, 116, 32, 226, 137, 161, 32, 98, 32, 125, 10 ]
+-- "    ensures left { b ≤ a → result ≡ a }\n    ensures right { a ≤ b → result ≡ b }\n"
+clauses larger = [ 32, 32, 32, 32, 101, 110, 115, 117, 114, 101, 115, 32, 108, 101, 102, 116, 32, 123, 32, 98, 32, 226, 137, 164, 32, 97, 32, 226, 134, 146, 32, 114, 101, 115, 117, 108, 116, 32, 226, 137, 161, 32, 97, 32, 125, 10, 32, 32, 32, 32, 101, 110, 115, 117, 114, 101, 115, 32, 114, 105, 103, 104, 116, 32, 123, 32, 97, 32, 226, 137, 164, 32, 98, 32, 226, 134, 146, 32, 114, 101, 115, 117, 108, 116, 32, 226, 137, 161, 32, 98, 32, 125, 10 ]
+
+abbrev pub definition : Bytes → Claim → Expr → Bytes
+definition name spec body =
+    -- "#[inline(never)]\npub fn "
+    [ 35, 91, 105, 110, 108, 105, 110, 101, 40, 110, 101, 118, 101, 114, 41, 93, 10, 112, 117, 98, 32, 102, 110, 32 ] ++ name
+    -- "(a: u64, b: u64) -> u64\n" "{\n    " "\n}\n"
+    ++ [ 40, 97, 58, 32, 117, 54, 52, 44, 32, 98, 58, 32, 117, 54, 52, 41, 32, 45, 62, 32, 117, 54, 52, 10 ] ++ clauses spec ++ [ 123, 10, 32, 32, 32, 32 ] ++ spelling body ++ [ 10, 125, 10 ]
+
+abbrev pub declaration : Bytes → Claim → Expr → Bytes
+declaration name spec body =
+    -- "// SPDX-License-Identifier: Apache-2.0\n"
+    [ 47, 47, 32, 83, 80, 68, 88, 45, 76, 105, 99, 101, 110, 115, 101, 45, 73, 100, 101, 110, 116, 105, 102, 105, 101, 114, 58, 32, 65, 112, 97, 99, 104, 101, 45, 50, 46, 48, 10 ] ++ definition name spec body
+
+-- "18446744073709551615"
+pub last_literal : spelling (literal 18446744073709551615) ≡ [ 49, 56, 52, 52, 54, 55, 52, 52, 48, 55, 51, 55, 48, 57, 53, 53, 49, 54, 49, 53 ]
+unfolding spelling decimal
+last_literal = refl
+
+pub overflow : spelling (literal 18446744073709551616) ≡ [ 0 ]
+unfolding spelling
+overflow = refl

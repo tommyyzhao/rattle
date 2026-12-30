@@ -8,7 +8,7 @@ import struct
 import subprocess
 import tempfile
 
-from verified import HERE, build, prepare, verify
+from verified import HERE, LEAVES, build, derive, prepare, verify
 
 
 def reject(operation, diagnostic):
@@ -50,6 +50,20 @@ def test(checker, kit, work):
     digest = build(checker, kit, expected, out)
     if verify(checker, expected, out) != digest:
         raise ValueError("replay digest mismatch")
+    # Check the exact-source mode against the same application bytes.
+    exact = work / "exact"
+    exact.mkdir()
+    files = derive(expected, (out / "linked.elf").read_bytes(), exact=True)
+    for name, data in files.items():
+        (exact / name).write_bytes(data)
+    if verify(checker, expected, exact, exact=True) != digest:
+        raise ValueError("source binding changed executable")
+    reject(lambda: verify(checker, expected, out, exact=True), "Program.antt differs")
+    proof = files["Program.antt"].decode()
+    for bad in (proof.replace("0x0000002F", "0x00000030", 1),
+                proof.replace("holds (mul3", "holds (add3")):
+        reject(lambda: LEAVES["check_modules"](checker, {"Program": (bad, 1)}), "stdout_affine`")
+    print("exact source checked, changed bytes and predicate refused", flush=True)
     rng = random.Random(700)
     mask = (1 << 64) - 1
     pairs = [(0, 0), (1, 2), (mask, mask), (1 << 63, 1 << 32)]

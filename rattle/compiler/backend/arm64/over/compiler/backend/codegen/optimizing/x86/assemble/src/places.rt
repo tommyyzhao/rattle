@@ -70,8 +70,21 @@ fn measure(code: &Code, p: &mut Places)
     }
 }
 
+/// The upper layout reserves the long form for every undecided reference.
+fn width(item: &Item, size: ItemSize, upper: bool) -> u32 {
+    if upper && size.short {
+        match item {
+            Item::Jcc { .. } => 8,
+            Item::AddrOf { .. } => 12,
+            _ => size.len as u32,
+        }
+    } else {
+        size.len as u32
+    }
+}
+
 /// Sets each label, and the length of the whole, from the sizes.
-fn place(code: &Code, p: &mut Places)
+fn place(code: &Code, p: &mut Places, upper: bool)
     requires { Fine code.now }
     ensures { p.new.nlabels ≡ p.old.nlabels }
 {
@@ -80,13 +93,13 @@ fn place(code: &Code, p: &mut Places)
         if let Item::Here { label } = code.items[k] {
             p.labels[label.id as usize] = at;
         }
-        at += p.sizes[k].len as u32;
+        at += width(&code.items[k], p.sizes[k], upper);
     }
     p.len = at;
 }
 
 /// Use the old sizes throughout the pass so both ends refer to the same layout.
-fn widen(code: &Code, p: &mut Places, all: bool) -> bool
+fn widen(code: &Code, p: &mut Places, upper: bool) -> bool
     requires { Fine code.now }
     ensures { p.new.nlabels ≡ p.old.nlabels }
 {
@@ -95,17 +108,22 @@ fn widen(code: &Code, p: &mut Places, all: bool) -> bool
     for k in 0..code.nitems {
         let size = p.sizes[k];
         let start = at;
-        at += size.len as u32;
+        at += width(&code.items[k], size, upper);
         if !size.short {
             continue;
         }
-        let (to, len) = match code.items[k] {
-            Item::Jcc { to, .. } => (to, 8),
-            Item::AddrOf { label, .. } => (label, 12),
+        let to = match code.items[k] {
+            Item::Jcc { to, .. } => to,
+            Item::AddrOf { label, .. } => label,
             _ => continue,
         };
-        let by = p.labels[to.id as usize] as i64 - start as i64;
-        if all || by < -REACH || by >= REACH {
+        let target = p.labels[to.id as usize];
+        // A forward span includes this item. Test it at four bytes even when
+        // every other reference in the span is assumed to grow.
+        let origin = if target > start { at - 4 } else { start };
+        let by = target as i64 - origin as i64;
+        if by < -REACH || by >= REACH {
+            let len = width(&code.items[k], size, true) as u8;
             p.sizes[k] = ItemSize { len, short: false };
             changed = true;
         }
@@ -118,15 +136,19 @@ pub fn search(code: &Code, p: &mut Places)
     ensures { p.new.nlabels ≡ code.now.nlabels }
 {
     measure(code, p);
-    place(code, p);
+    place(code, p, false);
     if (p.len as i64) < REACH {
         return;
     }
-    // Bound the cost of a cascade. On the last pass widen all remaining candidates.
-    for round in 0..MAX_ROUNDS {
-        if !widen(code, p, round + 1 == MAX_ROUNDS) {
-            break;
+    for _ in 0..MAX_ROUNDS {
+        if !widen(code, p, false) {
+            return;
         }
-        place(code, p);
+        place(code, p, false);
     }
+    // Bound the work of a cascade without widening unrelated branches. Any
+    // reference that fits the upper layout still fits when other items shrink.
+    place(code, p, true);
+    widen(code, p, true);
+    place(code, p, false);
 }

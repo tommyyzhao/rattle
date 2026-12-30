@@ -76,11 +76,13 @@ fn main() {
     let back = check(code, REACH + 3);
     assert!(word(&back, REACH + 1) == 0x5400_0040 && word(&back, REACH + 2) == 0x17FB_FFFE);
 
-    // Each expansion puts the previous jump one word out of range. The six-jump
-    // case goes beyond the pass limit. Each final B spans exactly REACH words.
-    for count in [2, 6] {
-        code.nlabels = count;
-        code.nitems = REACH + 2 * count;
+    // Each expansion puts the previous jump one word out of range. Even past
+    // the pass limit the two nearby references at the end should stay short.
+    for count in [2, 4, 8] {
+        let tail = REACH + 2 * count;
+        let local = Label { id: count as u32 };
+        code.nlabels = count + 1;
+        code.nitems = tail + 4;
         for k in 0..code.nitems {
             code.items[k] = PAUSE;
         }
@@ -89,7 +91,12 @@ fn main() {
             code.items[k] = Item::Jcc { cond: Cond::E, to: label };
             code.items[REACH + 1 - count + 3 * k] = Item::Here { label };
         }
-        let jumps = check(code, code.nitems);
+        code.items[tail] = Item::Jcc { cond: Cond::E, to: local };
+        code.items[tail + 1] = Item::AddrOf { dst: Reg { n: 7 }, label: local };
+        code.items[tail + 2] = Item::Here { label: local };
+        let jumps = check(code, tail + 3);
+        assert!(word(&jumps, tail) == 0x5400_0040);
+        assert!(word(&jumps, tail + 1) == 0x1000_0027);
         for k in 0..count {
             assert!(word(&jumps, 2 * k) == 0x5400_0041);
             assert!(word(&jumps, 2 * k + 1) == 0x1404_0000);

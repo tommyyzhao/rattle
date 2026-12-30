@@ -809,3 +809,41 @@ fn what_is_no_outside_dependency() {
     std::fs::rename(work.0.join("project/low"), work.0.join("low")).expect("moved");
     assert_eq!((bare("../low"), bare("app/in")), (Some(0), Some(1)));
 }
+
+/// A public module alias exposes its public children even when no term names
+/// them. Checking the file or its directory must agree with checking the project.
+#[test]
+fn a_forwarded_library_requires_its_public_childs_axiom() {
+    let work = Work::new("forwarded-child");
+    work.write(&[
+        (
+            "app/antt-project.json",
+            r#"{"name":"app","mounts":{"dep":"../dep"}}"#,
+        ),
+        ("app/src/Lib.antt", "pub mod Fac\n"),
+        ("app/src/Fac.antt", "pub use dep as Other\n"),
+        ("dep/antt-project.json", r#"{"name":"dep"}"#),
+        ("dep/src/Lib.antt", "pub mod Ax\nmod Hidden\n"),
+        ("dep/src/Ax.antt", "axiom pub a : Type 0\n"),
+        ("dep/src/Hidden.antt", "axiom pub secret : Type 0\n"),
+    ]);
+    for path in ["app/src/Fac.antt", "app/src", "app"] {
+        for more in [&[][..], &[], &["--no-cache"]] {
+            let out = work.antt(&[&["check"], more, &[path]].concat());
+            assert_eq!(out.status.code(), Some(1), "{path} {more:?} {out:?}");
+            let printed = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                printed.contains("AxiomNotAccepted") && printed.contains("dep.Ax.a"),
+                "{printed}"
+            );
+            let allowed =
+                work.antt(&[&["check", "--allow-axioms", "dep.Ax.a"], more, &[path]].concat());
+            assert!(allowed.status.success(), "{path} {more:?} {allowed:?}");
+        }
+    }
+    work.write(&[("dep/src/Lib.antt", "mod Ax\nmod Hidden\n")]);
+    for path in ["app/src/Fac.antt", "app/src", "app"] {
+        let out = work.antt(&["check", path]);
+        assert!(out.status.success(), "{path} {out:?}");
+    }
+}

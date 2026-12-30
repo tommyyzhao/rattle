@@ -32,7 +32,12 @@ fn check_path_for(
     wanted: Option<Wanted>,
 ) -> Result<Checked, SessionRefused> {
     let located = crate::project::Project::locate(path);
-    if opts.session_wanted || opts.record_info || opts.carry.is_some() || opts.cache.is_none() {
+    // A re-export may need public children that no term mentions. Use the
+    // same graph for it with and without a cache.
+    let standalone = opts.cache.is_none()
+        && tree::Header::scanned(src, opts.limits.stack)
+            .is_ok_and(|header| !header.paths.iter().any(|path| path.public));
+    if opts.session_wanted || opts.record_info || opts.carry.is_some() || standalone {
         return try_check_path_on(path, located, src, opts, Road::Alone);
     }
     let how = (opts.limits.stack, &opts.interfaces);
@@ -1057,6 +1062,57 @@ fn print_modules_keeping(
     Ok(Prints { checked, prints })
 }
 
+/// A public alias exposes a module's public children even when the file
+/// mentions no item of theirs. Check the children as additional roots since
+/// a child may itself import the facade. The ordinary report
+/// walk decides which axioms actually reach each original root.
+fn public_children(
+    roots: &[String],
+    resolve: &mut Resolve<'_>,
+    opts: &CheckOptions,
+) -> std::collections::BTreeSet<String> {
+    let mut extra = std::collections::BTreeSet::new();
+    if !resolve.names_are_fixed() || opts.carry.is_some() || !resolve.plugins().leave_all_to_files()
+    {
+        return extra;
+    }
+    let mut tree = tree::Tree::new(opts.limits.stack);
+    let mut seen = std::collections::BTreeSet::new();
+    let mut pending = Vec::new();
+    for root in roots {
+        if let Ok(Some(header)) = tree.header_of(root, resolve)
+            && header.paths.iter().any(|path| path.public)
+        {
+            pending.extend(tree.passed_on_by(root, resolve));
+        }
+    }
+    while let Some(name) = pending.pop() {
+        if !seen.insert(name.clone())
+            || is_builtin_module(&name)
+            || resolve.named_whole(&name).is_err()
+        {
+            continue;
+        }
+        pending.extend(tree.passed_on_by(&name, resolve));
+        if let Some(children) = tree.children_of(&name, resolve) {
+            for child in children.iter().filter(|child| child.public) {
+                let path = format!("{name}.{}", child.name);
+                let path = resolve
+                    .mounts(&name)
+                    .child(&path)
+                    .map_or(path, |it| it.1.clone());
+                if extra.insert(path.clone()) {
+                    pending.push(path);
+                }
+            }
+        }
+    }
+    for name in roots {
+        extra.remove(name);
+    }
+    extra
+}
+
 pub(super) fn check_modules_on(
     roots: &[String],
     resolve: &mut Resolve<'_>,
@@ -1065,7 +1121,25 @@ pub(super) fn check_modules_on(
 ) -> Result<LibraryChecked, SessionRefused> {
     // (a text is asked for in front of the loop, at its visit, behind the loop and in a later attempt: it is read and hashed once)
     let kept = resolve.kept().map(|kept| kept.keeps_texts(true));
-    let checked = in_attempts(roots, resolve, opts, road);
+    let extra = match road {
+        Road::Alone | Road::Named(_, _) => public_children(roots, resolve, &opts),
+        _ => Default::default(),
+    };
+    let checked = if extra.is_empty() {
+        in_attempts(roots, resolve, opts, road)
+    } else {
+        let mut expanded = roots.to_vec();
+        expanded.extend(extra.iter().cloned());
+        in_attempts(&expanded, resolve, opts, road).map(|mut checked| {
+            for m in &mut checked.modules {
+                if extra.contains(&m.name) {
+                    m.asked_for = false;
+                    m.not_accepted.clear();
+                }
+            }
+            checked
+        })
+    };
     match checked.as_ref().map(|it| it.globals.seconded()) {
         Ok(Some([n, steps])) => crate::report::say(format_args!(
             "KERNELS agree on {n} checks; the second took {steps} steps"

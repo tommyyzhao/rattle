@@ -275,19 +275,22 @@ fn each_way_that_a_name_travels_lists_its_axioms_in_each_verdict() {
     );
 }
 
-/// Today's behavior, pinned: C104 is narrowed, not closed. A project that only passes a library on (`pub use FacC as X`), where `FacC` has a child `C` that passes `Low` on and `Low` holds an axiom, is accepted and lists none. `C` is never opened in that run, so no report is there to close over. When this is mended, this test fails: change it to expect `Low.bad`.
+/// The public child of an alias can itself pass on a module with axioms (C104).
 #[test]
-fn a_library_passed_on_whole_whose_child_passes_a_module_on_still_lists_nothing() {
+fn a_library_passed_on_whole_includes_what_its_public_child_passes_on() {
     let all = vec![
         ("Low", format!("{TWO}axiom pub bad : Two\n")),
         ("FacC", "pub mod C\n".to_string()),
         ("FacC.C", "pub use Low as L\n".to_string()),
         ("Face", "pub use FacC as X\n".to_string()),
     ];
-    let checked = run(&all, &["Face"], None);
-    let face = checked.module("Face").expect("reported");
-    assert_eq!(names(&face.rests_on), Vec::<String>::new());
-    assert_eq!(face.verdict(), Verdict::Accepted);
+    let room = super::axioms::Room::new("passed-on-child");
+    for cache in [None, Some(&room.0), Some(&room.0)] {
+        let checked = run(&all, &["Face"], cache.map(|p| p.as_path()));
+        let face = checked.module("Face").expect("reported");
+        assert_eq!(names(&face.rests_on), ["Low.bad"]);
+        assert_eq!(face.verdict(), Verdict::RejectedUser);
+    }
 }
 
 /// The two texts of `Low`: with the axiom `a` (public or not), and without any.

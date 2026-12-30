@@ -261,7 +261,7 @@ files:
   - {"path": "antt/docs/what-accepted-says.md", "change": "edited", "why": "Say where the default cache folder is on Windows"}
   - {"path": "antt/editors/tree-sitter/README.md", "change": "edited", "why": "Clarify that imported syntax is not modeled and belongs to the importing plug-in's language"}
   - {"path": "antt/crates/antt-export/tests/command.rs", "change": "edited", "why": "Windows: leave out the tests that need links, a socket or `ulimit` (#289); macOS: leave out the two that need `ulimit -v`"}
-  - {"path": "antt/crates/antt/tests/cli_axioms.rs", "change": "edited", "why": "Windows: compare paths with `/`; leave out the test that needs links (#289)"}
+  - {"path": "antt/crates/antt/tests/cli_axioms.rs", "change": "edited", "why": "Keep Windows path tests portable (#289) and test public and private children behind a re-export (C104)"}
   - {"path": "antt/crates/antt/tests/cli_fmt_operators.rs", "change": "edited", "why": "Windows: leave out the row that needs a link (#289)"}
   - {"path": "antt/crates/antt/tests/cli_import_at_a_limit.rs", "change": "edited", "why": "Windows: compare paths with `/` (#289)"}
   - {"path": "antt/crates/antt/tests/cli_imports.rs", "change": "edited", "why": "Windows: compare paths with `/` (#289)"}
@@ -1136,12 +1136,12 @@ files:
   - {"path": "antt/crates/antt-elab/src/session/rests.rs", "change": "edited", "why": "List what a module passes on whole as the module's own axioms, in one place (C104)"}
   - {"path": "antt/crates/antt-elab/src/session/graph.rs", "change": "edited", "why": "Settle each report's list of axioms and verdict in one place, after it is closed over what the module passes on whole (C104)"}
   - {"path": "antt/crates/antt-elab/src/session/checking.rs", "change": "edited", "why": "Carry the modules that a loaded module passes on whole, and settle every report again when a run ends (C104)"}
-  - {"path": "antt/crates/antt-elab/src/session/checks.rs", "change": "edited", "why": "A checked file lists the axioms of the modules that it passes on whole (C104)"}
+  - {"path": "antt/crates/antt-elab/src/session/checks.rs", "change": "edited", "why": "Check public children of re-exported modules when listing their axioms (C104)"}
   - {"path": "antt/crates/antt-elab/src/session/entry.rs", "change": "edited", "why": "A host's entry lists the axioms of the modules that it passes on whole (C104)"}
   - {"path": "antt/crates/antt-elab/src/session/reports.rs", "change": "edited", "why": "A module's report says which modules it passes on whole (C104)"}
   - {"path": "antt/crates/antt-elab/src/scope/exports.rs", "change": "edited", "why": "Say which modules a table passes on whole, for the list of axioms (C104)"}
   - {"path": "antt/crates/antt-elab/src/tests/interfaces.rs", "change": "edited", "why": "Test that a module that passes another on whole lists its axioms (C104)"}
-  - {"path": "antt/crates/antt-elab/src/session/standing.rs", "change": "edited", "why": "Carry the modules a loaded module passes on whole, from the lines of its file (C104)"}
+  - {"path": "antt/crates/antt-elab/src/session/standing.rs", "change": "edited", "why": "Respect public and private child declarations when a re-export is checked from the cache (C104)"}
   - {"path": "antt/crates/antt-elab/src/session/standing/source.rs", "change": "edited", "why": "Read the rows of a loaded module that it passes on whole (C104)"}
   - {"path": "rattle/compiler/syntax/src/error.rt", "change": "edited", "why": "Name the refusals of an attribute with a path, of `extern` without its ABI and of a name with a letter that is not ASCII (#6)"}
   - {"path": "rattle/compiler/cli/src/messages/compile.rt", "change": "edited", "why": "The messages of those three refusals say what to write (#6)"}

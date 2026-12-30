@@ -1368,6 +1368,26 @@ impl Front {
             stood.push((s, k));
         }
         // (the list of each report, with what its module passes on whole: those that stood come from their lines, and may pass on what the loop made)
+        // A report that stood without a visit has no visibility information
+        // in the graph. Read the parent lines before deciding which descendants
+        // of a re-export are public. An unread line would look public.
+        let passed: std::collections::BTreeSet<_> = modules
+            .iter()
+            .flat_map(|m| m.passes_whole.iter().map(String::as_str))
+            .collect();
+        if !passed.is_empty() {
+            for m in modules.iter() {
+                let Some((parent, _)) = m.name.rsplit_once('.') else {
+                    continue;
+                };
+                if m.name
+                    .match_indices('.')
+                    .any(|(i, _)| passed.contains(&m.name[..i]))
+                {
+                    graph.tree.read_the_lines_down_to(parent, resolve);
+                }
+            }
+        }
         graph.settle_lists(modules, 0, opts);
         let mut together: Vec<String> = (modules.iter())
             .filter(|m| graph.over_parts && m.origin.taken_from_its_file().is_some())

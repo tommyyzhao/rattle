@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Whole-program transformations on a small, directly modeled source subset.
+#[inline(never)]
+pub fn double_plus(a: u64, b: u64) -> u64
+    ensures value { result ≡ (a + a + b) % 2 ^ 64 }
+{
+    a.wrapping_add(a).wrapping_add(b)
+}
+
+#[inline(never)]
+pub fn undo(a: u64, b: u64) -> u64
+    ensures value { result ≡ a }
+{
+    a.wrapping_sub(b).wrapping_add(b)
+}
+
+#[inline(never)]
+pub fn next_product(a: u64, b: u64) -> u64
+    ensures value { result ≡ (a * b + a) % 2 ^ 64 }
+{
+    a.wrapping_mul(b).wrapping_add(a)
+}
+
+#[inline(never)]
+pub fn minimum(a: u64, b: u64) -> u64
+    ensures left { a ≤ b → result ≡ a }
+    ensures right { b ≤ a → result ≡ b }
+{
+    if a < b { a } else { b }
+}
+
+#[unconfined]
+fn main() {
+    let mut args = std::env::try_args().unwrap();
+    args.next();
+    let a: u64 = args.next().unwrap().parse().unwrap();
+    let b: u64 = args.next().unwrap().parse().unwrap();
+    println!("{} {} {} {}", double_plus(a, b), undo(a, b), next_product(a, b), minimum(a, b));
+}

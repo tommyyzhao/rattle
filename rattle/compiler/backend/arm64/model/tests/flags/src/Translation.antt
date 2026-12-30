@@ -1,0 +1,100 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Pure expressions on two u64 arguments. Each arithmetic operation
+-- wraps before the next operation observes it.
+from Arm64.Decode use decode
+from Arm64.Execute use Access, Machine, access_of, execute, is_predictable, load
+from Arm64.State use reg
+from IntegerFlags.Linked use extent
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌^◌
+from native.Bool use eqb, leb, ltb
+from native.List use get_or
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+pub data Expr : Type 0 where
+  first second : Expr
+  plus minus times : Expr → Expr → Expr
+  choose : Expr → Expr → Expr → Expr → Expr
+
+unfoldable pub value : ℕ → ℕ → Expr → ℕ
+value a b first = a
+value a b second = b
+value a b (plus x y) = (value a b x + value a b y) % 2 ^ 64
+value a b (minus x y) = (value a b x + 2 ^ 64 - value a b y) % 2 ^ 64
+value a b (times x y) = (value a b x * value a b y) % 2 ^ 64
+value a b (choose x y l r) = cond (ltb (value a b x) (value a b y)) (value a b l) (value a b r)
+
+-- Load exactly this symbol into an otherwise arbitrary machine.
+abbrev pub entry : Machine → ℕ → List ℕ → Machine
+entry s pc code = record s {
+  registers = record s.registers { pc = pc };
+  bytes = λ p. let k = p - pc in
+    cond (leb pc p && ltb k (extent code))
+      (get_or code (k / 4) 0 / 256 ^ (k % 4) % 256) (s.bytes p);
+}
+
+-- The only permitted data access is the ABI return pop. Require the
+-- current PC and fetched word at every step, including the final RET.
+abbrev permitted : ℕ → Option Access → Bool
+permitted _ none = true
+permitted word _ = eqb word 0xF840849E
+
+unfoldable pub run : ℕ → List ℕ → Machine → Option Machine
+run _ [] s = some s
+run pc (word ∷ rest) s =
+  let fetched = load 4 s.registers.pc s.bytes in
+  elim (decode fetched) [
+    none ↦ none
+    | some i ↦ cond (eqb s.registers.pc pc && eqb (pc % 4) 0 && eqb fetched word
+        && is_predictable i && permitted word (access_of i s.registers))
+        (run (pc + 4) rest (execute i s)) none
+  ]
+
+abbrev pub outcome : Machine → Option Machine → Expr → Type 0
+outcome start state expression =
+  let s = start in
+  elim state [
+    none ↦ (some s ≡ none)
+    | some t ↦
+      (reg t.registers 0 ≡ value (reg s.registers 7) (reg s.registers 6) expression)
+      × (t.registers.pc ≡ load 8 (reg s.registers 4) start.bytes % 2 ^ 64)
+      × (reg t.registers 4 ≡ (reg s.registers 4 + 8) % 2 ^ 64)
+      × (t.bytes ≡ start.bytes)
+      × (t.registers.sp ≡ s.registers.sp)
+      × (t.registers.q ≡ s.registers.q)
+      × (t.registers.x 3 ≡ s.registers.x 3)
+      × (t.registers.x 5 ≡ s.registers.x 5)
+      × (t.registers.x 12 ≡ s.registers.x 12)
+      × (t.registers.x 13 ≡ s.registers.x 13)
+      × (t.registers.x 14 ≡ s.registers.x 14)
+      × (t.registers.x 15 ≡ s.registers.x 15)
+      × (t.registers.x 28 ≡ s.registers.x 28)
+  ]
+
+abbrev pub correct : Machine → ℕ → List ℕ → Expr → Type 0
+correct s pc code expression =
+  let start = entry s pc code in
+  outcome start (run pc code start) expression
+
+-- A second, independent check starts from arbitrary memory and PC. The
+-- caller supplies the fetched words consecutively, with 64-bit PC wrap.
+-- The only permitted data operation is the final virtual-stack pop.
+abbrev allowed : ℕ → List ℕ → Option Access → Bool
+allowed _ _ none = true
+allowed w (next ∷ []) _ = eqb w 0xF840849E && eqb next 0xD65F03C0
+allowed _ _ _ = false
+
+unfoldable pub replay : List ℕ → Machine → Option Machine
+replay [] s = some s
+replay (word ∷ rest) s =
+  let w = load 4 s.registers.pc s.bytes in
+  elim (decode w) [
+    none ↦ none
+    | some i ↦ cond (eqb w word && is_predictable i && allowed word rest (access_of i s.registers))
+        (replay rest (execute i s)) none
+  ]
+
+abbrev pub next_pc : ℕ → ℕ
+next_pc pc = (pc + 4) % 2 ^ 64

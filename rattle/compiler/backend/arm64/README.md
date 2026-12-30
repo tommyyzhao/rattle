@@ -57,9 +57,12 @@ theorem. The unchanged instructions run on Apple Silicon when packing.
 These fixtures test individual instruction sequences. The separate
 [Linux bootstrap kit](../../../../port-macos/linux-arm64/README.md)
 uses LLVM and a Linux runtime. The [freestanding Linux layer](../../../../port-macos/linux-arm64/NATIVE.md)
-also builds the baseline generator and ELF linker natively. Its two
-linked arithmetic functions have a separate execution proof. Neither path
-establishes a proof of the optimizer.
+also builds the baseline generator, whole-program optimizer and ELF
+linker natively. It checks linked arithmetic and every optimizer
+replacement for RMIF. The optional [translation validator](model/tests/flags/src/Translation.antt)
+compares selected u64 expressions with optimized symbol bytes at the
+link address and at arbitrary load addresses. These proofs cover those
+functions and transformations. The optimizer as a whole remains unproved.
 
 ## What runs
 

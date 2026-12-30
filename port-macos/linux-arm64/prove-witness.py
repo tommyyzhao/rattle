@@ -51,6 +51,10 @@ def prove(compiler, tree, work, target):
         "wordmath": [("a.wrapping_sub(b)", "a.wrapping_add(b)"),
                      ("a.wrapping_mul(b)", "a.wrapping_sub(b)"),
                      ("if a < b", "if b < a")],
+        "chains": [("a.wrapping_add(a)", "a.wrapping_add(b)"),
+                   ("a.wrapping_sub(b)", "a.wrapping_add(b)"),
+                   ("a.wrapping_mul(b)", "a.wrapping_add(b)"),
+                   ("if a < b", "if b < a")],
     }
     for name, changes in fixtures.items():
         body, marker, _ = (HERE / f"{name}.rt").read_text().partition("#[unconfined]\nfn main()")

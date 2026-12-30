@@ -6,6 +6,7 @@ pub mod Reference
 pub mod ReleaseImage
 pub mod WordImage
 pub mod Linked
+pub mod Translation
 pub mod Return
 pub mod Release
 

@@ -216,12 +216,36 @@ pub fn object(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String> {
     disk::write_object(arguments.output, versions, arguments.limits, &object, pool)
 }
 
+/// O3 allocates tables up front. Bound both object and build by the
+/// number and total MIR size of definitions that can be scheduled.
+#[never_panics]
+fn worker_limit(bodies: &Bodies) -> usize {
+    let (mut count, mut size) = (0usize, 0usize);
+    for defined in bodies.functions() {
+        if let Some(source) = &defined.source {
+            count = count.saturating_add(1);
+            size = size.saturating_add(source.function.get().body.byte_len());
+        }
+    }
+    count.min(size / BYTES_PER_WORKER + 1).max(1)
+}
+
 /// Compiles the first crate, over those after it.
 #[never_panics]
 #[unconfined]
 fn compile(arguments: &Arguments<'_>, crates: Vec<Bodies>, pool: &Pool) -> Result<Object, String> {
     let config = config::of(arguments);
-    let mut workers = config::workers(arguments, config, pool, usize::MAX)?;
+    // For a per-crate object only the first crate supplies work. The
+    // remaining bodies provide definitions for specialization and inlining.
+    let most = if !arguments.is_whole_program && pool.threads() > 1 {
+        match crates.first() {
+            Some(own) => worker_limit(own),
+            None => 1,
+        }
+    } else {
+        usize::MAX
+    };
+    let mut workers = config::workers(arguments, config, pool, most)?;
     let (name, limits) = (arguments.crate_name, arguments.limits);
     let outcome = objects::compile(name, &crates, config, limits, &mut workers, pool);
     accepted(arguments, outcome, arguments.wants_notes())
@@ -245,14 +269,7 @@ pub fn optimized(
         if arguments.is_whole_program {
             break;
         }
-        let (mut count, mut size) = (0usize, 0usize);
-        for defined in it.functions() {
-            if let Some(source) = &defined.source {
-                count = count.saturating_add(1);
-                size = size.saturating_add(source.function.get().body.byte_len());
-            }
-        }
-        most = most.max(count.min(size / BYTES_PER_WORKER + 1));
+        most = most.max(worker_limit(it));
     }
     let mut workers = config::workers(arguments, config, pool, most)?;
     let mut objects = Vec::new();

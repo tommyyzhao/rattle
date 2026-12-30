@@ -10,7 +10,7 @@ from native.Bool use eqb
 from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌∷◌
 from std.Option use Option, none, some
-from std.Path use ap, ◌≡◌
+from std.Path use ap, ◌≡◌, ◌∙◌
 
 abbrev allowed : Option Access → Bool
 allowed none = true
@@ -57,3 +57,12 @@ packed x = window (stored 8 buffer x (λ _. 0))
 pub content : {p q : Bytes} {x : ℕ} → p ≡ stored 8 buffer x q → window p ≡ packed x
 unfolding stored
 content h = ap window h
+
+-- The descriptor contains bytes in little-endian order. An observer
+-- decoding eight bytes sees precisely the low 64 bits of the word.
+pub load_stored : (x : ℕ) (p : Bytes) → load 8 buffer (stored 8 buffer x p) ≡ wrap x
+unfolding stored load
+load_stored x p = omega
+
+pub decoded : {p q : Bytes} {x : ℕ} → p ≡ stored 8 buffer x q → load 8 buffer p ≡ wrap x
+decoded {q = q} {x = x} h = ap (load 8 buffer) h ∙ load_stored x q

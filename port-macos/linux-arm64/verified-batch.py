@@ -11,7 +11,7 @@ from host_id import compiler_id
 from verified import HERE, build, prepare
 
 
-def batch(checker, kit, paths, destination):
+def batch(checker, kit, paths, destination, *, native_link=False):
     if destination.exists() or destination.is_symlink():
         raise ValueError("choose a new output directory")
     sources = {}
@@ -37,7 +37,7 @@ def batch(checker, kit, paths, destination):
         for name, source in sources.items():
             if compiler_id(compiler) != identity:
                 raise ValueError("compiler changed after source checking")
-            digests[name] = build(checker, kit, source, outputs / name, exact=True)
+            digests[name] = build(checker, kit, source, outputs / name, exact=True, native_link=native_link)
             print(f"checked {name} SHA256 {digests[name]}", flush=True)
         if compiler_id(compiler) != identity:
             raise ValueError("compiler changed during batch")
@@ -51,5 +51,6 @@ if __name__ == "__main__":
     parser.add_argument("sources", nargs="+", type=Path)
     parser.add_argument("--checker", type=Path, default=HERE.parents[1] / "antt-linux")
     parser.add_argument("--kit", type=Path, default=Path("rattle-linux-cli"))
+    parser.add_argument("--native-link", action="store_true", help="require direct Rattle ELF emission")
     args = parser.parse_args()
-    batch(args.checker.resolve(), args.kit.resolve(), args.sources, args.directory)
+    batch(args.checker.resolve(), args.kit.resolve(), args.sources, args.directory, native_link=args.native_link)

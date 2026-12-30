@@ -22,7 +22,7 @@ EXIT = (0xD2800BA8, SVC)
 FAIL = (0xD2800FA0, *EXIT)  # exit(125)
 
 
-def header(length):
+def header(length, capacity=16):
     ident = b"\x7fELF\x02\x01\x01" + bytes(9)
     elf = struct.pack("<16sHHIQQQIHHHHHH", ident, 2, 183, 1, ENTRY, 64, 0, 0, 64, 56, 3, 0, 0, 0)
 
@@ -30,7 +30,7 @@ def header(length):
         return struct.pack("<IIQQQQQQ", kind, flags, 0, addr, addr, size, mem, align)
 
     return (elf + segment(1, 5, BASE, length, length, 65536)
-            + segment(1, 6, 0x410000, 0, 16, 65536) + segment(0x6474E551, 6, 0, 0, 0, 16))
+            + segment(1, 6, 0x410000, 0, capacity, 65536) + segment(0x6474E551, 6, 0, 0, 0, 16))
 
 
 def image(words, stdout=False, call_leaf=False):
@@ -233,14 +233,33 @@ def source_claim(predicate):
     return f"({op}{len(args)} {' '.join(args)})"
 
 
+def standalone_leaf(program):
+    # The program contains 14 instructions before the function and
+    # 17 words after it. Check every header and wrapper byte independently.
+    start = HEADER + 14 * 4
+    size = len(program) - start - 17 * 4
+    if size % 4 or not 8 <= size <= 256:
+        raise ValueError("invalid standalone function length")
+    code = struct.unpack_from(f"<{size//4}I", program, start)
+    if image(code, stdout=True, call_leaf=True) != program:
+        raise ValueError("unexpected standalone ELF layout")
+    return BASE + start, code
+
+
 def generate(stem, raw, program, postconditions=False, compose=False, stdout=False, call_leaf=False,
-             unique=False, source=None, exact_functions=False):
+             unique=False, source=None, exact_functions=False, standalone=False):
     call_leaf = call_leaf or unique
     stdout = stdout or call_leaf
     terms = V["functions"](raw.decode())
     claims = contracts(raw.decode()) if postconditions or compose or stdout else {}
     wanted = {f"{stem}::{key}".encode(): key for key in terms}
-    symbols = V["symbols"](program, wanted)
+    if standalone:
+        if not unique or source is None or len(wanted) != 1:
+            raise ValueError("standalone validation requires one exact source")
+        key, = wanted
+        symbols = {key: standalone_leaf(program)}
+    else:
+        symbols = V["symbols"](program, wanted)
     imports = READ_IMPORTS if compose else CONTRACT_IMPORTS if postconditions else IMPORTS
     if stdout:
         import write_image

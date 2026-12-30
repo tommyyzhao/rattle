@@ -35,6 +35,17 @@ more than one Rattle worker, arbitrary hosted images and the upstream
 machine verdict. The ABI test deliberately creates a mismatched copy of
 the installed image and expects the host to reject it.
 
+## Direct two-word Linux linking
+
+The self-built CLI supports `build --unproved -O3 --no-fallback --word-entry NAME`
+for independent checking. This asks the Rattle linker for a fixed, complete
+Linux executable image from a single reachable, relocation-free function.
+It is written as data. Its calling convention expects two u64 inputs and
+one u64 result. The linker alone does not prove that convention. Use
+`verified.py build --native-link --prove-source` with the matching checker
+to check the input and publish a runnable program. See [NATIVE.md](NATIVE.md)
+for the exact protocol, supported source grammar and remaining assumptions.
+
 ## Reproduce the compiler
 
 Use the repository root on the seed machine. Install the musl Rust target
@@ -82,6 +93,13 @@ capacity for three separate compiler processes. The default is one.
 Each process is single-threaded. The build launches a dependent crate
 only after its inputs succeed and preserves the serial link order.
 Run `python3 "$l/test-schedule.py"` for the scheduler regression tests.
+
+With `--optimize-compiler`, the same limit applies to MIR generation and
+O3 object production. Each optimizer waits for its own MIR and all of its
+transitive input MIR. It can run alongside an optimizer for a dependency,
+which reads the same files. Allow memory for each concurrent process,
+especially when compiling the standard library and types. Use `-j 1`
+when working within a single optimizer's memory budget.
 
 For a compiler that itself uses the optimized library, add
 `--optimize-library` to the `cli-build.py` command. Each generation

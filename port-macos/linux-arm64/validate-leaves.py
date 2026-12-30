@@ -92,7 +92,7 @@ def functions(text):
     return result
 
 
-def symbols(elf, wanted):
+def symbols(elf, wanted, *, prefix=None, max_bytes=256):
     # Parse the exact same immutable bytes for both metadata and instructions.
     start, size, _ = layout(elf)
     shoff, = struct.unpack_from("<Q", elf, 40)
@@ -109,15 +109,17 @@ def symbols(elf, wanted):
     for off, info, _, section, pc, length in struct.iter_unpack("<IBBHQQ", elf[sym[4]:sym[4]+sym[5]]):
         name = names[off:names.index(b"\0", off)]
         if name not in wanted:
+            if prefix is not None and name.startswith(prefix):
+                raise ValueError(f"unexpected symbol: {name!r}")
             continue
         code = sections[section]
         if (name in found or info != 0x12 or code[1] != 1 or code[2] & 6 != 6
                 or code[3] != code[4] or not (start <= pc and pc + length <= start + size)
                 or not (code[3] <= pc and pc + length <= code[3]+code[5])
-                or not 0 < length <= 256 or length % 4 or pc % 4):
+                or not 0 < length <= max_bytes or length % 4 or pc % 4):
             raise ValueError(f"invalid or unsupported function: {name!r}")
         found[name] = (pc, struct.unpack_from(f"<{length//4}I", elf, pc))
-    if found.keys() != wanted.keys():
+    if prefix is None and found.keys() != wanted.keys():
         raise ValueError(f"missing symbols: {wanted.keys()-found.keys()}")
     return found
 
@@ -138,7 +140,10 @@ from std.Path use refl, ◌≡◌
 
 def generate(crate, source, elf):
     wanted = {f"{crate}::{name}".encode(): expr for name, expr in functions(source.decode()).items()}
-    targets = symbols(elf, wanted)
+    return generate_at(source, elf, wanted, symbols(elf, wanted))
+
+
+def generate_at(source, elf, wanted, targets):
     module = with_literals(HEADER, wanted.values()) + f"\n-- Source SHA256 {sha256(source).hexdigest()}\n-- ELF SHA256 {sha256(elf).hexdigest()}\n"
     for index, (name, expr) in enumerate(wanted.items()):
         pc, code = targets[name]

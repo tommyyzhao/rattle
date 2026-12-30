@@ -3,10 +3,16 @@
 # The kit needs only front, the seven library objects, and core/std interfaces.
 set -euo pipefail
 mode=baseline
+entry=()
 case ${1:-} in
     --release|--separate|--mixed|--strict) mode=$1; shift ;;
+    --word-entry)
+        [[ $# == 4 && $2 =~ ^[a-z][a-z0-9_]*$ ]] || { echo "expected --word-entry NAME FILE.rt OUTPUT" >&2; exit 2; }
+        mode=--strict
+        entry=(--word-entry "$2")
+        shift 2 ;;
 esac
-if [[ $# != 2 ]]; then echo "usage: $0 [--release|--separate|--mixed|--strict] FILE.rt OUTPUT" >&2; exit 2; fi
+if [[ $# != 2 ]]; then echo "usage: $0 [--release|--separate|--mixed|--strict|--word-entry NAME] FILE.rt OUTPUT" >&2; exit 2; fi
 # Keep the common absolute-path invocation free of dirname/realpath forks.
 here=${0%/*}
 if [[ $here == "$0" ]]; then here=.; fi
@@ -58,8 +64,12 @@ if [[ $mode == --strict ]]; then
         fi
         libs+=("$c=$kit/$c.rti")
     done
-    "$kit/rattle" build --unproved -O3 --no-fallback "${common[@]}" --output "$tmp/program" \
+    "$kit/rattle" build --unproved -O3 --no-fallback "${entry[@]}" "${common[@]}" --output "$tmp/program" \
         "${libs[@]}" "$name=$src,core,std"
+    if (( ${#entry[@]} )) && [[ ! -f $tmp/program || -L $tmp/program || -x $tmp/program ]]; then
+        echo "error: expected a non-executable word image" >&2
+        exit 2
+    fi
     mv -fT -- "$tmp/program" "$2"
     exit 0
 fi

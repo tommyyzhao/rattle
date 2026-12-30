@@ -348,6 +348,126 @@ or error, every byte in the requested buffer may be arbitrary and the
 exit argument must still be 125. The kernel itself is outside the model.
 To replay these proofs, pass `--replay --compose` to `exit-image.py`.
 
+### Check the native linker's complete output
+
+Use a self-built kit that lists `--word-entry` in `rattle --help`.
+The original LLVM seed predates this option. With the matching
+checker, run the following from the directory containing both kits.
+
+```sh
+l=leaf-check/port-macos/linux-arm64
+python3 -Es "$l/verified.py" build --native-link --prove-source "$l/offset.rt" result
+python3 -Es "$l/verified.py" check --exact-source "$l/offset.rt" result
+python3 -Es "$l/test-native-link.py" rattle-linux-cli
+```
+
+The first command starts with the source prover. It then compiles the
+same source twice with strict application optimization. One link emits
+the ordinary PIE used to validate the symbol and ABI. The other emits
+the entire standalone ELF directly from the reachable Rattle object.
+The word linker selects a function symbol, excludes helper entries and
+rejects relocations. It writes a non-executable file. The independent
+checker requires exact equality to the expected ELF from the ordinary
+link and proves the whole file, source declaration, fetched instructions,
+write and exits. The builder rechecks the candidate after proof and
+publishes a fresh copy of the checked bytes by directory rename. It
+never makes the candidate itself executable. A separate theorem decodes the eight actual buffer bytes
+in little-endian order and proves equality to the full source value. This
+observation is regenerated on every exact-source check, including older
+bundles. A size check and a matching return sequence alone cannot
+establish the signature or correctness of a function.
+
+`--native-link` implies exact source binding. Without `--prove-source`,
+the machine proof still checks that binding and the unique postcondition,
+but the separate Rattle source prover does not run. Batch builds also
+accept `--native-link`. Replay works with the same five-file bundles
+and does not attest which compiler originally emitted the bytes.
+The theorem covers `program`. The ordinary PIE's argument parsing,
+formatting and other driver code remain outside it.
+
+### Deploy the source and ELF alone
+
+```sh
+l=leaf-check/port-macos/linux-arm64
+python3 -Es "$l/verified.py" build --compact --prove-source "$l/offset.rt" small
+python3 -Es "$l/verified.py" check --compact "$l/offset.rt" small
+```
+
+For a single function, `--compact` invokes the native word linker once
+and keeps only `function.rt` and `program`. The checker extracts the
+function at its real address in the executable and independently rebuilds
+the exact header and wrapper. It regenerates the ABI, instruction fetch,
+source, execution and decoded-output proofs from those two files. Pass
+a trusted original source to replay. Replay runs neither the compiler
+nor the program. These proofs concern the delivered bytes. To additionally
+compare with an ordinary optimized PIE and retain the proof text, use
+`--native-link` instead. The separate Rattle source prover runs during
+a build only when `--prove-source` is given.
+
+Use `python3 -Es "$l/test-compact.py" PARENT --kit rattle-linux-cli` with
+the full 15-program test directory to check compact replay and mutations.
+
+### Verify the compiler's AnTT dispatch instructions
+
+```sh
+l=leaf-check/port-macos/linux-arm64
+python3 -Es "$l/verify-shims.py" rattle-linux-cli --test
+```
+
+The checker pins the order of all 144 AnTT slots and the five omitted
+by reachability pruning. It reads the two instructions in each of the
+139 remaining compiler symbols. For each symbol it checks the load at
+the exact byte offset from X27 and the branch through X16. The resulting
+machine must equal the original machine with only X16 and PC set to the
+loaded address. There is a theorem at the symbol's link address and
+another for any placement where the same two instructions are fetched.
+A third theorem per symbol follows ADRP, ADD and BLR at the matching
+adapter. For any page-aligned placement it checks the destination and
+return address, preservation of X27 and memory, and applies the dispatch
+theorem at the resulting PC given the two stub fetches. The negative
+controls change the slot, branch register, relocation and table order.
+
+These checks assume readable table memory, a correct X27 set by the
+host and valid function pointers. The proof stops at transfer of control.
+It does not verify the host loader, Rust functions, the rest of each
+argument adapter or the proof kernel itself. A different shim list requires reviewing
+the pinned interface and reachable set.
+
+### Check an optimized helper call
+
+The separate two-function path validates a direct BL from a caller into
+a non-inlined arithmetic helper. It retains the original PC-relative
+distance and both return sequences from the linked ARM64 code. Run
+these commands with a source-enabled checker and a matching strict kit.
+
+```sh
+l=leaf-check/port-macos/linux-arm64
+python3 -Es "$l/verified_call.py" build --prove-source "$l/nested.rt" nested
+python3 -Es "$l/verified_call.py" check "$l/nested.rt" nested
+python3 -Es "$l/verified.py" build --exact-source "$l/affine.rt" flat
+python3 -Es "$l/equivalent.py" --left-call "$l/nested.rt" nested "$l/affine.rt" flat
+python3 -Es "$l/test-call.py" rattle-linux-cli
+```
+
+Use the exact spelling in `nested.rt`. The helper uses the wrapping
+arithmetic grammar. The caller applies `.wrapping_add` to the helper's
+result with `a`, `b` or a decimal operand. The two contracts must be
+arithmetic equations. Inlining, an unsupported frame shape, a backward
+call or an out-of-range helper can all prevent validation. The Python
+packager constructs this executable from both linked symbols, with traps
+in the alignment gap. The compiler's direct word linker accepts only
+relocation-free leaves.
+
+AnTT checks both declarations against the supplied bytes, both contracts,
+uniqueness of the caller's result, the full ELF and the decoded write.
+It checks each fetch at the actual PC. The 24 writable bytes are reused
+as a nested continuation, one spill and a return slot after input. The
+proof checks the final contents of all three slots, the guard register,
+the virtual stack and the same I/O error cases as the single function.
+No assumption that the branch reaches the callee substitutes for execution.
+The extra branch to the ordinary runtime on stack exhaustion is unreachable
+in this fixed frame. Linux loading and syscall behavior remain assumptions.
+
 ### Prove agreement between two optimized programs
 
 Use the checker packaged with `--source` and a matching optimized CLI.

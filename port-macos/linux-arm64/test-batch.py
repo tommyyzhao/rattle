@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 
 from equivalent import compare
-from verified import HERE, LEAVES, read_bundle
+from verified import HERE, LEAVES, machine_modules, read_bundle
 
 
 def fixtures():
@@ -49,13 +49,12 @@ def replay(checker, root):
             raise ValueError(f"wrong test input for {name}")
         pairs[name] = (source, outputs / name)
         files = read_bundle(source, outputs / name, exact=True)
-        for mod, count in (("Leaf", 2), ("Program", 1)):
-            modules[mod + str(index)] = (files[mod + ".antt"].decode(), count)
+        modules.update(machine_modules(files, exact=True, prefix=f"Case{index}"))
     LEAVES["check_modules"](checker, modules)
     reports = [compare(checker, pairs[name], pairs["two"]) for name in ("one", "undo")]
     if reports[0] == reports[1]:
         raise ValueError("comparison lost source identity")
-    print("45 declarations and two bytewise agreement proofs passed", flush=True)
+    print("60 declarations and two bytewise agreement proofs passed", flush=True)
 
 
 def execute(root):
@@ -79,13 +78,13 @@ def execute(root):
     print("1920 full payloads, 240 short reads and 15 failed writes passed")
 
 
-def build(checker, kit, root):
+def build(checker, kit, root, native_link=False):
     sources = root / "sources"
     sources.mkdir()
     for name, source in fixtures().items():
         (sources / f"{name}.rt").write_bytes(source)
     batch = runpy.run_path(str(HERE / "verified-batch.py"))["batch"]
-    batch(checker, kit, sorted(sources.glob("*.rt")), root / "programs")
+    batch(checker, kit, sorted(sources.glob("*.rt")), root / "programs", native_link=native_link)
 
 
 if __name__ == "__main__":
@@ -95,11 +94,14 @@ if __name__ == "__main__":
     mode.add_argument("--replay", type=Path, help="check an existing sources/ and programs/ pair")
     parser.add_argument("--run", action="store_true", help="also execute trusted programs on Linux ARM64")
     parser.add_argument("--checker", type=Path, default=HERE.parents[1] / "antt-linux")
+    parser.add_argument("--native-link", action="store_true", help="use the compiler's direct word linker")
     args = parser.parse_args()
+    if args.native_link and args.replay:
+        parser.error("--native-link requires --kit")
     with tempfile.TemporaryDirectory() as tmp:
         root = args.replay.resolve() if args.replay else Path(tmp)
         if args.kit:
-            build(args.checker.resolve(), args.kit.resolve(), root)
+            build(args.checker.resolve(), args.kit.resolve(), root, args.native_link)
         replay(args.checker.resolve(), root)
         if args.run:
             execute(root)

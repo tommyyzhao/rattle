@@ -94,12 +94,15 @@ clauses smaller = [ 32, 32, 32, 32, 101, 110, 115, 117, 114, 101, 115, 32, 108, 
 -- "    ensures left { b ≤ a → result ≡ a }\n    ensures right { a ≤ b → result ≡ b }\n"
 clauses larger = [ 32, 32, 32, 32, 101, 110, 115, 117, 114, 101, 115, 32, 108, 101, 102, 116, 32, 123, 32, 98, 32, 226, 137, 164, 32, 97, 32, 226, 134, 146, 32, 114, 101, 115, 117, 108, 116, 32, 226, 137, 161, 32, 97, 32, 125, 10, 32, 32, 32, 32, 101, 110, 115, 117, 114, 101, 115, 32, 114, 105, 103, 104, 116, 32, 123, 32, 97, 32, 226, 137, 164, 32, 98, 32, 226, 134, 146, 32, 114, 101, 115, 117, 108, 116, 32, 226, 137, 161, 32, 98, 32, 125, 10 ]
 
-abbrev pub definition : Bytes → Claim → Expr → Bytes
-definition name spec body =
+abbrev pub render : Bytes → Claim → Bytes → Bytes
+render name spec body =
     -- "#[inline(never)]\npub fn "
     [ 35, 91, 105, 110, 108, 105, 110, 101, 40, 110, 101, 118, 101, 114, 41, 93, 10, 112, 117, 98, 32, 102, 110, 32 ] ++ name
     -- "(a: u64, b: u64) -> u64\n" "{\n    " "\n}\n"
-    ++ [ 40, 97, 58, 32, 117, 54, 52, 44, 32, 98, 58, 32, 117, 54, 52, 41, 32, 45, 62, 32, 117, 54, 52, 10 ] ++ clauses spec ++ [ 123, 10, 32, 32, 32, 32 ] ++ spelling body ++ [ 10, 125, 10 ]
+    ++ [ 40, 97, 58, 32, 117, 54, 52, 44, 32, 98, 58, 32, 117, 54, 52, 41, 32, 45, 62, 32, 117, 54, 52, 10 ] ++ clauses spec ++ [ 123, 10, 32, 32, 32, 32 ] ++ body ++ [ 10, 125, 10 ]
+
+abbrev pub definition : Bytes → Claim → Expr → Bytes
+definition name spec body = render name spec (spelling body)
 
 abbrev pub declaration : Bytes → Claim → Expr → Bytes
 declaration name spec body =

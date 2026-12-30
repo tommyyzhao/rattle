@@ -41,16 +41,27 @@ fn main() {{
     return combined.encode()
 
 
-def derive(source, linked, *, exact=False):
+def derive(source, linked, *, exact=False, compact=False):
     combined = prepare(source)
-    leaf, functions = LEAVES["generate"](CRATE, combined, linked)
+    if compact:
+        if not exact:
+            raise ValueError("compact proofs require exact source binding")
+        (name, term), = LEAVES["functions"](combined.decode()).items()
+        key = f"{CRATE}::{name}".encode()
+        location = IMAGES["standalone_leaf"](linked)
+        leaf, functions = LEAVES["generate_at"](combined, linked, {key: term}, {key: location})
+    else:
+        leaf, functions = LEAVES["generate"](CRATE, combined, linked)
     images, program, declarations = IMAGES["generate"](
-        CRATE, combined, linked, unique=True, source=source if exact else None)
+        CRATE, combined, linked, unique=True, source=source if exact else None, standalone=compact)
     if functions != 1 or len(images) != 1 or declarations != 1:
         raise ValueError("expected one linked function and one executable")
     stamp = f"-- Pure source SHA256 {sha256(source).hexdigest()}\n"
-    return {"function.rt": source, "linked.elf": linked, "program": next(iter(images.values())),
-            "Leaf.antt": (stamp + leaf).encode(), "Program.antt": (stamp + program).encode()}
+    files = {"function.rt": source, "program": next(iter(images.values())),
+             "Leaf.antt": (stamp + leaf).encode(), "Program.antt": (stamp + program).encode()}
+    if not compact:
+        files["linked.elf"] = linked
+    return files
 
 
 def read_bundle(source, directory, *, exact=False):
@@ -67,17 +78,81 @@ def read_bundle(source, directory, *, exact=False):
     return expected
 
 
-def verify(checker, source, directory, *, exact=False):
-    expected = read_bundle(source, directory, exact=exact)
+def machine_modules(files, *, exact=False, prefix=""):
+    program = prefix + "Program"
+    modules = {prefix + "Leaf": (files["Leaf.antt"].decode(), 2),
+               program: (files["Program.antt"].decode(), 1)}
+    if not exact:
+        return modules
+    # Turn the theorem about stored bytes into a theorem about the number
+    # a little-endian consumer reads from the actual write buffer.
+    import write_image
+    (name, term), = LEAVES["functions"](prepare(files["function.rt"]).decode()).items()
+    _, intro, _ = write_image.execution(files["program"], IMAGES["HEADER"], IMAGES["ENTRY"], term, True)
+    imports = IMAGES["READ_IMPORTS"] + write_image.IMPORTS
+    imports += f"from IntegerFlags.{program} use stdout_{name}\n"
+    imports += "from IntegerFlags.Write use decoded\nfrom std.Path use ◌∙◌\n"
+    proof = LEAVES["with_literals"](imports, [term]) + f"""
+pub observed : (s : Machine) (payload : Bytes) →
+  {intro}
+  load 8 buffer u.bytes ≡ result
+unfolding trace emit load stored extent decode decode_more decode_richer value
+observed s payload =
+  let a = input payload 0 in
+  let b = input payload 8 in
+  let proof = stdout_{name} s payload in
+  let bound : wrap (value a b {term}) ≡ value a b {term} =
+    grind_qf only (zero-bit_or a, zero-bit_or b{LEAVES["bit_facts"](term)}) in
+  decoded proof.4.5 ∙ bound
+"""
+    modules[prefix + "Observed"] = (proof, 1)
+    return modules
+
+
+def verify(checker, source, directory, *, exact=False, compact=False):
+    if compact:
+        if directory.is_symlink() or {p.name for p in directory.iterdir()} != {"function.rt", "program"}:
+            raise ValueError("unexpected compact bundle contents")
+        if any(p.is_symlink() or not p.is_file() for p in directory.iterdir()):
+            raise ValueError("expected regular files")
+        if (directory / "function.rt").read_bytes() != source:
+            raise ValueError("function.rt differs from supplied source")
+        exact = True
+        expected = derive(source, (directory / "program").read_bytes(), exact=True, compact=True)
+    else:
+        expected = read_bundle(source, directory, exact=exact)
     # Only regenerated proof text reaches AnTT. Neither executable runs.
-    LEAVES["check_modules"](checker, {"Leaf": (expected["Leaf.antt"].decode(), 2),
-                                      "Program": (expected["Program.antt"].decode(), 1)})
+    LEAVES["check_modules"](checker, machine_modules(expected, exact=exact))
     return sha256(expected["program"]).hexdigest()
 
 
-def build(checker, kit, source, destination, *, prove_source=False, exact=False):
+def publish(files, destination, candidate=None):
+    """Atomically publish a fresh copy of the immutable proof inputs."""
+    if candidate is not None and (candidate.is_symlink() or not candidate.is_file()
+                                  or candidate.stat().st_mode & 0o111
+                                  or candidate.read_bytes() != files["program"]):
+        raise ValueError("native word image changed during proof")
+    with tempfile.TemporaryDirectory(dir=destination.parent) as tmp:
+        bundle = Path(tmp) / "result"
+        bundle.mkdir()
+        for name, data in files.items():
+            file = bundle / name
+            with file.open("xb") as output:
+                output.write(data)
+            file.chmod(0o755 if name == "program" else 0o644)
+        if destination.exists() or destination.is_symlink():
+            raise ValueError("choose a new output directory")
+        bundle.rename(destination)
+    return sha256(files["program"]).hexdigest()
+
+
+def build(checker, kit, source, destination, *, prove_source=False, exact=False, native_link=False, compact=False):
     if destination.exists() or destination.is_symlink():
         raise ValueError("choose a new output directory")
+    if compact:
+        exact = native_link = True
+    if native_link and not exact:
+        raise ValueError("native linking requires exact source binding")
     combined = prepare(source)
     with tempfile.TemporaryDirectory(dir=destination.parent) as tmp:
         work = Path(tmp)
@@ -91,19 +166,31 @@ def build(checker, kit, source, destination, *, prove_source=False, exact=False)
                 compiler, HERE.parents[1] / "rattle", checks.resolve(), "aarch64-linux", pure=source)
         path = work / f"{CRATE}.rt"
         path.write_bytes(combined)
-        linked = work / "linked"
-        subprocess.run([kit / "compile-native.sh", "--strict", path, linked], check=True)
-        bundle = work / "result"
-        bundle.mkdir()
-        for name, data in derive(source, linked.read_bytes(), exact=exact).items():
-            file = bundle / name
-            file.write_bytes(data)
-            file.chmod(0o755 if name == "program" else 0o644)
-        digest = verify(checker, source, bundle, exact=exact)
+        program = None
+        if not compact:
+            linked = work / "linked"
+            subprocess.run([kit / "compile-native.sh", "--strict", path, linked], check=True)
+            expected = derive(source, linked.read_bytes(), exact=exact)
+        if native_link:
+            # Compact mode proves the actual symbol inside the final image.
+            # Full mode also requires agreement with a separate ordinary PIE.
+            entry, = LEAVES["functions"](combined.decode())
+            program = work / "candidate"
+            subprocess.run([kit / "compile-native.sh", "--word-entry", entry, path, program], check=True)
+            if program.is_symlink() or not program.is_file() or program.stat().st_mode & 0o111:
+                raise ValueError("native word image differs in type or is executable")
+            snapshot = program.read_bytes()
+            if compact:
+                expected = derive(source, snapshot, exact=True, compact=True)
+            if snapshot != expected["program"]:
+                raise ValueError("native word image differs from the ordinary linked function")
+            expected["program"] = snapshot
+        LEAVES["check_modules"](checker, machine_modules(expected, exact=exact))
         if prove_source and identify(compiler) != before:
             raise ValueError("compiler changed between source and executable checks")
-        bundle.rename(destination)
-        return digest
+        if compact:
+            expected = {k: expected[k] for k in ("program", "function.rt")}
+        return publish(expected, destination, program)
 
 
 if __name__ == "__main__":
@@ -117,14 +204,23 @@ if __name__ == "__main__":
                         help="also check the pure declaration with Rattle's native source prover before building")
     parser.add_argument("--exact-source", action="store_true",
                         help="require a proof of the canonical declaration's complete UTF-8 bytes")
+    parser.add_argument("--native-link", action="store_true",
+                        help="require the Rattle linker to emit the final ELF, with exact source binding")
+    parser.add_argument("--compact", action="store_true",
+                        help="prove the standalone ELF and exact source alone, without a reference PIE")
     args = parser.parse_args()
+    if args.compact and args.native_link:
+        parser.error("choose either --compact or --native-link")
+    if args.native_link and args.command != "build":
+        parser.error("--native-link is a build option, replay with check --exact-source")
     if args.prove_source and args.command != "build":
         parser.error("--prove-source requires build and a source checker kit")
     source = args.source.read_bytes()
     checker = args.checker.resolve()
     if args.command == "build":
         digest = build(checker, args.kit.resolve(), source, args.directory,
-                       prove_source=args.prove_source, exact=args.exact_source)
+                       prove_source=args.prove_source, exact=args.exact_source or args.native_link,
+                       native_link=args.native_link, compact=args.compact)
     else:
-        digest = verify(checker, source, args.directory, exact=args.exact_source)
+        digest = verify(checker, source, args.directory, exact=args.exact_source, compact=args.compact)
     print(f"checked program SHA256 {digest}")

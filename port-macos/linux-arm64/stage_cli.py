@@ -97,6 +97,31 @@ def stage(root):
         raise ValueError("unexpected syscall gate")
     steps.write_text(text.rstrip().removesuffix("Ok(())\n}") + 'if missing.is_empty() { Ok(()) } else { Err(format!("error: unsupported calls:{missing}")) }\n}\n')
 
+    change(options, "    pub image: Option<&'a str>,",
+           "    pub word_entry: Option<&'a str>,\n    pub image: Option<&'a str>,")
+    change(options, "            image: None,", "            word_entry: None,\n            image: None,")
+    change(options, '            "--image" => self.image = Some(value),', """            "--word-entry" => {
+                if self.word_entry.is_some() || value.is_empty() || value.contains("::") {
+                    return Err(String::from("error: expected one local --word-entry name"));
+                }
+                self.word_entry = Some(value);
+            }
+            "--image" => self.image = Some(value),""")
+    change(options, "  --image FILE", """  --word-entry NAME         emit an unchecked two-u64 ELF as data for independent validation
+  --image FILE""")
+    change(options, "        arguments.check_image()?;", """        arguments.check_image()?;
+        if arguments.word_entry.is_some() && (!matches!(arguments.step, Step::Build)
+            || !arguments.is_unproved || !arguments.refuses_fallback || arguments.has_debug_info
+            || !matches!(arguments.level, Some(Level::O3)) || arguments.is_whole_program) {
+            return Err(String::from("error: --word-entry requires build --unproved -O3 --no-fallback without -g or --whole-program"));
+        }""")
+    change(steps, "    linux_calls(&needed, pool)?;", """    linux_calls(&needed, pool)?;
+    if let Some(name) = arguments.word_entry {
+        return linux_words(arguments, &needed, name);
+    }""")
+    with steps.open("a") as out:
+        out.write("\n" + (src / "link-words.rt").read_text())
+
     change(steps, "return link_hosted(arguments, path,", "return linux_antt(arguments, path,")
     names = shim_names()
     (src / "shims.txt").write_text(names)

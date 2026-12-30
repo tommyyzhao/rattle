@@ -1,0 +1,41 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Two functions, one direct call. The 24 byte RW mapping holds the
+-- incoming words, then a nested continuation, a spill and the return PC.
+from Arm64.Decode use decode
+from Arm64.Execute use Access, Machine, access_of, execute, is_predictable, load, reads, writes
+from IntegerFlags.Process use buffer
+from IntegerFlags.Source use Claim, declaration, render, spelling
+from IntegerFlags.Translation use Expr
+from Prim.Native.Nat use ℕ, ◌+◌
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use Option, none, some
+
+abbrev pub pair : List ℕ → List ℕ → Claim → Claim → Expr → Expr → List ℕ
+pair helper outer inner_spec outer_spec body rhs =
+  declaration helper inner_spec body ++ [ 10 ] ++ render outer outer_spec
+    -- "(a, b).wrapping_add(" ")"
+    (helper ++ [ 40, 97, 44, 32, 98, 41, 46, 119, 114, 97, 112, 112, 105, 110, 103, 95, 97, 100, 100, 40 ]
+     ++ spelling rhs ++ [ 41 ])
+
+abbrev slot : ℕ → ℕ → Bool
+slot p n = eqb n 8 && (eqb p buffer || eqb p (buffer + 8) || eqb p (buffer + 16))
+
+abbrev allowed : Option Access → Bool
+allowed none = true
+allowed (some (reads p n)) = slot p n
+allowed (some (writes p n)) = slot p n
+allowed _ = false
+
+-- Each step follows the actual PC, including the BL and both returns.
+-- A guessed execution order is only a witness, never a jump oracle.
+unfoldable pub invoke : List ℕ → Machine → Option Machine
+invoke [] s = cond (eqb (load 4 s.registers.pc s.bytes) 0xD4000001) (some s) none
+invoke (w ∷ ws) s =
+  let fetched = load 4 s.registers.pc s.bytes in
+  elim (decode w) [
+    none ↦ none
+    | some i ↦ cond (eqb fetched w && is_predictable i && allowed (access_of i s.registers))
+        (invoke ws (execute i s)) none
+  ]

@@ -19,17 +19,20 @@ buffer = 0x410000
 -- ELF64 little-endian ET_EXEC, AArch64, three program headers. The
 -- complete file is RX at 0x400000. The second LOAD supplies 16 writable
 -- zero-filled bytes. The last program header requests a non-X stack.
-abbrev pub executable : List ℕ → List ℕ
-executable code =
+abbrev pub sized : ℕ → List ℕ → List ℕ
+sized capacity code =
   let size = 232 + extent code in
   0x464C457F ∷ 0x10102 ∷ 0 ∷ 0 ∷ 0xB70002 ∷ 1 ∷ 0x4000E8 ∷ 0 ∷
   64 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0x380040 ∷ 3 ∷ 0 ∷
   1 ∷ 5 ∷ 0 ∷ 0 ∷ 0x400000 ∷ 0 ∷ 0x400000 ∷ 0 ∷
   size ∷ 0 ∷ size ∷ 0 ∷ 65536 ∷ 0 ∷
   1 ∷ 6 ∷ 0 ∷ 0 ∷ buffer ∷ 0 ∷ buffer ∷ 0 ∷
-  0 ∷ 0 ∷ 16 ∷ 0 ∷ 65536 ∷ 0 ∷
+  0 ∷ 0 ∷ capacity ∷ 0 ∷ 65536 ∷ 0 ∷
   0x6474E551 ∷ 6 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷
   0 ∷ 0 ∷ 0 ∷ 0 ∷ 16 ∷ 0 ∷ code
+
+abbrev pub executable : List ℕ → List ℕ
+executable = sized 16
 
 abbrev permitted : Option Access → Bool
 permitted none = true

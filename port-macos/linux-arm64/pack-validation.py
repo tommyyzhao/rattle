@@ -18,8 +18,8 @@ def pack(checker, archive, source=False):
     files.extend(MODEL / p for p in ("antt-project.json", "src"))
     files.extend(FLAGS / p for p in ("antt-project.json", "src", "README.md", "test-flags.py",
                                      "test-linked.py", "optimizer-flags.txt"))
-    files.extend(PORT / p for p in ("NATIVE.md", "verified.py", "equivalent.py", "test-verified.py", "affine.rt", "offset.rt", "xor.rt",
-                                    "replay.py", "test-replay.py", "validate-leaves.py", "compile-leaves.sh", "test-leaves.py",
+    files.extend(PORT / p for p in ("NATIVE.md", "verified.py", "verified_call.py", "nested.rt", "test-call.py", "equivalent.py", "test-verified.py", "affine.rt", "offset.rt", "xor.rt",
+                                    "replay.py", "test-replay.py", "validate-leaves.py", "verify-shims.py", "compile-leaves.sh", "test-leaves.py",
                                     "exit-image.py", "write_image.py", "test-exit-image.py", "native_elf.py", "wordmath.rt", "witness.rt", "chains.rt", "witness.py"))
     for path in (ROOT / "antt/third_party").rglob("*"):
         if path.is_file() and path.name.startswith(("LICENSE", "LICENCE", "COPYING", "NOTICE", "UNLICENSE")):
@@ -44,7 +44,7 @@ def pack(checker, archive, source=False):
                 files.append(dep)
         files.extend(Path("rattle/library/core") / p for p in ("src", "specs", "proofs"))
         files.extend(PORT / p for p in ("compile-native.sh", "host_id.py", "prove-witness.py",
-                                       "verified-batch.py", "test-batch.py", "verify-cli.py", "CLI.md"))
+                                       "verified-batch.py", "test-batch.py", "test-native-link.py", "test-compact.py", "verify-cli.py", "CLI.md"))
 
     def normalize(info):
         if "__pycache__" in Path(info.name).parts or info.name.endswith((".pyc", ".DS_Store")):

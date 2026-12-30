@@ -149,6 +149,13 @@ BACKEND = FOUNDATIONS + (
     "files", "mid", "wide_low", "equation", "x64_asm",
 )
 
+# Add hot optimizer, register allocation, encoding and frontend crates.
+OPTIMIZER = BACKEND + (
+    "support", "mid_func", "mid_flow", "low_func", "equation_func",
+    "block_order", "x64_encode", "register_alloc", "x64_assemble", "tails",
+    "lower", "typeck", "borrowck", "resolve", "elaborate", "traits",
+)
+
 
 def compiler_objects(seed, stage, roots, objects, jobs=1, *, targets=FOUNDATIONS):
     # All interfaces and baseline objects exist before this phase. Each

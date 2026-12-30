@@ -19,7 +19,29 @@ def run(*args, **opts):
     subprocess.run(args, check=True, **opts)
 
 
-def bodies(seed, folder):
+def native_root(name, root, roots):
+    # Stage zero must still parse on seeds that predate aarch64-linux.
+    # Extend only the port's three-platform compiler roots and front.rt.
+    # Both generations use the same files. No application goes through here.
+    path = TREE / root
+    text = path.read_text()
+    old = '#![targets("x86_64-linux", "x86_64-windows", "aarch64-macos")]'
+    if name == "front":
+        old = '#![targets("x86_64-linux")]'
+    if old not in text.splitlines():
+        return root
+    dest = roots / name / path.name
+    if not dest.exists():
+        dest.parent.mkdir()
+        dest.write_text(text.replace(old, old[:-2] + ', "aarch64-linux")]', 1))
+        if name != "front":
+            for sibling in path.parent.iterdir():
+                if sibling != path:
+                    (dest.parent / sibling.name).symlink_to(sibling)
+    return dest
+
+
+def bodies(seed, folder, *, roots=None, library=False):
     items = {name: (root, deps) for name, root, *deps in
              map(str.split, (PORT / "seed/crates.txt").read_text().splitlines())}
     items["front"] = (HERE / "front.rt", ["core", "std", "cli", "pool", "mir_library", "link_versions"])
@@ -33,7 +55,10 @@ def bodies(seed, folder):
             build(dep)
         if isinstance(root, str) and root.startswith("build/"):
             root = PORT / "seed/generated" / root
-        common = ["--target", "x86_64-linux", "--library-crates", LIBRARY, "--crate-name", name]
+        if roots is not None:
+            root = native_root(name, root, roots)
+        target = "aarch64-linux" if library or roots is not None else "x86_64-linux"
+        common = ["--target", target, "--library-crates", LIBRARY, "--crate-name", name]
         for dep in needs:
             common.extend(["--interface", folder / f"{dep}.rti",
                            "--codegen-interface", folder / f"{dep}.rtc"])
@@ -43,7 +68,7 @@ def bodies(seed, folder):
         run(seed, "bodies", *common, "--output", folder / f"{name}.rtb", root, cwd=TREE)
         seen.add(name)
 
-    build("front")
+    build("std" if library else "front")
     return [folder / f"{name}.rtb" for name in sorted(seen)]
 
 
@@ -60,10 +85,26 @@ def bootstrap(seed, kit, work):
     run(work / "target/release/rattle-arm64", "ir-linux", "front", modules, *paths)
     (kit / "obj").mkdir()
     for module in sorted(modules.glob("*.ll")):
-        # Keep peak memory down. The bootstrap frontend is large, and
-        # mandatory inlining alone can expand a single module past 1 GiB.
-        run("clang", "-target", "aarch64-unknown-linux-gnu", "-fPIC", "-O0",
-            "-Xclang", "-disable-llvm-passes", "-c", module, "-o", kit / "obj" / module.with_suffix(".o").name)
+        run("clang", "-target", "aarch64-unknown-linux-gnu", "-fPIC", "-O1",
+            "-c", module, "-o", kit / "obj" / module.with_suffix(".o").name)
+    package(kit, work / "target" / TARGET / "release/rattle-arm64")
+    seed_library(kit)
+
+
+def seed_library(kit):
+    # The seed cannot target ARM Linux. Ship the seven library crates so
+    # the new frontend can build its own target-specific interfaces and MIR.
+    src = kit / "source"
+    for name in LIBRARY.split(","):
+        path = Path("library") / name / "src"
+        shutil.copytree(TREE / path, src / "rattle" / path)
+    (src / "port-macos/seed").mkdir(parents=True)
+    shutil.copy(PORT / "seed/crates.txt", src / "port-macos/seed")
+    (src / "port-macos/linux-arm64").mkdir()
+    shutil.copy(HERE / "bootstrap.py", src / "port-macos/linux-arm64")
+
+
+def install_library(kit, work):
     lib = kit / "lib"
     lib.mkdir()
     for name in LIBRARY.split(","):
@@ -71,8 +112,11 @@ def bootstrap(seed, kit, work):
     for name in ("core", "std"):
         for ext in ("rti", "rtc"):
             shutil.copyfile(work / f"{name}.{ext}", lib / f"{name}.{ext}")
-    shutil.copy(work / "target" / TARGET / "release/rattle-arm64", kit)
-    for path in ("runtime.c", "link.sh", "compile.sh"):
+
+
+def package(kit, translator):
+    shutil.copy(translator, kit)
+    for path in ("runtime.c", "link.sh", "compile.sh", "backend.sh", "object-cache.py"):
         shutil.copy(HERE / path, kit)
 
 

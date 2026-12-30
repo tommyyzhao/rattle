@@ -41,7 +41,13 @@ impl<'a> Unit<'a> {
         let function = found.function.as_ref().unwrap();
         let mut flags = String::from("nounwind \"frame-pointer\"=\"non-leaf\"");
         if !self.linux { flags += r#" "target-cpu"="apple-m1""#; }
-        if found.insistent { flags += " alwaysinline" } else if found.inline { flags += " inlinehint" }
+        // A split Linux frontend build must fit on small workers. Forced
+        // inlining can expand a single bootstrap module past 1 GiB.
+        if found.insistent && !(self.linux && self.linkage == "hidden") {
+            flags += " alwaysinline"
+        } else if found.inline || found.insistent {
+            flags += " inlinehint"
+        }
         if found.cold { flags += " cold" }
         let table_count = self.table_list.borrow().len();
         let mut is_opener = false;

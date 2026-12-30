@@ -1,0 +1,24 @@
+#!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
+# Application-only archive. The input kit must already be linked.
+set -euo pipefail
+if [[ $# != 2 ]]; then echo "usage: $0 LINKED_KIT NEW_ARCHIVE.tar.gz" >&2; exit 2; fi
+kit=$(cd "$1" && pwd -P)
+root=$(cd "$(dirname "$0")/../.." && pwd -P)
+tmp=$(mktemp -d "$(dirname "$2")/.pack.XXXXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+out=$tmp/rattle-linux
+mkdir -p "$out/lib" "$out/notices"
+cp "$kit"/{frontend,rattle-arm64,compile.sh,backend.sh,object-cache.py,runtime.o} "$out"
+cp "$kit"/lib/{core,std}.{rti,rtc} "$kit"/lib/{core,os,access,heap,global,alloc,std}.rtb "$out/lib"
+chmod 755 "$out"/{frontend,rattle-arm64,compile.sh}
+cp "$root"/{LICENSE,NOTICE} "$root/port-macos/linux-arm64/README.md" "$out"
+(
+    cd "$root"
+    shopt -s globstar nullglob
+    cp --parents rattle/NOTICE rattle/{library,compiler,third_party}/**/{LICENSE,COPYING,NOTICE,UNLICENSE}* \
+        "$out/notices/"
+)
+tar --format=gnu --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \
+    -C "$tmp" -cf - rattle-linux | gzip -n > "$tmp/application.tar.gz"
+ln -T "$tmp/application.tar.gz" "$2"

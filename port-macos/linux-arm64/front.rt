@@ -1,6 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
-//! Linux bootstrap frontend. Mirrors the bodies step in compiler/cli/rattle,
+//! Linux bootstrap frontend. Interface and bodies steps from compiler/cli/rattle,
 //! with one worker and no export, reporting or prover modes.
 #![targets("x86_64-linux")]
 
@@ -21,6 +21,10 @@ fn main() -> ExitCode {
 #[unconfined]
 fn run(words: &[String]) -> Result<(), String> {
     let arguments = Arguments::parse(words)?;
+    if matches!(arguments.step, Step::Interface) {
+        disk::remove_old_output(arguments.output)?;
+        return steps::interface(&arguments, &Pool::new(1));
+    }
     if !matches!(arguments.step, Step::Bodies) || arguments.export_output.is_some()
         || arguments.body_env_json || arguments.body_files_json {
         return Err(String::from("error: expected a plain bodies step"));
@@ -39,5 +43,8 @@ fn run(words: &[String]) -> Result<(), String> {
     let exported = mir_library::to_parts(&bodies.export(Visible::Generic), false);
     versions.add_encoded("all bodies", &parts.0);
     versions.add_encoded("exported bodies", &exported.0);
-    exports::write(arguments.output, versions, arguments.limits, parts)
+    let result = exports::write(arguments.output, versions, arguments.limits, parts);
+    // As in the main CLI, this single-shot process is about to exit.
+    std::mem::forget((session, bodies));
+    result
 }

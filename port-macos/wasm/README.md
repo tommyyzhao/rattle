@@ -50,7 +50,11 @@ symlinks and node_modules. For a single file with dependencies, use
 generates an object in memory and skips linking. A failed build keeps
 the previous output intact. Always check the command's exit status.
 The run command forwards the program's exit status, stdout and stderr.
-It buffers both streams and reads stdin only with `--stdin`. A guest
+By default it supplies empty input and buffers both output streams.
+Use `--stdin` for a pipe or interactive terminal. Reads then block on demand
+and each guest write goes directly to stdout or stderr. A program can
+reply to a line before its caller closes stdin. The guest's library may
+still buffer its own writes. The output limit applies in both modes. A guest
 panic reports the source location and exits with status 132, the shell
 status for the illegal instruction used by this runtime. The worker
 remains available for the next request.
@@ -76,7 +80,11 @@ try {
 
 See [example.mts](example.mts) and [rattle.d.mts](rattle.d.mts) for a
 typed example. Run `node example.mts` on a Node version with TypeScript
-stripping enabled. Each worker accepts one request at a time. Both methods
+stripping enabled. Node strips the annotations without checking them.
+Use a TypeScript checker separately for static checks on the harness.
+Run `node --test test-collatz.mts` in the extracted ZIP to exercise a
+two-module project across a series of edits. Each worker accepts one
+request at a time. Both methods
 take an optional AbortSignal in `signal` and a timeout in milliseconds
 (default 300000). Cancelling or timing out terminates the worker. The next
 request creates a fresh one. Call `close()` when done.
@@ -189,8 +197,21 @@ publisher. Distribute trusted copies of the CLI and the ZIP.
 node .build/dist/rattle.mjs compile sample.rt .build/dist/sample.wasm
 node --test --test-concurrency=1 test-session.mjs test-worker.mjs test-cache.mjs
 node .build/dist/example.mts
+cp test-collatz.mts .build/dist/
+node --test .build/dist/test-collatz.mts
+python3 check-examples.py .build/dist
 python3 archive.py .build/dist /path/to/rattle-linux .build/offline.zip
 ```
+
+The repository-only `check-examples.py` compiles the term evaluator,
+budget ledger, rate guard and handle ledger with the supplied CLI.
+It uses the reference checks in the parent directory. To select workloads,
+append names such as `term handles` or `budget rate`. The full term,
+budget and rate inputs exceeded the native checks' 60-second deadline
+in one process on Workpool. The Wasm check therefore groups up to 10,000
+independent terms or rate rows, or 1,000 complete budget histories, per
+process. It preserves the deadlines, record boundaries, expected bytes
+and the separate live pipe tests. Allow several minutes per workload.
 
 In an extracted ZIP, set `RATTLE_DIST=.` when running the Node tests
 and first compile sample.rt to sample.wasm. Use `sha256sum -c SHA256SUMS`
@@ -277,6 +298,38 @@ and an invalid edit produced a diagnostic. `rattle-wasm-prod-self1` checked
 SHA-256 `77b6a13271ea7c865583dd70e23794133c727f96f088099f772882c00d3707d0`.
 The panic reporting correction was tested with missing and malformed
 arguments followed by a valid invocation in `rattle-wasm-prod-error3`.
+
+## Vibe Work development session, 2026-12-30
+
+On x64 Linux with Node 22.23.5 and V8 12.4.254.21-node.57, Vibe Work
+copied six unmodified attachments into a clean directory. It ran the CLI
+with SHA-256 `06c6efa22534155f25a1c01786d164d6cebebc77466e739f458506652cd6a904`
+before the interactive pipe change. Both `doctor` and `self-test` exited 0.
+The latter took 46.0 seconds internally. It reported 13 runs, one required
+type diagnostic, a cache hit and the same sample digest as Workpool above.
+
+Vibe wrote two Rattle modules to count Collatz steps and a TypeScript
+driver using `createWorker`. It checked 16 positive boundary cases and
+12 seeded values against a BigInt reference, then compared the reference
+to Python. All 28 results agreed on each of three builds. The first build
+took 28.0 seconds. Switching the helper to wrapping addition took 8.6
+seconds. Assigning a Boolean to a u64 produced an object-stage error at
+math.rt line 2, column 26. Restoring the initial program took 8.5 seconds
+and produced identical bytes. Repeating the same request took 1 ms.
+These are individual observations on that sandbox.
+
+[test-collatz.mts](test-collatz.mts) replays those sources, edits and
+inputs with a separate BigInt calculation. Workpool job
+`rattle-wasm-prod-collatz1` on ARM64 passed all 84 comparisons, the
+required diagnostic, the identical rebuild and the cache check. Its
+two module lengths and the reported hash prefixes and suffixes matched
+Vibe's report. Zero is excluded because the example loops forever on it.
+The test checks for overflow along each sampled trajectory.
+
+Vibe could execute typed .mts files and run `node --test`, which caught
+an intentionally false assertion. Neither tsc nor tsx was installed.
+Node accepted an intentionally mistyped assignment. The Rattle object
+step performed its own type checks inside the sandbox.
 
 ## Initial Vibe end-to-end check, 2026-12-30
 

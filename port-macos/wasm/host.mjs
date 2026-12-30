@@ -42,7 +42,7 @@ function snapshot(mem) {
 }
 
 export function execute(vm, image, argv, files = new Map(), input = Buffer.alloc(0), options = {}) {
-  const {checkpoint, writeOutput, maxMemory = 1024 ** 3, maxOutput = 16 << 20,
+  const {checkpoint, readInput, writeOutput, maxMemory = 1024 ** 3, maxOutput = 16 << 20,
     instructions = 100_000_000_000n} = options;
   const saved = checkpoint?.saved;
   let canSave = checkpoint && !saved;
@@ -132,6 +132,10 @@ export function execute(vm, image, argv, files = new Map(), input = Buffer.alloc
     }
     const f = fds.get(id);
     if (!f) return -9;
+    if (id === 0 && !write && readInput) {
+      if (offset != null) return -29; // ESPIPE
+      return count ? readInput(mem.subarray(p,p+count)) : 0;
+    }
     const at = offset ?? f.pos;
     if (at < 0 || !Number.isSafeInteger(at + count)) return -22;
     let data = f.data ?? files.get(f.name);
@@ -195,6 +199,9 @@ export function execute(vm, image, argv, files = new Map(), input = Buffer.alloc
           const result = io(a,get(b+j*16),count,n!==19);
           if (result < 0) return total || result;
           total += result;
+          // A second blocking read could wait for more input after a full
+          // first buffer. A short readv is valid once we have made progress.
+          if (n === 19 && !a && readInput && total) break;
           if (result < count) break;
         }
         return total;

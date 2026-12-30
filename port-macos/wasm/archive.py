@@ -11,7 +11,7 @@ files = {}
 for name in ['rattle.mjs', 'rattle.d.mts', 'example.mts', *(f'data{i}.mjs' for i in range(5))]:
     files[name] = dist / name
 for name in ['README.md', 'sample.rt', 'floats.rt', 'check.py', 'test-worker.mjs',
-             'test-session.mjs', 'test-floats.mjs', 'test-cache.mjs']:
+             'test-session.mjs', 'test-floats.mjs', 'test-cache.mjs', 'test-collatz.mts']:
     files[name] = root / name
 for name in ['LICENSE', 'NOTICE']:
     files[name] = kit / name

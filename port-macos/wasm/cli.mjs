@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import {existsSync,writeFileSync,readFileSync as read,renameSync,realpathSync,rmSync,readdirSync,statSync,mkdirSync} from 'node:fs';
+import {existsSync,writeFileSync,readFileSync as read,renameSync,realpathSync,rmSync,readdirSync,statSync,mkdirSync,readSync,writeSync} from 'node:fs';
 import {basename,join,resolve} from 'node:path';
 import {randomUUID,createHash} from 'node:crypto';
 import {createInterface} from 'node:readline';
@@ -7,6 +7,7 @@ import {fileURLToPath} from 'node:url';
 import {isMainThread} from 'node:worker_threads';
 import {once} from 'node:events';
 import {doctor,createCompiler,runProgram} from './api.mjs';
+import {execute} from './host.mjs';
 import {readSources,CompileError} from './compiler.mjs';
 import {selfTest} from './self-test.mjs';
 import {sample} from './.build/embedded.mjs';
@@ -20,6 +21,7 @@ const help = `Usage: node rattle.mjs COMMAND
   run [--stdin] APP.wasm|ROOT.rt|DIR [args...]
   serve                               Read one JSON request per line
 A directory must contain main.rt. Use only trusted sources and applications.
+Use --stdin to stream standard input and output while the program is running.
 Set RATTLE_CACHE to a private directory to reuse unchanged CLI builds.
 This baseline toolchain does not check AnTT proofs.`;
 
@@ -137,8 +139,25 @@ async function main([mode,...args]) {
       return;
     }
   }
-  const result = runProgram(wasm,{name:basename(file).replace(/\.(rt|wasm)$/,''),args,
-    stdin:pipe ? read(0) : ''});
+  const name = basename(file).replace(/\.(rt|wasm)$/,'');
+  if (pipe) {
+    // Guest code is synchronous. Buffered Node writes may not drain before
+    // the guest blocks on its next read, so send each reply synchronously.
+    process.exitCode = execute(new WebAssembly.Module(wasm),null,[name,...args],
+      new Map(),Buffer.alloc(0),{
+        readInput:bytes=>readSync(0,bytes,0,bytes.length,null),
+        writeOutput(fd,bytes) {
+          let pos = 0;
+          while (pos < bytes.length) {
+            const sent = writeSync(fd,bytes,pos,bytes.length-pos);
+            if (!sent) throw Error('short write to descriptor '+fd);
+            pos += sent;
+          }
+        },
+      });
+    return;
+  }
+  const result = runProgram(wasm,{name,args});
   process.stdout.write(result.stdout);
   process.stderr.write(result.stderr);
   process.exitCode = result.code;

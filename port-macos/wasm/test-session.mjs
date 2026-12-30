@@ -6,7 +6,8 @@ import {mkdtempSync,readFileSync,writeFileSync,rmSync,copyFileSync,mkdirSync} fr
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {spawnSync} from 'node:child_process';
+import {spawn,spawnSync} from 'node:child_process';
+import {once} from 'node:events';
 
 const dir = resolve(process.env.RATTLE_DIST ?? '.build/dist');
 const cli = join(dir,'rattle.mjs');
@@ -33,7 +34,7 @@ test('kit manifest covers all data before any module is evaluated',t=>{
   assert.match(altered.stderr,/data mismatch in data0\.mjs/);
 });
 
-test('source session resets guest memory and preserves only valid state',t=>{
+test('source session resets guest memory and preserves only valid state',async t=>{
   const build = createCompiler();
   const root = 'main.rt';
   const sources = {
@@ -95,6 +96,17 @@ fn main() -> std::process::ExitCode {
   assert.equal(r.status,7);
   assert.equal(r.stdout,'🌲 42 3\n');
   assert.equal(r.stderr,'done\n');
+  // This program reads just one line. It must exit even if the writer
+  // keeps its pipe open, as a long-lived client would.
+  const child = spawn(process.execPath,[onlyCLI,'run','--stdin',app,'🌲'],{timeout:10_000});
+  const out = [], err = [];
+  child.stdout.on('data',chunk=>out.push(chunk));
+  child.stderr.on('data',chunk=>err.push(chunk));
+  const closed = once(child,'close');
+  child.stdin.write('é\n');
+  assert.deepEqual(await closed,[7,null]);
+  assert.equal(Buffer.concat(out).toString(),r.stdout);
+  assert.equal(Buffer.concat(err).toString(),r.stderr);
 });
 
 test('JSON lines recover from syntax and type errors, distinguish edits and hits',()=>{

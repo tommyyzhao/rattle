@@ -17,9 +17,10 @@ if ! grep -qw flagm /proc/cpuinfo; then
     echo 'ARMv8 compatibility variants for add_checked and float_carry (no FlagM)'
     test "$(grep -Fxc '.long 0xd500401f' add_checked.s)" = 1
     test "$(grep -Fxc '.long 3122628290' float_carry.s)" = 2
+    # The exact MRS, EOR/BFI and MSR words are checked in model/tests/flags.
     # CFINV toggles NZCV bit 29. RMIF X22,#63,#2 replaces it with X22 bit 0.
-    sed 's/^\.long 0xd500401f$/mrs x16, nzcv; eor x16, x16, #0x20000000; msr nzcv, x16/' add_checked.s > "$work/add_checked.s"
-    sed 's/^\.long 3122628290$/mrs x16, nzcv; bfi x16, x22, #29, #1; msr nzcv, x16/' float_carry.s > "$work/float_carry.s"
+    sed 's/^\.long 0xd500401f$/.long 0xD53B4210, 0xD2630210, 0xD51B4210/' add_checked.s > "$work/add_checked.s"
+    sed 's/^\.long 3122628290$/.long 0xD53B4210, 0xB36302D0, 0xD51B4210/' float_carry.s > "$work/float_carry.s"
 fi
 for name in constants add_checked float_carry; do
     source=$name.s

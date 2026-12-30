@@ -1,0 +1,125 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The two FlagM substitutes in run-words.sh advance by three words and
+-- use X16 as a temporary. Compare their NZCV results with the originals.
+from Arm64.Decode use Instr, cfinv, decode, decode_more, mrs_nzcv, msr_nzcv, richer
+from Arm64.Execute use Machine, execute
+from Arm64.Richer use Bitwise, bfm, bitwise_constant, decode_richer, field, ror, set_flags
+from Arm64.RicherRuns use shifted
+from Arm64.State use reg
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌/◌, ◌^◌
+from native.Bool use eqb
+from std.Bool use Bool, false, true
+from std.Option use some
+from std.Path use ap, refl, ◌≡◌
+
+abbrev pub toggle : Instr
+toggle = richer (bitwise_constant true Bitwise.eor 0x20000000 16 16)
+
+abbrev pub insert : Instr
+insert = richer (field true bfm 35 0 16 22)
+
+abbrev pub replace : Instr
+replace = richer (set_flags 63 2 22)
+
+pub reads : decode 0xD53B4210 ≡ some (mrs_nzcv 16)
+unfolding decode decode_more
+reads = refl
+
+pub writes : decode 0xD51B4210 ≡ some (msr_nzcv 16)
+unfolding decode decode_more
+writes = refl
+
+pub eor_word : decode 0xD2630210 ≡ some toggle
+unfolding decode decode_more decode_richer
+eor_word = refl
+
+pub bfi_word : decode 0xB36302D0 ≡ some insert
+unfolding decode decode_more decode_richer
+bfi_word = refl
+
+pub rmif_word : decode 0xBA1F86C2 ≡ some replace
+unfolding decode decode_more decode_richer
+rmif_word = refl
+
+abbrev pub sequence : Instr → Machine → Machine
+sequence op s = execute (msr_nzcv 16) (execute op (execute (mrs_nzcv 16) s))
+
+abbrev pub flags : Machine → Bool × Bool × Bool × Bool
+flags s = (s.registers.n, s.registers.z, s.registers.c, s.registers.v)
+
+mod _ (s : Machine) where
+  abbrev initial : Bool → Bool → Bool → Bool → Machine
+  initial n z c v = record s { registers = record s.registers { n = n; z = z; c = c; v = v } }
+
+  abbrev round_trip : Machine → Machine
+  round_trip m = execute (msr_nzcv 16) (execute (mrs_nzcv 16) m)
+
+  inversion : (n z c v : Bool) →
+      (flags (sequence toggle (initial n z c v)) ≡ flags (execute cfinv (initial n z c v)))
+      × (flags (round_trip (initial n z c v)) ≡ flags (initial n z c v))
+  inversion false false false false = (refl, refl)
+  inversion false false false true = (refl, refl)
+  inversion false false true false = (refl, refl)
+  inversion false false true true = (refl, refl)
+  inversion false true false false = (refl, refl)
+  inversion false true false true = (refl, refl)
+  inversion false true true false = (refl, refl)
+  inversion false true true true = (refl, refl)
+  inversion true false false false = (refl, refl)
+  inversion true false false true = (refl, refl)
+  inversion true false true false = (refl, refl)
+  inversion true false true true = (refl, refl)
+  inversion true true false false = (refl, refl)
+  inversion true true false true = (refl, refl)
+  inversion true true true false = (refl, refl)
+  inversion true true true true = (refl, refl)
+
+  pub inverts : flags (sequence toggle s) ≡ flags (execute cfinv s)
+  inverts = (inversion s.registers.n s.registers.z s.registers.c s.registers.v).0
+
+  restored : flags (round_trip s) ≡ flags s
+  restored = (inversion s.registers.n s.registers.z s.registers.c s.registers.v).1
+
+  abbrev read : Machine
+  read = execute (mrs_nzcv 16) s
+
+  abbrev changed : Machine
+  changed = execute insert read
+
+  abbrev bit : Machine → ℕ → ℕ
+  bit m k = reg m.registers 16 / 2 ^ k % 2
+
+  same_n : bit changed 31 ≡ bit read 31
+  same_n = omega
+  same_z : bit changed 30 ≡ bit read 30
+  same_z = omega
+  same_v : bit changed 28 ≡ bit read 28
+  same_v = omega
+  same_c : bit changed 29 ≡ shifted ror 64 (reg s.registers 22) 63 / 2 % 2
+  same_c = omega
+
+  pub carry : (sequence insert s).registers.c ≡ (execute replace s).registers.c
+  carry = ap (λ n. eqb n 1) same_c
+
+  pub replaces : flags (sequence insert s) ≡ flags (execute replace s)
+  replaces =
+    let n : (sequence insert s).registers.n ≡ (round_trip s).registers.n = ap (λ n. eqb n 1) same_n in
+    let z : (sequence insert s).registers.z ≡ (round_trip s).registers.z = ap (λ n. eqb n 1) same_z in
+    let v : (sequence insert s).registers.v ≡ (round_trip s).registers.v = ap (λ n. eqb n 1) same_v in
+    grind_qf only (n, z, v, carry, restored)
+
+  -- The model permits an arbitrary initial register file and byte memory.
+  abbrev preserved : Machine → Type 0
+  preserved m =
+      (m.bytes ≡ s.bytes)
+      × (m.registers.sp ≡ s.registers.sp)
+      × (m.registers.q ≡ s.registers.q)
+      × (m.registers.pc ≡ (s.registers.pc + 12) % 2 ^ 64)
+      × ((r : ℕ) → eqb r 16 ≡ false → m.registers.x r ≡ s.registers.x r)
+
+  pub toggle_preserves : preserved (sequence toggle s)
+  toggle_preserves = (refl, refl, refl, omega, λ r h. grind_qf only h)
+
+  pub insert_preserves : preserved (sequence insert s)
+  insert_preserves = (refl, refl, refl, omega, λ r h. grind_qf only h)

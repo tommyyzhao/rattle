@@ -1,4 +1,5 @@
 -- SPDX-License-Identifier: Apache-2.0
+pub mod Portable
 
 -- The optimizer reads CF as the complement of the model's C. Check the
 -- word sequences for full flags with X0 as destination and X0, X1 as inputs.

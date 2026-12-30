@@ -30,3 +30,20 @@ largest unsigned word. The check compares both operations over all 81
 ordered pairs. For example, both 0 + 0 and 0 − 0 must leave NZCV equal
 to 0110 after the full sequence. Leaving out `CFINV` gives 0100 for
 the addition.
+
+## ARMv8 compatibility sequences
+
+[Portable.antt](src/Portable.antt) checks the exact replacement words
+used by [the Linux test runner](../../../tests/run-words.sh) when a CPU
+lacks FlagM. One sequence reads NZCV into X16, toggles bit 29 and writes
+NZCV back. The other inserts bit 0 of X22 there instead. For any starting
+machine, `inverts` and `replaces` show that the four resulting flags match
+CFINV and RMIF X22, #63, #2 respectively. The preservation lemmas cover
+memory, SP, vectors and every general register except X16, and show that
+the program counter advances by 12 bytes modulo 2^64.
+
+These are instruction-level results. A substitution still requires X16
+to be dead at the site and any affected relative references to be adjusted.
+The runner applies them only to specific fixtures. No theorem here checks
+the shell substitution, proves liveness, or transfers the whole-function
+theorem to a modified binary.

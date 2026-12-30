@@ -123,9 +123,16 @@ fn widen(code: &Code, p: &mut Places, pools: &[bool], upper: bool) -> bool
             continue;
         }
         if pool {
-            // The pool header lies at align16(p.len) - 16, strictly before p.len.
-            // In the upper layout, subtract this item's hypothetical 8-byte growth.
-            let by = p.len as i64 - start as i64 - if upper { 8 } else { 0 };
+            // As in relocate, the base is the last multiple of 16 strictly
+            // before the end. In the upper layout the prefix can still
+            // shrink, changing alignment. Bound the span by removing this
+            // item's 8 extra bytes and at least one word before the end.
+            let base = if upper {
+                p.len as i64 - 8 - 4
+            } else {
+                (p.len as i64 - 1) / 16 * 16
+            };
+            let by = base - start as i64;
             if by >= REACH {
                 p.sizes[k] = ItemSize {
                     len: 12,

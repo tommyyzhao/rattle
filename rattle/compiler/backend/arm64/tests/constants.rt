@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Check the optimizer's actual immediate and constant-pool encodings.
+use ids::Label;
+use image::Image;
+use machine::Reg;
+use o3_emit::encode::encode;
+use o3_emit::line::{Line, Referent};
+use o3_emit::relocate::relocate;
+use o3_graph::Graph;
+use x64::{Cond, Inst};
+use x64_asm::{Code, Item};
+use x64_assemble::places::Places;
+use x64_encode::Words;
+
+fn movn(d: u32, value: u64) -> u32 {
+    let mut w = Words::new();
+    w.constant(d, value);
+    assert!(!w.is_bad && w.len == 1);
+    let word = w.words[0];
+    assert!((word & 0xFFC0_001F) == (0x1280_0000 | d));
+    let shift = (word >> 21 & 1) * 16;
+    let imm = word >> 5 & 0xFFFF;
+    assert!((!(imm << shift)) as u64 == value);
+    word
+}
+
+fn immediates() {
+    // Include scratch registers used inside multi-word instructions.
+    for d in 0..31u32 {
+        for half in 0..65536u64 {
+            movn(d, 0xFFFF_0000 | half);
+            if half != 0xFFFF {
+                movn(d, (half << 16) | 0xFFFF);
+            }
+        }
+    }
+    // A nonzero upper word must survive even when both low halves match.
+    let mut w = Words::new();
+    w.constant(0, 0x0000_0001_FFFF_FFFF);
+    assert!(!w.is_bad && w.len > 0);
+    println!(".globl _wide\n_wide:");
+    for k in 0..w.len {
+        println!(".long {}", w.words[k]);
+    }
+    println!("ret");
+    println!(".globl _low\n_low:\n.long {}\nret", movn(0, 0xFFFF_1234));
+    println!(".globl _high\n_high:\n.long {}\nret", movn(0, 0x1234_FFFF));
+}
+
+const PAUSE: Line = Line::Item(Item::Inst { inst: Inst::Pause });
+const REACH: usize = 1 << 18; // words
+const CONSTANT: u64 = 0xFEDC_BA98_7654_3210;
+
+fn word(bytes: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+}
+
+#[unconfined]
+fn pool(name: &str, count: usize, index: usize, width: usize, branches: usize) {
+    let mut lines = vec![PAUSE; count];
+    lines[index] = Line::AddressOf(Reg { n: 7 }, Referent::Pool);
+    // The last address counts from its own PC even if the first one grew.
+    lines[count - 1] = Line::AddressOf(Reg { n: 3 }, Referent::Pool);
+    let mut codes: Vec<Code> = unsafe { Vec::one_zeroed() };
+    let mut layout: Vec<Code> = unsafe { Vec::one_zeroed() };
+    // Each widening pushes the previous branch out of reach. For one
+    // branch the pool reference starts the cascade. Eight hit MAX_ROUNDS.
+    layout[0].nlabels = branches;
+    for k in 0..branches {
+        let label = Label { id: k as u32 };
+        lines[k] = Line::Item(Item::Jcc { cond: Cond::E, to: label });
+        let target = if branches == 1 { REACH - 1 } else { REACH + 1 - branches + 3 * k };
+        lines[target] = Line::Item(Item::Here { label });
+    }
+    let mut places: Vec<Places> = unsafe { Vec::one_zeroed() };
+    let mut images: Vec<Image> = unsafe { Vec::one_zeroed() };
+    let encoded = encode(&lines, &Graph::new(), &layout[0], &mut codes[0],
+        &mut places[0], &mut images[0], u64::MAX).unwrap();
+    let at = (index + branches) * 4;
+    // Every expanded branch adds a word and every label takes none.
+    let len = (count - 1) * 4 + width;
+    assert!(encoded.ends[index] as usize == at + width, "{}: end {}", name, encoded.ends[index]);
+    assert!(encoded.bytes.len() == len && encoded.ends[count - 1] as usize == len);
+    let code = relocate(&lines, encoded, &[CONSTANT]).unwrap();
+    assert!(code.relocations().is_empty());
+    let bytes = code.bytes();
+    for k in 0..branches {
+        assert!(word(bytes, k * 8) == 0x5400_0041);
+        let jump = if branches == 1 { 0x1404_0001 } else { 0x1404_0000 };
+        assert!(word(bytes, k * 8 + 4) == jump);
+    }
+    let start = (len + 15) / 16 * 16;
+    assert!(bytes.len() == start + 8 && bytes[start..] == CONSTANT.to_le_bytes()[..]);
+    // Run the relocated words at arbitrary PCs and return their signed offsets.
+    println!(".globl _{}\n_{}:\nadr x0, .+4", name, name);
+    for i in 0..width / 4 {
+        println!(".long {}", word(bytes, at + 4 * i));
+    }
+    println!("sub x0, x7, x0\nret");
+    println!(".globl _{}_tail\n_{}_tail:\nadr x0, .+4", name, name);
+    println!(".long {}\nsub x0, x3, x0\nret", word(bytes, len - 4));
+}
+
+#[unconfined]
+fn main() {
+    immediates();
+    pool("small", 3, 1, 4, 0);
+    pool("far", REACH + 1, 0, 12, 0);
+    pool("offset", REACH + 5, 1, 12, 0);
+    pool("aligned", REACH, 0, 4, 0);
+    pool("last", REACH + 1, 1, 4, 0);
+    pool("branch", REACH + 6, 1, 12, 1);
+    pool("cascade", REACH + 16, 10, 4, 8);
+}

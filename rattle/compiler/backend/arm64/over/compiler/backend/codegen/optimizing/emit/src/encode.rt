@@ -51,16 +51,16 @@ pub fn encode(
     }
 
     let mut bytes: Vec<u8> = vec![0; (code.nitems + 1) * LONGEST_ITEM];
-    let mut pools: Vec<bool> = Vec::with_capacity(lines.len());
-    for position in 0..lines.len() {
-        let is_pool = matches!(lines[position], Line::AddressOf(_, Referent::Pool))
-            && matches!(
-                code.items[position],
-                Item::Inst {
-                    inst: Inst::LeaRip { .. }
-                }
-            );
-        pools.push(is_pool);
+    // Every possible layout fits in the buffer. Small functions never need
+    // a long pool reference, so avoid allocating and scanning a mask for them.
+    let mut pools: Vec<bool> = Vec::new();
+    if bytes.len() > 1 << 20 {
+        pools.reserve(lines.len());
+        for position in 0..lines.len() {
+            let is_pool = matches!(lines[position], Line::AddressOf(_, Referent::Pool))
+                && matches!(code.items[position], Item::Inst { inst: Inst::LeaRip { .. } });
+            pools.push(is_pool);
+        }
     }
     image.len = 0;
     let id = FnId { id: 0 };

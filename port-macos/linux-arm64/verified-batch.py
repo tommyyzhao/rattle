@@ -7,27 +7,37 @@ import re
 import runpy
 import tempfile
 
+import verified_call
 from host_id import compiler_id
 from verified import (CRATE, HERE, LEAVES, build, machine_modules, prepare, publish,
                       read_compact, word_candidate)
 
 
-def inputs(paths):
+def inputs(paths, reader):
     sources = {}
     for path in paths:
         if not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9-]*\.rt", path.name) or path.stem in sources:
             raise ValueError("expected distinct simple .rt filenames")
-        source = path.read_bytes()
-        prepare(source)
-        sources[path.stem] = source
+        sources[path.stem] = reader(path.read_bytes())
     if not sources:
         raise ValueError("no input programs")
     return sources
 
 
+def compact_input(source):
+    # Route only by the original source. Both parsers consume the entire
+    # declaration sequence before a compiler or candidate is consulted.
+    raw = re.sub(r"\A(?://[^\n]*\n)*", "", source.decode()).strip()
+    first = LEAVES["FUNCTION"].match(raw)
+    if first and raw[first.end():].strip():
+        helper, name, _, _, _, combined, _ = verified_call.parse(source)
+        return source, combined, (name, helper)
+    return source, prepare(source), None
+
+
 def compact_batch(checker, kit, paths, destination, *, replay=False):
     """Validate the final ELFs in one checker process, without the Rattle proof host."""
-    sources = inputs(paths)
+    sources = inputs(paths, compact_input)
     if replay:
         if destination.is_symlink() or {p.name for p in destination.iterdir()} != sources.keys():
             raise ValueError("unexpected compact batch contents")
@@ -37,19 +47,21 @@ def compact_batch(checker, kit, paths, destination, *, replay=False):
         work = Path(tmp).resolve()
         modules = {}
         pending = {}
-        for i, (name, source) in enumerate(sources.items()):
+        for i, (name, (source, combined, call)) in enumerate(sources.items()):
             if replay:
-                files = read_compact(source, destination / name)
+                files = (verified_call.read_bundle(source, destination / name, compact=True)
+                         if call else read_compact(source, destination / name))
             else:
                 case = work / str(i)
                 case.mkdir()
                 path = case / f"{CRATE}.rt"
-                combined = prepare(source)
                 path.write_bytes(combined)
                 candidate = case / "candidate"
-                files = word_candidate(kit, path, candidate, source, combined)
+                files = (verified_call.call_candidate(kit, path, candidate, source, *call)
+                         if call else word_candidate(kit, path, candidate, source, combined))
                 pending[name] = ({k: files[k] for k in ("program", "function.rt")}, candidate)
-            modules.update(machine_modules(files, exact=True, prefix=f"Case{i}"))
+            modules.update(verified_call.machine_modules(files, prefix=f"Case{i}") if call
+                           else machine_modules(files, exact=True, prefix=f"Case{i}"))
         LEAVES["check_modules"](checker, modules)
         if not replay:
             # Publish immutable snapshots only after the entire batch passes.
@@ -66,7 +78,11 @@ def compact_batch(checker, kit, paths, destination, *, replay=False):
 def batch(checker, kit, paths, destination, *, native_link=False):
     if destination.exists() or destination.is_symlink():
         raise ValueError("choose a new output directory")
-    sources = inputs(paths)
+    def leaf(source):
+        prepare(source)
+        return source
+
+    sources = inputs(paths, leaf)
     compiler = (kit / "rattle-host").resolve()
     identity = compiler_id(compiler)
     with tempfile.TemporaryDirectory(dir=destination.parent) as tmp:

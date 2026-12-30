@@ -4,7 +4,7 @@
 
 from Arm64.Decode use
     Index, Instr, Logic, ShiftBy, Size, adcs, add, adds, adr, and, ands, arithmetic, asrv, bfm, bits16, bits32,
-    bits64, bits8, br, branch, branch_if, casal, cfinv, addv_8b, branch_nonzero, ccmp, cnt_8b, sub_immediate, clz, cmeq_2d, csel, csinc, dup_2d, eor, extr, fcmp, fcvt, fcvtzs, fmadd,
+    bits64, bits8, br, branch, branch_if, casal, cfinv, addv_8b, branch_nonzero, branch_zero, lsr_immediate, pair_post, copy_sp, add_sp_index, ccmp, cnt_8b, sub_immediate, clz, cmeq_2d, csel, csinc, dup_2d, eor, extr, fcmp, fcvt, fcvtzs, fmadd,
     fmov_from_d, fmov_from_s, fmov_to_d, ldaddal, ldr, ldrsw_literal, ldur_q, logic, lslv, lsrv, madd, movk,
     movz, mrs_nzcv, msr_nzcv, msub, orr, post, rbit, rorv, sbcs, sbfm, scvtf, sdiv, shift_by, single, str, stur_q, sub, subs, sum, swpal, ubfm,
     udiv, umov_d, umulh, unscaled, richer
@@ -223,7 +223,13 @@ set_registers (dup_2d d n) _ s =
 set_registers (umov_d d n half) _ s = with_reg d (vector s n / 2 ^ (64 * half) % 2 ^ 64) s
 set_registers (cnt_8b d n) _ s = with_vector d (ones_by_byte 8 (vector s n)) s
 set_registers (addv_8b d n) _ s = with_vector d (sum_bytes 8 (vector s n) % 256) s
+set_registers (pair_post t u n) bytes s =
+    let p = reg s n in
+    with_reg n (wrap (p + 16)) (with_reg u (load 8 (wrap (p + 8)) bytes) (with_reg t (load 8 p bytes) s))
+set_registers (copy_sp d) _ s = with_reg d (base s 31) s
+set_registers (add_sp_index d m) _ s = with_reg d (wrap (base s 31 + 8 * reg s m)) s
 set_registers (sub_immediate d n imm12) _ s = with_reg d (wrap (total (reg s n) (invert imm12) 1)) s
+set_registers (lsr_immediate d n immr) _ s = with_reg d (reg s n / 2 ^ immr) s
 set_registers (ccmp n m condition nzcv) _ s =
     let bit = λ (place : ℕ). eqb (nzcv / 2 ^ place % 2) 1 in
     cond (holds condition s) (with_flags (reg s n) (invert (reg s m)) 1 s)
@@ -279,6 +285,8 @@ abbrev pub next_pc : Instr → Registers → ℕ
 next_pc (branch imm26) s = wrap (s.pc + signed 28 (4 * imm26))
 next_pc (branch_if condition imm19) s =
     cond (holds condition s) (wrap (s.pc + signed 21 (4 * imm19))) (wrap (s.pc + 4))
+next_pc (branch_zero t imm19) s =
+    cond (eqb (reg s t) 0) (wrap (s.pc + signed 21 (4 * imm19))) (wrap (s.pc + 4))
 next_pc (branch_nonzero t imm19) s =
     cond (eqb (reg s t) 0) (wrap (s.pc + 4)) (wrap (s.pc + signed 21 (4 * imm19)))
 next_pc (br n) s = reg s n
@@ -312,6 +320,7 @@ pub data Access : Type 0 where
   updates : (address size : ℕ) → Access  -- a read and a write in one
 
 abbrev pub access_of : Instr → Registers → Option Access
+access_of (pair_post _ _ n) s = some (reads (reg s n) 16)
 access_of (ldr size index _ n imm9) s =
     some (reads (access_address index n imm9 s) (byte_count size))
 access_of (str size index _ n imm9) s =

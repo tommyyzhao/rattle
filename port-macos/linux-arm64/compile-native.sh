@@ -6,13 +6,18 @@ mode=baseline
 entry=()
 case ${1:-} in
     --release|--separate|--mixed|--strict) mode=$1; shift ;;
+    --word-call)
+        [[ $# == 5 && $2 =~ ^[a-z][a-z0-9_]*$ && $3 =~ ^[a-z][a-z0-9_]*$ ]] || { echo "expected --word-call CALLER HELPER FILE.rt OUTPUT" >&2; exit 2; }
+        mode=--strict
+        entry=(--word-entry "$2,$3")
+        shift 3 ;;
     --word-entry)
         [[ $# == 4 && $2 =~ ^[a-z][a-z0-9_]*$ ]] || { echo "expected --word-entry NAME FILE.rt OUTPUT" >&2; exit 2; }
         mode=--strict
         entry=(--word-entry "$2")
         shift 2 ;;
 esac
-if [[ $# != 2 ]]; then echo "usage: $0 [--release|--separate|--mixed|--strict|--word-entry NAME] FILE.rt OUTPUT" >&2; exit 2; fi
+if [[ $# != 2 ]]; then echo "usage: $0 [--release|--separate|--mixed|--strict|--word-entry NAME|--word-call CALLER HELPER] FILE.rt OUTPUT" >&2; exit 2; fi
 # Keep the common absolute-path invocation free of dirname/realpath forks.
 here=${0%/*}
 if [[ $here == "$0" ]]; then here=.; fi

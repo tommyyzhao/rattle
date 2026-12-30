@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 """Check freestanding ELF structure and selected A64 templates in the linked bytes."""
+from hashlib import sha256
 from pathlib import Path
 import struct
 import sys
@@ -132,6 +133,16 @@ def symbols(elf, wanted, *, prefix=None, max_bytes=256):
     if prefix is None and found.keys() != wanted.keys():
         raise ValueError(f"missing symbols: {wanted.keys()-found.keys()}")
     return found
+
+
+def overflow_address(elf):
+    """Identify the Linux ARM64 reporter, including its two inline messages."""
+    pc, body = symbols(elf, {b"_overflow": None}, max_bytes=512)[b"_overflow"]
+    # Relocation-free .text from overflow.S. Check independently of the
+    # compiler so an inherited x86 reporter fails even if its B resolves.
+    if sha256(words(*body)).hexdigest() != "cfd5ce456e7a590fb0807feb601edd0f0cc7467d776ec4ec56b321c600138f3a":
+        raise ValueError("unexpected ARM64 overflow handler")
+    return pc
 
 
 def verify(path, reference=False):

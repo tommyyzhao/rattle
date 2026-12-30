@@ -5,6 +5,7 @@ from collections import Counter
 from pathlib import Path
 import runpy
 import shutil
+import subprocess
 from tempfile import TemporaryDirectory
 import threading
 from unittest.mock import patch
@@ -12,7 +13,7 @@ from unittest.mock import patch
 import bootstrap
 
 
-def test_compiler_objects(serial, jobs):
+def test_compiler_objects(serial, jobs, targets):
     manifest = bootstrap.crates()
     library = set(bootstrap.LIBRARY.split(","))
 
@@ -26,7 +27,7 @@ def test_compiler_objects(serial, jobs):
                     todo.append(dep)
         return needed
 
-    selected = closure(bootstrap.FOUNDATIONS)
+    selected = closure(targets)
     with TemporaryDirectory() as directory:
         stage = Path(directory)
         original = [stage / p.name for p in serial if p.stem != "front"]
@@ -41,6 +42,10 @@ def test_compiler_objects(serial, jobs):
             if name not in selected or name in optimized:
                 raise AssertionError(f"unexpected or duplicate operation on {name}")
             if mode == "bodies":
+                if name == "table_listings" and Path(args[-1]) != Path("../port-macos/seed/generated") / manifest[name][0]:
+                    raise AssertionError("generated table source missing or checkout path leaked")
+                if ("--lossy-casts" in args) != (name in {"x64_encode", "vector", "simplify"}):
+                    raise AssertionError(f"wrong MIR cast policy for {name}")
                 if name in bodies or args[index] != support / f"{name}.rtb":
                     raise AssertionError(f"wrong bodies for {name}")
                 bodies[name] = args[index]
@@ -60,20 +65,57 @@ def test_compiler_objects(serial, jobs):
 
         with patch.object(bootstrap, "run", record), patch.object(
                 bootstrap, "native_root", side_effect=lambda name, root, roots: root):
-            objects = bootstrap.compiler_objects("seed", stage, None, original, jobs)
+            objects = bootstrap.compiler_objects("seed", stage, stage / "roots", original, jobs, targets=targets)
         if optimized != selected or objects != [support / p.name if p.stem in selected else p for p in original]:
             raise AssertionError("wrong compiler link inputs")
         with patch.object(bootstrap, "run", side_effect=RuntimeError("O3 failed")):
             other = stage / "failure"
             other.mkdir()
             try:
-                bootstrap.compiler_objects("seed", other, None, original, jobs)
+                bootstrap.compiler_objects("seed", other, None, original, jobs, targets=targets)
             except RuntimeError as error:
                 if str(error) != "O3 failed":
                     raise
             else:
                 raise AssertionError("silently used a baseline object after O3 failed")
         print(f"{len(selected)} optimized dependencies, exact MIR closure and failure propagation checked")
+
+
+def test_reuse_library():
+    reuse = runpy.run_path(str(bootstrap.HERE / "install-cli.py"))["reuse_library"]
+    with TemporaryDirectory() as directory:
+        kit = Path(directory) / "kit"
+        (kit / "mir").mkdir(parents=True)
+        source = Path(directory) / "prior"
+        folder = source / "optimized"
+        folder.mkdir(parents=True)
+        names = bootstrap.LIBRARY.split(",")
+        for base, paths, manifest in (
+                (kit, ["front", *(f"mir/{name}.rtb" for name in names)], "inputs"),
+                (folder, [f"./{name}.object" for name in sorted(names)], "objects")):
+            for name in paths:
+                (base / name).write_text(name)
+            (folder / manifest).write_bytes(subprocess.check_output(["sha256sum", *paths], cwd=base))
+        reuse(kit, source)
+        dest = kit / "optimized"
+        for file in folder.iterdir():
+            if (dest / file.name).read_bytes() != file.read_bytes():
+                raise AssertionError("reused file differs")
+        shutil.rmtree(dest)
+        for path in [kit / "front", kit / "mir/std.rtb", folder / "core.object",
+                     folder / "inputs", folder / "objects"]:
+            original = path.read_bytes()
+            path.write_bytes(original.splitlines(keepends=True)[0] if path.name in {"inputs", "objects"}
+                             else bytes([original[0] ^ 1]) + original[1:])
+            try:
+                reuse(kit, source)
+            except ValueError as error:
+                if "mismatch" not in str(error):
+                    raise
+            else:
+                raise AssertionError(f"accepted changed {path.name}")
+            path.write_bytes(original)
+            shutil.rmtree(dest)
 
 
 def test_comparison():
@@ -178,8 +220,11 @@ def main():
     if serial != order(3) or serial[-1].stem != "rattle":
         raise AssertionError("different link order")
     test_comparison()
-    test_compiler_objects(serial, 1)
-    test_compiler_objects(serial, 3)
+    test_reuse_library()
+    for targets in (bootstrap.FOUNDATIONS, bootstrap.BACKEND):
+        test_compiler_objects(serial, 1, targets)
+        test_compiler_objects(serial, 3, targets)
+    test_compiler_objects(serial, 3, ("table_listings", "x64_encode", "vector", "simplify"))
     print(f"{len(serial)} crates, identical link order, dependency and failure checks passed")
 
 

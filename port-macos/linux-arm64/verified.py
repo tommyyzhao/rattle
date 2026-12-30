@@ -109,14 +109,18 @@ observed s payload =
     return modules
 
 
-def read_compact(source, directory):
+def compact_image(source, directory):
     if directory.is_symlink() or {p.name for p in directory.iterdir()} != {"function.rt", "program"}:
         raise ValueError("unexpected compact bundle contents")
     if any(p.is_symlink() or not p.is_file() for p in directory.iterdir()):
         raise ValueError("expected regular files")
     if (directory / "function.rt").read_bytes() != source:
         raise ValueError("function.rt differs from supplied source")
-    return derive(source, (directory / "program").read_bytes(), exact=True, compact=True)
+    return (directory / "program").read_bytes()
+
+
+def read_compact(source, directory):
+    return derive(source, compact_image(source, directory), exact=True, compact=True)
 
 
 def verify(checker, source, directory, *, exact=False, compact=False):

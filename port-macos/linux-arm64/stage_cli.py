@@ -113,7 +113,7 @@ def stage(root):
                 self.word_entry = Some(value);
             }
             "--image" => self.image = Some(value),""")
-    change(options, "  --image FILE", """  --word-entry NAME         emit an unchecked two-u64 ELF as data for independent validation
+    change(options, "  --image FILE", """  --word-entry NAME[,HELPER] emit an unchecked two-u64 ELF as data for independent validation
   --image FILE""")
     change(options, "        arguments.check_image()?;", """        arguments.check_image()?;
         if arguments.word_entry.is_some() && (!matches!(arguments.step, Step::Build)

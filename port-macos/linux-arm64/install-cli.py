@@ -19,7 +19,26 @@ exec "$here/rattle-host" "$@"
 """
 
 
-def install(stage, library, output, optimize=False, llvm=False, standalone=False):
+def reuse_library(kit, source):
+    """Import a trusted standalone kit's application objects after a fixed-point rebuild."""
+    names = LIBRARY.split(",")
+    target = kit / "optimized"
+    target.mkdir()
+    # Validate copies in the still-private destination. A manifest with
+    # a missing line or a path outside the known set cannot select inputs.
+    for name in ("inputs", "objects", *(name + ".object" for name in names)):
+        path = source / "optimized" / name
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"expected a regular optimized library file: {name}")
+        shutil.copyfile(path, target / name)
+    inputs = ["front", *(f"mir/{name}.rtb" for name in names)]
+    objects = [f"./{name}.object" for name in sorted(names)]
+    for base, files, manifest in ((kit, inputs, "inputs"), (target, objects, "objects")):
+        if subprocess.check_output(["sha256sum", *files], cwd=base) != (target / manifest).read_bytes():
+            raise ValueError(f"optimized library {manifest} mismatch")
+
+
+def install(stage, library, output, optimize=False, llvm=False, standalone=False, *, reuse=None):
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         kit = Path(tmp) / "cli"
         kit.mkdir()
@@ -67,8 +86,11 @@ def install(stage, library, output, optimize=False, llvm=False, standalone=False
                     shutil.copyfile(path, dest)
         if subprocess.check_output([kit / "rattle", "--print", "target-list"]) != b"aarch64-linux\n":
             raise ValueError("expected a Linux ARM64 compiler")
-        if optimize:
+        if reuse is not None:
+            reuse_library(kit, reuse)
+        elif optimize:
             subprocess.run([kit / "prepare-library.sh", kit], check=True)
+        if optimize or reuse is not None:
             for name in LIBRARY.split(","):
                 (kit / f"{name}.rts").symlink_to(f"optimized/{name}.object")
         kit.rename(output)
@@ -79,8 +101,11 @@ if __name__ == "__main__":
     parser.add_argument("stage", type=Path, help="cli-build.py output")
     parser.add_argument("library", type=Path, help="matching library objects, interfaces and mir/ directory")
     parser.add_argument("destination", type=Path)
-    parser.add_argument("--optimize", action="store_true",
-                        help="precompile seven optimized library objects for separate builds")
+    library_modes = parser.add_mutually_exclusive_group()
+    library_modes.add_argument("--optimize", action="store_true",
+                               help="precompile seven optimized library objects for separate builds")
+    library_modes.add_argument("--reuse-optimized", type=Path, metavar="KIT",
+                               help="copy matching prepared application objects from a trusted standalone kit")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--standalone", action="store_true",
                        help="install the guarded compiler without a proof host")
@@ -89,4 +114,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.destination.exists() or args.destination.is_symlink():
         parser.error("choose a new destination")
-    install(args.stage.resolve(), args.library.resolve(), args.destination.resolve(), args.optimize, args.llvm, args.standalone)
+    if args.reuse_optimized and not args.standalone:
+        parser.error("--reuse-optimized requires --standalone")
+    install(args.stage.resolve(), args.library.resolve(), args.destination.resolve(), args.optimize,
+            args.llvm, args.standalone, reuse=args.reuse_optimized)

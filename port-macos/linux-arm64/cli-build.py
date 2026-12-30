@@ -12,7 +12,7 @@ import tempfile
 import time
 
 from standalone import validate
-from bootstrap import HERE, TREE, LIBRARY, build_crates, compiler_objects, run
+from bootstrap import BACKEND, FOUNDATIONS, HERE, TREE, LIBRARY, build_crates, compiler_objects, run
 
 
 def build(seed, work, bootstrap, jobs):
@@ -107,7 +107,8 @@ def compare(a, b, optimize=False, foundations=False, compact=False):
 
 
 def rebuild(seed, host, out, generations, bootstrap, library_bodies, optimize=False, jobs=1,
-            foundations=False, compact=False):
+            foundations=False, compact=False, *, backend=False):
+    foundations = foundations or backend
     shims = HERE / "shims.txt"
     if host is None:
         validate(seed.read_bytes(), shims.read_bytes())
@@ -127,7 +128,8 @@ def rebuild(seed, host, out, generations, bootstrap, library_bodies, optimize=Fa
             shutil.copy(shims, stage)
             if foundations:
                 runpy.run_path(str(HERE / "native-build.py"))["library_bodies"](seed, stage)
-                inputs = compiler_objects(seed, stage, stage / "roots", objects, jobs)
+                inputs = compiler_objects(seed, stage, stage / "roots", objects, jobs,
+                                          targets=BACKEND if backend else FOUNDATIONS)
                 image.rename(stage / "baseline.elf")
                 run(seed, "link", "--target", "aarch64-linux", "--library-crates", LIBRARY,
                     "--unproved", "--crate-name", "rattle", "--image", shims,
@@ -172,6 +174,8 @@ if __name__ == "__main__":
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--optimize-compiler", action="store_true",
                        help="use an O3-capable CLI seed for the library and shared compiler crates")
+    modes.add_argument("--optimize-backend", action="store_true",
+                       help="also optimize MIR, backend and linker dependencies")
     modes.add_argument("--optimize-library", action="store_true",
                         help="relink each CLI with an optimized standard library and compare both images")
     parser.add_argument("-j", "--jobs", type=int, default=1,
@@ -181,12 +185,12 @@ if __name__ == "__main__":
         parser.error("supply a host directory or use --standalone")
     if args.standalone and (args.bootstrap or args.optimize_library):
         parser.error("standalone mode requires a direct CLI seed and supports --optimize-compiler")
-    if args.bootstrap and args.optimize_compiler:
-        parser.error("--optimize-compiler needs a CLI seed with AnTT image linking")
+    if args.bootstrap and (args.optimize_compiler or args.optimize_backend):
+        parser.error("compiler optimization needs a CLI seed with AnTT image linking")
     if args.jobs < 1:
         parser.error("--jobs must be positive")
     if args.generations < 1 or args.destination.exists() or args.destination.is_symlink():
         parser.error("choose a positive generation count and an unused destination")
     rebuild(args.seed.resolve(), args.host.resolve() if args.host else None, args.destination.resolve(),
             args.generations, args.bootstrap, args.library_bodies, args.optimize_library, args.jobs,
-            args.optimize_compiler, args.compact)
+            args.optimize_compiler, args.compact, backend=args.optimize_backend)

@@ -422,7 +422,8 @@ python3 -Es "$l/verified-batch.py" --check-compact \
 python3 -Es "$l/test-compact-batch.py" direct-cli
 ```
 
-Each input needs a distinct simple filename and one canonical function.
+Each input needs a distinct simple filename. It may contain one canonical
+function or the pair of declarations described under helper calls.
 The output directory appears only when all programs pass and their
 candidate bytes still match. Replay takes the original sources separately,
 requires exactly the requested set of outputs and runs no compiler or
@@ -454,11 +455,35 @@ theorem conditional on the instruction fetches along that path.
 For a guarded compiler the route theorem includes both branch outcomes.
 A live X27 skips the refusal path and reaches the load with unchanged
 registers apart from PC. With X27 zero, execution instead requests Linux
-`exit_group(125)` at SVC and the next instruction is BRK. A separate
-one-iteration theorem checks the post-indexed environment load, pointer
-advance and loop branch. A terminating zero leaves X27 zero. The checker
-matches these instructions to the ELF and rejects edits to either scan
-word, each guard word, the slot, branch register, relocation or table order.
+`exit_group(125)` at SVC and the next instruction is BRK.
+
+The standalone startup check matches 20 instruction words at the entry
+point. AnTT checks each block using the corresponding words as fetch
+premises. The initial stack load and address calculation put the start
+of the environment at SP + 8 × argc + 16. Each environment iteration
+advances the pointer by eight bytes. A terminating zero leaves X27 zero.
+An auxiliary vector iteration reads two words and advances by 16 bytes.
+The tag and size comparisons distinguish AT_NULL, AT_PAGESZ and other
+tags. The supported page sizes are 4096 and 16384. The error block
+requests `exit_group(126)`. On the success path the final three words
+copy SP into X4, form the syscall address in X28 and branch to the
+runtime without changing X27. Tests also change the ADR destination to
+X27 and ask the checker to reject the resulting clobber directly.
+
+The model assumes ordinary, aligned, mapped, non-wrapping stack memory.
+The proofs cover basic blocks and individual loop iterations. Termination,
+composition over an arbitrary startup stack and the syscall implementation
+are outside these results.
+
+The ARM64 `_overflow` reporter replaces the inherited x86 bytes in the
+ordinary Linux runtime. `verify-overflow.py` checks its 15 AnTT declarations
+directly from the linked ELF bytes: all five unsigned range checks
+(`x4`, `x0`, `x1`, `x2`, `x10`), the `brk #1; udf #0` trap block, both
+`main` and `<unknown>` diagnostic branches on `x14`, the `SYS_write` request
+(`x0 = 2`, `x8 = 64`, `svc #0`), the unconditional branch back to the trap,
+and both embedded message strings. Run it with `--test` to check all ten
+negative controls, and run `test-overflow.py` on Linux ARM64 to exercise a
+real stack overflow in both `--mixed` and `--strict` builds.
 With the `--source` checker package and a standalone kit, also run
 
 ```sh
@@ -480,7 +505,7 @@ the pinned interface and reachable set.
 ### Check an optimized helper call
 
 The separate two-function path validates a direct BL from a caller into
-a non-inlined arithmetic helper. It retains the original PC-relative
+a non-inlined arithmetic helper. The full bundle retains the original PC-relative
 distance and both return sequences from the linked ARM64 code. Run
 these commands with a source-enabled checker and a matching strict kit.
 
@@ -493,14 +518,40 @@ python3 -Es "$l/equivalent.py" --left-call "$l/nested.rt" nested "$l/affine.rt" 
 python3 -Es "$l/test-call.py" rattle-linux-cli
 ```
 
-Use the exact spelling in `nested.rt`. The helper uses the wrapping
-arithmetic grammar. The caller applies `.wrapping_add` to the helper's
-result with `a`, `b` or a decimal operand. The two contracts must be
-arithmetic equations. Inlining, an unsupported frame shape, a backward
-call or an out-of-range helper can all prevent validation. The Python
-packager constructs this executable from both linked symbols, with traps
-in the alignment gap. The compiler's direct word linker accepts only
-relocation-free leaves.
+Use the exact spelling in `nested.rt` or `scaled.rt`. The caller starts
+with `helper(a, b)` and applies wrapping addition, subtraction or
+multiplication with `a`, `b` or a decimal u64. The helper and caller
+together may have up to 16 wrapping operations. The two contracts must
+be supported arithmetic equations. For a chain, AnTT renders the source
+and evaluates each intermediate result from the same sequence of operations.
+Inlining, an unsupported frame shape, a backward call or an out-of-range
+helper can prevent validation. In full bundles the Python packager uses
+both ordinary linked symbols and puts traps in the alignment gap.
+
+With a compiler that supports `--word-call`, use the compact path to have
+Rattle itself link the entire image. It requires a local caller with one
+direct call to the named leaf and one final overflow jump. The leaf must
+return and have no relocations. The linker packs both functions together,
+rebases BL and traps the overflow edge. Each function is at most 256 bytes.
+The candidate remains non-executable until checked.
+
+```sh
+k=call-cli
+python3 -Es "$l/verified_call.py" build --compact --check-pie --kit "$k" \
+  "$l/scaled.rt" scaled
+python3 -Es "$l/verified_call.py" check --compact "$l/scaled.rt" scaled
+python3 -Es "$l/verified-batch.py" --compact-machine --kit "$k" \
+  mixed "$l/nested.rt" "$l/affine.rt" "$l/scaled.rt"
+python3 -Es "$l/equivalent.py" --left-call --left-compact --right-compact \
+  "$l/nested.rt" mixed/nested "$l/affine.rt" mixed/affine
+python3 -Es "$l/test-native-call.py" "$k"
+```
+
+The optional `--check-pie` builds an ordinary optimized executable too,
+checks its call destination and compares both functions, allowing only
+the two relocation changes above. Replay proves the compact ELF from
+the two delivered files and the original source. It does not attest
+that an ordinary build was previously compared.
 
 AnTT checks both declarations against the supplied bytes, both contracts,
 uniqueness of the caller's result, the full ELF and the decoded write.

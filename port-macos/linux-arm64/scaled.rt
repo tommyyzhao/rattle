@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: Apache-2.0
+#[inline(never)]
+pub fn sum(a: u64, b: u64) -> u64
+    ensures value { result ≡ (a + b) % 2 ^ 64 }
+{
+    a.wrapping_add(b)
+}
+
+#[inline(never)]
+pub fn scaled(a: u64, b: u64) -> u64
+    ensures value { result ≡ (a * b) % 2 ^ 64 }
+{
+    sum(a, b).wrapping_sub(b).wrapping_mul(b)
+}

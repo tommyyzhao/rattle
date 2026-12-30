@@ -5,11 +5,12 @@ import argparse
 from hashlib import sha256
 from pathlib import Path
 
-from verified import HERE, IMAGES, LEAVES, prepare, read_bundle
+from verified import HERE, IMAGES, LEAVES, prepare, read_bundle, read_compact
 import write_image
 
 
-def compare(checker, left, right, *, left_call=False, right_call=False):
+def compare(checker, left, right, *, left_call=False, right_call=False,
+            left_compact=False, right_compact=False):
     modules = {}
     terms = []
     writes = []
@@ -19,17 +20,18 @@ def compare(checker, left, right, *, left_call=False, right_call=False):
     stamps = []
     if left_call or right_call:
         import verified_call
-        imports += "from IntegerFlags.Call use invoke\n"
+        imports += "from IntegerFlags.Call use invoke, compose, returned_value, then_add, then_sub, then_mul\n"
     fields = []
-    for prefix, initial, (source, directory), nested in (
-            ("Left", "s", left, left_call), ("Right", "other", right, right_call)):
+    for prefix, initial, (source, directory), nested, compact in (
+            ("Left", "s", left, left_call, left_compact),
+            ("Right", "other", right, right_call, right_compact)):
         if nested:
-            files = verified_call.read_bundle(source, directory)
+            files = verified_call.read_bundle(source, directory, compact=compact)
             term, intro, pc = verified_call.trace_of(files, initial)
             theorem = "nested"
             fields.append((3, 11, 12))
         else:
-            files = read_bundle(source, directory, exact=True)
+            files = read_compact(source, directory) if compact else read_bundle(source, directory, exact=True)
             (name, term), = LEAVES["functions"](prepare(source).decode()).items()
             _, intro, pc = write_image.execution(files["program"], IMAGES["HEADER"], IMAGES["ENTRY"],
                                                  term, True, initial)
@@ -46,14 +48,14 @@ def compare(checker, left, right, *, left_call=False, right_call=False):
         buffers.append(f"({intro}\n    window u.bytes)")
         # Different declarations can produce identical standalone programs.
         # Identify both inputs as well as the executable in the report.
-        for filename in ("function.rt", "linked.elf", "program"):
+        for filename in ("function.rt", "program") if compact else ("function.rt", "linked.elf", "program"):
             stamps.append(f"-- {prefix} {filename} SHA256 {sha256(files[filename]).hexdigest()}")
 
     # The two theorem layouts have different projections. The kernel checks
     # both concrete writes and uses the right contract to prove uniqueness
     # on the left. A coincidental match on samples cannot suffice.
     (lw, _, unique), (rw, claim, _) = fields
-    extra = " value invoke Arm64.RicherRuns.load_bytes Arm64.RicherRuns.stored" if left_call or right_call else ""
+    extra = " value invoke compose Arm64.RicherRuns.load_bytes Arm64.RicherRuns.stored" if left_call or right_call else ""
     module = LEAVES["with_literals"](imports, terms) + "\n".join(stamps) + f"""
 
 pub agreement : (s other : Machine) (payload : Bytes) →
@@ -83,7 +85,10 @@ if __name__ == "__main__":
     parser.add_argument("--checker", type=Path, default=HERE.parents[1] / "antt-linux")
     parser.add_argument("--left-call", action="store_true", help="left bundle contains a helper call")
     parser.add_argument("--right-call", action="store_true", help="right bundle contains a helper call")
+    parser.add_argument("--left-compact", action="store_true", help="read a compact source and ELF on the left")
+    parser.add_argument("--right-compact", action="store_true", help="read a compact source and ELF on the right")
     args = parser.parse_args()
     proof = compare(args.checker.resolve(), (args.left_source.read_bytes(), args.left_directory),
-                    (args.right_source.read_bytes(), args.right_directory), left_call=args.left_call, right_call=args.right_call)
+                    (args.right_source.read_bytes(), args.right_directory), left_call=args.left_call, right_call=args.right_call,
+                    left_compact=args.left_compact, right_compact=args.right_compact)
     print("proved write agreement", sha256(proof.encode()).hexdigest())

@@ -50,7 +50,10 @@ symlinks and node_modules. For a single file with dependencies, use
 generates an object in memory and skips linking. A failed build keeps
 the previous output intact. Always check the command's exit status.
 The run command forwards the program's exit status, stdout and stderr.
-It buffers both streams and reads stdin only with `--stdin`.
+It buffers both streams and reads stdin only with `--stdin`. A guest
+panic reports the source location and exits with status 132, the shell
+status for the illegal instruction used by this runtime. The worker
+remains available for the next request.
 
 ### Node and TypeScript
 
@@ -261,6 +264,19 @@ requests. On Pixel, `rattle-wasm-prod-worker2` passed strict TypeScript
 5.9.3 checking, worker cancellation and restart tests, and the typed
 two-file example. These timings describe one run of the session
 implementation before adding floating-point support.
+
+The updated VM passed the scalar instruction and trap checks in
+`rattle-wasm-prod-unit1`. The same compiler built [floats.rt](floats.rt)
+for both runtimes. All 74 cases matched native ARM64 byte for byte in
+`rattle-wasm-prod-float-native1`, including two cancellation cases with
+independent known answers. In `rattle-wasm-prod-cache1` the unchanged CLI
+run took 1.15 seconds on Pixel after an 86.7 second cold run. A truncated
+cache entry caused a rebuild, a change to a module affected the output,
+and an invalid edit produced a diagnostic. `rattle-wasm-prod-self1` checked
+13 runs and one type error on Pixel. The sample compiled as main.rt had
+SHA-256 `77b6a13271ea7c865583dd70e23794133c727f96f088099f772882c00d3707d0`.
+The panic reporting correction was tested with missing and malformed
+arguments followed by a valid invocation in `rattle-wasm-prod-error3`.
 
 ## Initial Vibe end-to-end check, 2026-12-30
 

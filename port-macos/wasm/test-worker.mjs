@@ -24,6 +24,13 @@ test('a cancelled or timed-out job releases its worker',async t=>{
   const {code,stdout} = await worker.run(app,{args:['10']});
   assert.equal(code,0);
   assert.equal(stdout.toString(),'sum(10) = 88\n');
+  const panic = await worker.run(app,{args:['invalid']});
+  assert.equal(panic.code,132);
+  assert.match(panic.stderr.toString(),/panic|unwrap/);
+  const missing = await worker.run(app);
+  assert.equal(missing.code,132);
+  assert.match(missing.stderr.toString(),/Option::unwrap/);
+  assert.equal((await worker.run(app,{args:['10']})).code,0);
   await worker.close();
   await assert.rejects(worker.run(app),/closed/);
 });

@@ -57,6 +57,14 @@ export function execute(vm, image, argv, files = new Map(), input = Buffer.alloc
     },
     fault: (pc, i, detail) => {
       if (i === -1) throw Error('guest instruction budget exceeded at '+hex(pc>>>0));
+      // The Rattle assembler emits UDF #0 for Ud2. A panic writes its
+      // diagnostic first, then ends with SIGILL. Keep both streams and
+      // expose the shell status, including for previously built programs.
+      const at = pc >>> 0;
+      if (i === 0 && at >= BASE && at+4 <= BASE+fileEnd && mem.readUInt32LE(at) === 0) {
+        exit.code = 132;
+        throw exit;
+      }
       if ((i >>> 0) === 0x49fb894d)
         throw Error('guest reached legacy overflow handler at '+hex(pc>>>0));
       throw Error('guest fault at '+hex(pc>>>0)+' instruction '+hex(i>>>0)+' detail '+hex(detail));
@@ -176,11 +184,15 @@ export function execute(vm, image, argv, files = new Map(), input = Buffer.alloc
         return p;
       }
       case 11: case 28: return 0; // single-shot arena, reclaim on instance disposal
-      case 19: case 20: {
+      case 19: case 20: case 328: {
+        // runtime/src/report.rt sends panic messages with a single
+        // pwritev2 to stderr at the current cursor, without flags.
+        if (n === 328 && (a !== 2 || c !== 1 || d !== -1 || e !== 0 || f !== 0))
+          return -22;
         let total = 0;
         for (let j=0; j<c; j++) {
           const count = get(b+j*16+8);
-          const result = io(a,get(b+j*16),count,n===20);
+          const result = io(a,get(b+j*16),count,n!==19);
           if (result < 0) return total || result;
           total += result;
           if (result < count) break;

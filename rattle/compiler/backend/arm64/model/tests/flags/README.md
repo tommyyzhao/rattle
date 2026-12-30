@@ -39,8 +39,12 @@ observed in the rate parser. `SUB W9, W9, #48` and the pair
 32-bit result for every input. The proof checks the three encodings,
 flags, memory, stack pointer, vectors and register preservation. The
 long sequence advances twice as far and overwrites X19. Its use requires
-that register to be spare. The theorem covers execution of these specific
-words. It does not prove register allocation or the surrounding branches.
+that register to be spare. Two fetch lemmas cover a continuation that
+restores X19 from X20 with `ADD X19, X20, XZR`. The rejoin proof checks
+both results including X19 and the four-byte PC adjustment. If the caller
+saved X19 in X20 this also restores the incoming value. The tests replace
+X20 with the live X19 and require the proof to fail. The theorem does
+not cover register allocation or branches elsewhere in the parser.
 
 ## ARMv8 compatibility sequences
 

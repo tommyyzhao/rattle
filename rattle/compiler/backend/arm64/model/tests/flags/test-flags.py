@@ -98,6 +98,22 @@ def run(checker, path):
                 "in `flag_1`" in line for line in result.stdout.splitlines()):
             raise ValueError(f"expected bit mutation to fail: {result.stdout[:1200]}")
         print("rejected incorrect bit extraction")
+        source.write_text(HEADER + theorem(1, rows[1]))
+        immediate = root / "src/Immediate.antt"
+        original = immediate.read_text()
+        # Change both the word and the decoded operand. Each encoding must
+        # still decode correctly, leaving the semantic obligation to fail.
+        for label, old, new, operand, replacement, obligation in (
+            ("wrong constant", "128005F3", "128005D3", "movn 47", "movn 46", "long_effect"),
+            ("live scratch", "8B1F0293", "8B1F0273", "D.add 19 20 31", "D.add 19 19 31", "rejoin"),
+        ):
+            immediate.write_text(original.replace(old, new).replace(operand, replacement))
+            result = subprocess.run([checker, "check", "--no-cache", "src"], cwd=root,
+                                    text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
+            if result.returncode != 1 or not any(line.startswith("src/Immediate.antt:") and
+                    f"in `{obligation}`" in line for line in result.stdout.splitlines()):
+                raise ValueError(f"expected {label} to fail: {result.stdout[-1500:]}")
+            print(f"rejected {label}")
 
 
 if __name__ == "__main__":

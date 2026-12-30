@@ -2,8 +2,10 @@
 -- The two instruction sequences observed in the Linux rate parser.
 -- Each computes the same zero-extended W9 result. The long path also
 -- clobbers X19, which must be spare, and has a different continuation.
+use Arm64.Decode as D
+from IntegerFlags.Fetch use advance, single
 from Arm64.Decode use decode, decode_more, richer
-from Arm64.Execute use Machine, execute
+from Arm64.Execute use Machine, execute, load
 from Arm64.Richer use decode_richer, lsl, move_wide, movn, sum, sum_constant
 from Arm64.State use reg
 from IntegerFlags.Portable use flags
@@ -24,6 +26,14 @@ materialize = refl
 pub plus_word : decode 0x0B130129 ≡ some (richer (sum false false false lsl 0 9 9 19))
 unfolding decode decode_more decode_richer
 plus_word = refl
+
+-- ADD X19, X20, XZR restores the caller's value when saved in X20.
+abbrev restore : D.Instr
+restore = D.sum D.add 19 20 31
+
+pub restore_word : decode 0x8B1F0293 ≡ some restore
+unfolding decode decode_more
+restore_word = refl
 
 mod _ (s : Machine) where
   abbrev direct : Machine
@@ -51,3 +61,38 @@ mod _ (s : Machine) where
 
   pub long_effect : preserves via 8 × (via.registers.x 19 ≡ 2 ^ 32 - 48)
   long_effect = ((omega, refl, refl, refl, refl, omega, λ r h k. grind_qf only (h, k)), refl)
+
+  abbrev saved : Machine
+  saved = execute (richer (move_wide false movn 47 0 19)) s
+
+  pub short_fetch :
+      load 4 s.registers.pc s.bytes ≡ 0x5100C129 →
+      load 4 ((s.registers.pc + 4) % 2 ^ 64) s.bytes ≡ 0x8B1F0293 →
+      advance (advance (some s)) ≡ some (execute restore direct)
+  short_fetch first second =
+    rw (single s _ _ first short_word, single direct _ _ second restore_word) refl
+
+  pub long_fetch :
+      load 4 s.registers.pc s.bytes ≡ 0x128005F3 →
+      load 4 ((s.registers.pc + 4) % 2 ^ 64) s.bytes ≡ 0x0B130129 →
+      load 4 ((s.registers.pc + 8) % 2 ^ 64) s.bytes ≡ 0x8B1F0293 →
+      advance (advance (advance (some s))) ≡ some (execute restore via)
+  long_fetch first second third =
+    let pc : via.registers.pc ≡ (s.registers.pc + 8) % 2 ^ 64 = omega in
+    let last : load 4 via.registers.pc s.bytes ≡ 0x8B1F0293 = rw pc third in
+    rw (single s _ _ first materialize, single saved _ _ second plus_word,
+        single via _ _ last restore_word) refl
+
+  pub rejoin :
+      let t = execute restore direct in
+      let u = execute restore via in
+      (reg t.registers 9 ≡ reg u.registers 9)
+      × (reg t.registers 19 ≡ reg s.registers 20)
+      × (reg u.registers 19 ≡ reg s.registers 20)
+      × (t.bytes ≡ u.bytes)
+      × (t.registers.sp ≡ u.registers.sp)
+      × (t.registers.q ≡ u.registers.q)
+      × (flags t ≡ flags u)
+      × ((t.registers.pc + 4) % 2 ^ 64 ≡ u.registers.pc)
+      × ((r : ℕ) → eqb r 9 ≡ false → eqb r 19 ≡ false → t.registers.x r ≡ u.registers.x r)
+  rejoin = (omega, omega, omega, refl, refl, refl, refl, omega, λ r h k. grind_qf only (h, k))

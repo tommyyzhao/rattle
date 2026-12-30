@@ -34,7 +34,7 @@ def invoke(leaf, start):
             0xF2A0081E, 0xF800009E, *leaf, 0xD4200000)
 
 
-def proof(label, elf, expr, contract, header, entry, call_leaf=False):
+def proof(label, elf, expr, contract, header, entry, call_leaf=False, unique=False):
     """All PCs and instructions in the proof come from the emitted file."""
     raw = words(w for w, in struct.iter_unpack("<I", elf))
     code = [w for w, in struct.iter_unpack("<I", elf[header:])]
@@ -62,6 +62,14 @@ def proof(label, elf, expr, contract, header, entry, call_leaf=False):
     failed_write = words(code[-10:-8] + code[-6:-4])
     pc = entry + (len(code) - 11) * 4
     predicate, reason = contract
+    agreement = ""
+    if unique:
+        # Every possible source result satisfying the very same clauses
+        # must equal the value passed to the verified write.
+        other = predicate.replace("result", "candidate")
+        facts = "spec.0, spec.1" if " × " in other else "spec"
+        agreement = f"\n  × ((candidate : ℕ) → ({other}) → candidate ≡ result)"
+        reason += f",\n   λ candidate spec. grind_qf only ({facts})"
     intro = f"""let file : List ℕ = [ {raw} ] in
   let m = entry s 0x400000 file in
   let call = trace [ {before} ] (at_pc m 0x{entry:X}) in
@@ -83,7 +91,7 @@ pub stdout_{label} : (s : Machine) (payload : Bytes) →
        exits u (trace [ {failed_write} ] (written u n)) 126)
   × ((n : ℕ) → eqb (wrap n) 16 ≡ false →
        exits response (trace [ {failed_read} ] (returned t payload n)) 125)
-  × ({predicate})
+  × ({predicate}){agreement}
 unfolding load stored extent value trace emit decode decode_more decode_richer
 stdout_{label} s payload =
   {intro}

@@ -6,6 +6,7 @@ from pathlib import Path
 import runpy
 import subprocess
 import tempfile
+import time
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -21,8 +22,13 @@ def prove(compiler, tree, work, target, sources=HERE):
     def step(kind, name, path, args, negative=False):
         command = [compiler, kind, "--target", target, "--threads", "1" if linux else "2", "--crate-name", name,
                    "--library-crates", "core", "--output", path, *args]
+        limit = 360
+        if linux:
+            limit = 5400 if kind == "contracts" else 1800
+        start = time.monotonic()
+        print(f"checking {kind} {name}", flush=True)
         try:
-            proc = subprocess.run(command, cwd=tree, capture_output=True, text=True, timeout=1800 if linux else 360)
+            proc = subprocess.run(command, cwd=tree, capture_output=True, text=True, timeout=limit)
         except subprocess.TimeoutExpired as error:
             raise ValueError(f"{kind} {name} exceeded {error.timeout}s") from None
         if negative:
@@ -30,7 +36,8 @@ def prove(compiler, tree, work, target, sources=HERE):
                 raise ValueError(f"expected an unsolved goal: {proc.stderr[-1500:]}")
         elif proc.returncode:
             raise ValueError(f"{kind} {name} exited {proc.returncode}: {proc.stderr[-1500:]}")
-        print(kind, name, "refused mutation" if negative else "passed", flush=True)
+        print(kind, name, "refused mutation" if negative else "passed",
+              f"in {time.monotonic() - start:.1f}s", flush=True)
 
     hashes = work / "hashes"
     hashes.write_text(LOGIC["hashes"](str(tree), required=True, target=logic_target))

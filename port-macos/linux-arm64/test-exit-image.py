@@ -140,6 +140,33 @@ def write_controls(root, checker, call_leaf=False):
                 raise ValueError("accepted " + label)
 
 
+def uniqueness_controls(root, checker):
+    # A one-sided maximum still satisfies the repeated clause. Proving
+    # the original expression and the weaker contract alone would pass.
+    import write_image
+    source = Path(__file__).with_name("wordmath.rt").read_text()
+    expr = MODULE["V"]["functions"](source)["larger"]
+    binary = (root / "wordmath/larger").read_bytes()
+    imports = MODULE["READ_IMPORTS"] + write_image.IMPORTS + write_image.CALL_IMPORTS
+    check = MODULE["V"]["check_module"]
+    predicate, reason = MODULE["contracts"](source)["larger"]
+    weak = predicate.replace("a ≤ b → result ≡ b", "b ≤ a → result ≡ a")
+    if weak == predicate:
+        raise ValueError("missing maximum clause")
+    for claim, unique in ((predicate, True), (weak, False), (weak, True)):
+        proof = write_image.proof("larger", binary, expr, (claim, reason), MODULE["HEADER"],
+                                  MODULE["ENTRY"], call_leaf=True, unique=unique)
+        try:
+            check(checker, imports + proof, 1)
+        except ValueError as error:
+            if claim != weak or not unique or "stdout_larger`" not in str(error):
+                raise
+            print("rejected underdetermined maximum after confirming its remaining clause")
+        else:
+            if claim == weak and unique:
+                raise ValueError("accepted underdetermined maximum")
+
+
 def controls(root, checker):
     read_controls(root, checker)
     contract_controls(root, checker)
@@ -176,12 +203,17 @@ if __name__ == "__main__":
     parser.add_argument("--proof-only", action="store_true")
     parser.add_argument("--stdout", action="store_true", help="check full-width write images")
     parser.add_argument("--call", action="store_true", help="test full linked functions with virtual return frames")
+    parser.add_argument("--unique", action="store_true", help="also challenge the uniqueness obligation")
     args = parser.parse_args()
+    if args.unique:
+        args.call = True
     if args.call:
         args.stdout = True
     if not args.proof_only:
         exercise(args.root.resolve(), args.stdout)
     if args.checker:
+        if args.unique:
+            uniqueness_controls(args.root, args.checker.resolve())
         if args.stdout:
             write_controls(args.root, args.checker.resolve(), args.call)
         else:

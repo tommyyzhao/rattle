@@ -328,8 +328,19 @@ separate leaf proof also checks the function at its original address.
 Use `--call --replay` for replay and `test-exit-image.py stdout --call
 --checker ./antt-linux` for the additional frame and return controls.
 
+Use `--unique` instead of `--call` to require a further theorem for the
+same executable. For every pair of input words and every candidate
+result, if that candidate satisfies the source postconditions it must
+equal the value written by the program. The checker also proves that
+the actual value satisfies those clauses. This rules out two different
+implementations satisfying the same underspecified contract. It still
+relies on the mapping of Rattle expressions and clauses to AnTT. The
+`--unique` mutation test repeats one half of the maximum contract in
+place of the other. The original maximum still satisfies the remaining
+clause, but the uniqueness obligation must fail.
+
 When using the hosted CLI installed with `--optimize`, pass `--strict`
-before `--call` to compile the application with `-O3 --no-fallback`
+before `--call` or `--unique` to compile the application with `-O3 --no-fallback`
 and the precompiled library. See [CLI.md](CLI.md). Whole-program
 optimization remains the default for the leaf checker.
 

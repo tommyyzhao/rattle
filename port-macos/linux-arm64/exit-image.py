@@ -210,7 +210,8 @@ process_{label} s payload =
     return result
 
 
-def build(checker, source, linked, dest, replay=False, postconditions=False, compose=False, stdout=False, call_leaf=False):
+def build(checker, source, linked, dest, replay=False, postconditions=False, compose=False, stdout=False, call_leaf=False, unique=False):
+    call_leaf = call_leaf or unique
     stdout = stdout or call_leaf
     raw = source.read_bytes()
     terms = V["functions"](raw.decode())
@@ -240,7 +241,7 @@ def build(checker, source, linked, dest, replay=False, postconditions=False, com
             if data != binary:
                 raise ValueError(f"{label}: does not match linked instructions and adapter")
             if stdout:
-                module += write_image.proof(label, data, terms[label], claims[label], HEADER, ENTRY, call_leaf)
+                module += write_image.proof(label, data, terms[label], claims[label], HEADER, ENTRY, call_leaf, unique)
             else:
                 module += proof(label, data, terms[label], claims.get(label), compose)
         count = 1 if stdout else 5 if compose else 4
@@ -251,7 +252,8 @@ def build(checker, source, linked, dest, replay=False, postconditions=False, com
         elif (dest / "Validated.antt").read_text() != module:
             raise ValueError("saved proof differs from regenerated proof")
     if stdout:
-        print(f"{source.name}: proved {len(terms)} full-width outputs and all three exits")
+        detail = " with unique contract results" if unique else ""
+        print(f"{source.name}: proved {len(terms)} full-width outputs and all three exits{detail}")
         return
     detail = " including source postconditions" if postconditions else ""
     if compose:
@@ -270,5 +272,6 @@ if __name__ == "__main__":
     parser.add_argument("--compose", action="store_true", help="connect both traces through a modeled read")
     parser.add_argument("--stdout", action="store_true", help="write all eight result bytes and check the write")
     parser.add_argument("--call", action="store_true", help="execute the entire linked leaf including its return")
+    parser.add_argument("--unique", action="store_true", help="also prove that the contract fixes the entire output")
     args = parser.parse_args()
-    build(args.checker.resolve(), args.source, args.linked, args.destination, args.replay, args.contracts, args.compose, args.stdout, args.call)
+    build(args.checker.resolve(), args.source, args.linked, args.destination, args.replay, args.contracts, args.compose, args.stdout, args.call, args.unique)

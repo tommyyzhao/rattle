@@ -4,6 +4,7 @@
 import argparse
 from pathlib import Path
 import tarfile
+import runpy
 
 ROOT = Path(__file__).resolve().parents[2]
 PORT = Path("port-macos/linux-arm64")
@@ -11,7 +12,7 @@ MODEL = Path("rattle/compiler/backend/arm64/model")
 FLAGS = MODEL / "tests/flags"
 
 
-def pack(checker, archive):
+def pack(checker, archive, source=False):
     files = [Path(p) for p in ("LICENSE", "NOTICE", "rattle/NOTICE", "antt/NOTICE.md", "antt/LICENSE",
                                 "antt/lib", "rattle/logic/semantics/integers", "rattle/logic/semantics/ieee")]
     files.extend(MODEL / p for p in ("antt-project.json", "src"))
@@ -22,6 +23,26 @@ def pack(checker, archive):
     for path in (ROOT / "antt/third_party").rglob("*"):
         if path.is_file() and path.name.startswith(("LICENSE", "LICENCE", "COPYING", "NOTICE", "UNLICENSE")):
             files.append(path.relative_to(ROOT))
+
+    if source:
+        # Include exactly the Linux logic inputs expected by this checkout,
+        # including generated files. Never ship previously checked answers.
+        logic = MODEL.parent / "logic.py"
+        rules = runpy.run_path(str(ROOT / logic))
+        rules["hashes"](str(ROOT / "rattle"), target="x86_64-linux", required=True)
+        files.extend([logic, Path("port-macos/seed/logic.txt"),
+                      Path("port-macos/seed/generated/build/compiler/proving/logic-hashes/src/lib.rt")])
+        for _, folder in rules["libraries"]("x86_64-linux"):
+            # The seed manifest also refers to ../antt from the Rattle tree.
+            dep = Path("rattle") / folder
+            if folder.startswith("../antt/"):
+                dep = Path(folder[3:])
+            if dep.is_absolute() or ".." in dep.parts:
+                raise ValueError(f"unexpected logic path {folder}")
+            if not any(dep == path or path in dep.parents for path in files):
+                files.append(dep)
+        files.extend(Path("rattle/library/core") / p for p in ("src", "specs", "proofs"))
+        files.extend(PORT / p for p in ("compile-native.sh", "prove-witness.py", "verify-cli.py", "CLI.md"))
 
     def normalize(info):
         if "__pycache__" in Path(info.name).parts or info.name.endswith((".pyc", ".DS_Store")):
@@ -49,5 +70,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("checker", type=Path)
     parser.add_argument("archive", type=Path)
+    parser.add_argument("--source", action="store_true", help="include native source and contract proof inputs")
     args = parser.parse_args()
-    pack(args.checker, args.archive)
+    pack(args.checker, args.archive, args.source)

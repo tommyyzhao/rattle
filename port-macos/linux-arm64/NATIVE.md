@@ -85,6 +85,7 @@ bash "$l/pack.sh" --native /path/to/out/stage2 native-linux.tar.gz
 gzip -cd native-linux.tar.gz | xz -T1 -3 > rattle-linux.tar.xz
 tar xf rattle-linux.tar.xz
 python3 "$l/test.py" rattle-linux /path/to/rust-references --native
+python3 "$l/bench.py" rattle-linux --refs /path/to/rust-references --native
 rattle-linux/compile-native.sh "$l/witness.rt" witness
 python3 "$l/witness.py" witness
 ```
@@ -106,6 +107,19 @@ and [sparse constants](../../rattle/compiler/backend/arm64/model/tests/constants
 have separate model checks. Run `antt check --no-cache src` in each
 project with the repository's pinned checker. The projects use the
 native natural-number extension.
+
+To check the source function on the Mac with its prepared logic tree,
+run the following from the repository root.
+
+```sh
+python3 port-macos/linux-arm64/prove-witness.py "$RATTLE" port-macos/build/arm64/rattle
+```
+
+This checks the exact text of `add_words` against core contracts with the
+macOS seed prover, substituting an empty main for the I/O driver. It also
+requires the prover to reject a subtraction under the same postcondition.
+The source and machine checks establish the same arithmetic result
+independently. Matching symbols and calling convention remain trusted.
 
 `native_elf.py` checks LOAD bounds and permissions, entry alignment, the
 relative relocation type and recognized instruction patterns. Its pattern

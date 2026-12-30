@@ -75,6 +75,12 @@ and establishes the same flags, PC increment, memory, SP, vector and
 register preservation with X29 as the only scratch exception. Liveness
 of that register is an obligation of the allocator and encoder.
 
+[Return.antt](src/Return.antt) fetches the optimized pop into X30 and
+`RET`. For arbitrary incoming registers and bytes it shows where the PC
+and X4 end up and compares that pair to the baseline pop and branch via
+X16. The two modeled results agree up to X16 and X30. This assumes a
+readable return slot and a valid destination for continued execution.
+
 ## Linked wrapping addition on Linux ARM64
 
 [Linked.antt](src/Linked.antt) executes two complete function paths from

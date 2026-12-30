@@ -1,0 +1,49 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The optimizer pops the virtual return address to X30 and uses RET.
+-- Baseline pops it to X16 and uses BR. Both read the caller's stack.
+from Arm64.Decode use bits64, br, decode, decode_more, ldr, post, richer
+from Arm64.Execute use Machine, execute, load
+from Arm64.Richer use decode_richer, return
+from Arm64.State use reg
+from IntegerFlags.Fetch use advance, single
+from IntegerFlags.Portable use flags
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌^◌
+from native.Bool use eqb
+from std.Bool use false
+from std.Option use some
+from std.Path use refl, ◌≡◌
+
+pub pop_word : decode 0xF840849E ≡ some (ldr bits64 post 30 4 8)
+unfolding decode decode_more
+pop_word = refl
+
+pub ret_word : decode 0xD65F03C0 ≡ some (richer (return 30))
+unfolding decode decode_more decode_richer
+ret_word = refl
+
+abbrev optimized : Machine → Machine
+optimized s = execute (richer (return 30)) (execute (ldr bits64 post 30 4 8) s)
+
+abbrev baseline : Machine → Machine
+baseline s = execute (br 16) (execute (ldr bits64 post 16 4 8) s)
+
+pub fetched : (s : Machine) →
+    load 4 s.registers.pc s.bytes ≡ 0xF840849E →
+    load 4 ((s.registers.pc + 4) % 2 ^ 64) s.bytes ≡ 0xD65F03C0 →
+    advance (advance (some s)) ≡ some (optimized s)
+fetched s first second =
+  rw (single s _ _ first pop_word,
+      single (execute (ldr bits64 post 30 4 8) s) _ _ second ret_word) refl
+
+pub returns : (s : Machine) →
+    let t = optimized s in
+    let u = baseline s in
+    (t.registers.pc ≡ load 8 (reg s.registers 4) s.bytes % 2 ^ 64)
+    × (reg t.registers 4 ≡ (reg s.registers 4 + 8) % 2 ^ 64)
+    × (t.registers.pc ≡ u.registers.pc)
+    × (t.bytes ≡ s.bytes)
+    × (t.registers.sp ≡ s.registers.sp)
+    × (t.registers.q ≡ s.registers.q)
+    × (flags t ≡ flags s)
+    × ((r : ℕ) → eqb r 16 ≡ false → eqb r 30 ≡ false → t.registers.x r ≡ u.registers.x r)
+returns s = (refl, omega, refl, refl, refl, refl, refl, λ r a b. grind_qf only (a, b))

@@ -6,6 +6,7 @@ from Arm64.Richer use decode_richer
 from IntegerFlags.Image use library, caller, library_pc, caller_pc
 from Prim.Native.Nat use ℕ, zero, suc, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
 use IntegerFlags.Reference as old
+use IntegerFlags.ReleaseImage as o3
 from std.List use List, [], ◌∷◌
 from native.Bits use zero-bit_or
 from native.Bool use eqb, ltb, leb
@@ -117,3 +118,16 @@ mod _ (saved memory : ℕ → ℕ) (a b : ℕ) where
 
   pub arbitrary_equivalent : observe left ≡ observe right
   arbitrary_equivalent = rw (reference_result, optimized_result) refl
+
+  -- The optimized callee is inlined. Use only the one linked symbol.
+  abbrev released : Option Machine
+  released = walk (step o3.caller_pc o3.caller_pc o3.caller_pc
+      (o3.caller_pc + extent o3.caller)) 4
+      (some (begin o3.caller_pc [] o3.caller_pc o3.caller))
+
+  pub release_result : observe released ≡ post a b (saved 28)
+  unfolding walk extent decode decode_more decode_richer load stored
+  release_result = grind_qf only (zero-bit_or ((a + b) % 2 ^ 64))
+
+  pub release_equivalent : observe left ≡ observe released
+  release_equivalent = rw (reference_result, release_result) refl

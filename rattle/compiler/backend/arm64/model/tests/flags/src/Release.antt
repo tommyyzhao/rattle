@@ -1,0 +1,66 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The complete four-word O3 function, at any load address. Unlike the
+-- fixed linked-image comparison this places no values in the return slot.
+from Arm64.Decode use add, decode, logic, orr, sum
+from Arm64.Execute use Machine, execute, load
+from Arm64.State use reg
+from IntegerFlags.Fetch use advance, single
+from IntegerFlags.Portable use flags
+from IntegerFlags.Return use fetched, optimized
+from IntegerFlags.ReleaseImage use caller
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌^◌
+from native.Bits use zero-bit_or
+from native.Bool use eqb
+from std.Bool use false
+from std.List use [], ◌∷◌
+from std.Option use some, none, Option
+from std.Path use refl, ◌≡◌
+
+pub exact : caller ≡ [ 0x8B0600E7, 0xAA0703E0, 0xF840849E, 0xD65F03C0 ]
+exact = refl
+
+pub addition : decode 0x8B0600E7 ≡ some (sum add 7 7 6)
+unfolding decode
+addition = refl
+
+pub move : decode 0xAA0703E0 ≡ some (logic orr 0 31 7)
+unfolding decode
+move = refl
+
+mod _ (s : Machine)
+    (first : load 4 s.registers.pc s.bytes ≡ 0x8B0600E7)
+    (second : load 4 ((s.registers.pc + 4) % 2 ^ 64) s.bytes ≡ 0xAA0703E0)
+    (third : load 4 ((s.registers.pc + 8) % 2 ^ 64) s.bytes ≡ 0xF840849E)
+    (fourth : load 4 ((s.registers.pc + 12) % 2 ^ 64) s.bytes ≡ 0xD65F03C0) where
+  abbrev added : Machine
+  added = execute (sum add 7 7 6) s
+
+  abbrev moved : Machine
+  moved = execute (logic orr 0 31 7) added
+
+  abbrev final : Option Machine
+  final = advance (advance (advance (advance (some s))))
+
+  pub executes : final ≡ some (optimized moved)
+  executes =
+    let pc : moved.registers.pc ≡ (s.registers.pc + 8) % 2 ^ 64 = omega in
+    let end : (moved.registers.pc + 4) % 2 ^ 64 ≡ (s.registers.pc + 12) % 2 ^ 64 = omega in
+    rw (single s _ _ first addition, single added _ _ second move)
+      (fetched moved (rw pc third) (rw end fourth))
+
+  pub correct : elim final [
+    none ↦ (some s ≡ none)
+    | some t ↦
+        (reg t.registers 0 ≡ (reg s.registers 7 + reg s.registers 6) % 2 ^ 64)
+        × (t.registers.pc ≡ load 8 (reg s.registers 4) s.bytes % 2 ^ 64)
+        × (reg t.registers 4 ≡ (reg s.registers 4 + 8) % 2 ^ 64)
+        × (t.bytes ≡ s.bytes)
+        × (t.registers.sp ≡ s.registers.sp)
+        × (t.registers.q ≡ s.registers.q)
+        × (flags t ≡ flags s)
+        × ((r : ℕ) → eqb r 0 ≡ false → eqb r 4 ≡ false →
+            eqb r 7 ≡ false → eqb r 30 ≡ false → t.registers.x r ≡ s.registers.x r)
+  ]
+  correct = rw executes
+    (grind_qf only (zero-bit_or (reg added.registers 7)), refl, omega, refl, refl, refl, refl,
+      λ r a b c d. grind_qf only (a, b, c, d))

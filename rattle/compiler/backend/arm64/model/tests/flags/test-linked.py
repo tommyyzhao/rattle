@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Run linked code proofs, then require failures for three independent faults."""
+"""Run linked code proofs, then require failures for independent faults."""
 import argparse
 from pathlib import Path
 import re
@@ -17,7 +17,7 @@ FAULTS = (
 )
 
 
-def check(checker, project, fault=None):
+def check(checker, project, fault=None, theorem="optimized_result"):
     result = subprocess.run([checker, "check", "--no-cache", "src"], cwd=project,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=240)
     if not fault:
@@ -27,7 +27,7 @@ def check(checker, project, fault=None):
         print("linked proof accepted")
     else:
         diagnostics = [line for line in result.stdout.splitlines() if line.startswith("src/Linked.antt:")]
-        if result.returncode != 1 or not any("in `optimized_result`" in line for line in diagnostics):
+        if result.returncode != 1 or not any(f"in `{theorem}`" in line for line in diagnostics):
             raise RuntimeError(f"{fault}: expected a failed optimized result proof\n{result.stdout[-1800:]}")
         print(f"rejected {fault}")
 
@@ -50,6 +50,13 @@ def main(checker):
                 text = text.replace(old, new)
             image.write_text(text)
             check(checker, project, fault)
+        image.write_text(original)
+        release = project / "src/ReleaseImage.antt"
+        text = release.read_text()
+        if text.count("0x8B0600E7") != 1:
+            raise ValueError("expected one ADD in the O3 image")
+        release.write_text(text.replace("0x8B0600E7", "0xCB0600E7"))
+        check(checker, project, "wrong O3 sum", "release_result")
 
 
 if __name__ == "__main__":

@@ -3,8 +3,10 @@ pub mod Portable
 pub mod Fetch
 pub mod Image
 pub mod Reference
+pub mod ReleaseImage
 pub mod Linked
 pub mod Return
+pub mod Release
 
 -- The optimizer reads CF as the complement of the model's C. Check the
 -- word sequences for full flags with X0 as destination and X0, X1 as inputs.

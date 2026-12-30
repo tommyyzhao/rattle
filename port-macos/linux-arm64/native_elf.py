@@ -64,8 +64,7 @@ def inspect_code(code, reference=False):
     return jumps, calls, additions
 
 
-def verify(path, reference=False):
-    elf = path.read_bytes()
+def layout(elf):
     require(elf[:6] == b"\x7fELF\x02\x01" and struct.unpack_from("<HH", elf, 16) == (3, 183),
             "expected an AArch64 little-endian ELF64 PIE")
     entry, phoff = struct.unpack_from("<QQ", elf, 24)
@@ -91,9 +90,15 @@ def verify(path, reference=False):
     for offset in range(table[7], table[7] + table[8], 24):
         place, kind, _ = struct.unpack_from("<QQq", elf, offset)
         require(kind == 1027 and loads[2][3] <= place <= end-8, "invalid AArch64 relocation")
+    return text, length, table[8] // 24
+
+
+def verify(path, reference=False):
+    elf = path.read_bytes()
+    text, length, relocations = layout(elf)
     counts = inspect_code(elf[text:text + length], reference)
     require(all(counts), f"missing template coverage {counts}")
-    print(f"{path.name}: {len(elf)} bytes, {table[8]//24} relocations, "
+    print(f"{path.name}: {len(elf)} bytes, {relocations} relocations, "
           f"{counts[0]} jumps, {counts[1]} calls, {counts[2]} additions", flush=True)
 
 

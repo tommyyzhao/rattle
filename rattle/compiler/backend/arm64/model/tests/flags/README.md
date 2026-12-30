@@ -113,3 +113,23 @@ flags and vectors are fixed by `entry`. The comparison does not equate
 dead stack bytes or final scratch registers. The theorem assumes the A64 model, symbol extraction and the
 stated calling convention. It excludes program startup, argument parsing,
 I/O, the overflow path of the stack guard and other compiled functions.
+
+## Whole-program O3
+
+Run `compile-native.sh --release` with an optimizer kit on
+`witness.rt`, and `python3 witness.py --release EXECUTABLE` from the
+Linux port directory. The extractor checks the ELF layout, function
+address, length and every word against [ReleaseImage.antt](src/ReleaseImage.antt).
+There is no separate library function on this path. The inlined
+`witness::add_words` at 0x4aca0 is exactly ADD, MOV, LDR and RET.
+
+In [Linked.antt](src/Linked.antt), `release_equivalent` relates the
+four-step execution to the 71-step reference under the same ABI setup.
+[Release.antt](src/Release.antt) also proves `correct` at any PC with
+those four words. It needs no fixed return slot contents, input words,
+scratch registers, flags or initial stack pointers. The result in X0 is
+the sum of X7 and X6 modulo 2^64. The PC takes the word at X4 and X4
+advances by eight. Memory, NZCV, SP, vectors and every general register
+except X0, X4, X7 and X30 are preserved. The model assumes instruction
+and data accesses succeed. The theorem does not prove caller behavior,
+the kernel's mappings, or the optimizer for other code.

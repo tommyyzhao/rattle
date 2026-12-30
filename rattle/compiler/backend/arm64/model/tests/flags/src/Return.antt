@@ -21,7 +21,7 @@ pub ret_word : decode 0xD65F03C0 ≡ some (richer (return 30))
 unfolding decode decode_more decode_richer
 ret_word = refl
 
-abbrev optimized : Machine → Machine
+abbrev pub optimized : Machine → Machine
 optimized s = execute (richer (return 30)) (execute (ldr bits64 post 30 4 8) s)
 
 abbrev baseline : Machine → Machine

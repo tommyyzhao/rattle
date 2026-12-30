@@ -1481,3 +1481,246 @@ files:
   - {"path": "rattle/library/std/src/io/shared_stream.rt", "change": "edited", "why": "A formatted line that standard output could not take stays pending, as in Rust"}
   - {"path": "rattle/library/std/src/fmt/printing.rt", "change": "edited", "why": "Say that the text comes from a macro"}
   - {"path": "rattle/library/std/src/io/streams.rt", "change": "edited", "why": "Say that the bytes do not come from a macro"}
+  - {"path": "antt/crates/antt-terms/src/value.rs", "change": "edited", "why": "Test AnTT budget accounting and document limits of CLI attribution (373ef822b)"}
+  - {"path": "antt/crates/antt/tests/cli_print_surface.rs", "change": "edited", "why": "Check the theorem output when an imported premise becomes vacuous (ecf2e5e41)"}
+  - {"path": "antt/docs/elaborator/s7-report-and-formatter.md", "change": "edited", "why": "Check the theorem output when an imported premise becomes vacuous (ecf2e5e41)"}
+  - {"path": "rattle/compiler/antt-facade/src/lib.rs", "change": "edited", "why": "Preserve AnTT limits and observed counters in facade errors (59ee45ba8)"}
+  - {"path": "rattle/compiler/antt-facade/src/report.rs", "change": "edited", "why": "Distinguish tactic ceilings from theorem step limits (b370174fb). Expose checker resource limits through the native ABI and theorem reports (a7908312a). Preserve AnTT limits and observed counters in facade errors (59ee45ba8)"}
+  - {"path": "rattle/compiler/antt/src/error.rt", "change": "edited", "why": "Distinguish tactic ceilings from theorem step limits (b370174fb). Expose checker resource limits through the native ABI and theorem reports (a7908312a)"}
+  - {"path": "rattle/compiler/antt/src/send.rt", "change": "edited", "why": "Distinguish tactic ceilings from theorem step limits (b370174fb). Expose checker resource limits through the native ABI and theorem reports (a7908312a)"}
+  - {"path": "rattle/compiler/antt/tests/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/abi/ffi/hosted/tests/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/abi/layout/tests/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/abi/tables/tests/errors/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/build/BUILD.bazel", "change": "edited", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/build/assembled/BUILD.bazel", "change": "edited", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/build/assembled/lemmas/Theorem.antt", "change": "edited", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/build/beside/BUILD.bazel", "change": "edited", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/build/beside/specs/Beside.antt", "change": "edited", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/build/beside/specs/Lemmas.antt", "change": "edited", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/build/lanes/tests/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/build/specializing/BUILD.bazel", "change": "edited", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/build/specializing/lemmas/Direct.antt", "change": "edited", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/build/specializing/lemmas/Joining.antt", "change": "edited", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/build/specializing/proofs/Answers/Linked/LinkParts.antt", "change": "edited", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/build/specializing/specs/Internal/Direct.antt", "change": "edited", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/build/specializing/tests/src/main.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/build/specs/Internal.antt", "change": "edited", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/build/theory/tests/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/codegen/BUILD.bazel", "change": "edited", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/codegen/baseline/tests/code/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/codegen/baseline/tests/eights/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/codegen/baseline/tests/gaps/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/codegen/baseline/tests/placed/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/codegen/baseline/tests/pools/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/codegen/baseline/tests/repeats/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/codegen/baseline/tests/switches/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/codegen/baseline/tests/tags/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/codegen/common/assembly/BUILD.bazel", "change": "edited", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/codegen/common/assembly/lemmas/Theorem.antt", "change": "edited", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/codegen/common/linking/BUILD.bazel", "change": "edited", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/codegen/common/linking/lemmas/Compiled.antt", "change": "edited", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/codegen/common/linking/lemmas/CompiledStatics.antt", "change": "renamed to rattle/compiler/backend/codegen/common/linked/lemmas/CompiledStatics.antt", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/codegen/common/linking/lemmas/Functions.antt", "change": "edited", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/codegen/common/linking/lemmas/Holes.antt", "change": "edited", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/codegen/common/linking/lemmas/Loads.antt", "change": "edited", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/codegen/common/linking/lemmas/Locals.antt", "change": "edited", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/codegen/common/linking/lemmas/Optimized.antt", "change": "renamed to rattle/compiler/backend/codegen/common/linked/lemmas/Optimized.antt", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/codegen/common/linking/lemmas/Optimized/Compiling.antt", "change": "renamed to rattle/compiler/backend/codegen/common/linked/lemmas/Optimized/Compiling.antt", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/codegen/common/linking/lemmas/Optimized/Signatures.antt", "change": "renamed to rattle/compiler/backend/codegen/common/linked/lemmas/Optimized/Signatures.antt", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/codegen/common/linking/lemmas/Optimized/Ways.antt", "change": "renamed to rattle/compiler/backend/codegen/common/linked/lemmas/Optimized/Ways.antt", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/codegen/common/linking/lemmas/Recipes.antt", "change": "edited", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/codegen/common/linking/lemmas/Serving.antt", "change": "edited", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/codegen/common/linking/lemmas/Statics.antt", "change": "edited", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/codegen/common/linking/lemmas/Stubs.antt", "change": "edited", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/codegen/common/linking/lemmas/Tables.antt", "change": "edited", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/codegen/common/linking/lemmas/Theorem.antt", "change": "edited", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/codegen/common/linking/lemmas/Values.antt", "change": "edited", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/codegen/common/linking/specs/Fills.antt", "change": "renamed to rattle/compiler/backend/codegen/common/linked/specs/Fills.antt", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/codegen/common/linking/specs/Foreign.antt", "change": "renamed to rattle/compiler/backend/codegen/common/linked/specs/Foreign.antt", "why": "Separate the linked program from the Linux-specific linker (89d235b43). Retain the upstream x86-64 compiler alongside ARM64 (f2bcfce08). Relate the ARM64 link step to MIR execution (7b6fcaf21)"}
+  - {"path": "rattle/compiler/backend/codegen/common/linking/specs/Lemmas.antt", "change": "edited", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/codegen/common/linking/specs/Lemmas/Foreign.antt", "change": "renamed to rattle/compiler/backend/codegen/common/linked/specs/Lemmas/Foreign.antt", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/codegen/common/linking/specs/Lib.antt", "change": "edited", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/codegen/common/linking/specs/Objects.antt", "change": "renamed to rattle/compiler/backend/codegen/common/linked/specs/Objects.antt", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/codegen/common/linking/specs/Program.antt", "change": "renamed to rattle/compiler/backend/codegen/common/linked/specs/Program.antt", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/codegen/common/linking/specs/Statics.antt", "change": "renamed to rattle/compiler/backend/codegen/common/linked/specs/Statics.antt", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/codegen/common/linking/src/lib.rt", "change": "edited", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/codegen/common/refinement/tests/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/codegen/lemmas/Filling.antt", "change": "edited", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/codegen/lemmas/Parts/Dropping.antt", "change": "edited", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/codegen/lemmas/Parts/Holding.antt", "change": "edited", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/codegen/lemmas/Parts/Items/Adding.antt", "change": "edited", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/codegen/lemmas/Parts/Items/Functions.antt", "change": "edited", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/codegen/lemmas/Parts/Items/ThreadLocals.antt", "change": "edited", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/codegen/lemmas/Parts/Optimizing.antt", "change": "edited", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/codegen/lemmas/Parts/Starting.antt", "change": "edited", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/codegen/lemmas/Parts/Whole.antt", "change": "edited", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/codegen/lemmas/Theorem.antt", "change": "edited", "why": "Separate the linked program from the Linux-specific linker (89d235b43). Retain the upstream x86-64 compiler alongside ARM64 (f2bcfce08). Connect macOS execution to the ARM64 link specification (ffb7c1319). Relate the ARM64 link step to MIR execution (7b6fcaf21)"}
+  - {"path": "rattle/compiler/backend/codegen/optimizing/assumed/tests/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/codegen/optimizing/emission/bytes/lemmas/Ordinary.antt", "change": "edited", "why": "Represent ARM64 instructions separately with Inst::A64 (a5165c044)"}
+  - {"path": "rattle/compiler/backend/codegen/optimizing/emission/tests/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/codegen/optimizing/emit/src/scan.rt", "change": "edited", "why": "Represent ARM64 instructions separately with Inst::A64 (a5165c044)"}
+  - {"path": "rattle/compiler/backend/codegen/optimizing/ir/low/tests/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/codegen/optimizing/lowering/tests/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/codegen/optimizing/passes/order/tests/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/codegen/optimizing/passes/simplify/tests/samples/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/codegen/optimizing/passes/vector/tests/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/codegen/optimizing/theory/back/alloc/tests/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/codegen/optimizing/theory/middle/columns/tests/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/codegen/optimizing/theory/middle/counted/tests/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/codegen/optimizing/theory/middle/expand/tests/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/codegen/optimizing/theory/middle/packs/tests/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/codegen/optimizing/theory/middle/simplify/tests/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/codegen/optimizing/theory/middle/vector/tests/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/codegen/optimizing/theory/middle/versions/tests/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/codegen/optimizing/theory/middle/walk/tests/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/codegen/optimizing/theory/middle/walk_rules/tests/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/codegen/optimizing/x86/layout/specs/Fits.antt", "change": "edited", "why": "Represent ARM64 instructions separately with Inst::A64 (a5165c044)"}
+  - {"path": "rattle/compiler/backend/codegen/optimizing/x86/theory/assemble/lemmas/Items.antt", "change": "edited", "why": "Represent ARM64 instructions separately with Inst::A64 (a5165c044)"}
+  - {"path": "rattle/compiler/backend/codegen/optimizing/x86/theory/double/tests/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/codegen/optimizing/x86/theory/select/tests/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/codegen/proofs/Answers/Linked.antt", "change": "edited", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/codegen/proofs/Invariants/Fills.antt", "change": "edited", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/codegen/quick/stages/BUILD.bazel", "change": "edited", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/codegen/quick/stages/lemmas/Route.antt", "change": "edited", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/codegen/quick/tests/aligned/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/codegen/quick/tests/branches/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/codegen/quick/tests/dyn_methods/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/codegen/quick/tests/gaps/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/codegen/quick/tests/liveness/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/codegen/quick/tests/loops/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/codegen/quick/tests/nullable/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/codegen/quick/tests/readers/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/codegen/quick/tests/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/codegen/specs/Internal/Code.antt", "change": "edited", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/codegen/specs/Internal/Copies.antt", "change": "edited", "why": "Separate the linked program from the Linux-specific linker (89d235b43). Retain the upstream x86-64 compiler alongside ARM64 (f2bcfce08). Relate the ARM64 link step to MIR execution (7b6fcaf21)"}
+  - {"path": "rattle/compiler/backend/codegen/specs/Internal/Definitions.antt", "change": "edited", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/codegen/specs/Internal/Fills.antt", "change": "edited", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/codegen/specs/Internal/Parts.antt", "change": "edited", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/codegen/specs/Internal/SystemCalls.antt", "change": "edited", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/codegen/src/define.rt", "change": "edited", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/codegen/src/linked.rt", "change": "edited", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/codegen/src/output.rt", "change": "edited", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/codegen/tests/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/codegen/tests/theorem/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/link/prune/tests/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/link/tests/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/object/lemmas/Relocate.antt", "change": "edited", "why": "Use common object support for both processor targets (297ec1809)"}
+  - {"path": "rattle/compiler/backend/object/proofs/Answers/Relocation.antt", "change": "edited", "why": "Use common object support for both processor targets (297ec1809)"}
+  - {"path": "rattle/compiler/backend/object/specs/Code.antt", "change": "edited", "why": "Use common object support for both processor targets (297ec1809)"}
+  - {"path": "rattle/compiler/backend/object/specs/Formats/RelocationField.antt", "change": "edited", "why": "Use common object support for both processor targets (297ec1809)"}
+  - {"path": "rattle/compiler/backend/object/specs/Symbol.antt", "change": "edited", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/object/src/relocation.rt", "change": "edited", "why": "Use common object support for both processor targets (297ec1809)"}
+  - {"path": "rattle/compiler/backend/object/src/stubs.rt", "change": "edited", "why": "Use common object support for both processor targets (297ec1809). Retain the upstream x86-64 compiler alongside ARM64 (f2bcfce08). Relate the ARM64 link step to MIR execution (7b6fcaf21)"}
+  - {"path": "rattle/compiler/backend/passes/atomics/pass/tests/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/passes/optimize/tests/rewritten/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/passes/prune/pass/tests/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/passes/quick-specialize/executable/BUILD.bazel", "change": "edited", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/passes/quick-specialize/executable/lemmas/Items/Copies.antt", "change": "edited", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/passes/quick-specialize/executable/lemmas/Items/Holding.antt", "change": "edited", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/passes/quick-specialize/executable/lemmas/Items/Theorem.antt", "change": "edited", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/passes/quick-specialize/executable/specs/Driver.antt", "change": "edited", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/passes/quick-specialize/executable/specs/Internal/Shares.antt", "change": "edited", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/passes/quick-specialize/tests/callees/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/passes/quick-specialize/tests/constants/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/passes/quick-specialize/tests/exposure/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/passes/quick-specialize/tests/held_types/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/passes/quick-specialize/tests/hints/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/passes/quick-specialize/tests/inlining/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/passes/quick-specialize/tests/late_reads/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/passes/quick-specialize/tests/purchases/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/passes/quick-specialize/tests/statics/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/passes/recursion/pass/tests/src/main.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/passes/statics/pass/tests/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/profile/tests/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/runtime/tests/src/main.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/runtime/theory/lemmas/Memory/Items.antt", "change": "edited", "why": "Use common object support for both processor targets (297ec1809)"}
+  - {"path": "rattle/compiler/backend/runtime/theory/specs/Built.antt", "change": "edited", "why": "Separate the linked program from the Linux-specific linker (89d235b43)"}
+  - {"path": "rattle/compiler/backend/tests/caps/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/tests/conversions/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/tests/openings/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/tests/pause/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/tests/switches/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/x86/assembler/tests/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/backend/x86/encode/parts/lemmas/Ops.antt", "change": "edited", "why": "Represent ARM64 instructions separately with Inst::A64 (a5165c044)"}
+  - {"path": "rattle/compiler/backend/x86/encode/parts/specs/Table.antt", "change": "edited", "why": "Represent ARM64 instructions separately with Inst::A64 (a5165c044)"}
+  - {"path": "rattle/compiler/backend/x86/encode/src/table.rt", "change": "edited", "why": "Represent ARM64 instructions separately with Inst::A64 (a5165c044)"}
+  - {"path": "rattle/compiler/backend/x86/inst/specs/Exec.antt", "change": "edited", "why": "Track optimizer flag modes and refuse unmodeled fused instructions (4d3ff70a0). Represent ARM64 instructions separately with Inst::A64 (a5165c044)"}
+  - {"path": "rattle/compiler/backend/x86/inst/specs/Instr.antt", "change": "edited", "why": "Represent ARM64 instructions separately with Inst::A64 (a5165c044)"}
+  - {"path": "rattle/compiler/backend/x86/inst/specs/Valid.antt", "change": "edited", "why": "Track optimizer flag modes and refuse unmodeled fused instructions (4d3ff70a0). Represent ARM64 instructions separately with Inst::A64 (a5165c044)"}
+  - {"path": "rattle/compiler/backend/x86/theory/laws/lemmas/Left.antt", "change": "edited", "why": "Track optimizer flag modes and refuse unmodeled fused instructions (4d3ff70a0). Represent ARM64 instructions separately with Inst::A64 (a5165c044)"}
+  - {"path": "rattle/compiler/backend/x86/theory/laws/specs/Lemmas/Keeps.antt", "change": "edited", "why": "Track optimizer flag modes and refuse unmodeled fused instructions (4d3ff70a0). Represent ARM64 instructions separately with Inst::A64 (a5165c044)"}
+  - {"path": "rattle/compiler/backend/x86/theory/laws/specs/Lemmas/Rows.antt", "change": "edited", "why": "Represent ARM64 instructions separately with Inst::A64 (a5165c044)"}
+  - {"path": "rattle/compiler/backend/x86/theory/performs/lemmas/All.antt", "change": "edited", "why": "Represent ARM64 instructions separately with Inst::A64 (a5165c044)"}
+  - {"path": "rattle/compiler/base/memo/tests/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/base/shallow/tests/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/base/stack/tests/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/base/tests/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/body/tests/scribe/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/body/tests/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/cli/bootstrap/src/main.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/cli/listing/src/main.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/cli/sparse/tests/whole_file/src/main.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/cli/verified/src/main.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/driver/files/tests/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/driver/src/bodies.rt", "change": "edited", "why": "Report header and MIR environment lookups during body compilation (28ecb587a)"}
+  - {"path": "rattle/compiler/driver/src/checked.rt", "change": "edited", "why": "Report header and MIR environment lookups during body compilation (28ecb587a)"}
+  - {"path": "rattle/compiler/driver/src/macros.rt", "change": "edited", "why": "Report header and MIR environment lookups during body compilation (28ecb587a)"}
+  - {"path": "rattle/compiler/driver/src/passes/stages.rt", "change": "edited", "why": "Report header and MIR environment lookups during body compilation (28ecb587a)"}
+  - {"path": "rattle/compiler/driver/src/scratch.rt", "change": "edited", "why": "Report header and MIR environment lookups during body compilation (28ecb587a)"}
+  - {"path": "rattle/compiler/driver/tests/random_edits/src/main.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/driver/tests/reruns/src/main.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/elaborate/tests/run/src/main.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/elaborate/tests/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/encoding/tests/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/engine/tests/spreadsheet/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/interpreter/tests/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/lower/tests/floor/src/main.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/lower/tests/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/lower/tests/statement/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/mir/tests/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/pool/specs/Allows.antt", "change": "edited", "why": "Release temporary link data between incremental builds (49fc84b4e)"}
+  - {"path": "rattle/compiler/pool/tests/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/proving/derivation/tests/pipeline/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/proving/derivation/tests/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/proving/drafts/tests/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/proving/logic-hashes/quote.sh", "change": "edited", "why": "Keep x86-64 builds working alongside the macOS port (b6bd4f5e5)"}
+  - {"path": "rattle/compiler/proving/proof-terms/tests/examples/scalars/listed_target/src/main.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/proving/prover/src/constants/scalars.rt", "change": "edited", "why": "Expose checker resource limits through the native ABI and theorem reports (a7908312a)"}
+  - {"path": "rattle/compiler/proving/prover/src/contracts/tactics.rt", "change": "edited", "why": "Expose checker resource limits through the native ABI and theorem reports (a7908312a)"}
+  - {"path": "rattle/compiler/proving/prover/src/contracts/unkept.rt", "change": "edited", "why": "Expose checker resource limits through the native ABI and theorem reports (a7908312a)"}
+  - {"path": "rattle/compiler/proving/prover/src/generated.rt", "change": "edited", "why": "Expose checker resource limits through the native ABI and theorem reports (a7908312a)"}
+  - {"path": "rattle/compiler/proving/prover/src/generated/answers.rt", "change": "edited", "why": "Expose checker resource limits through the native ABI and theorem reports (a7908312a)"}
+  - {"path": "rattle/compiler/proving/prover/src/layouts.rt", "change": "edited", "why": "Expose checker resource limits through the native ABI and theorem reports (a7908312a)"}
+  - {"path": "rattle/compiler/proving/prover/src/target.rt", "change": "edited", "why": "Expose checker resource limits through the native ABI and theorem reports (a7908312a)"}
+  - {"path": "rattle/compiler/proving/prover/src/theorem/assembly/refusals.rt", "change": "edited", "why": "Expose checker resource limits through the native ABI and theorem reports (a7908312a)"}
+  - {"path": "rattle/compiler/proving/prover/src/theorem/hidden_errors.rt", "change": "edited", "why": "Expose checker resource limits through the native ABI and theorem reports (a7908312a)"}
+  - {"path": "rattle/compiler/proving/prover/src/theorem/laws.rt", "change": "edited", "why": "Expose checker resource limits through the native ABI and theorem reports (a7908312a)"}
+  - {"path": "rattle/compiler/proving/prover/src/theorem/notes.rt", "change": "edited", "why": "Expose checker resource limits through the native ABI and theorem reports (a7908312a)"}
+  - {"path": "rattle/compiler/proving/prover/src/theorem/sizes.rt", "change": "edited", "why": "Expose checker resource limits through the native ABI and theorem reports (a7908312a)"}
+  - {"path": "rattle/compiler/proving/quote/tests/src/main.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/proving/statements/tests/check/src/main.rt", "change": "edited", "why": "Expose checker resource limits through the native ABI and theorem reports (a7908312a). Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/resolve/tests/loader/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/resolve/tests/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/syntax/expand/src/trace.rt", "change": "edited", "why": "Report successful includes in retained macro expansions (1d9d0b245). Report retained environment lookups and validate contract exports (3985988b0)"}
+  - {"path": "rattle/compiler/syntax/tests/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/traits/tests/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/typeck/tests/run/src/main.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/typeck/tests/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/compiler/types/tests/expecting/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/logic/generated/antt-project.json", "change": "edited", "why": "Select prelude calls for the target operating system (e25c56f0d)"}
+  - {"path": "rattle/logic/generated/src/Linking.antt", "change": "edited", "why": "Select prelude calls for the target operating system (e25c56f0d)"}
+  - {"path": "rattle/logic/generated/src/Prelude/CallNames.antt", "change": "edited", "why": "Select prelude calls for the target operating system (e25c56f0d)"}
+  - {"path": "rattle/tests/alignment/realign/src/main.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/tests/deep/src/main.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/tests/generate/src/main.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/tests/random/src/main.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/third_party/minirust/logic/semantics/language/src/Target.antt", "change": "edited", "why": "Select prelude calls for the target operating system (e25c56f0d)"}
+  - {"path": "rattle/tools/format/tests/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/tools/frames/cli/src/main.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/tools/frames/hooks/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/tools/frames/hooks/tests/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/tools/frames/records/src/lib.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/tools/frames/tests/src/main.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/tools/stack-depth/src/main.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}
+  - {"path": "rattle/tools/tracer/src/main.rt", "change": "edited", "why": "Select the Linux x86-64 or macOS ARM64 target at build time (be4f06246)"}

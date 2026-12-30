@@ -31,7 +31,7 @@ def execute(program, rhs):
     pairs += [(rng.getrandbits(64), rng.getrandbits(64)) for _ in range(112)]
     for a, b in pairs:
         out = subprocess.check_output([program], input=struct.pack("<QQ", a, b), timeout=5)
-        if out != struct.pack("<Q", (a * b + {b"a": a, b"b": b, b"1": 1}[rhs]) & mask):
+        if out != struct.pack("<Q", (a * b + {b"a": a, b"b": b, b"1": 1, b"0": 0}[rhs]) & mask):
             raise ValueError((a, b, out))
     for size in range(16):
         r = subprocess.run([program], input=b"x" * size, stdout=subprocess.PIPE, timeout=5)

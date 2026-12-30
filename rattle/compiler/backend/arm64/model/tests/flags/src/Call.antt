@@ -5,7 +5,7 @@ from Arm64.Decode use decode
 from Arm64.Execute use Access, Machine, access_of, execute, is_predictable, load, reads, writes
 from IntegerFlags.Process use buffer
 from IntegerFlags.Source use Claim, declaration, render, spelling
-from IntegerFlags.Translation use Expr
+from IntegerFlags.Translation use Expr, first, plus, minus, times
 from Prim.Native.Nat use ℕ, ◌+◌
 from native.Bool use eqb
 from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
@@ -18,6 +18,36 @@ pair helper outer inner_spec outer_spec body rhs =
     -- "(a, b).wrapping_add(" ")"
     (helper ++ [ 40, 97, 44, 32, 98, 41, 46, 119, 114, 97, 112, 112, 105, 110, 103, 95, 97, 100, 100, 40 ]
      ++ spelling rhs ++ [ 41 ])
+
+-- Render and evaluate the very same sequence of operations on a returned
+-- value. Arguments refer to the caller's original inputs. Each intermediate
+-- result wraps to 64 bits through Translation.value.
+pub data Tail : Type 0 where
+  returned_value : Tail
+  then_add then_sub then_mul : Tail → Expr → Tail
+
+unfoldable pub compose : Expr → Tail → Expr
+compose body returned_value = body
+compose body (then_add prev rhs) = plus (compose body prev) rhs
+compose body (then_sub prev rhs) = minus (compose body prev) rhs
+compose body (then_mul prev rhs) = times (compose body prev) rhs
+
+-- Source.spelling supplies the method text and argument. Drop only the
+-- leading "a" from the expression constructed with first as its receiver.
+abbrev method : List ℕ → List ℕ
+method [] = [ 0 ]
+method (_ ∷ rest) = rest
+
+unfoldable pub suffix : Tail → List ℕ
+suffix returned_value = []
+suffix (then_add prev rhs) = suffix prev ++ method (spelling (plus first rhs))
+suffix (then_sub prev rhs) = suffix prev ++ method (spelling (minus first rhs))
+suffix (then_mul prev rhs) = suffix prev ++ method (spelling (times first rhs))
+
+abbrev pub chained : List ℕ → List ℕ → Claim → Claim → Expr → Tail → List ℕ
+chained helper outer inner_spec outer_spec body tail =
+  declaration helper inner_spec body ++ [ 10 ] ++ render outer outer_spec
+    (helper ++ [ 40, 97, 44, 32, 98, 41 ] ++ suffix tail)
 
 abbrev slot : ℕ → ℕ → Bool
 slot p n = eqb n 8 && (eqb p buffer || eqb p (buffer + 8) || eqb p (buffer + 16))

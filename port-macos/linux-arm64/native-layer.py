@@ -144,6 +144,18 @@ def stage(dest, reference, optimize=False, cli=False):
         subprocess.run(["clang", "-target", "aarch64-linux-gnu", "-c",
                         HERE / "entry.S", "-o", obj], check=True)
         entry = method(words(obj.read_bytes()))
+        # The ordinary Linux runtime embeds a literal x86 overflow
+        # reporter. The ARM64 assembler cannot translate a byte array.
+        subprocess.run(["clang", "-target", "aarch64-linux-gnu", "-c",
+                        HERE / "overflow.S", "-o", obj], check=True)
+        report = words(obj.read_bytes())
+    runtime = backend / "runtime/src"
+    replace(runtime / "lib.rt", "0xcc, 0x0f, 0x0b", "0x20, 0, 0x20, 0xd4, 0, 0, 0, 0")
+    (runtime / "overflow.rt").write_text(
+        "// SPDX-License-Identifier: Apache-2.0\n// Generated from linux-arm64/overflow.S.\n"
+        "use object::Code;\npub fn reporting() -> Code {\n    let mut bytes = Vec::new();\n"
+        + "".join(f"    bytes.extend_from_slice(&0x{word:08X}u32.to_le_bytes());\n" for word in report)
+        + "    Code::new(bytes, Vec::new())\n}\n")
     replace(backend / "x86/assembler/src/assembler.rt", "impl Assembler {", "impl Assembler {\n" + entry)
     # A region is mapped and unmapped whole. Heap mapping units are
     # 512 KiB. Use a 16 KiB multiple for thread regions on both kernels.

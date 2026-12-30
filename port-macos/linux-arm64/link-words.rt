@@ -3,15 +3,42 @@
 // candidate as data. The independent checker controls publication.
 #[unconfined]
 fn linux_words(arguments: &Arguments<'_>, objects: &[Object], name: &str) -> Result<(), String> {
+    let (caller, helper) = match name.split_once(',') {
+        Some((outer, inner)) => {
+            if outer.is_empty() || inner.is_empty() || outer == inner || inner.contains(",") {
+                return Err(String::from("error: expected distinct local caller and helper names"));
+            }
+            (outer, Some(inner))
+        }
+        None => (name, None),
+    };
+    let wanted = format!("{}::{caller}", arguments.crate_name);
+    let (symbol, code) = word_function(objects, wanted.as_str())?;
+    let file = if let Some(inner) = helper {
+        let target = format!("{}::{inner}", arguments.crate_name);
+        let (callee, body) = word_function(objects, target.as_str())?;
+        if symbol == callee {
+            return Err(String::from("error: word entry cannot call itself"));
+        }
+        word_leaf(body)?;
+        let region = word_pair(code, callee, body.bytes())?;
+        word_executable(&region, true)
+    } else {
+        word_leaf(code)?;
+        word_executable(code.bytes(), false)
+    };
+    disk::write(arguments.output, &file)
+}
+
+fn word_function<'a>(objects: &'a [Object], wanted: &str) -> Result<(object::Symbol, &'a object::Code), String> {
     use object::{Contents, Symbol};
-    let wanted = format!("{}::{name}", arguments.crate_name);
     let mut found = None;
     for object in objects {
         for batch in object.batches() {
             for definition in batch.definitions() {
                 // Thunks, recipes and shortcuts share the display name with the function.
                 if !matches!(definition.symbol(), Symbol::Function(_))
-                    || definition.declaration().name().as_str() != wanted.as_str() {
+                    || definition.declaration().name().as_str() != wanted {
                     continue;
                 }
                 if found.is_some() {
@@ -20,28 +47,58 @@ fn linux_words(arguments: &Arguments<'_>, objects: &[Object], name: &str) -> Res
                 let Contents::Code(code) = definition.contents() else {
                     return Err(format!("error: word entry {wanted} is not code"));
                 };
-                let bytes = code.bytes();
-                if !code.relocations().is_empty() {
-                    return Err(format!("error: unresolved relocations in word entry {wanted}"));
-                }
-                if bytes.len() > 256 || bytes.len() % 4 != 0
-                    || !bytes.ends_with(&[0x9e, 0x84, 0x40, 0xf8, 0xc0, 0x03, 0x5f, 0xd6]) {
-                    return Err(format!("error: expected a returning leaf at {wanted} of at most 256 bytes"));
-                }
-                found = Some(word_executable(bytes));
+                found = Some((definition.symbol(), code));
             }
         }
     }
-    let Some(file) = found else {
-        return Err(format!("error: no reachable word entry {wanted}"));
-    };
-    disk::write(arguments.output, &file)
+    found.ok_or_else(|| format!("error: no reachable word entry {wanted}"))
 }
 
-fn word_executable(leaf: &[u8]) -> Vec<u8> {
-    // File header and three program headers, then 31 fixed instructions
-    // and the entire optimized symbol including the stack pop and RET.
-    let n = (leaf.len() / 4) as u32;
+fn word_return(bytes: &[u8]) -> bool {
+    bytes.ends_with(&[0x9e, 0x84, 0x40, 0xf8, 0xc0, 0x03, 0x5f, 0xd6])
+}
+
+fn word_leaf(code: &object::Code) -> Result<(), String> {
+    if !code.relocations().is_empty() {
+        return Err(String::from("error: unresolved relocations in word entry"));
+    }
+    let bytes = code.bytes();
+    if bytes.len() > 256 || bytes.len() % 4 != 0 || !word_return(bytes) {
+        return Err(String::from("error: expected a returning leaf of at most 256 bytes"));
+    }
+    Ok(())
+}
+
+// Pack two functions without importing the program runtime. Resolve only
+// the declared direct call and replace the out-of-line overflow jump with
+// BRK. The independent trace must prove that the trap is unreachable.
+fn word_pair(code: &object::Code, callee: object::Symbol, leaf: &[u8]) -> Result<Vec<u8>, String> {
+    use object::{Field, Runtime, Symbol};
+    let bytes = code.bytes();
+    let n = bytes.len();
+    let refs = code.relocations();
+    if n < 16 || n > 256 || n % 4 != 0 || !word_return(&bytes[..n - 4]) || refs.len() != 2 {
+        return Err(String::from("error: expected a single returning word call"));
+    }
+    let at = refs[0].offset() as usize;
+    if at % 4 != 0 || at >= n - 12 || refs[0].field() != Field::Call || refs[0].target() != callee
+        || refs[1].offset() as usize != n - 4 || refs[1].field() != Field::Jump
+        || refs[1].target() != Symbol::Runtime(Runtime::Overflow) {
+        return Err(String::from("error: unexpected word call target or overflow relocation"));
+    }
+    let mut out = Vec::new();
+    out.extend_from_slice(&bytes[..at]);
+    out.extend_from_slice(&Field::Call.value(at as u64, n as u64).to_le_bytes());
+    out.extend_from_slice(&bytes[at + 4..n - 4]);
+    out.extend_from_slice(&0xd420_0000u32.to_le_bytes());
+    out.extend_from_slice(leaf);
+    Ok(out)
+}
+
+fn word_executable(region: &[u8], nested: bool) -> Vec<u8> {
+    // A caller needs an extra stack slot and one more setup instruction.
+    let n = (region.len() / 4) as u32 + if nested { 1 } else { 0 };
+    let capacity = if nested { 24u32 } else { 16u32 };
     let size = 232u32 + 4 * (31 + n);
     let resume = 0x0040_00e8u32 + 4 * (15 + n);
     let mut out = Vec::new();
@@ -50,18 +107,28 @@ fn word_executable(leaf: &[u8]) -> Vec<u8> {
         64, 0, 0, 0, 0, 0x0038_0040, 3, 0,
         // RX file, RW zero-filled buffer and non-executable stack.
         1, 5, 0, 0, 0x400000, 0, 0x400000, 0, size, 0, size, 0, 65536, 0,
-        1, 6, 0, 0, 0x410000, 0, 0x410000, 0, 0, 0, 16, 0, 65536, 0,
+        1, 6, 0, 0, 0x410000, 0, 0x410000, 0, 0, 0, capacity, 0, 65536, 0,
         0x6474_e551, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16, 0,
         // read(0, buffer, 16) and branch to exit(125) on a short read.
         0xd280_0000, 0xd2a0_0821, 0xd280_0202, 0xd280_07e8, 0xd400_0001,
         0xd100_4000, 0xb500_0000 | ((22 + n) << 5),
         // Load the arguments and push the continuation on the virtual stack.
-        0xd2a0_0821, 0xf840_0027, 0xf840_8026, 0xd2a0_0824,
+        0xd2a0_0821, 0xf840_0027, 0xf840_8026,
+    ] {
+        out.extend_from_slice(&word.to_le_bytes());
+    }
+    if nested {
+        out.extend_from_slice(&0xd2a0_082fu32.to_le_bytes()); // x15 = buffer
+        out.extend_from_slice(&0x9100_41e4u32.to_le_bytes()); // x4 = buffer + 16
+    } else {
+        out.extend_from_slice(&0xd2a0_0824u32.to_le_bytes());
+    }
+    for word in [
         0xd280_001e | ((resume & 65535) << 5), 0xf2a0_081e, 0xf800_009e,
     ] {
         out.extend_from_slice(&word.to_le_bytes());
     }
-    out.extend_from_slice(leaf);
+    out.extend_from_slice(region);
     for word in [
         // The return skips a trap, stores X0 and requests write(1, buffer, 8).
         0xd420_0000u32, 0xd2a0_0821, 0xf800_0020, 0xd280_0020, 0xd280_0102,

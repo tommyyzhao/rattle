@@ -64,6 +64,15 @@ next-cli/compile-native.sh --strict next-cli/chains.rt arithmetic
 ./arithmetic 11 5
 ```
 
+After reproducing an identical standalone compiler, replace `--optimize`
+on the installation command with `--reuse-optimized "$k"` to reuse the
+seed kit's seven prepared application library objects. This requires a
+trusted kit. Before publication the installer regenerates both complete
+manifests from the new compiler, its MIR and the copied objects. A
+mismatch fails the installation. Use `--optimize` to prepare a changed
+compiler from scratch. The compiler's own `support/` objects have
+different dependency lists and are unsuitable for this shortcut.
+
 Omit `--generations 1` for a second generation with a byte-for-byte
 comparison of all intermediates. Use `--compact` for smaller workers.
 The driver checks the startup words, pinned ABI, reachable imports and
@@ -79,10 +88,14 @@ linker used to build it.
 The self-built CLI supports `build --unproved -O3 --no-fallback --word-entry NAME`
 for independent checking. This asks the Rattle linker for a fixed, complete
 Linux executable image from a single reachable, relocation-free function.
-It is written as data. Its calling convention expects two u64 inputs and
-one u64 result. The linker alone does not prove that convention. Use
-`verified.py build --native-link --prove-source` with the matching checker
-to check the input and publish a runnable program. See [NATIVE.md](NATIVE.md)
+For a caller and one local leaf use `--word-entry CALLER,HELPER` or
+`compile-native.sh --word-call CALLER HELPER FILE.rt OUTPUT`. The
+`verified_call.py build --compact` driver proves this second form, including
+the nested return and the 24-byte data frame. For a leaf use
+`verified.py build --compact`. Both forms take two u64 inputs and return
+one u64 result. The compiler writes its candidate as data. The checker
+validates the program before publishing an executable. Use a hosted kit
+for the additional Rattle source proof via `--prove-source`. See [NATIVE.md](NATIVE.md)
 for the exact protocol, supported source grammar and remaining assumptions.
 
 ## Reproduce the compiler
@@ -139,6 +152,13 @@ transitive input MIR. It can run alongside an optimizer for a dependency,
 which reads the same files. Allow memory for each concurrent process,
 especially when compiling the standard library and types. Use `-j 1`
 when working within a single optimizer's memory budget.
+
+For a faster compiler, replace `--optimize-compiler` with
+`--optimize-backend`. This expands the optimized dependency set to
+include MIR, layout, object assembly and linking. It costs additional
+time, memory and temporary disk space during the rebuild. Match the
+original profile when comparing the compiler ELF or its intermediates.
+Neither option changes the optimization flags of applications.
 
 For a compiler that itself uses the optimized library, add
 `--optimize-library` to the `cli-build.py` command. Each generation

@@ -19,6 +19,20 @@ def run(*args, **opts):
     subprocess.run(args, check=True, **opts)
 
 
+def source_root(name, root, roots):
+    if isinstance(root, str) and root.startswith("build/"):
+        root = PORT / "seed/generated" / root
+        # Keep generated paths independent of the worker's checkout.
+        if roots is not None:
+            root = Path(os.path.relpath(root, TREE))
+    return native_root(name, root, roots) if roots is not None else root
+
+
+# The ARM64 encoder and optimizer reinterpret low bits with 'as'. Apply
+# the same policy when generating baseline code and optimizing from MIR.
+LOSSY = ("x64_encode", "simplify", "vector")
+
+
 def native_root(name, root, roots):
     # Stage zero must still parse on seeds that predate aarch64-linux.
     # Extend only the port's three-platform compiler roots and front.rt.
@@ -97,20 +111,10 @@ def build_crates(seed, folder, *, roots=None, library=False, native=False, bundl
 
     def build(name):
         root, needs = items[name]
-        if isinstance(root, str) and root.startswith("build/"):
-            root = PORT / "seed/generated" / root
-            # Rattle stores the source spelling in baseline objects.
-            # Avoid embedding a different checkout path on each worker.
-            if roots is not None:
-                root = Path(os.path.relpath(root, TREE))
-        if roots is not None:
-            root = native_root(name, root, roots)
+        root = source_root(name, root, roots)
         target = "aarch64-linux" if library or roots is not None else "x86_64-linux"
         common = ["--target", target, "--library-crates", LIBRARY, "--crate-name", name]
-        # The ARM64 encoder and optimizer reinterpret low bits with 'as'
-        # (for example, a negative i32 stored as u32). Match Rattle build
-        # when compiling these unproved crates, including the seed's MIR.
-        if name in ("x64_encode", "simplify", "vector"):
+        if name in LOSSY:
             common.extend(["--lossy-casts", name])
         for dep in needs:
             common.extend(["--interface", folder / f"{dep}.rti",
@@ -138,7 +142,15 @@ def build_crates(seed, folder, *, roots=None, library=False, native=False, bundl
 FOUNDATIONS = ("encoding", "object", "parallel", "syntax", "types")
 
 
-def compiler_objects(seed, stage, roots, objects, jobs=1):
+# The ARM64 overlay supplies the implementation of several historically
+# x64-named crates. Keep the smaller profile for low-memory builders.
+BACKEND = FOUNDATIONS + (
+    "mir", "layout", "link", "link_prune", "assembler", "sparse_file",
+    "files", "mid", "wide_low", "equation", "x64_asm",
+)
+
+
+def compiler_objects(seed, stage, roots, objects, jobs=1, *, targets=FOUNDATIONS):
     # All interfaces and baseline objects exist before this phase. Each
     # optimizer reads transitive MIR, never another optimizer's object.
     manifest = crates()
@@ -171,7 +183,7 @@ def compiler_objects(seed, stage, roots, objects, jobs=1):
         closure[name] = inputs
         return inputs
 
-    for name in FOUNDATIONS:
+    for name in targets:
         visit(name)
 
     def build(task):
@@ -180,10 +192,12 @@ def compiler_objects(seed, stage, roots, objects, jobs=1):
         args = [*common, "--crate-name", name]
         if mode == "bodies":
             root, deps = manifest[name]
+            if name in LOSSY:
+                args.extend(["--lossy-casts", name])
             for dep in deps:
                 args.extend(["--interface", stage / f"{dep}.rti",
                              "--codegen-interface", stage / f"{dep}.rtc"])
-            run(seed, mode, *args, "--output", inputs[name], native_root(name, root, roots), cwd=TREE)
+            run(seed, mode, *args, "--output", inputs[name], source_root(name, root, roots), cwd=TREE)
         else:
             print(f"optimizing compiler dependency {name}", flush=True)
             run(seed, mode, *args, "-O3", "--output", paths[name], inputs[name],

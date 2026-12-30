@@ -18,9 +18,9 @@ def pack(checker, archive, source=False):
     files.extend(MODEL / p for p in ("antt-project.json", "src"))
     files.extend(FLAGS / p for p in ("antt-project.json", "src", "README.md", "test-flags.py",
                                      "test-linked.py", "optimizer-flags.txt"))
-    files.extend(PORT / p for p in ("NATIVE.md", "verified.py", "verified_call.py", "nested.rt", "test-call.py", "equivalent.py", "test-verified.py", "affine.rt", "offset.rt", "xor.rt",
-                                    "replay.py", "test-replay.py", "validate-leaves.py", "verify-shims.py", "standalone.py", "compile-leaves.sh", "test-leaves.py",
-                                    "exit-image.py", "write_image.py", "test-exit-image.py", "native_elf.py", "wordmath.rt", "witness.rt", "chains.rt", "witness.py"))
+    files.extend(PORT / p for p in ("NATIVE.md", "verified.py", "verified_call.py", "nested.rt", "scaled.rt", "test-call.py", "test-native-call.py", "equivalent.py", "test-verified.py", "affine.rt", "offset.rt", "xor.rt",
+                                    "replay.py", "test-replay.py", "validate-leaves.py", "verify-shims.py", "verify-overflow.py", "standalone.py", "compile-leaves.sh", "test-leaves.py",
+                                    "exit-image.py", "write_image.py", "test-exit-image.py", "native_elf.py", "test-overflow.py", "wordmath.rt", "witness.rt", "chains.rt", "witness.py"))
     for path in (ROOT / "antt/third_party").rglob("*"):
         if path.is_file() and path.name.startswith(("LICENSE", "LICENCE", "COPYING", "NOTICE", "UNLICENSE")):
             files.append(path.relative_to(ROOT))

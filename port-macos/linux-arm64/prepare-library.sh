@@ -11,7 +11,7 @@ tmp=$(mktemp -d .optimized.XXXXXXXX)
 trap 'rm -rf "$tmp"' EXIT
 libs=(core os access heap global alloc std)
 inputs=(front mir/{core,os,access,heap,global,alloc,std}.rtb)
-if [[ -f rattle-compiler.elf ]]; then inputs+=(rattle-compiler.elf); fi
+if [[ -f rattle-compiler.elf && ! front -ef rattle-compiler.elf ]]; then inputs+=(rattle-compiler.elf); fi
 sha256sum "${inputs[@]}" > "$tmp/inputs"
 deps=()
 for name in "${libs[@]}"; do

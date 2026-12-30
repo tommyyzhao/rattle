@@ -38,6 +38,8 @@ def build_id(host):
 
 
 def compiler_id(host):
+    if not host.exists() or host.name == "rattle-compiler.elf":
+        raise ValueError("source proofs require an AnTT host or the LLVM proof seed")
     host = host.resolve(strict=True)
     build_id(host)
     # A self-built CLI loads a sibling image. The LLVM seed links the

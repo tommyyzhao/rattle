@@ -9,6 +9,7 @@ import tempfile
 
 from bootstrap import LIBRARY, HERE, PORT
 from host_id import build_id
+from standalone import validate
 
 WRAPPER = """#!/bin/bash
 set -eu
@@ -18,7 +19,7 @@ exec "$here/rattle-host" "$@"
 """
 
 
-def install(stage, library, output, optimize=False, llvm=False):
+def install(stage, library, output, optimize=False, llvm=False, standalone=False):
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         kit = Path(tmp) / "cli"
         kit.mkdir()
@@ -26,14 +27,21 @@ def install(stage, library, output, optimize=False, llvm=False):
             shutil.copy(stage, kit / "llvm-cli")
             (kit / "rattle-host").symlink_to("llvm-cli")
         else:
-            for name in ("rattle-host", "rattle-compiler.elf", "shims.txt"):
+            for name in ("rattle-compiler.elf", "shims.txt"):
                 shutil.copy(stage / name, kit)
             (kit / "rattle-compiler.elf").chmod(0o644)
-        build_id(kit / "rattle-host")
-        (kit / "rattle-host").chmod(0o755)
-        (kit / "rattle").write_text(WRAPPER)
+            if not standalone:
+                shutil.copy(stage / "rattle-host", kit)
+        if standalone:
+            target = "rattle-compiler.elf"
+            validate((kit / target).read_bytes(), (kit / "shims.txt").read_bytes())
+        else:
+            target = "rattle-host"
+            build_id(kit / target)
+        (kit / target).chmod(0o755)
+        (kit / "rattle").write_text(WRAPPER.replace("rattle-host", target))
         (kit / "rattle").chmod(0o755)
-        (kit / "front").symlink_to("rattle-host")
+        (kit / "front").symlink_to(target)
         (kit / "mir").mkdir()
         for name in LIBRARY.split(","):
             for ext in ("rti", "rtc", "object"):
@@ -73,9 +81,12 @@ if __name__ == "__main__":
     parser.add_argument("destination", type=Path)
     parser.add_argument("--optimize", action="store_true",
                         help="precompile seven optimized library objects for separate builds")
-    parser.add_argument("--llvm", action="store_true",
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--standalone", action="store_true",
+                       help="install the guarded compiler without a proof host")
+    modes.add_argument("--llvm", action="store_true",
                         help="stage is the single executable linked by llvm-seed.py --shims")
     args = parser.parse_args()
     if args.destination.exists() or args.destination.is_symlink():
         parser.error("choose a new destination")
-    install(args.stage.resolve(), args.library.resolve(), args.destination.resolve(), args.optimize, args.llvm)
+    install(args.stage.resolve(), args.library.resolve(), args.destination.resolve(), args.optimize, args.llvm, args.standalone)

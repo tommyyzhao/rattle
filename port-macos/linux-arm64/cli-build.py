@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Build one AnTT-hosted CLI image from a staged Linux ARM64 compiler tree."""
+"""Build standalone or AnTT-hosted compiler images from a staged Linux ARM64 compiler tree."""
 import argparse
 import gzip
 import resource
@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import time
 
+from standalone import validate
 from bootstrap import HERE, TREE, LIBRARY, build_crates, compiler_objects, run
 
 
@@ -108,7 +109,9 @@ def compare(a, b, optimize=False, foundations=False, compact=False):
 def rebuild(seed, host, out, generations, bootstrap, library_bodies, optimize=False, jobs=1,
             foundations=False, compact=False):
     shims = HERE / "shims.txt"
-    if shims.read_bytes() != (host / "shims.txt").read_bytes():
+    if host is None:
+        validate(seed.read_bytes(), shims.read_bytes())
+    elif shims.read_bytes() != (host / "shims.txt").read_bytes():
         raise ValueError("different AnTT interfaces in source tree and host")
     _, hard = resource.getrlimit(resource.RLIMIT_STACK)
     resource.setrlimit(resource.RLIMIT_STACK, (64 << 20, hard))
@@ -119,7 +122,8 @@ def rebuild(seed, host, out, generations, bootstrap, library_bodies, optimize=Fa
             stage = parent / f"stage{i + 1}"
             stage.mkdir()
             image, objects = build(seed, stage, bootstrap and i == 0, jobs)
-            shutil.copy(host / "rattle-host", stage)
+            if host is not None:
+                shutil.copy(host / "rattle-host", stage)
             shutil.copy(shims, stage)
             if foundations:
                 runpy.run_path(str(HERE / "native-build.py"))["library_bodies"](seed, stage)
@@ -129,7 +133,12 @@ def rebuild(seed, host, out, generations, bootstrap, library_bodies, optimize=Fa
                     "--unproved", "--crate-name", "rattle", "--image", shims,
                     "--output", image, *inputs, cwd=TREE)
                 image.chmod(0o644)
-            seed = stage / "rattle-host"
+            if host is None:
+                validate(image.read_bytes(), shims.read_bytes())
+                image.chmod(0o755)
+                seed = image
+            else:
+                seed = stage / "rattle-host"
             subprocess.check_output([seed, "--help"])
             if optimize:
                 runpy.run_path(str(HERE / "native-build.py"))["library_bodies"](seed, stage)
@@ -151,7 +160,9 @@ def rebuild(seed, host, out, generations, bootstrap, library_bodies, optimize=Fa
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("seed", type=Path)
-    parser.add_argument("host", type=Path, help="build_host.py output")
+    parser.add_argument("host", type=Path, nargs="?", help="build_host.py output (omit for --standalone)")
+    parser.add_argument("--standalone", action="store_true",
+                        help="execute the compiler ELF directly, without loading any AnTT host")
     parser.add_argument("destination", type=Path)
     parser.add_argument("--bootstrap", action="store_true", help="start from a freestanding seed")
     parser.add_argument("--generations", type=int, default=2)
@@ -164,14 +175,18 @@ if __name__ == "__main__":
     modes.add_argument("--optimize-library", action="store_true",
                         help="relink each CLI with an optimized standard library and compare both images")
     parser.add_argument("-j", "--jobs", type=int, default=1,
-                        help="maximum independent compiler processes, each with its own AnTT host")
+                        help="maximum independent compiler processes, each with its own address space")
     args = parser.parse_args()
+    if args.standalone != (args.host is None):
+        parser.error("supply a host directory or use --standalone")
+    if args.standalone and (args.bootstrap or args.optimize_library):
+        parser.error("standalone mode requires a direct CLI seed and supports --optimize-compiler")
     if args.bootstrap and args.optimize_compiler:
         parser.error("--optimize-compiler needs a CLI seed with AnTT image linking")
     if args.jobs < 1:
         parser.error("--jobs must be positive")
     if args.generations < 1 or args.destination.exists() or args.destination.is_symlink():
         parser.error("choose a positive generation count and an unused destination")
-    rebuild(args.seed.resolve(), args.host.resolve(), args.destination.resolve(),
+    rebuild(args.seed.resolve(), args.host.resolve() if args.host else None, args.destination.resolve(),
             args.generations, args.bootstrap, args.library_bodies, args.optimize_library, args.jobs,
             args.optimize_compiler, args.compact)

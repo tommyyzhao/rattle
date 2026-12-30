@@ -70,6 +70,12 @@ def stage(root):
            "Step::Bodies | Step::Object | Step::Link | Step::Logic | Step::Contracts | Step::Theorem | Step::Typing | Step::Expand | Step::Lint | Step::Mir | Step::Shims | Step::Export | Step::Interpret | Step::Build | Step::TestList | Step::ContractList | Step::Imports)")
     # Extra file operations reached by the compiler and the proof driver.
     entry = (src / "entry.S").read_text()
+    # The kernel enters at the envp walk. Its NULL terminator clears X27.
+    # The proof host supplies its own table and skips the walk (entry+72).
+    scan = "    ldr x17, [x16], #8\n    cbnz x17, .Lenv"
+    if entry.count(scan) != 1:
+        raise ValueError("unexpected compiler entry sequence")
+    entry = entry.replace(scan, scan.replace("x17", "x27"))
     routes = [("lseek", 8, 62), ("getdents64", 217, 61), ("readlinkat", 267, 78),
               ("ftruncate", 77, 46), ("fsync", 74, 82), ("fdatasync", 75, 83),
               ("sched_getaffinity", 204, 123), ("nanosleep", 35, 101)]

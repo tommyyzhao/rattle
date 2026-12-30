@@ -109,16 +109,20 @@ observed s payload =
     return modules
 
 
+def read_compact(source, directory):
+    if directory.is_symlink() or {p.name for p in directory.iterdir()} != {"function.rt", "program"}:
+        raise ValueError("unexpected compact bundle contents")
+    if any(p.is_symlink() or not p.is_file() for p in directory.iterdir()):
+        raise ValueError("expected regular files")
+    if (directory / "function.rt").read_bytes() != source:
+        raise ValueError("function.rt differs from supplied source")
+    return derive(source, (directory / "program").read_bytes(), exact=True, compact=True)
+
+
 def verify(checker, source, directory, *, exact=False, compact=False):
     if compact:
-        if directory.is_symlink() or {p.name for p in directory.iterdir()} != {"function.rt", "program"}:
-            raise ValueError("unexpected compact bundle contents")
-        if any(p.is_symlink() or not p.is_file() for p in directory.iterdir()):
-            raise ValueError("expected regular files")
-        if (directory / "function.rt").read_bytes() != source:
-            raise ValueError("function.rt differs from supplied source")
         exact = True
-        expected = derive(source, (directory / "program").read_bytes(), exact=True, compact=True)
+        expected = read_compact(source, directory)
     else:
         expected = read_bundle(source, directory, exact=exact)
     # Only regenerated proof text reaches AnTT. Neither executable runs.
@@ -144,6 +148,22 @@ def publish(files, destination, candidate=None):
             raise ValueError("choose a new output directory")
         bundle.rename(destination)
     return sha256(files["program"]).hexdigest()
+
+
+def word_candidate(kit, path, program, source, combined, expected=None):
+    # Compact mode proves the actual symbol inside the final image.
+    # Full mode also requires agreement with a separate ordinary PIE.
+    entry, = LEAVES["functions"](combined.decode())
+    subprocess.run([kit / "compile-native.sh", "--word-entry", entry, path, program], check=True)
+    if program.is_symlink() or not program.is_file() or program.stat().st_mode & 0o111:
+        raise ValueError("native word image differs in type or is executable")
+    snapshot = program.read_bytes()
+    if expected is None:
+        expected = derive(source, snapshot, exact=True, compact=True)
+    if snapshot != expected["program"]:
+        raise ValueError("native word image differs from the ordinary linked function")
+    expected["program"] = snapshot
+    return expected
 
 
 def build(checker, kit, source, destination, *, prove_source=False, exact=False, native_link=False, compact=False):
@@ -172,19 +192,8 @@ def build(checker, kit, source, destination, *, prove_source=False, exact=False,
             subprocess.run([kit / "compile-native.sh", "--strict", path, linked], check=True)
             expected = derive(source, linked.read_bytes(), exact=exact)
         if native_link:
-            # Compact mode proves the actual symbol inside the final image.
-            # Full mode also requires agreement with a separate ordinary PIE.
-            entry, = LEAVES["functions"](combined.decode())
             program = work / "candidate"
-            subprocess.run([kit / "compile-native.sh", "--word-entry", entry, path, program], check=True)
-            if program.is_symlink() or not program.is_file() or program.stat().st_mode & 0o111:
-                raise ValueError("native word image differs in type or is executable")
-            snapshot = program.read_bytes()
-            if compact:
-                expected = derive(source, snapshot, exact=True, compact=True)
-            if snapshot != expected["program"]:
-                raise ValueError("native word image differs from the ordinary linked function")
-            expected["program"] = snapshot
+            expected = word_candidate(kit, path, program, source, combined, None if compact else expected)
         LEAVES["check_modules"](checker, machine_modules(expected, exact=exact))
         if prove_source and identify(compiler) != before:
             raise ValueError("compiler changed between source and executable checks")

@@ -42,7 +42,7 @@ if [[ $mode == --mixed || $mode == --separate || $mode == --strict ]]; then
     (
         cd "$kit"
         inputs=(front mir/{core,os,access,heap,global,alloc,std}.rtb)
-        if [[ -f rattle-compiler.elf ]]; then inputs+=(rattle-compiler.elf); fi
+        if [[ -f rattle-compiler.elf && ! front -ef rattle-compiler.elf ]]; then inputs+=(rattle-compiler.elf); fi
         if ! sha256sum "${inputs[@]}" | cmp -s - optimized/inputs; then
             echo "error: optimized library does not match its compiler image or MIR" >&2
             exit 2

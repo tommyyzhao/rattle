@@ -129,7 +129,8 @@ def native(mode, directory, kit, tmp, name, *mir):
     # A hosted compiler resolves its paired ELF beside the actual executable,
     # even when the kit's front is a symlink to rattle-host.
     image = os.path.join(os.path.dirname(os.path.realpath(frontend)), "rattle-compiler.elf")
-    paired = [image] if os.path.isfile(image) else []
+    # In direct mode front already resolves to that image.
+    paired = [image] if os.path.isfile(image) and not os.path.samefile(frontend, image) else []
     inputs = [frontend, *paired, *mir]
     key = fingerprint([__file__, *inputs], [], flags)
     with tempfile.TemporaryDirectory(dir=tmp) as work:

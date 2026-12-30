@@ -407,6 +407,30 @@ a build only when `--prove-source` is given.
 Use `python3 -Es "$l/test-compact.py" PARENT --kit rattle-linux-cli` with
 the full 15-program test directory to check compact replay and mutations.
 
+### Batch compact machine proofs
+
+The standalone compiler can build multiple supported declarations using
+one independent AnTT checker invocation. Use the checker package with
+`--source` to get the driver and examples.
+
+```sh
+l=leaf-check/port-macos/linux-arm64
+python3 -Es "$l/verified-batch.py" --compact-machine --kit direct-cli \
+  checked "$l/affine.rt" "$l/offset.rt"
+python3 -Es "$l/verified-batch.py" --check-compact \
+  checked "$l/affine.rt" "$l/offset.rt"
+python3 -Es "$l/test-compact-batch.py" direct-cli
+```
+
+Each input needs a distinct simple filename and one canonical function.
+The output directory appears only when all programs pass and their
+candidate bytes still match. Replay takes the original sources separately,
+requires exactly the requested set of outputs and runs no compiler or
+generated program. Both modes check the final machine code against the
+exact supported declarations. The default hosted batch additionally
+checks Rattle's core logic and source theorems. Keep using that mode when
+you need both checks.
+
 ### Verify the compiler's AnTT dispatch instructions
 
 ```sh
@@ -415,22 +439,42 @@ python3 -Es "$l/verify-shims.py" rattle-linux-cli --test
 ```
 
 The checker pins the order of all 144 AnTT slots and the five omitted
-by reachability pruning. It reads the two instructions in each of the
-139 remaining compiler symbols. For each symbol it checks the load at
+by reachability pruning. It reads all 139 remaining compiler stubs.
+Legacy stubs contain two instructions. Guarded stubs have a five-word
+prefix followed by the same two-instruction transfer. For each symbol it checks the load at
 the exact byte offset from X27 and the branch through X16. The resulting
 machine must equal the original machine with only X16 and PC set to the
-loaded address. There is a theorem at the symbol's link address and
+loaded address. There is a theorem at the load's link address and
 another for any placement where the same two instructions are fetched.
 A third theorem per symbol follows ADRP, ADD and BLR at the matching
 adapter. For any page-aligned placement it checks the destination and
 return address, preservation of X27 and memory, and applies the dispatch
-theorem at the resulting PC given the two stub fetches. The negative
-controls change the slot, branch register, relocation and table order.
+theorem conditional on the instruction fetches along that path.
 
-These checks assume readable table memory, a correct X27 set by the
-host and valid function pointers. The proof stops at transfer of control.
-It does not verify the host loader, Rust functions, the rest of each
-argument adapter or the proof kernel itself. A different shim list requires reviewing
+For a guarded compiler the route theorem includes both branch outcomes.
+A live X27 skips the refusal path and reaches the load with unchanged
+registers apart from PC. With X27 zero, execution instead requests Linux
+`exit_group(125)` at SVC and the next instruction is BRK. A separate
+one-iteration theorem checks the post-indexed environment load, pointer
+advance and loop branch. A terminating zero leaves X27 zero. The checker
+matches these instructions to the ELF and rejects edits to either scan
+word, each guard word, the slot, branch register, relocation or table order.
+With the `--source` checker package and a standalone kit, also run
+
+```sh
+python3 -Es "$l/test-standalone.py" direct-cli
+```
+
+This exercises real proof requests with empty and populated environments.
+A private test image also starts with a nonzero X27 and redirects the
+hosted branch to exit 124. The new scan must still refuse with 125.
+Reverting just the scan to X17 must reach the alternate exit.
+The proofs assume the supplied fetches, valid Linux startup memory and
+preservation of reserved X27 between startup and each call. The hosted
+case also assumes readable table memory and valid function pointers.
+The results stop at the indirect transfer or syscall request. They do
+not verify Linux, the full startup path, the host loader, Rust functions,
+the rest of each argument adapter or the proof kernel itself. A different shim list requires reviewing
 the pinned interface and reachable set.
 
 ### Check an optimized helper call

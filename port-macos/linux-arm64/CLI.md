@@ -32,8 +32,47 @@ unproved. A specialized build may fall back to baseline for a generic
 function. Use `--no-fallback` to require a diagnostic instead. The
 compiler accepts only aarch64-linux. It refuses incremental builds,
 more than one Rattle worker, arbitrary hosted images and the upstream
-machine verdict. The ABI test deliberately creates a mismatched copy of
+machine verdict. For hosted kits the ABI test deliberately creates a mismatched copy of
 the installed image and expects the host to reject it.
+
+## Standalone compiler
+
+A guarded `rattle-compiler.elf` runs directly on Linux. The standalone kit
+has no `rattle-host`, LLVM executable or shared-library dependency for code
+generation. The same ELF can also run under the matching AnTT host in a
+separate proof kit. Older host-only images must stay non-executable.
+
+The direct entry scans the environment and clears X27 at its terminating
+null pointer. The hosted entry skips this scan with X27 pointing at the
+AnTT function table. A direct request reaching an AnTT import exits with
+status 125. Argument and input validation can fail earlier. Use a hosted
+kit for Rattle source proofs, including `--prove-source`. The independent
+machine checker can check the supported outputs of either compiler.
+
+To reproduce the standalone compiler, unpack the matching source archive
+alongside the direct kit. Run from their parent directory.
+
+```sh
+l=rattle-rebuild/port-macos/linux-arm64
+k=direct-cli
+python3 "$l/cli-build.py" --standalone "$k/rattle-compiler.elf" rebuilt \
+  --generations 1 --optimize-compiler -j 3
+cmp "$k/rattle-compiler.elf" rebuilt/rattle-compiler.elf
+python3 "$l/test-cli.py" rebuilt
+python3 "$l/install-cli.py" --standalone --optimize rebuilt rebuilt next-cli
+next-cli/compile-native.sh --strict next-cli/chains.rt arithmetic
+./arithmetic 11 5
+```
+
+Omit `--generations 1` for a second generation with a byte-for-byte
+comparison of all intermediates. Use `--compact` for smaller workers.
+The driver checks the startup words, pinned ABI, reachable imports and
+guarded transfers before running the seed or promoting a new compiler.
+These checks assume trusted builds. They do not authenticate a download.
+To migrate from a legacy CLI seed, first use hosted mode to build a new
+linker, then use that linker to build a guarded image. Install this last
+stage with `--standalone`. A compiler's startup and stubs come from the
+linker used to build it.
 
 ## Direct two-word Linux linking
 
@@ -79,8 +118,8 @@ from the same set of crate outputs. The next generation uses the CLI
 for all Rattle compilation and linking. The driver compares every
 interface, layout, object and CLI image byte for byte. To start directly
 from the built CLI, pass `../built/rattle-host` as the seed and omit
-`--bootstrap`. The Rust AnTT host is a fixed dependency. It is never
-rebuilt by Rattle. Identical generations can reproduce the same bug.
+`--bootstrap`. Hosted mode keeps the Rust AnTT host fixed. The standalone
+round trip above omits it entirely. Identical generations can reproduce the same bug.
 
 Use `--compact` to compress the intermediate files of the previous
 generation while the next compiler builds. The driver keeps the seed
@@ -124,7 +163,7 @@ objects once during installation. This costs extra time and disk space.
 The resulting kit supports `./compile-native.sh --separate chains.rt arithmetic`
 and `./compile-native.sh --mixed witness.rt add`. The first optimizes the
 application and the second uses baseline application code. Both check the
-host, compiler image, MIR and library object manifests before reusing the
+compiler, any paired image, MIR and library object manifests before reusing the
 library. For single-process application optimization use
 `./compile-native.sh --strict chains.rt arithmetic`. The wrapper checks
 the manifests and all seven `.rts` links, then requests

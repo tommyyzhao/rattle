@@ -22,6 +22,13 @@ def reject(command, expected, cwd):
 
 def test(kit, library, tmp):
     compiler = kit / "rattle-host"
+    direct = not compiler.exists() and not compiler.is_symlink()
+    if direct:
+        compiler = kit / "rattle-compiler.elf"
+        if (kit / "front").exists() and not (kit / "front").samefile(compiler):
+            raise ValueError("front does not point to the direct compiler")
+        if subprocess.check_output([compiler, "--print", "target-list"], env={}) != b"aarch64-linux\n":
+            raise ValueError("empty environment startup failed")
     target = subprocess.check_output([compiler, "--print", "target-list"])
     if target != b"aarch64-linux\n":
         raise ValueError(target)
@@ -65,6 +72,10 @@ def test(kit, library, tmp):
         (tmp / "imports").write_bytes(b"".join(lines))
         reject(link, "mismatched native AnTT shim table", tmp)
     reject([*link, "--threads", "2"], "the AnTT host requires one thread", tmp)
+    if direct:
+        if not compiler.read_bytes().endswith(shims):
+            raise ValueError("wrong shim trailer")
+        return
     # Replace just the ABI trailer of a private copy. The host must refuse
     # the image even for --help, before it executes any Rattle instruction.
     shutil.copy(compiler, tmp)

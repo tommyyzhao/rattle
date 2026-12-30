@@ -102,6 +102,38 @@ def layout(elf):
     return text, length, table[8] // 24
 
 
+def symbols(elf, wanted, *, prefix=None, max_bytes=256):
+    # Parse the exact same immutable bytes for both metadata and instructions.
+    start, size, _ = layout(elf)
+    shoff, = struct.unpack_from("<Q", elf, 40)
+    stride, count = struct.unpack_from("<HH", elf, 58)
+    if stride != 64 or shoff + count * stride > len(elf):
+        raise ValueError("invalid section table")
+    sections = [struct.unpack_from("<IIQQQQIIQQ", elf, shoff+i*stride) for i in range(count)]
+    sym, = [s for s in sections if s[1] == 2]
+    strings = sections[sym[6]]
+    if sym[9] != 24 or strings[1] != 3 or any(s[4]+s[5] > len(elf) for s in (sym, strings)):
+        raise ValueError("invalid symbol or string table")
+    names = elf[strings[4]:strings[4]+strings[5]]
+    found = {}
+    for off, info, _, section, pc, length in struct.iter_unpack("<IBBHQQ", elf[sym[4]:sym[4]+sym[5]]):
+        name = names[off:names.index(b"\0", off)]
+        if name not in wanted:
+            if prefix is not None and name.startswith(prefix):
+                raise ValueError(f"unexpected symbol: {name!r}")
+            continue
+        code = sections[section]
+        if (name in found or info != 0x12 or code[1] != 1 or code[2] & 6 != 6
+                or code[3] != code[4] or not (start <= pc and pc + length <= start + size)
+                or not (code[3] <= pc and pc + length <= code[3]+code[5])
+                or not 0 < length <= max_bytes or length % 4 or pc % 4):
+            raise ValueError(f"invalid or unsupported function: {name!r}")
+        found[name] = (pc, struct.unpack_from(f"<{length//4}I", elf, pc))
+    if prefix is None and found.keys() != wanted.keys():
+        raise ValueError(f"missing symbols: {wanted.keys()-found.keys()}")
+    return found
+
+
 def verify(path, reference=False):
     elf = path.read_bytes()
     text, length, relocations = layout(elf)

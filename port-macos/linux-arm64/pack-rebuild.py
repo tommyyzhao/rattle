@@ -33,7 +33,7 @@ def pack(destination):
             files[path] = source / path
         for name in ("CLI.md", "NATIVE.md", "bootstrap.py", "cli-build.py", "native-build.py", "front.rt",
                      "test-schedule.py", "test-cli.py", "prepare-library.sh", "shims.txt",
-                     "host_id.py", "install-cli.py", "compile-native.sh", "object-cache.py",
+                     "standalone.py", "native_elf.py", "host_id.py", "install-cli.py", "compile-native.sh", "object-cache.py",
                      "witness.rt", "wordmath.rt", "chains.rt"):
             path = Path("port-macos/linux-arm64") / name
             files[path] = source / path

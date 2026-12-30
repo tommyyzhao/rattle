@@ -80,7 +80,7 @@ def enable_optimizer(backend, arguments, front):
         output.write("\n" + (HERE / "optimize.rt").read_text())
 
 
-def stage(dest, reference, optimize=False):
+def stage(dest, reference, optimize=False, cli=False):
     dest.mkdir()
     compiler = dest / "rattle/compiler"
     backend = compiler / "backend"
@@ -88,9 +88,11 @@ def stage(dest, reference, optimize=False):
     for name in ("linux-arm64", "seed", "rattle-arm64"):
         shutil.copytree(PORT / name, port / name, ignore=shutil.ignore_patterns("target", "__pycache__"))
     manifest = crates()
-    if optimize:
+    if optimize or cli:
         optimizer(dest, manifest)
     needed = set(manifest["front"][1])
+    if cli:
+        needed.add("rattle")
     seen = set()
     while needed:
         name = needed.pop()
@@ -190,8 +192,11 @@ def stage(dest, reference, optimize=False):
         disk::remove_old_output(arguments.output)?;
         return steps::link(&arguments, &Pool::new(1));
     }""")
-    if optimize:
+    if optimize or cli:
         enable_optimizer(backend, arguments, port / "linux-arm64/front.rt")
+    if cli:
+        import stage_cli
+        stage_cli.stage(dest)
 
 
 if __name__ == "__main__":
@@ -200,5 +205,6 @@ if __name__ == "__main__":
     parser.add_argument("--reference", action="store_true",
                         help="retain four-word constants and indirect branch templates")
     parser.add_argument("--optimizer", action="store_true", help="include the experimental O3 generator")
+    parser.add_argument("--cli", action="store_true", help="include O3 and the AnTT-hosted compiler")
     args = parser.parse_args()
-    stage(args.destination, args.reference, args.optimizer)
+    stage(args.destination, args.reference, args.optimizer, args.cli)

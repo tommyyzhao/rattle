@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: Apache-2.0
+// Link only the compiler, using the fixed AnTT shim list. The Linux
+// proof host supplies X27 and keeps the C stack separate from X4.
+#[unconfined]
+fn linux_antt(arguments: &Arguments<'_>, path: &str, objects: Vec<Object>, pool: &Pool) -> Result<(), String> {
+    use object::{Code, Contents, Declaration, Definition};
+    if arguments.crate_name != "rattle" || !arguments.is_unproved {
+        return Err(String::from("error: only the unproved compiler takes an AnTT image"));
+    }
+    if adapters::called_back(&objects).is_some() {
+        return Err(String::from("error: AnTT host callbacks are not supported"));
+    }
+    let names = String::from_utf8(disk::read(path)?)
+        .map_err(|_| String::from("error: expected the UTF-8 list of AnTT shims"))?;
+    if names.as_str() != "__ANTT_HOST_ABI__" {
+        return Err(String::from("error: mismatched native AnTT shim table"));
+    }
+    let mut objects = adapters::add_calls(objects, arguments.limits)
+        .map_err(|error| format!("error: {}", messages::adapter_error(&error)))?;
+    let mut stubs = Vec::new();
+    let mut seen = Vec::new();
+    for name in adapters::imported_names(&objects) {
+        if seen.contains(&name) {
+            continue;
+        }
+        let mut index = 0usize;
+        let mut found = false;
+        for line in names.lines() {
+            if line == name.as_str() {
+                found = true;
+                break;
+            }
+            index += 1;
+        }
+        if !found {
+            return Err(format!("error: missing AnTT host import {}", name.as_str()));
+        }
+        if index >= 4096 || !name.as_str().starts_with("rattle_shim_antt_") {
+            return Err(String::from("error: invalid AnTT host import"));
+        }
+        let mut bytes = Vec::new();
+        for word in [0xF940_0370u32 | (index as u32) << 10, 0xD61F_0200] {
+            bytes.extend_from_slice(&word.to_le_bytes());
+        }
+        let Some(code) = Code::checked(&bytes, Vec::new()) else {
+            return Err(String::from("error: invalid AnTT import stub"));
+        };
+        stubs.push(Definition::new(Declaration::foreign(name.as_str()), Contents::Code(code)));
+        seen.push(name);
+    }
+    objects.push(Object::new(stubs, Vec::new()));
+    let main = ItemId::root(arguments.crate_name).child("main");
+    let needed = pruned(objects, vec![main], pool);
+    linux_calls(&needed, pool)?;
+    let mut program = codegen::link_program(needed, arguments.crate_name, arguments.limits, arguments.runtime(), pool)
+        .map_err(|error| link_error(arguments, &error))?;
+    // The loader compares this trailer with its own generated table.
+    program.push(names.into_bytes());
+    disk::write_executable(arguments.output, &program)
+}

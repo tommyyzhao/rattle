@@ -2,8 +2,9 @@
 
 The [freestanding compiler](NATIVE.md) emits Linux ARM64 machine code,
 links ELF executables and can rebuild itself using Rattle alone after
-bootstrap. Its portable baseline code generator is experimental. The
-instructions below cover the separate LLVM path.
+bootstrap. The [AnTT-hosted CLI](CLI.md) adds a native Linux compiler
+driver, single-process builds and source proof steps. Both are experimental.
+The instructions below cover the separate LLVM path.
 
 This experimental bootstrap kit builds single-crate programs from source
 on Linux ARM64. Once the kit is linked, the worker runs every compilation

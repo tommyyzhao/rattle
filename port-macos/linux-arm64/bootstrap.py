@@ -48,7 +48,7 @@ def crates():
     return items
 
 
-def build_crates(seed, folder, *, roots=None, library=False, native=False, bundle=False):
+def build_crates(seed, folder, *, roots=None, library=False, native=False, bundle=False, cli=False):
     items = crates()
     seen = set()
     outputs = []
@@ -68,11 +68,11 @@ def build_crates(seed, folder, *, roots=None, library=False, native=False, bundl
         for dep in needs:
             common.extend(["--interface", folder / f"{dep}.rti",
                            "--codegen-interface", folder / f"{dep}.rtc"])
-        if name != "front" and not bundle:
+        if name not in ("front", "rattle") and not bundle:
             run(seed, "interface", *common, "--output", folder / f"{name}.rti",
                 "--codegen-output", folder / f"{name}.rtc", root, cwd=TREE)
         if native:
-            if name != "front" and bundle:
+            if name not in ("front", "rattle") and bundle:
                 common.extend(["--codegen-output", folder / f"{name}.rtc"])
             output = folder / f"{name}.object"
             print(f"object {name}", flush=True)
@@ -83,6 +83,8 @@ def build_crates(seed, folder, *, roots=None, library=False, native=False, bundl
         seen.add(name)
 
     build("std" if library else "front")
+    if cli:
+        build("rattle")
     return outputs if native else [folder / f"{name}.rtb" for name in sorted(seen)]
 
 

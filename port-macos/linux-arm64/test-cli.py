@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Exercise the Linux compiler/AnTT boundary with a built CLI and library."""
+import argparse
+from pathlib import Path
+import resource
+import shutil
+import subprocess
+import tempfile
+
+LIBRARY = "core,os,access,heap,global,alloc,std"
+
+
+def reject(command, expected, cwd):
+    result = subprocess.run(command, cwd=cwd, capture_output=True, text=True, timeout=120)
+    if not result.returncode or expected not in result.stderr:
+        raise ValueError((result.returncode, expected, result.stderr[-1000:]))
+    if (cwd / "output").exists():
+        raise ValueError("rejected command left an output")
+    print("rejected:", expected, flush=True)
+
+
+def test(kit, library, tmp):
+    compiler = kit / "rattle-host"
+    target = subprocess.check_output([compiler, "--print", "target-list"])
+    if target != b"aarch64-linux\n":
+        raise ValueError(target)
+    shims = (kit / "shims.txt").read_bytes()
+    names = shims.splitlines(keepends=True)
+    if len(names) != 144 or len(set(names)) != 144:
+        raise ValueError("unexpected AnTT imports")
+    args = ["--library-crates", LIBRARY, "--crate-name", "rattle", "--output", "output"]
+    objects = [library / (name + ".object") for name in LIBRARY.split(",")]
+    link = [compiler, "link", "--unproved", *args, "--image", "imports", *objects]
+    for lines in (names[:-1], [names[1], names[0], *names[2:]], names + [names[0]]):
+        (tmp / "imports").write_bytes(b"".join(lines))
+        reject(link, "mismatched native AnTT shim table", tmp)
+    reject([*link, "--threads", "2"], "the AnTT host requires one thread", tmp)
+    reject([compiler, "build", "--unproved", "--incremental", *args, "rattle=main.rt"],
+           "incremental and dev builds are not supported", tmp)
+    # Replace just the ABI trailer of a private copy. The host must refuse
+    # the image even for --help, before it executes any Rattle instruction.
+    shutil.copy(compiler, tmp)
+    image = tmp / "rattle-compiler.elf"
+    shutil.copyfile(kit / image.name, image)
+    image.chmod(0o600)
+    with image.open("r+b") as file:
+        file.seek(-len(shims), 2)
+        if file.read() != shims:
+            raise ValueError("bad trailer in test input")
+        file.seek(-len(shims), 2)
+        file.write(names[1] + names[0])
+    reject([tmp / compiler.name, "--help"], "incompatible Rattle compiler / AnTT host", tmp)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("kit", type=Path)
+    parser.add_argument("--library", type=Path)
+    args = parser.parse_args()
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    _, hard = resource.getrlimit(resource.RLIMIT_STACK)
+    resource.setrlimit(resource.RLIMIT_STACK, (64 << 20, hard))
+    with tempfile.TemporaryDirectory() as tmp:
+        test(args.kit.resolve(), (args.library or args.kit).resolve(), Path(tmp))

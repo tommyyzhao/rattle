@@ -126,7 +126,11 @@ def native(mode, directory, kit, tmp, name, *mir):
     stamp = hashlib.sha256(repr(flags).encode()).hexdigest()
     entry = os.path.join(directory, stamp + ".native")
     target = os.path.join(tmp, "app.object")
-    inputs = [frontend, *mir]
+    # A hosted compiler resolves its paired ELF beside the actual executable,
+    # even when the kit's front is a symlink to rattle-host.
+    image = os.path.join(os.path.dirname(os.path.realpath(frontend)), "rattle-compiler.elf")
+    paired = [image] if os.path.isfile(image) else []
+    inputs = [frontend, *paired, *mir]
     key = fingerprint([__file__, *inputs], [], flags)
     with tempfile.TemporaryDirectory(dir=tmp) as work:
         payload = os.path.join(work, "cached")
@@ -140,9 +144,10 @@ def native(mode, directory, kit, tmp, name, *mir):
         # Compile immutable local copies. A dependency could otherwise
         # change between lookup and use, then revert before publication.
         tool = shutil.copy(frontend, os.path.join(work, "front"))
+        images = [shutil.copyfile(path, os.path.join(work, "rattle-compiler.elf")) for path in paired]
         copies = [shutil.copyfile(src, os.path.join(work, f"{i}.rtb"))
                   for i, src in enumerate(mir)]
-        if key != fingerprint([__file__, tool, *copies], [], flags):
+        if key != fingerprint([__file__, tool, *images, *copies], [], flags):
             sys.exit("compiler inputs changed during snapshot, retry")
         result = subprocess.run([tool, *flags, "--output", target, *copies], stderr=subprocess.PIPE)
         sys.stderr.buffer.write(result.stderr)

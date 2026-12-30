@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Check the arithmetic functions in isolation using the seed's prover and core contracts."""
+"""Check the arithmetic functions using Rattle's prover and the core contracts."""
 import argparse
 from pathlib import Path
 import runpy
@@ -12,22 +12,30 @@ ROOT = HERE.parents[1]
 LOGIC = runpy.run_path(str(ROOT / "rattle/compiler/backend/arm64/logic.py"))
 
 
-def prove(compiler, tree, work, target):
+def prove(compiler, tree, work, target, sources=HERE):
+    # The native Linux host uses one thread for the Rattle side of the
+    # foreign interface. Both Linux targets use the Linux logic libraries.
+    linux = target == "aarch64-linux"
+    logic_target = "x86_64-linux" if linux else target
+
     def step(kind, name, path, args, negative=False):
-        command = [compiler, kind, "--target", target, "--threads", "2", "--crate-name", name,
+        command = [compiler, kind, "--target", target, "--threads", "1" if linux else "2", "--crate-name", name,
                    "--library-crates", "core", "--output", path, *args]
-        proc = subprocess.run(command, cwd=tree, capture_output=True, text=True, timeout=360)
+        try:
+            proc = subprocess.run(command, cwd=tree, capture_output=True, text=True, timeout=1800 if linux else 360)
+        except subprocess.TimeoutExpired as error:
+            raise ValueError(f"{kind} {name} exceeded {error.timeout}s") from None
         if negative:
             if proc.returncode != 1 or "has goals that its tactic doesn't prove" not in proc.stderr:
                 raise ValueError(f"expected an unsolved goal: {proc.stderr[-1500:]}")
         elif proc.returncode:
-            raise ValueError(proc.stderr[-1500:])
+            raise ValueError(f"{kind} {name} exited {proc.returncode}: {proc.stderr[-1500:]}")
         print(kind, name, "refused mutation" if negative else "passed", flush=True)
 
     hashes = work / "hashes"
-    hashes.write_text(LOGIC["hashes"](str(tree), required=True, target=target))
+    hashes.write_text(LOGIC["hashes"](str(tree), required=True, target=logic_target))
     libraries = ["--logic-hashes", hashes]
-    for name, folder in LOGIC["libraries"](target):
+    for name, folder in LOGIC["libraries"](logic_target):
         libraries.extend(["--logic", f"{name}={folder}"])
     logic = work / "core.logic"
     step("logic", "core", logic, libraries)
@@ -57,7 +65,7 @@ def prove(compiler, tree, work, target):
                    ("if a < b", "if b < a")],
     }
     for name, changes in fixtures.items():
-        body, marker, _ = (HERE / f"{name}.rt").read_text().partition("#[unconfined]\nfn main()")
+        body, marker, _ = (sources / f"{name}.rt").read_text().partition("#[unconfined]\nfn main()")
         if not marker or "ensures value" not in body:
             raise ValueError(f"unexpected source for {name}")
         source = work / f"{name}.rt"
@@ -76,7 +84,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("compiler", type=Path)
     parser.add_argument("tree", type=Path, help="prepared Rattle source tree with matching logic")
-    parser.add_argument("--target", choices=("aarch64-macos", "x86_64-linux"), default="aarch64-macos")
+    parser.add_argument("--target", choices=("aarch64-macos", "x86_64-linux", "aarch64-linux"), default="aarch64-macos")
     args = parser.parse_args()
+    if args.target == "aarch64-linux":
+        import resource
+        _, hard = resource.getrlimit(resource.RLIMIT_STACK)
+        resource.setrlimit(resource.RLIMIT_STACK, (64 << 20, hard))
     with tempfile.TemporaryDirectory() as tmp:
         prove(args.compiler.resolve(), args.tree.resolve(), Path(tmp), args.target)

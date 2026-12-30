@@ -1,12 +1,13 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- Fetch the Linux baseline carry fixup at the architectural PC.
-from Arm64.Decode use Instr, cfinv, decode, mrs_nzcv, msr_nzcv, sum, adds, bits_from
+from Arm64.Decode use Instr, cfinv, decode, decode_more, mrs_nzcv, msr_nzcv, sum, adds, bits_from, richer
 from Arm64.Execute use Machine, execute, load
 from Arm64.State use reg
+from Arm64.Richer use Bitwise, bitwise_constant, decode_richer
 from IntegerFlags.Portable use flags, toggle, sequence, inverts, reads, writes, eor_word, toggle_preserves
 from Prim.Native.Nat use ℕ, ◌+◌, ◌%◌, ◌^◌, ◌*◌, ◌<◌
 from native.Bool use eqb, leb
-from std.Bool use false, not
+from std.Bool use false, true, not
 from std.Option use Option, some, none
 from std.Path use refl, ◌≡◌
 
@@ -103,3 +104,42 @@ mod _ (s : Machine) (d : ℕ) (dst : d < 16)
     let carry : not (sequence toggle added).registers.c ≡ leb (2 ^ 64) total =
       grind_qf only same in
     rw add_fetched (result, carry, same, omega, refl)
+
+-- The optimizer needs X16 for addresses. Its scratch here is X29.
+abbrev flip29 : Instr
+flip29 = richer (bitwise_constant true Bitwise.eor 0x20000000 29 29)
+
+pub optimizer_read : decode 0xD53B421D ≡ some (mrs_nzcv 29)
+unfolding decode decode_more
+optimizer_read = refl
+
+pub optimizer_toggle : decode 0xD26303BD ≡ some flip29
+unfolding decode decode_more decode_richer
+optimizer_toggle = refl
+
+pub optimizer_write : decode 0xD51B421D ≡ some (msr_nzcv 29)
+unfolding decode decode_more
+optimizer_write = refl
+
+mod _ (s : Machine)
+    (first : load 4 s.registers.pc s.bytes ≡ 0xD53B421D)
+    (second : load 4 ((s.registers.pc + 4) % 2 ^ 64) s.bytes ≡ 0xD26303BD)
+    (third : load 4 ((s.registers.pc + 8) % 2 ^ 64) s.bytes ≡ 0xD51B421D) where
+  pub optimizer_flags : elim (three s) [
+    none ↦ (some s ≡ none)
+    | some t ↦ (flags t ≡ flags (execute cfinv s))
+        × (t.bytes ≡ s.bytes)
+        × (t.registers.sp ≡ s.registers.sp)
+        × (t.registers.q ≡ s.registers.q)
+        × (t.registers.pc ≡ (s.registers.pc + 12) % 2 ^ 64)
+        × ((r : ℕ) → eqb r 29 ≡ false → t.registers.x r ≡ s.registers.x r)
+  ]
+  optimizer_flags =
+    let save = execute (mrs_nzcv 29) s in
+    let flip = execute flip29 save in
+    let pc : flip.registers.pc ≡ (s.registers.pc + 8) % 2 ^ 64 = omega in
+    let final : load 4 flip.registers.pc s.bytes ≡ 0xD51B421D = rw pc third in
+    rw (single s 0xD53B421D (mrs_nzcv 29) first optimizer_read,
+        single save 0xD26303BD flip29 second optimizer_toggle,
+        single flip 0xD51B421D (msr_nzcv 29) final optimizer_write)
+        (inverts s, refl, refl, refl, omega, λ r h. grind_qf only h)

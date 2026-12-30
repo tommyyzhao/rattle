@@ -69,6 +69,12 @@ the four indicated words at the fetch addresses. The theorem assumes the
 right operand is already in X17. It covers neither operand selection nor
 execution that enters in the middle of the sequence.
 
+The experimental Linux optimizer uses X16 for addresses. Its
+`optimizer_flags` proof fetches the three distinct X29 words instead
+and establishes the same flags, PC increment, memory, SP, vector and
+register preservation with X29 as the only scratch exception. Liveness
+of that register is an obligation of the allocator and encoder.
+
 ## Linked wrapping addition on Linux ARM64
 
 [Linked.antt](src/Linked.antt) executes two complete function paths from

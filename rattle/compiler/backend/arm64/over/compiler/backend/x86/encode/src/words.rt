@@ -90,6 +90,18 @@ impl Words {
 
     /// Any word.
     pub fn constant(&mut self, d: u32, v: u64) {
+        if v <= 0xFFFF_FFFF {
+            let low = v & 0xFFFF;
+            let high = v >> 16;
+            if high == 0xFFFF {
+                self.put(0x1280_0000 | (low as u32 ^ 0xFFFF) << 5 | d);
+                return;
+            }
+            if low == 0xFFFF {
+                self.put(0x12A0_0000 | (high as u32 ^ 0xFFFF) << 5 | d);
+                return;
+            }
+        }
         let (mut zeros, mut ones) = (0, 0);
         for k in 0..4 {
             let part = v >> (16 * k) & 0xFFFF;

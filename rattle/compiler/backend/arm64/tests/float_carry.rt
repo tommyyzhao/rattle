@@ -8,7 +8,7 @@ mod line;
 use ids::Label;
 use line::Line;
 use machine::{Float, Size, Vreg, Width};
-use x64::{A64, AluOp, Coding, Cond, Imm, Inst, Keeps, Op, RAX, RCX, Rel, Rm, UnaryOp, XMM0, Xm};
+use x64::{A64, AluOp, Coding, Cond, Imm, Inst, Keeps, LaneOp, Op, Whole, RAX, RCX, Rel, Rm, UnaryOp, XMM0, Xm};
 use x64_asm::Item;
 
 fn plain(op: Op) -> Line {
@@ -110,8 +110,34 @@ fn cases(f: Float) {
     ], Keeps::Full);
 }
 
+// A folded BSL overwrites a comparison mask with arbitrary bytes. Signs
+// must extract their top bits even though the comparison wrote whole bytes.
+fn mask_after_select() {
+    let cmp = Op::Vector {
+        by: Whole::Lanes { op: LaneOp::Eq, w: Width::W8 },
+        dst: XMM0, first: XMM0, src: Xm::Xmm { xmm: XMM0 },
+    };
+    let signs = Op::Signs { w: Width::W8, dst: RAX, src: XMM0 };
+    let mut items = [
+        flags::coded(plain(cmp).item(), 0).unwrap(),
+        Item::Inst { inst: Inst::A64 { form: A64::Joined { words: [0x6E62_1C20, 0] } } },
+        flags::coded(plain(signs).item(), 0).unwrap(),
+    ];
+    fuse::fuse(&mut items, &[0, 0, 0], &[]);
+    println!(".globl _selected_signs\n_selected_signs:\ndup v1.16b, w0\nmovi v2.16b, #0");
+    for item in items {
+        let Item::Inst { inst } = item else { panic!("missing mask operation") };
+        let words = x64_encode::words_of(&inst).unwrap();
+        for j in 0..words.len {
+            println!(".long {}", words.words[j]);
+        }
+    }
+    println!("ret");
+}
+
 #[unconfined]
 fn main() {
+    mask_after_select();
     cases(Float::F32);
     cases(Float::F64);
 }

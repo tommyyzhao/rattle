@@ -45,7 +45,10 @@ static void check(const char *name, double a, double b, uint64_t got, uint64_t w
     check(#name "_64.reader", a, b, d.reader, (reader_want)); \
 } while (0)
 
+extern uint64_t selected_signs(uint64_t);
 int main(void) {
+    for (unsigned byte = 0; byte < 256; ++byte)
+        check("selected_signs", byte, 0, selected_signs(byte), byte < 128 ? 0 : 65535);
     const double values[] = {NAN, -INFINITY, -1, -0.0, 0.0, 1, INFINITY};
     const uint64_t integers[] = {0, 1, UINT32_MAX, UINT64_MAX};
     for (size_t i = 0; i < sizeof values / sizeof *values; ++i)

@@ -379,6 +379,17 @@ fn know_masks(items: &mut [Item], named: &[bool]) {
             Item::Jcc { .. } => continue,
             Item::Inst { inst } => match inst {
                 Inst::A64 { form: A64::Coded { op, .. } } => op,
+                Inst::A64 { form: A64::Joined { words } } => {
+                    // A folded vector operation (notably BSL) can replace a
+                    // comparison mask with arbitrary bytes. Its destination
+                    // is Rd. Integer writes may conservatively lose a fact.
+                    for word in words {
+                        if word != 0 {
+                            whole &= !(1u32 << (word & 31));
+                        }
+                    }
+                    continue;
+                }
                 Inst::A64 { .. } | Inst::Vzeroupper => continue,
                 _ => {
                     whole = 0;

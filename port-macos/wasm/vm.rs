@@ -1,0 +1,397 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Single-threaded execution of Rattle's Linux baseline assembler templates.
+//! The guest starts above the Rust stack. No native code or host pointers.
+#![no_std]
+
+use core::{arch::wasm32, ptr};
+
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo) -> ! {
+    wasm32::unreachable()
+}
+
+extern "C" {
+    fn syscall(n: u64, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) -> u64;
+    fn fault(pc: u32, instruction: u32, info: u64);
+}
+
+fn fail(pc: u32, ins: u32, info: u64) -> ! {
+    unsafe {
+        fault(pc, ins, info);
+    }
+    wasm32::unreachable()
+}
+
+#[inline(always)]
+fn address(at: u64, n: u64) -> usize {
+    // The host grows memory only at syscall boundaries. Check before truncating.
+    if at < 0x200000 || at > wasm32::memory_size(0) as u64 * 65536 - n {
+        fail(0, 0, at);
+    }
+    at as usize
+}
+
+#[inline(always)]
+fn load(at: u64, size: u32) -> u64 {
+    let p = address(at, 1 << size);
+    unsafe {
+        match size {
+            0 => ptr::read(p as *const u8) as u64,
+            1 => ptr::read_unaligned(p as *const u16) as u64,
+            2 => ptr::read_unaligned(p as *const u32) as u64,
+            _ => ptr::read_unaligned(p as *const u64),
+        }
+    }
+}
+#[inline(always)]
+fn store(at: u64, size: u32, value: u64) {
+    let p = address(at, 1 << size);
+    unsafe {
+        match size {
+            0 => ptr::write(p as *mut u8, value as u8),
+            1 => ptr::write_unaligned(p as *mut u16, value as u16),
+            2 => ptr::write_unaligned(p as *mut u32, value as u32),
+            _ => ptr::write_unaligned(p as *mut u64, value),
+        }
+    }
+}
+
+#[inline(always)]
+fn signed(x: u32, bits: u32) -> u64 {
+    ((x << (32 - bits)) as i32 >> (32 - bits)) as u64
+}
+fn low(bits: u32) -> u64 {
+    u64::MAX >> (64 - bits)
+}
+fn condition(flags: u32, cond: u32) -> bool {
+    let (n, z, c, v) = (
+        flags & 8 != 0,
+        flags & 4 != 0,
+        flags & 2 != 0,
+        flags & 1 != 0,
+    );
+    let yes = match (cond >> 1) & 7 {
+        0 => z,
+        1 => c,
+        2 => n,
+        3 => v,
+        4 => c && !z,
+        5 => n == v,
+        6 => !z && n == v,
+        _ => return true,
+    };
+    yes ^ (cond & 1 != 0)
+}
+fn nz(result: u64) -> u32 {
+    ((result >> 60) as u32 & 8) | ((result == 0) as u32) << 2
+}
+fn add(flags: &mut u32, update: bool, x: u64, y: u64, carry: bool) -> u64 {
+    let sum = x + y + carry as u64;
+    if update {
+        let c = sum < x || (carry && sum == x);
+        *flags = nz(sum) | ((c as u32) << 1) | (((x ^ sum) & (y ^ sum)) >> 63) as u32;
+    }
+    sum
+}
+fn mask(ins: u32) -> u64 {
+    let r = (ins >> 16) & 63;
+    let s = (ins >> 10) & 63;
+    let len = 31 - (((ins >> 16) & 64) | (!s & 63)).leading_zeros();
+    let size = 1 << len;
+    let elem = low((s & (size - 1)) + 1);
+    (elem * (u64::MAX / low(size))).rotate_right(r)
+}
+
+// Same file checksum as compiler/encoding/src/checksum.rt. Only the pinned
+// compiler can use this substitution. Every file must still pass its checks.
+fn checksum(start: u64, len: u64) -> u64 {
+    const INIT: u64 = 0x8f3ad52c69e41b7d;
+    fn mix(state: u64, word: u64) -> u64 {
+        (state ^ (word * 0xd6b14c937e25a8f7)).rotate_left(29) * INIT
+    }
+    let mut state = [INIT; 4];
+    for block in 0..=len / 32 {
+        for lane in 0..4 {
+            let offset = block * 32 + lane as u64 * 8;
+            let mut word = 0;
+            if offset + 8 <= len {
+                word = load(start + offset, 3);
+            } else {
+                for j in offset..len {
+                    word |= load(start + j, 0) << (8 * (j - offset));
+                }
+            }
+            state[lane] = mix(state[lane], word);
+        }
+    }
+    state.into_iter().fold(len, mix)
+}
+
+// The adapter at entry.S translates the virtual x86 syscall ABI through x28.
+// Catch that call directly. Startup after the adapter performs its own RELA.
+#[no_mangle]
+pub extern "C" fn run(start: u32, stack: u32, limit: u64, hash_entry: u32) {
+    let mut x = [0u64; 32];
+    let mut v = [0u64; 32];
+    let mut high = [0u64; 32];
+    let mut flags = 0;
+    x[4] = stack as u64;
+    let mut pc = start as u64;
+    for _ in 0..limit {
+        if pc == hash_entry as u64 && hash_entry != 0 {
+            x[0] = checksum(x[7], x[6]);
+            pc = load(x[4], 3);
+            x[4] += 8;
+            continue;
+        }
+        let here = pc;
+        if pc < 0x200000 || pc >= wasm32::memory_size(0) as u64 * 65536 {
+            fail(x[30] as u32, 0, pc);
+        }
+        let i = load(pc, 2) as u32;
+        pc += 4;
+        let d = (i & 31) as usize;
+        let n = ((i >> 5) & 31) as usize;
+        let m = ((i >> 16) & 31) as usize;
+        let (a, b) = (x[n], x[m]);
+        let shift = (i >> 10) & 63;
+        let size = i >> 30;
+        let result = match i >> 24 {
+            0x38 | 0x78 | 0xb8 | 0xf8 if i & 0x00a00000 == 0 => {
+                let mode = (i >> 10) & 3;
+                let adjusted = a + signed(i >> 12, 9);
+                let at = if mode == 1 { a } else { adjusted };
+                if at < 0x200000 || at >= wasm32::memory_size(0) as u64 * 65536 {
+                    fail(here as u32, i, at);
+                }
+                if mode & 1 != 0 {
+                    x[n] = adjusted;
+                }
+                if i & (1 << 22) == 0 {
+                    store(at, size, x[d]);
+                    continue;
+                }
+                load(at, size)
+            }
+            0x39 | 0x79 | 0xb9 | 0xf9 if i & 0x00800000 == 0 => {
+                let at = a + (((i >> 10) & 4095) << size) as u64;
+                if i & (1 << 22) == 0 {
+                    store(at, size, x[d]);
+                    continue;
+                }
+                load(at, size)
+            }
+            0x98 => load(here + signed(i >> 5, 19) * 4, 2) as i32 as u64,
+            0x10 | 0x30 | 0x50 | 0x70 => here + signed(i >> 5, 19) * 4 + ((i >> 29) & 3) as u64,
+            0x14..=0x17 | 0x94..=0x97 => {
+                if i >> 31 != 0 {
+                    x[30] = pc;
+                }
+                pc = here + signed(i, 26) * 4;
+                continue;
+            }
+            0x54 => {
+                if condition(flags, i) {
+                    pc = here + signed(i >> 5, 19) * 4;
+                }
+                continue;
+            }
+            0xb4 | 0xb5 | 0x34 | 0x35 => {
+                let word = if i >> 31 == 0 {
+                    x[d] as u32 as u64
+                } else {
+                    x[d]
+                };
+                if (word != 0) == (i & (1 << 24) != 0) {
+                    pc = here + signed(i >> 5, 19) * 4;
+                }
+                continue;
+            }
+            0xd6 if i == 0xd63f0380 => {
+                x[30] = pc;
+                x[0] = unsafe { syscall(x[0], x[7], x[6], x[2], x[10], x[8], x[9]) };
+                continue;
+            }
+            0xd6 if matches!(i & !0x3e0, 0xd61f0000 | 0xd63f0000 | 0xd65f0000) => {
+                if a < 0x200000 || a >= wasm32::memory_size(0) as u64 * 65536 {
+                    fail(here as u32, i, a);
+                }
+                if i & 0x00200000 != 0 {
+                    x[30] = pc;
+                }
+                pc = a;
+                continue;
+            }
+            0xd2 | 0xf2 | 0x92 if i & 0x00800000 != 0 => {
+                let by = ((i >> 21) & 3) * 16;
+                let part = (((i >> 5) & 65535) as u64) << by;
+                match size {
+                    2 if i >> 29 == 4 => !part,
+                    3 if i >> 29 == 7 => (x[d] & !(65535 << by)) | part,
+                    _ => part,
+                }
+            }
+            0x8b | 0xab | 0xcb | 0xeb if i & 0xe0fc00 == 0 => {
+                let sub = i & (1 << 30) != 0;
+                add(
+                    &mut flags,
+                    i & (1 << 29) != 0,
+                    a,
+                    if sub { !b } else { b },
+                    sub,
+                )
+            }
+            0x91 | 0xb1 | 0xd1 | 0xf1 => {
+                let sub = i & (1 << 30) != 0;
+                let imm = (((i >> 10) & 4095) << (((i >> 22) & 1) * 12)) as u64;
+                add(
+                    &mut flags,
+                    i & (1 << 29) != 0,
+                    a,
+                    if sub { !imm } else { imm },
+                    sub,
+                )
+            }
+            0x8a | 0xaa | 0xca | 0xea | 0x92 | 0xb2 | 0xd2 | 0xf2 => {
+                let rhs = if i & (1 << 28) != 0 {
+                    mask(i)
+                } else {
+                    if i & 0xe0fc00 != 0 {
+                        fail(here as u32, i, 0);
+                    }
+                    b
+                };
+                match (i >> 29) & 3 {
+                    0 => a & rhs,
+                    1 => a | rhs,
+                    2 => a ^ rhs,
+                    _ => {
+                        flags = nz(a & rhs);
+                        a & rhs
+                    }
+                }
+            }
+            0xba | 0xfa if i & 0x00e0fc00 == 0 => {
+                let carry = flags & 2 != 0;
+                add(&mut flags, true, a, if size == 3 { !b } else { b }, carry)
+            }
+            0xfa if i == 0xfa513042 => {
+                if flags & 2 == 0 {
+                    add(&mut flags, true, a, !b, true);
+                } else {
+                    flags = 2;
+                }
+                continue;
+            }
+            0x93 if i & 0xffe0fc00 == 0x93c0fc00 => (a << 1) | (b >> 63),
+            0x93 | 0xb3 | 0xd3 => {
+                let r = (i >> 16) & 63;
+                let len = if shift >= r { shift - r + 1 } else { shift + 1 };
+                let dest = if shift >= r { 0 } else { 64 - r };
+                let bits = low(len) << dest;
+                let part = a.rotate_right(r) & bits;
+                match i >> 24 {
+                    0x93 => ((part << (64 - len - dest)) as i64 >> (64 - len - dest)) as u64,
+                    0xb3 => (x[d] & !bits) | part,
+                    _ => part,
+                }
+            }
+            0x9a if i & 0x00e00800 == 0x00800000 => {
+                if condition(flags, i >> 12) {
+                    a
+                } else {
+                    b + ((i >> 10) & 1) as u64
+                }
+            }
+            0x9a if i & 0x00e00000 == 0x00c00000 => match shift {
+                2 => {
+                    if b == 0 {
+                        0
+                    } else {
+                        a / b
+                    }
+                }
+                3 => {
+                    if b == 0 {
+                        0
+                    } else {
+                        (a as i64).wrapping_div(b as i64) as u64
+                    }
+                }
+                8 => a << b,
+                9 => a >> b,
+                10 => ((a as i64) >> b) as u64,
+                11 => a.rotate_right(b as u32),
+                _ => fail(here as u32, i, 0),
+            },
+            0x9b if i & 0xe00000 == 0 => {
+                let c = x[(shift & 31) as usize];
+                if shift >= 32 {
+                    c - a * b
+                } else {
+                    c + a * b
+                }
+            }
+            0x9b if i & 0xe0fc00 == 0xc07c00 => ((a as u128 * b as u128) >> 64) as u64,
+            0xda if i & 0xfffffc00 == 0xdac01000 => a.leading_zeros() as u64,
+            0xda if i & 0xfffffc00 == 0xdac00000 => a.reverse_bits(),
+            0xd5 if i & !31 == 0xd53b4200 => (flags as u64) << 28,
+            0xd5 if i & !31 == 0xd51b4200 => {
+                flags = (x[d] >> 28) as u32 & 15;
+                continue;
+            }
+            0xd5 if matches!(i, 0xd503201f | 0xd503203f | 0xd5033f5f | 0xd5033bbf) => continue,
+            0x08 | 0x48 | 0x88 | 0xc8 if matches!(i & 0x3ffffc00, 0x085ffc00 | 0x08dffc00) => {
+                load(a, size)
+            }
+            0x08 | 0x48 | 0x88 | 0xc8 if i & 0x3fe0fc00 == 0x0800fc00 => {
+                store(a, size, x[d]);
+                x[m] = 0;
+                continue;
+            }
+            0x08 | 0x48 | 0x88 | 0xc8 if i & 0x3ffffc00 == 0x089ffc00 => {
+                store(a, size, x[d]);
+                continue;
+            }
+            0x3c if i & 0x00a00c00 == 0x00800000 => {
+                let at = a + signed(i >> 12, 9);
+                if i & (1 << 22) == 0 {
+                    store(at, 3, v[d]);
+                    store(at + 8, 3, high[d]);
+                } else {
+                    v[d] = load(at, 3);
+                    high[d] = load(at + 8, 3);
+                }
+                continue;
+            }
+            0x6e if i & 0xffe0fc00 == 0x6ee08c00 => {
+                v[d] = 0u64.wrapping_sub((v[n] == v[m]) as u64);
+                high[d] = 0u64.wrapping_sub((high[n] == high[m]) as u64);
+                continue;
+            }
+            0x4e if i & !1023 == 0x4e080400 => {
+                v[d] = v[n];
+                high[d] = v[n];
+                continue;
+            }
+            0x4e if i & !1023 == 0x4e083c00 => v[n],
+            0x4e if i & !1023 == 0x4e183c00 => high[n],
+            0x9e if i & !1023 == 0x9e670000 => {
+                v[d] = a;
+                continue;
+            }
+            0x9e if i & !1023 == 0x9e660000 => v[n],
+            0x1e if i & !1023 == 0x1e260000 => v[n] as u32 as u64,
+            0x0e if i == 0x0e205a52 => {
+                v[18] = v[18].count_ones() as u64;
+                continue;
+            }
+            0x0e if i == 0x0e31ba52 => continue,
+            _ => fail(here as u32, i, x[4]),
+        };
+        if d != 31 {
+            x[d] = result;
+        }
+    }
+    fail(pc as u32, 0, limit)
+}

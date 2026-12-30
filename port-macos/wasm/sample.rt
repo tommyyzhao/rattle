@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: Apache-2.0
+// A loop, dynamic storage, function calls, argument parsing and formatted output.
+fn sequence(n: u64) -> u64 {
+    let mut terms = Vec::new();
+    let mut a = 0u64;
+    let mut b = 1u64;
+    for _ in 0..n {
+        terms.push(a);
+        let sum = a.wrapping_add(b);
+        a = b;
+        b = sum;
+    }
+    let mut total = 0u64;
+    for x in terms {
+        total = total.wrapping_add(x);
+    }
+    total
+}
+
+#[unconfined]
+fn main() {
+    let mut args = std::env::try_args().unwrap();
+    args.next();
+    let n: u64 = args.next().unwrap().parse().unwrap();
+    println!("sum({}) = {}", n, sequence(n));
+}

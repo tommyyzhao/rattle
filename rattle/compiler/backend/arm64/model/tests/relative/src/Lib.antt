@@ -4,6 +4,7 @@
 -- assembler/specs/Encoding.antt. Instruction fetch and LDRSW read the same
 -- byte map. Word values, including valid opcodes, do not determine roles.
 pub mod Alignment
+pub mod Direct
 from Arm64.Decode use bits8, branch, decode, decode_more, pre, str
 from Arm64.Execute use
     Access, Machine, access_of, execute, is_predictable, load, reads, stored, writes

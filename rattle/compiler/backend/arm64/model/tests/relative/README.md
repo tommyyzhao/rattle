@@ -19,3 +19,15 @@ This premise leaves the compiler's `Chip.IsNext` and the trusted processor model
 In the adjacent example the first jump starts at `0x1000`, the second at `0x1014`, and the second displacement lies at `0x1024`. The [baseline switch generator](../../../over/compiler/backend/codegen/baseline/src/statement/cases.rt) multiplies the table index by 20. For this layout, index 1 therefore selects `0x1014`. Both addresses are four-byte aligned, so checking alignment alone would miss a jump to `0x1024`.
 
 The [switch proof](../../../over/compiler/backend/codegen/baseline/refinement/lemmas/Control/Cases.antt) separates two steps. Given the table layout and an in-range index, `entry_at` identifies the jump at `from + 20 * entry`. Then `run_table` uses the `Arrives` premise for the selected case label to continue execution. The [assembler's `Binds` predicate](../../../over/compiler/backend/x86/assembler/specs/Assembler.antt) records the current address and consumes zero bytes. A label at the end of a fragment therefore needs a separate argument about what follows it.
+
+## Direct branch after relocation
+
+[Direct.antt](src/Direct.antt) checks the unconditional B used by the
+experimental Linux baseline linker. For any aligned source and target
+within the signed 28-bit byte range, it proves that the wrapping difference
+and 26-bit encoding land on the target. The fetch theorem assumes that
+encoded word is present at the architectural PC. Decoding and execution
+then change just the PC, preserving memory and all other register state.
+This applies to a branch inside a call after the virtual return address
+has been pushed. The proof does not establish the correctness of that
+push, the choice of target, or the linker's template recognition.

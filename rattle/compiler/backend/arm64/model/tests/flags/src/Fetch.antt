@@ -1,0 +1,105 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Fetch the Linux baseline carry fixup at the architectural PC.
+from Arm64.Decode use Instr, cfinv, decode, mrs_nzcv, msr_nzcv, sum, adds, bits_from
+from Arm64.Execute use Machine, execute, load
+from Arm64.State use reg
+from IntegerFlags.Portable use flags, toggle, sequence, inverts, reads, writes, eor_word, toggle_preserves
+from Prim.Native.Nat use ℕ, ◌+◌, ◌%◌, ◌^◌, ◌*◌, ◌<◌
+from native.Bool use eqb, leb
+from std.Bool use false, not
+from std.Option use Option, some, none
+from std.Path use refl, ◌≡◌
+
+abbrev pub advance : Option Machine → Option Machine
+advance m = elim m [
+  none ↦ none
+  | some s ↦ elim (decode (load 4 s.registers.pc s.bytes)) [
+    none ↦ none
+    | some i ↦ some (execute i s)
+  ]
+]
+
+pub single : (s : Machine) (w : ℕ) (i : Instr) →
+    load 4 s.registers.pc s.bytes ≡ w → decode w ≡ some i →
+    advance (some s) ≡ some (execute i s)
+single s w i present known = rw (present, known) refl
+
+abbrev pub three : Machine → Option Machine
+three s = advance (advance (advance (some s)))
+
+mod _ (s : Machine)
+    (first : load 4 s.registers.pc s.bytes ≡ 0xD53B4210)
+    (second : load 4 ((s.registers.pc + 4) % 2 ^ 64) s.bytes ≡ 0xD2630210)
+    (third : load 4 ((s.registers.pc + 8) % 2 ^ 64) s.bytes ≡ 0xD51B4210) where
+  abbrev saved : Machine
+  saved = execute (mrs_nzcv 16) s
+
+  abbrev flipped : Machine
+  flipped = execute toggle saved
+
+  pub fetched : three s ≡ some (sequence toggle s)
+  fetched =
+    let pc : flipped.registers.pc ≡ (s.registers.pc + 8) % 2 ^ 64 = omega in
+    let last : load 4 flipped.registers.pc s.bytes ≡ 0xD51B4210 = rw pc third in
+    rw (single s 0xD53B4210 (mrs_nzcv 16) first reads,
+        single saved 0xD2630210 toggle second eor_word,
+        single flipped 0xD51B4210 (msr_nzcv 16) last writes) refl
+
+  pub correct : elim (three s) [
+    none ↦ (some s ≡ none)
+    | some t ↦ (flags t ≡ flags (execute cfinv s))
+        × (t.bytes ≡ s.bytes)
+        × (t.registers.sp ≡ s.registers.sp)
+        × (t.registers.q ≡ s.registers.q)
+        × (t.registers.pc ≡ (s.registers.pc + 12) % 2 ^ 64)
+        × ((r : ℕ) → eqb r 16 ≡ false → t.registers.x r ≡ s.registers.x r)
+  ]
+  correct =
+    let keep = toggle_preserves s in
+    rw fetched (inverts s, keep.0, keep.1, keep.2, keep.3, keep.4)
+
+-- ADDS Xd, Xd, X17 is the preceding word for all sixteen virtual destinations.
+abbrev pub add_word : ℕ → ℕ
+add_word d = 0xAB110000 + 32 * d + d
+
+pub add_decodes : (d : ℕ) → d < 16 → decode (add_word d) ≡ some (sum adds d d 17)
+unfolding decode
+add_decodes d dst =
+  let top : bits_from (add_word d) 21 11 ≡ 0b10101011000 = omega in
+  let shift : bits_from (add_word d) 10 6 ≡ 0 = omega in
+  let a : bits_from (add_word d) 0 5 ≡ d = omega in
+  let b : bits_from (add_word d) 5 5 ≡ d = omega in
+  let c : bits_from (add_word d) 16 5 ≡ 17 = omega in
+  rw (top, shift, a, b, c) refl
+
+mod _ (s : Machine) (d : ℕ) (dst : d < 16)
+    (op : load 4 s.registers.pc s.bytes ≡ add_word d)
+    (read : load 4 ((s.registers.pc + 4) % 2 ^ 64) s.bytes ≡ 0xD53B4210)
+    (flip : load 4 ((s.registers.pc + 8) % 2 ^ 64) s.bytes ≡ 0xD2630210)
+    (write : load 4 ((s.registers.pc + 12) % 2 ^ 64) s.bytes ≡ 0xD51B4210) where
+  abbrev added : Machine
+  added = execute (sum adds d d 17) s
+  abbrev total : ℕ
+  total = reg s.registers d + reg s.registers 17
+
+  pub add_fetched : advance (three s) ≡ some (sequence toggle added)
+  add_fetched =
+    let pc2 : (added.registers.pc + 4) % 2 ^ 64 ≡ (s.registers.pc + 8) % 2 ^ 64 = omega in
+    let pc3 : (added.registers.pc + 8) % 2 ^ 64 ≡ (s.registers.pc + 12) % 2 ^ 64 = omega in
+    rw (single s (add_word d) (sum adds d d 17) op (add_decodes d dst))
+      (fetched added read (rw pc2 flip) (rw pc3 write))
+
+  pub add_correct : elim (advance (three s)) [
+    none ↦ (some s ≡ none)
+    | some t ↦ (reg t.registers d ≡ total % 2 ^ 64)
+       × (not t.registers.c ≡ leb (2 ^ 64) total)
+       × (flags t ≡ flags (execute cfinv added))
+       × (t.registers.pc ≡ (s.registers.pc + 16) % 2 ^ 64)
+       × (t.bytes ≡ s.bytes)
+  ]
+  add_correct =
+    let same = inverts added in
+    let result : reg (sequence toggle added).registers d ≡ total % 2 ^ 64 = grind_qf only dst in
+    let carry : not (sequence toggle added).registers.c ≡ leb (2 ^ 64) total =
+      grind_qf only same in
+    rw add_fetched (result, carry, same, omega, refl)

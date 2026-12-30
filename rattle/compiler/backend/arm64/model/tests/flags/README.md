@@ -55,3 +55,16 @@ Run `cc -O2 -Wall -Wextra -Werror portable.c -o portable && ./portable`
 on Linux ARM64 or Apple Silicon. Add `-DCHECK_FLAGM` only on hardware
 with FlagM to compare both sequences directly with RMIF. The 32,768
 checks include all flag combinations and every low byte of the source.
+
+## Fetch from the Linux baseline image
+
+[Fetch.antt](src/Fetch.antt) decodes the replacement at the current PC and
+fetches each successive instruction at the PC produced by execution.
+`correct` proves the three-word effect, including the scratch exception.
+`add_correct` also fetches the preceding `ADDS Xd, Xd, X17` for every
+virtual destination X0 through X15. It proves the low 64 bits of the sum,
+the abstract carry, equality of all flags with the FlagM sequence, PC
+advance by 16 and preservation of memory. The input machine must contain
+the four indicated words at the fetch addresses. The theorem assumes the
+right operand is already in X17. It covers neither operand selection nor
+execution that enters in the middle of the sequence.

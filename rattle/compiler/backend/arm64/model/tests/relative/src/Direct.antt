@@ -1,0 +1,64 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The direct replacement for a near branch is encoded relative to the
+-- instruction itself, including when the displacement goes backwards.
+from Arm64.Decode use bits_from, branch, decode
+from Arm64.Execute use Machine, execute, load
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌<◌
+from native.Bool use eqb
+from std.Bool use false
+from std.Option use some, none
+from std.Path use ap, refl, ◌≡◌
+
+pub decodes : (imm : ℕ) → imm < 2 ^ 26 → decode (0x14000000 + imm) ≡ some (branch imm)
+unfolding decode
+decodes imm fits =
+  let w = 0x14000000 + imm in
+  let h0 : eqb (bits_from w 21 11) 1104 ≡ false = grind_qf only fits in
+  let h1 : eqb (bits_from w 21 11) 1360 ≡ false = grind_qf only fits in
+  let h2 : eqb (bits_from w 21 11) 1616 ≡ false = grind_qf only fits in
+  let h3 : eqb (bits_from w 21 11) 1872 ≡ false = grind_qf only fits in
+  let h4 : eqb (bits_from w 21 11) 1112 ≡ false = grind_qf only fits in
+  let h5 : eqb (bits_from w 21 11) 1368 ≡ false = grind_qf only fits in
+  let h6 : eqb (bits_from w 21 11) 1624 ≡ false = grind_qf only fits in
+  let h7 : eqb (bits_from w 21 11) 1880 ≡ false = grind_qf only fits in
+  let h8 : eqb (bits_from w 21 11) 1238 ≡ false = grind_qf only fits in
+  let h9 : eqb (bits_from w 21 11) 1240 ≡ false = grind_qf only fits in
+  let h10 : eqb (bits_from w 21 11) 1236 ≡ false = grind_qf only fits in
+  let h11 : eqb (bits_from w 23 9) 421 ≡ false = grind_qf only fits in
+  let h12 : eqb (bits_from w 23 9) 485 ≡ false = grind_qf only fits in
+  let h13 : eqb (bits_from w 16 16) 54080 ≡ false = grind_qf only fits in
+  let h14 : eqb (bits_from w 16 16) 37696 ≡ false = grind_qf only fits in
+  let h15 : eqb (bits_from w 24 8) 152 ≡ false = grind_qf only fits in
+  let h16 : eqb (bits_from w 24 5) 16 ≡ false = grind_qf only fits in
+  let opcode : bits_from w 26 6 ≡ 5 = omega in
+  let value : bits_from w 0 26 ≡ imm = omega in
+  rw (h0, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, opcode, value) refl
+
+-- Same wrapping difference, range check and field calculation as
+-- branches_to and Field::Jump.value in object/src/relocation.rt.
+abbrev pub distance : ℕ → ℕ → ℕ
+distance pc target = (target + 2 ^ 64 - pc) % 2 ^ 64
+
+abbrev pub immediate : ℕ → ℕ → ℕ
+immediate pc target = (distance pc target / 4) % 2 ^ 26
+
+pub reaches : (s : Machine) (target : ℕ) → s.registers.pc < 2 ^ 64 → target < 2 ^ 64
+    → s.registers.pc % 4 ≡ 0 → target % 4 ≡ 0
+    → (distance s.registers.pc target + 2 ^ 27) % 2 ^ 64 < 2 ^ 28
+    → (execute (branch (immediate s.registers.pc target)) s).registers.pc ≡ target
+reaches s target pc small aligned good near = grind_qf only (pc, small, aligned, good, near)
+
+-- Fetch from the original byte map. Reject undecodable words. A B has
+-- no register effects except for PC and cannot perform a data access.
+pub fetched : (s : Machine) (target : ℕ) → s.registers.pc < 2 ^ 64 → target < 2 ^ 64
+    → s.registers.pc % 4 ≡ 0 → target % 4 ≡ 0
+    → (distance s.registers.pc target + 2 ^ 27) % 2 ^ 64 < 2 ^ 28
+    → load 4 s.registers.pc s.bytes ≡ 0x14000000 + immediate s.registers.pc target
+    → elim (decode (load 4 s.registers.pc s.bytes)) [
+        none ↦ (some s ≡ none)
+        | some i ↦ execute i s ≡ record s { registers = record s.registers { pc = target } }
+      ]
+fetched s target pc small aligned good near word =
+  let imm = immediate s.registers.pc target in
+  let aim = reaches s target pc small aligned good near in
+  rw (word, decodes imm omega) (ap (λ pos. record s { registers = record s.registers { pc = pos } }) aim)

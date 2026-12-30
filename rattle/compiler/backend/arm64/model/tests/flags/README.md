@@ -91,9 +91,11 @@ return slot, or the reference call's four-byte displacement. Replacing
 the optimized spill and reload F81D80A0 and F85D80A0 with F81000A0 and
 F85000A0 still gives the right sum but fails the frame check.
 
-The initial memory, load base, stack layout, return address, guard and
-other registers are fixed by `entry`. The comparison observes the PC
-and three registers. It does not equate dead stack bytes or scratch
-registers. The theorem assumes the A64 model, symbol extraction and the
+The theorem `arbitrary_equivalent` allows arbitrary initial contents of
+the frame and of general registers outside the specified inputs, stack
+registers and guard. Both executions preserve SP, X15 and the syscall
+gate in X28. The load base, stack layout, return address, guard, initial
+flags and vectors are fixed by `entry`. The comparison does not equate
+dead stack bytes or final scratch registers. The theorem assumes the A64 model, symbol extraction and the
 stated calling convention. It excludes program startup, argument parsing,
 I/O, the overflow path of the stack guard and other compiled functions.

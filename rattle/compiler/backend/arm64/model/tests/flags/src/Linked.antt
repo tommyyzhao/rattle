@@ -14,11 +14,11 @@ from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
 from std.Option use Option, none, some
 from std.Path use refl, ◌≡◌
 
-abbrev entry : ℕ → List ℕ → ℕ → List ℕ → ℕ → ℕ → Machine
-entry lib_pc lib app_pc app a b = record {
+abbrev entry : (ℕ → ℕ) → (ℕ → ℕ) → ℕ → List ℕ → ℕ → List ℕ → ℕ → ℕ → Machine
+entry saved memory lib_pc lib app_pc app a b = record {
   registers = record {
     x = λ r. cond (eqb r 4) 0x2000 (cond (eqb r 5) 0x2560
-               (cond (eqb r 7) a (cond (eqb r 6) b (cond (eqb r 15) 0x1800 0))));
+               (cond (eqb r 7) a (cond (eqb r 6) b (cond (eqb r 15) 0x1800 (saved r)))));
     sp = 0x3000;
     pc = lib_pc;
     n = false;
@@ -28,13 +28,13 @@ entry lib_pc lib app_pc app a b = record {
     q = λ _. 0;
   };
   bytes = λ p. let k = p - lib_pc in
-    cond (ltb p app_pc) (cond (ltb p lib_pc) (cond (eqb p 0x2001) 0x40 0)
+    cond (ltb p app_pc) (cond (ltb p lib_pc) (cond (leb 0x2000 p && ltb p 0x2008) (cond (eqb p 0x2001) 0x40 0) (memory p))
       (get_or lib (k / 4) 0 / 256 ^ (k % 4) % 256))
       (let offset = p - app_pc in get_or app (offset / 4) 0 / 256 ^ (offset % 4) % 256);
 }
 
 abbrev initial : ℕ → ℕ → Machine
-initial = entry library_pc library caller_pc caller
+initial = entry (λ _. 0) (λ _. 0) library_pc library caller_pc caller
 
 -- Reject a step unless the complete fetch is in one symbol and each data
 -- access is inside the logical stack or reads the call's distance literal.
@@ -45,12 +45,12 @@ extent (_ ∷ rest) = 4 + extent rest
 abbrev inside : ℕ → ℕ → ℕ → ℕ → Bool
 inside first end p size = leb first p && leb (p + size) end
 
-abbrev allowed : Option Access → Bool
-allowed none = true
-allowed (some (reads p size)) =
-  inside 0x1F00 0x2008 p size || (eqb p (old.caller_pc + 124) && eqb size 4)
-allowed (some (writes p size)) = inside 0x1F00 0x2000 p size
-allowed _ = false
+abbrev allowed : ℕ → Option Access → Bool
+allowed _ none = true
+allowed first (some (reads p size)) =
+  inside 0x1F00 0x2008 p size || (eqb first old.caller_pc && eqb p (old.caller_pc + 124) && eqb size 4)
+allowed _ (some (writes p size)) = inside 0x1F00 0x2000 p size
+allowed _ _ = false
 
 abbrev step : ℕ → ℕ → ℕ → ℕ → Machine → Option Machine
 step lo hi first end s =
@@ -59,7 +59,7 @@ step lo hi first end s =
     none ↦ none
     | some i ↦ cond (eqb (pc % 4) 0 && eqb s.registers.sp 0x3000
         && (inside lo hi pc 4 || inside first end pc 4)
-        && is_predictable i && allowed (access_of i s.registers))
+        && is_predictable i && allowed first (access_of i s.registers))
       (some (execute i s)) none
   ]
 
@@ -83,42 +83,37 @@ pub returns : (a b : ℕ) → elim (run 26 (some (initial a b))) [
 unfolding walk extent decode decode_more decode_richer load stored
 returns a b = (refl, refl, refl, omega (zero-bit_or (a % 2 ^ 64), zero-bit_or (b % 2 ^ 64)))
 
-abbrev whole : ℕ → ℕ → Machine
-whole a b =
-  let s = initial a b in
-  record s { registers = record s.registers { pc = caller_pc } }
-
-pub add_words : (a b : ℕ) → elim (run 51 (some (whole a b))) [
-  none ↦ (some (whole a b) ≡ none)
-  | some t ↦ (t.registers.pc ≡ 0x4000) × (reg t.registers 4 ≡ 0x2008)
-      × (reg t.registers 5 ≡ 0x2560) × (reg t.registers 0 ≡ (a + b) % 2 ^ 64)
-]
-unfolding walk extent decode decode_more decode_richer load stored
-add_words a b = (refl, refl, refl, grind_qf only (zero-bit_or (a % 2 ^ 64), zero-bit_or (b % 2 ^ 64)))
-
-abbrev original : ℕ → ℕ → Machine
-original a b =
-  let s = entry old.library_pc old.library old.caller_pc old.caller a b in
-  record s { registers = record s.registers { pc = old.caller_pc } }
-
-abbrev observe : Option Machine → Option (ℕ × ℕ × ℕ × ℕ)
+abbrev observe : Option Machine → Option (ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ)
 observe state = elim state [
   none ↦ none
-  | some t ↦ some (t.registers.pc, reg t.registers 4, reg t.registers 5, reg t.registers 0)
+  | some t ↦ some (t.registers.pc, reg t.registers 4, reg t.registers 5, reg t.registers 0,
+      t.registers.sp, reg t.registers 15, t.registers.x 28)
 ]
 
-abbrev post : ℕ → ℕ → Option (ℕ × ℕ × ℕ × ℕ)
-post a b = some (0x4000, 0x2008, 0x2560, (a + b) % 2 ^ 64)
+abbrev post : ℕ → ℕ → ℕ → Option (ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ)
+post a b gate = some (0x4000, 0x2008, 0x2560, (a + b) % 2 ^ 64, 0x3000, 0x1800, gate)
 
-pub before : (a b : ℕ) → observe (reference 71 (some (original a b))) ≡ post a b
-unfolding walk extent decode decode_more decode_richer load stored
-before a b =
-  grind_qf only (zero-bit_or (a % 2 ^ 64), zero-bit_or (b % 2 ^ 64))
+-- No zero initialization of spills or temporary registers is needed.
+-- The input and stack registers, guard, and return slot are set by entry.
+mod _ (saved memory : ℕ → ℕ) (a b : ℕ) where
+  abbrev begin : ℕ → List ℕ → ℕ → List ℕ → Machine
+  begin lo lib first app =
+    let s = entry saved memory lo lib first app a b in
+    record s { registers = record s.registers { pc = first } }
 
-pub after : (a b : ℕ) → observe (run 51 (some (whole a b))) ≡ post a b
-unfolding walk extent decode decode_more decode_richer load stored
-after a b = grind_qf only (add_words a b)
+  abbrev left : Option Machine
+  left = reference 71 (some (begin old.library_pc old.library old.caller_pc old.caller))
 
-pub equivalent : (a b : ℕ) →
-    observe (reference 71 (some (original a b))) ≡ observe (run 51 (some (whole a b)))
-equivalent a b = rw (before a b, after a b) refl
+  abbrev right : Option Machine
+  right = run 51 (some (begin library_pc library caller_pc caller))
+
+  pub reference_result : observe left ≡ post a b (saved 28)
+  unfolding walk extent decode decode_more decode_richer load stored
+  reference_result = grind_qf only (zero-bit_or (a % 2 ^ 64), zero-bit_or (b % 2 ^ 64))
+
+  pub optimized_result : observe right ≡ post a b (saved 28)
+  unfolding walk extent decode decode_more decode_richer load stored
+  optimized_result = grind_qf only (zero-bit_or (a % 2 ^ 64), zero-bit_or (b % 2 ^ 64))
+
+  pub arbitrary_equivalent : observe left ≡ observe right
+  arbitrary_equivalent = rw (reference_result, optimized_result) refl

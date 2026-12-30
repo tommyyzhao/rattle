@@ -38,10 +38,19 @@ def build_id(host):
 
 
 def compiler_id(host):
+    host = host.resolve(strict=True)
     build_id(host)
-    # The host ID does not cover its separately mapped compiler image.
+    # A self-built CLI loads a sibling image. The LLVM seed links the
+    # compiler and all shims into a single file. Keep the layouts disjoint.
+    guest = host.with_name("rattle-compiler.elf")
+    paths = [host]
+    if host.name == "llvm-cli":
+        if guest.exists() or guest.is_symlink():
+            raise ValueError("mixed standalone and hosted compiler layouts")
+    else:
+        paths.append(guest)
     result = []
-    for path in (host, host.with_name("rattle-compiler.elf")):
+    for path in paths:
         digest = sha256()
         with path.open("rb") as file:
             for block in iter(lambda: file.read(1 << 20), b""):

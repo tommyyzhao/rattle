@@ -7,7 +7,12 @@ case $(getconf PAGESIZE) in 4096|16384) ;; *) echo 'unsupported page size' >&2; 
 tmp=$(mktemp -d .link.XXXXXXXX)
 trap 'rm -rf "$tmp"' EXIT
 cc -O2 -Wall -Wextra -Werror -fPIC -pthread -c runtime.c -o "$tmp/runtime.o"
-cc -pthread -pie -Wl,-z,noexecstack,-z,max-page-size=16384 -s obj/*.o "$tmp/runtime.o" -lm -o "$tmp/frontend"
+extra=()
+if [[ ${2:-} == --shims ]]; then
+    [[ $1 == --native && $# == 3 && -f $3 ]]
+    extra=("$3" -ldl -Wl,--build-id=sha1)
+fi
+cc -pthread -pie -Wl,-z,noexecstack,-z,max-page-size=16384 -s obj/*.o "$tmp/runtime.o" "${extra[@]}" -lm -o "$tmp/frontend"
 if [[ ${1:-} != --native && ! -d lib ]]; then
     ulimit -s 65536
     python3 -I -S - "$tmp" <<'PY'

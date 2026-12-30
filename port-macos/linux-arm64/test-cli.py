@@ -25,17 +25,13 @@ def test(kit, library, tmp):
     target = subprocess.check_output([compiler, "--print", "target-list"])
     if target != b"aarch64-linux\n":
         raise ValueError(target)
-    shims = (kit / "shims.txt").read_bytes()
-    names = shims.splitlines(keepends=True)
-    if len(names) != 144 or len(set(names)) != 144:
-        raise ValueError("unexpected AnTT imports")
+    standalone = compiler.resolve().name == "llvm-cli"
+    if standalone:
+        if (kit / "rattle-compiler.elf").exists() or (kit / "shims.txt").exists():
+            raise ValueError("mixed compiler layouts")
+        if not (kit / "front").samefile(compiler):
+            raise ValueError("front does not point to the standalone CLI")
     args = ["--library-crates", LIBRARY, "--crate-name", "rattle", "--output", "output"]
-    objects = [library / (name + ".object") for name in LIBRARY.split(",")]
-    link = [compiler, "link", "--unproved", *args, "--image", "imports", *objects]
-    for lines in (names[:-1], [names[1], names[0], *names[2:]], names + [names[0]]):
-        (tmp / "imports").write_bytes(b"".join(lines))
-        reject(link, "mismatched native AnTT shim table", tmp)
-    reject([*link, "--threads", "2"], "the AnTT host requires one thread", tmp)
     reject([compiler, "build", "--unproved", "--incremental", *args, "rattle=main.rt"],
            "incremental and dev builds are not supported", tmp)
     if (kit / "optimized").is_dir():
@@ -44,7 +40,7 @@ def test(kit, library, tmp):
         private = tmp / "kit"
         private.mkdir()
         shutil.copy(kit / "compile-native.sh", private)
-        for name in ("front", "mir", "rattle-compiler.elf"):
+        for name in ("front", "mir") if standalone else ("front", "mir", "rattle-compiler.elf"):
             (private / name).symlink_to(kit / name)
         optimized = private / "optimized"
         optimized.mkdir()
@@ -57,6 +53,18 @@ def test(kit, library, tmp):
             (optimized / name).write_bytes(b"".join(manifest.splitlines(True)[:-1]))
             reject(build, expected, tmp)
             (optimized / name).write_bytes(manifest)
+    if standalone:
+        return
+    shims = (kit / "shims.txt").read_bytes()
+    names = shims.splitlines(keepends=True)
+    if len(names) != 144 or len(set(names)) != 144:
+        raise ValueError("unexpected AnTT imports")
+    objects = [library / (name + ".object") for name in LIBRARY.split(",")]
+    link = [compiler, "link", "--unproved", *args, "--image", "imports", *objects]
+    for lines in (names[:-1], [names[1], names[0], *names[2:]], names + [names[0]]):
+        (tmp / "imports").write_bytes(b"".join(lines))
+        reject(link, "mismatched native AnTT shim table", tmp)
+    reject([*link, "--threads", "2"], "the AnTT host requires one thread", tmp)
     # Replace just the ABI trailer of a private copy. The host must refuse
     # the image even for --help, before it executes any Rattle instruction.
     shutil.copy(compiler, tmp)

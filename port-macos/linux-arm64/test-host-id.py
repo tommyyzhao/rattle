@@ -42,7 +42,22 @@ def test(folder):
     host.write_bytes(elf(other + note) + b"changed with the same build ID")
     if compiler_id(host) == original:
         raise AssertionError("ignored a changed host")
-    print("validated aligned linker note, rejected six malformed inputs and two compiler changes")
+    standalone = folder / "llvm-cli"
+    host.rename(standalone)
+    host.symlink_to(standalone.name)
+    try:
+        compiler_id(host)
+    except ValueError as error:
+        if "mixed standalone" not in str(error):
+            raise
+    else:
+        raise AssertionError("accepted an ambiguous compiler layout")
+    image.unlink()
+    first = compiler_id(host)
+    standalone.write_bytes(elf(other + note))
+    if len(first) != 1 or compiler_id(host) == first:
+        raise AssertionError("ignored a changed standalone compiler")
+    print("checked both compiler layouts and rejected malformed notes, mixed files and changed binaries")
 
 
 if __name__ == "__main__":

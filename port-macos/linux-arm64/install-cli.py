@@ -18,14 +18,18 @@ exec "$here/rattle-host" "$@"
 """
 
 
-def install(stage, library, output, optimize=False):
+def install(stage, library, output, optimize=False, llvm=False):
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         kit = Path(tmp) / "cli"
         kit.mkdir()
-        for name in ("rattle-host", "rattle-compiler.elf", "shims.txt"):
-            shutil.copy(stage / name, kit)
+        if llvm:
+            shutil.copy(stage, kit / "llvm-cli")
+            (kit / "rattle-host").symlink_to("llvm-cli")
+        else:
+            for name in ("rattle-host", "rattle-compiler.elf", "shims.txt"):
+                shutil.copy(stage / name, kit)
+            (kit / "rattle-compiler.elf").chmod(0o644)
         build_id(kit / "rattle-host")
-        (kit / "rattle-compiler.elf").chmod(0o644)
         (kit / "rattle-host").chmod(0o755)
         (kit / "rattle").write_text(WRAPPER)
         (kit / "rattle").chmod(0o755)
@@ -69,7 +73,9 @@ if __name__ == "__main__":
     parser.add_argument("destination", type=Path)
     parser.add_argument("--optimize", action="store_true",
                         help="precompile seven optimized library objects for separate builds")
+    parser.add_argument("--llvm", action="store_true",
+                        help="stage is the single executable linked by llvm-seed.py --shims")
     args = parser.parse_args()
     if args.destination.exists() or args.destination.is_symlink():
         parser.error("choose a new destination")
-    install(args.stage.resolve(), args.library.resolve(), args.destination.resolve(), args.optimize)
+    install(args.stage.resolve(), args.library.resolve(), args.destination.resolve(), args.optimize, args.llvm)

@@ -153,6 +153,46 @@ AnTT, Linux loading and the syscall ABI. See [NATIVE.md](NATIVE.md) for
 the input and exit protocol. The original I/O drivers, arbitrary programs,
 optimization passes and compiler executable have no general correctness proof.
 
+## LLVM-built CLI for development
+
+An optional stage zero can link Rattle and the AnTT shims into one
+GNU/Linux executable. It needs glibc at run time and uses LLVM to build
+the compiler. Its application backend remains Rattle. This is a separate
+build path from the self-hosting comparison above.
+
+On the seed machine, prepare the `--cli` tree as above and run
+
+```sh
+(cd port-macos/antt-link && rustup target add aarch64-unknown-linux-gnu)
+python3 port-macos/linux-arm64/build_host.py --static-shims ../linux-shims
+```
+
+Copy the shims directory next to the staged tree. Inside that tree on
+ARM64 Linux use a linked seed with the native target, Rust and LLVM 19.
+Allow several GiB for temporary files and the static archive.
+
+```sh
+l=port-macos/linux-arm64
+rustc --edition=2024 -O port-macos/rattle-arm64/src/main.rs -o translator
+python3 "$l/llvm-seed.py" emit --cli ../linux-seed/frontend ./translator modules
+python3 "$l/llvm-seed.py" -j 2 link modules ../llvm-cli --shims ../linux-shims/libantt_link.a
+```
+
+From the original checkout with the matching library built above, run
+
+```sh
+l=port-macos/linux-arm64
+python3 "$l/install-cli.py" --llvm --optimize ../llvm-cli ../built ../fast-cli
+python3 "$l/test-cli.py" ../fast-cli
+../fast-cli/compile-native.sh --strict "$l/chains.rt" arithmetic
+./arithmetic 11 5
+```
+
+The installer makes `rattle-host` and `front` point to `llvm-cli`.
+Keep this layout separate from kits with a sibling compiler ELF. The
+proof driver checks the SHA-256 of the entire linked executable across
+steps. Its build ID identifies the AnTT process for loading contracts.
+
 ## Host boundary
 
 The static musl host maps its sibling `rattle-compiler.elf` and supplies

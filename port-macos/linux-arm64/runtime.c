@@ -205,3 +205,36 @@ CALL(renameat2, int64_t fromfd, int64_t from, int64_t tofd, int64_t to, int64_t 
     if (!path_ok(from, from_size) || !path_ok(to, to_size)) return -EINVAL;
     return answer(syscall(SYS_renameat2, fromfd, (const char *)from, tofd, (const char *)to, flags));
 }
+
+// Additional operations reached by the proof-capable compiler. Keep the
+// byte counts on path arguments even when libc only consumes the string.
+CALL(lseek, int64_t fd, int64_t offset, int64_t origin) {
+    return answer(lseek(fd, offset, origin));
+}
+CALL(getdents64, int64_t fd, int64_t dest, int64_t size) {
+    return answer(syscall(SYS_getdents64, fd, (void *)dest, size));
+}
+CALL(lstat, int64_t path, int64_t dest, int64_t bytes) {
+    return rattle_sys_newfstatat(AT_FDCWD, path, dest, AT_SYMLINK_NOFOLLOW, bytes);
+}
+CALL(readlinkat, int64_t fd, int64_t path, int64_t dest, int64_t size, int64_t bytes) {
+    if (!path_ok(path, bytes)) return -EINVAL;
+    return answer(readlinkat(fd, (const char *)path, (char *)dest, size));
+}
+CALL(readlink, int64_t path, int64_t dest, int64_t size, int64_t bytes) {
+    return rattle_sys_readlinkat(AT_FDCWD, path, dest, size, bytes);
+}
+CALL(mkdir, int64_t path, int64_t mode, int64_t bytes) {
+    if (!path_ok(path, bytes)) return -EINVAL;
+    return answer(mkdir((const char *)path, (mode_t)mode));
+}
+CALL(ftruncate, int64_t fd, int64_t size) { return answer(ftruncate(fd, size)); }
+CALL(fsync, int64_t fd) { return answer(fsync(fd)); }
+CALL(fdatasync, int64_t fd) { return answer(fdatasync(fd)); }
+CALL(sched_getaffinity, int64_t pid, int64_t size, int64_t dest) {
+    // Rattle expects the kernel's byte count, not libc's success status.
+    return answer(syscall(SYS_sched_getaffinity, pid, size, (void *)dest));
+}
+CALL(nanosleep, int64_t request, int64_t remaining) {
+    return answer(nanosleep((const struct timespec *)request, (struct timespec *)remaining));
+}

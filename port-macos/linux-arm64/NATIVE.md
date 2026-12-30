@@ -299,6 +299,42 @@ or error, every byte in the requested buffer may be arbitrary and the
 exit argument must still be 125. The kernel itself is outside the model.
 To replay these proofs, pass `--replay --compose` to `exit-image.py`.
 
+### Build one checked function
+
+Unpack the optimized Linux CLI and the machine checker together. From
+their parent directory, run the following on Linux ARM64.
+
+```sh
+l=leaf-check/port-macos/linux-arm64
+python3 -Es "$l/verified.py" build "$l/affine.rt" result
+python3 -Es "$l/verified.py" check "$l/affine.rt" result
+python3 -c 'import struct,sys; sys.stdout.buffer.write(struct.pack("<QQ",11,5))' \
+  | result/program | od -An -tu8
+```
+
+The result is 60. To supply your own function, use one public
+`#[inline(never)]` function with two `u64` arguments named `a` and `b`
+and a `u64` result. Use the modular arithmetic or min/max contracts
+shown in the examples. The expression can chain up to 16 wrapping
+additions, subtractions or multiplications by either argument, or use
+one unsigned comparison and select between arguments. The checker
+rejects unsupported source, lowering or proof obligations.
+
+The build creates a private driver so the compiler retains the function
+with dynamic inputs. It uses `--strict` for the application. The compiler
+reports that its intermediate link has no proof. The independent check
+then regenerates and checks two leaf declarations and one complete ELF
+theorem before publishing the directory. Only `program` is executable.
+`linked.elf` records the compiler output for checking the symbol against
+the original instructions. The driver is outside the theorem and absent
+from `program`. Keep the full directory for replay. Pass the original
+source to `check`, which uses neither the compiler nor the generated
+executables. This validates the small expression model and its uniquely
+determining contract. It does not invoke Rattle's full source prover,
+authenticate the checker, or verify arbitrary Rattle programs.
+Use `python3 -Es "$l/test-verified.py" rattle-linux-cli` for runtime and
+mutation checks.
+
 ### Full-width output
 
 Pass `--stdout` to `compile-leaves.sh` for a complete ELF that accepts
@@ -338,6 +374,15 @@ relies on the mapping of Rattle expressions and clauses to AnTT. The
 `--unique` mutation test repeats one half of the maximum contract in
 place of the other. The original maximum still satisfies the remaining
 clause, but the uniqueness obligation must fail.
+
+For a bundle containing the three examples in `--unique` mode, run
+`python3 "$l/replay.py" ./antt-linux /path/to/bundle`. This compares the
+sources to the local examples, reads the linked programs, regenerates all
+six proof modules, compares the saved proofs and executable bytes and
+checks 24 declarations together in one AnTT process without a cache.
+It never runs a supplied program. It does not rerun Rattle's source
+prover. Use `test-replay.py` with the same arguments to exercise the
+negative controls.
 
 When using the hosted CLI installed with `--optimize`, pass `--strict`
 before `--call` or `--unique` to compile the application with `-O3 --no-fallback`

@@ -210,14 +210,12 @@ process_{label} s payload =
     return result
 
 
-def build(checker, source, linked, dest, replay=False, postconditions=False, compose=False, stdout=False, call_leaf=False, unique=False):
+def generate(stem, raw, program, postconditions=False, compose=False, stdout=False, call_leaf=False, unique=False):
     call_leaf = call_leaf or unique
     stdout = stdout or call_leaf
-    raw = source.read_bytes()
     terms = V["functions"](raw.decode())
     claims = contracts(raw.decode()) if postconditions or compose or stdout else {}
-    wanted = {f"{source.stem}::{key}".encode(): key for key in terms}
-    program = linked.read_bytes()
+    wanted = {f"{stem}::{key}".encode(): key for key in terms}
     symbols = V["symbols"](program, wanted)
     imports = READ_IMPORTS if compose else CONTRACT_IMPORTS if postconditions else IMPORTS
     if stdout:
@@ -226,39 +224,57 @@ def build(checker, source, linked, dest, replay=False, postconditions=False, com
         if call_leaf:
             imports += write_image.CALL_IMPORTS
     module = imports + f"\n-- Source SHA256 {sha256(raw).hexdigest()}\n-- Linked SHA256 {sha256(program).hexdigest()}\n"
+    images = {}
+    for key, label in wanted.items():
+        data = image(symbols[key][1], stdout, call_leaf)
+        images[label] = data
+        if stdout:
+            module += write_image.proof(label, data, terms[label], claims[label], HEADER, ENTRY, call_leaf, unique)
+        else:
+            module += proof(label, data, terms[label], claims.get(label), compose)
+    per_function = 1 if stdout else 5 if compose else 4
+    return images, module, per_function * len(terms)
+
+
+def match_images(dest, images, module):
+    if {path.name for path in dest.iterdir()} != set(images) | {"Validated.antt"}:
+        raise ValueError("unexpected executable or proof set")
+    for label, expected in images.items():
+        if (dest / label).read_bytes() != expected:
+            raise ValueError(f"{label}: does not match linked instructions and adapter")
+    if (dest / "Validated.antt").read_bytes() != module.encode():
+        raise ValueError("saved proof differs from regenerated proof")
+
+
+def build(checker, source, linked, dest, replay=False, postconditions=False, compose=False, stdout=False, call_leaf=False, unique=False):
     if not replay and (dest.exists() or dest.is_symlink()):
         raise ValueError("choose a fresh output directory")
-    with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
-        folder = Path(tmp) / "images"
-        folder.mkdir()
-        for key, label in wanted.items():
-            binary = image(symbols[key][1], stdout, call_leaf)
-            path = (dest if replay else folder) / label
-            if not replay:
-                path.write_bytes(binary)
+    stdout = stdout or call_leaf or unique
+    images, module, count = generate(source.stem, source.read_bytes(), linked.read_bytes(), postconditions,
+                                     compose, stdout, call_leaf, unique)
+    if replay:
+        match_images(dest, images, module)
+        V["check_module"](checker, module, count)
+    else:
+        with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
+            folder = Path(tmp) / "images"
+            folder.mkdir()
+            for label, data in images.items():
+                path = folder / label
+                path.write_bytes(data)
                 path.chmod(0o755)
-            data = path.read_bytes()
-            if data != binary:
-                raise ValueError(f"{label}: does not match linked instructions and adapter")
-            if stdout:
-                module += write_image.proof(label, data, terms[label], claims[label], HEADER, ENTRY, call_leaf, unique)
-            else:
-                module += proof(label, data, terms[label], claims.get(label), compose)
-        count = 1 if stdout else 5 if compose else 4
-        V["check_module"](checker, module, count * len(terms))
-        if not replay:
-            (folder / "Validated.antt").write_text(module)
+            (folder / "Validated.antt").write_bytes(module.encode())
+            match_images(folder, images, module)
+            V["check_module"](checker, module, count)
             folder.rename(dest)
-        elif (dest / "Validated.antt").read_text() != module:
-            raise ValueError("saved proof differs from regenerated proof")
     if stdout:
         detail = " with unique contract results" if unique else ""
-        print(f"{source.name}: proved {len(terms)} full-width outputs and all three exits{detail}")
+        print(f"{source.name}: proved {len(images)} full-width outputs and all three exits{detail}")
         return
     detail = " including source postconditions" if postconditions else ""
     if compose:
         detail = " with the modeled read response and source postconditions"
-    print(f"{source.name}: checked {len(terms)} executables from entry through read and both exits{detail}")
+    print(f"{source.name}: checked {len(images)} executables from entry through read and both exits{detail}")
 
 
 if __name__ == "__main__":

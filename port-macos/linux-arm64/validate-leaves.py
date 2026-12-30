@@ -147,18 +147,28 @@ def validate(checker, source, exe, output=None):
 
 
 def check_module(checker, module, declarations):
+    check_modules(checker, {"Validated": (module, declarations)})
+
+
+def check_modules(checker, modules):
+    if not modules or any(not re.fullmatch(r"[A-Z][a-zA-Z0-9]*", name) for name in modules):
+        raise ValueError("expected named proof modules")
     with tempfile.TemporaryDirectory(dir=PROJECT.parent) as tmp:
         root = Path(tmp)
         shutil.copy(PROJECT / "antt-project.json", root)
         shutil.copytree(PROJECT / "src", root / "src")
         lib = root / "src/Lib.antt"
-        lib.write_text("pub mod Validated\n" + lib.read_text())
-        (root / "src/Validated.antt").write_text(module)
+        lib.write_text("".join(f"pub mod {name}\n" for name in modules) + lib.read_text())
+        for name, (module, _) in modules.items():
+            with (root / f"src/{name}.antt").open("x") as file:
+                file.write(module)
         result = subprocess.run([checker, "check", "--no-cache", "src"], cwd=root, timeout=240,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        accepted = f"src/Validated.antt: {declarations} declaration(s) admitted, 0 rejected, 0 with holes"
-        if result.returncode != 0 or accepted not in result.stdout.splitlines() or "0 not," not in result.stdout:
-            raise ValueError(result.stdout[:2500])
+        lines = result.stdout.splitlines()
+        for name, (_, declarations) in modules.items():
+            accepted = f"src/{name}.antt: {declarations} declaration(s) admitted, 0 rejected, 0 with holes"
+            if result.returncode != 0 or lines.count(accepted) != 1 or "0 not," not in result.stdout:
+                raise ValueError(result.stdout[:2500])
 
 
 if __name__ == "__main__":

@@ -7,16 +7,25 @@ case ${1:-} in
     --release|--separate|--mixed|--strict) mode=$1; shift ;;
 esac
 if [[ $# != 2 ]]; then echo "usage: $0 [--release|--separate|--mixed|--strict] FILE.rt OUTPUT" >&2; exit 2; fi
-kit=$(cd "$(dirname "$0")" && pwd -P)
+# Keep the common absolute-path invocation free of dirname/realpath forks.
+here=${0%/*}
+if [[ $here == "$0" ]]; then here=.; fi
+kit=$(CDPATH= cd -- "${here:-/}" && pwd -P)
 name=${1##*/}; name=${name%.*}; name=${name//[^a-zA-Z0-9_]/_}
-tmp=$(mktemp -d "$(dirname "$2")/.rattle.XXXXXXXX")
+parent=${2%/*}
+if [[ $parent == "$2" ]]; then parent=.; fi
+tmp=$(mktemp -d -- "$parent/.rattle.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 ulimit -s 65536
 common=(--target aarch64-linux --library-crates core,os,access,heap,global,alloc,std --crate-name "$name")
 source_args=(--checks "$name" --lossy-casts "$name"
     --interface "$kit/core.rti" --codegen-interface "$kit/core.rtc"
     --interface "$kit/std.rti" --codegen-interface "$kit/std.rtc")
-src=$(realpath -s -- "$1")
+case "$1" in
+    *//*|*/./*|*/../*|*/.|*/..) src=$(realpath -s -- "$1") ;;
+    /*) src=$1 ;;
+    *) src=$(realpath -s -- "$1") ;;
+esac
 library=("$kit"/{core,os,access,heap,global,alloc,std}.object)
 if [[ $mode == --mixed || $mode == --separate || $mode == --strict ]]; then
     if [[ ! -f $kit/optimized/inputs ]]; then

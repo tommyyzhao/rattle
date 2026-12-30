@@ -104,6 +104,49 @@ acquire/release exclusive loops in both generators. See the
 [flag checks](../../rattle/compiler/backend/arm64/model/tests/flags/README.md)
 for the scope of the proof. The exclusive loops have runtime tests.
 
+### Optional LLVM bootstrap on Linux
+
+To accelerate repeated builds, an ARM64 Linux worker can compile the
+optimizer frontend itself with LLVM. The resulting `front` needs the
+worker's C runtime. It still uses the Rattle backend to produce the
+application. This is an alternative seed for development and differential
+tests. The self-hosting check above uses a Rattle-built compiler for the
+second generation.
+
+Use the staged `--optimizer` source tree and the linked `linux-seed` from
+above. From that tree, run the following with Rust, a C toolchain and
+LLVM 19 (`opt` and `llc` on PATH). Use new destinations. The two phases
+can run on different ARM64 Linux machines. The intermediate LLVM files
+are large, so allow at least 1 GiB of temporary space and start with one
+job on memory-constrained workers.
+
+```sh
+l=port-macos/linux-arm64
+rustc --edition=2024 -O port-macos/rattle-arm64/src/main.rs -o translator
+python3 "$l/llvm-seed.py" -j 2 emit ../linux-seed/frontend ./translator modules
+python3 "$l/llvm-seed.py" -j 2 link modules llvm-front
+python3 "$l/native-build.py" ./llvm-front rebuilt --generations 1
+```
+
+For paired benchmarks, copy the matching optimizer kit **before** library
+preparation, and install the new seed in the copy. Run the benchmark from
+a checkout containing the example source files. It requires identical
+application bytes before it checks the outputs of either executable.
+
+```sh
+cp -a rattle-linux fast
+install -m 755 llvm-front fast/front
+python3 "$l/bench.py" fast --native --release --skip-cache --rust-musl --compare-native rattle-linux
+```
+
+The bootstrap compiles the ARM64 encoder (`x64_encode` in the staged
+manifest), vectorizer and simplifier with `--lossy-casts`, as in a normal
+application build. Those crates depend on low-bit conversions. For
+example, widening the signed low 32 bits of 4294967248 must give −48.
+The setting applies only to those compiler crates. All source proof
+steps continue to reject the flag. Regenerate both compilers and their
+optimized libraries together when changing these settings.
+
 ### Reuse optimized standard library objects
 
 For many edits to an application, a kit owner can optimize the seven

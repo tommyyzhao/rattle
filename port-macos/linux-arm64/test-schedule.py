@@ -41,8 +41,16 @@ def main():
 
     def order(jobs):
         invocations = []
-        with patch.object(bootstrap, "run", lambda *args, **kwargs: invocations.append(
-                args[args.index("--crate-name") + 1])):
+        def record(*args, **kwargs):
+            name = args[args.index("--crate-name") + 1]
+            truncate = name in {"x64_encode", "vector", "simplify"}
+            if truncate != ("--lossy-casts" in args):
+                raise AssertionError(f"wrong cast mode for {name}")
+            if truncate and args[args.index("--lossy-casts") + 1] != name:
+                raise AssertionError("cast option names a different crate")
+            invocations.append(name)
+
+        with patch.object(bootstrap, "run", record):
             files = bootstrap.build_crates("compiler", Path("out"), native=True, bundle=True,
                                            cli=True, jobs=jobs)
         if Counter(invocations) != Counter(path.stem for path in files):

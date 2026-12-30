@@ -74,6 +74,12 @@ def benchmark(args, name, work):
         command = [args.kit / "compile-native.sh", *options, src, paths["native"]]
         builds["native"] = timed(command)
         original = paths["native"].read_bytes()
+        if args.compare_native:
+            paths["previous"] = work / "previous"
+            builds["previous"] = timed([args.compare_native / "compile-native.sh",
+                                        *options, src, paths["previous"]])
+            if paths["previous"].read_bytes() != original:
+                raise ValueError(f"{name}: compiler builds gave different application bytes")
         if not options or args.mixed:
             for i in range(2):
                 builds[f"native_repeat_{i+1}"] = timed(command)
@@ -101,7 +107,7 @@ def benchmark(args, name, work):
         for mode in list(paths)[::1 if i % 2 == 0 else -1]:
             samples[mode].append(timed([paths[mode]], data, expected))
     print(json.dumps(dict(name=name, native_release=args.release, separate=args.separate, mixed=args.mixed, strict=args.strict,
-                          rust_musl=args.rust_musl,
+                          rust_musl=args.rust_musl, compared_native=bool(args.compare_native),
                           build_ms=builds, hits_ms=hits, runs_ms=samples,
                           medians_ms={k: statistics.median(v) for k, v in samples.items()})), flush=True)
 
@@ -110,7 +116,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("kit", type=Path)
     parser.add_argument("--native", action="store_true", help="measure the Linux ARM64 compiler")
-    parser.add_argument("--previous", type=Path, help="linked kit to compare against")
+    reference = parser.add_mutually_exclusive_group()
+    reference.add_argument("--previous", type=Path, help="linked kit to compare against")
+    reference.add_argument("--compare-native", type=Path,
+                           help="time the same build mode with another native kit and require identical bytes")
     parser.add_argument("--refs", type=Path, help="use prebuilt Rust references and skip timing rustc")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--release", action="store_true", help="measure whole-program optimization on the native kit")
@@ -122,6 +131,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if (args.release or args.separate or args.mixed or args.strict) and not args.native:
         parser.error("--release, --separate, --mixed and --strict require --native")
+    if args.compare_native and not args.native:
+        parser.error("--compare-native requires --native")
     if args.refs and args.rust_musl:
         parser.error("choose prebuilt references or compile them with --rust-musl")
     for name in ("rate", "term", "budget"):

@@ -103,6 +103,11 @@ def build_crates(seed, folder, *, roots=None, library=False, native=False, bundl
             root = native_root(name, root, roots)
         target = "aarch64-linux" if library or roots is not None else "x86_64-linux"
         common = ["--target", target, "--library-crates", LIBRARY, "--crate-name", name]
+        # The ARM64 encoder and optimizer reinterpret low bits with 'as'
+        # (for example, a negative i32 stored as u32). Match Rattle build
+        # when compiling these unproved crates, including the seed's MIR.
+        if name in ("x64_encode", "simplify", "vector"):
+            common.extend(["--lossy-casts", name])
         for dep in needs:
             common.extend(["--interface", folder / f"{dep}.rti",
                            "--codegen-interface", folder / f"{dep}.rtc"])

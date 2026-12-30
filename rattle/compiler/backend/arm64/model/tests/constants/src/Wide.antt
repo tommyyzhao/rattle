@@ -1,0 +1,139 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The positive (zero-filled) path of Words::constant.
+from Arm64.Decode use decode, decode_more, movk, movz
+from Arm64.Execute use Machine, execute
+from Arm64.State use reg
+from native.Bits use bit_and-eq-zero, bit_or-eq-add
+from native.Bool use eqb
+from std.Bool use cond
+from Prim.Native.Nat use bit_or, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+from std.Logic use ◌≢◌
+
+mod _ (d imm part : ℕ) (dst : d < 31) (fits : imm < 65536) (pos : part < 4) where
+  pub zero_word : decode (0xD2800000 + part * 2097152 + imm * 32 + d) ≡ some (movz d imm part)
+  unfolding decode decode_more
+  zero_word = grind_qf only (dst, fits, pos)
+
+  pub keep_word : decode (0xF2800000 + part * 2097152 + imm * 32 + d) ≡ some (movk d imm part)
+  unfolding decode decode_more
+  keep_word = grind_qf only (dst, fits, pos)
+
+mod _ (d : ℕ) (dst : d < 31) (s : Machine) where
+  pub first : (a : ℕ) → a < 65536 → reg (execute (movz d a 0) s).registers d ≡ a
+  first a fits = grind_qf only (dst, fits)
+
+  pub next : (a b : ℕ) → a < 65536 → b < 65536 → reg s.registers d ≡ a
+      → reg (execute (movk d b 1) s).registers d ≡ a + b * 65536
+  next a b small fits old = grind_qf only (dst, small, fits, old)
+
+  pub third : (ab c : ℕ) → ab < 4294967296 → c < 65536 → reg s.registers d ≡ ab
+      → reg (execute (movk d c 2) s).registers d ≡ ab + c * 4294967296
+  third ab c small fits old = grind_qf only (dst, small, fits, old)
+
+  pub last : (abc e : ℕ) → abc < 281474976710656 → e < 65536 → reg s.registers d ≡ abc
+      → reg (execute (movk d e 3) s).registers d ≡ abc + e * 281474976710656
+  last abc e small fits old = grind_qf only (dst, small, fits, old)
+
+-- Compose the steps on the same register. In particular the old Xd is
+-- arbitrary and must not leak into any of the four result lanes.
+abbrev pub materialize : Machine → ℕ → ℕ → ℕ → ℕ → ℕ → Machine
+materialize s d a b c e =
+  execute (movk d e 3) (execute (movk d c 2) (execute (movk d b 1) (execute (movz d a 0) s)))
+
+pub four : (s : Machine) (d a b c e : ℕ) → d < 31 → a < 65536 → b < 65536
+    → c < 65536 → e < 65536
+    → reg (materialize s d a b c e).registers d
+        ≡ a + b * 65536 + c * 4294967296 + e * 281474976710656
+four s d a b c e dst fa fb fc fe =
+  let s1 = execute (movz d a 0) s in
+  let s2 = execute (movk d b 1) s1 in
+  let s3 = execute (movk d c 2) s2 in
+  let ab = a + b * 65536 in
+  let abc = ab + c * 4294967296 in
+  let p1 = first d dst s a fa in
+  let p2 = next d dst s1 a b fa fb p1 in
+  let p3 = third d dst s2 ab c omega fc p2 in
+  last d dst s3 abc e omega fe p3
+
+pub preserves_flags : (s : Machine) (d a b c e : ℕ) →
+    let r = (materialize s d a b c e).registers in
+    (r.n ≡ s.registers.n) × (r.z ≡ s.registers.z) × (r.c ≡ s.registers.c) × (r.v ≡ s.registers.v)
+preserves_flags s d a b c e = (refl, refl, refl, refl)
+
+pub preserves_other : (s : Machine) (d a b c e x : ℕ) → x ≢ d
+    → reg (materialize s d a b c e).registers x ≡ reg s.registers x
+preserves_other s d a b c e x different = grind_qf only different
+
+-- Connect the ORs in the encoder to the arithmetic word fields above.
+abbrev pub pack : ℕ → ℕ → ℕ → ℕ → ℕ
+pack op part imm d = bit_or (bit_or (bit_or op (part * 2097152)) (imm * 32)) d
+
+pub packed : (op part imm d : ℕ) → op % 8388608 ≡ 0 → part < 4 → imm < 65536 → d < 31
+    → pack op part imm d ≡ op + part * 2097152 + imm * 32 + d
+packed op part imm d aligned pos fits dst =
+  let base = op + part * 2097152 in
+  let shift = bit_or-eq-add op (part * 2097152)
+        (bit_and-eq-zero 23 op (part * 2097152) aligned omega) in
+  let middle = bit_or-eq-add base (imm * 32)
+        (bit_and-eq-zero 21 base (imm * 32) omega omega) in
+  rw (shift, middle) (bit_or-eq-add (base + imm * 32) d
+      (bit_and-eq-zero 5 (base + imm * 32) d omega omega))
+
+abbrev pub step : Option Machine → ℕ → Option Machine
+step m w = elim m [
+  none ↦ none
+  | some s ↦ elim (decode w) [ none ↦ none | some i ↦ some (execute i s) ]
+]
+
+abbrev pub run : Machine → ℕ → ℕ → ℕ → ℕ → ℕ → Option Machine
+run s d a b c e =
+  let one = step (some s) (pack 0xD2800000 0 a d) in
+  let two = step one (pack 0xF2800000 1 b d) in
+  let three = step two (pack 0xF2800000 2 c d) in
+  step three (pack 0xF2800000 3 e d)
+
+pub decoded : (s : Machine) (d a b c e : ℕ) → d < 31 → a < 65536 → b < 65536
+    → c < 65536 → e < 65536 → run s d a b c e ≡ some (materialize s d a b c e)
+decoded s d a b c e dst fa fb fc fe =
+  rw (packed 0xD2800000 0 a d refl omega fa dst, zero_word d a 0 dst fa omega,
+      packed 0xF2800000 1 b d refl omega fb dst, keep_word d b 1 dst fb omega,
+      packed 0xF2800000 2 c d refl omega fc dst, keep_word d c 2 dst fc omega,
+      packed 0xF2800000 3 e d refl omega fe dst, keep_word d e 3 dst fe omega) refl
+
+-- Omit a zero MOVK only when all higher lanes, including this one,
+-- are already zero. The instruction count (hence PC) can change.
+abbrev pub patch : Machine → ℕ → ℕ → ℕ → Machine
+patch s d part value = cond (eqb value 0) s (execute (movk d value part) s)
+
+mod _ (d : ℕ) (dst : d < 31) (s : Machine) where
+  pub second_or_skip : (a b : ℕ) → a < 65536 → b < 65536 → reg s.registers d ≡ a
+      → reg (patch s d 1 b).registers d ≡ a + b * 65536
+  second_or_skip a b small fits old = grind_qf only (old, next d dst s a b small fits old)
+
+  pub third_or_skip : (ab c : ℕ) → ab < 4294967296 → c < 65536 → reg s.registers d ≡ ab
+      → reg (patch s d 2 c).registers d ≡ ab + c * 4294967296
+  third_or_skip ab c small fits old = grind_qf only (old, third d dst s ab c small fits old)
+
+  pub last_or_skip : (abc e : ℕ) → abc < 281474976710656 → e < 65536 → reg s.registers d ≡ abc
+      → reg (patch s d 3 e).registers d ≡ abc + e * 281474976710656
+  last_or_skip abc e small fits old = grind_qf only (old, last d dst s abc e small fits old)
+
+abbrev pub sparse : Machine → ℕ → ℕ → ℕ → ℕ → ℕ → Machine
+sparse s d a b c e =
+  patch (patch (patch (execute (movz d a 0) s) d 1 b) d 2 c) d 3 e
+
+pub same_result : (s : Machine) (d a b c e : ℕ) → d < 31 → a < 65536 → b < 65536
+    → c < 65536 → e < 65536
+    → reg (sparse s d a b c e).registers d ≡ reg (materialize s d a b c e).registers d
+same_result s d a b c e dst fa fb fc fe =
+  let s1 = execute (movz d a 0) s in
+  let s2 = patch s1 d 1 b in
+  let s3 = patch s2 d 2 c in
+  let ab = a + b * 65536 in
+  let abc = ab + c * 4294967296 in
+  let p1 = first d dst s a fa in
+  let p2 = second_or_skip d dst s1 a b fa fb p1 in
+  let p3 = third_or_skip d dst s2 ab c omega fc p2 in
+  rw (four s d a b c e dst fa fb fc fe) (last_or_skip d dst s3 abc e omega fe p3)

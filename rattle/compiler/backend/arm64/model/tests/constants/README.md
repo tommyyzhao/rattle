@@ -11,6 +11,15 @@ For any initial machine, register X0–X30 and 16-bit halfword, the model
 decodes the word and executes it. The full 64-bit destination equals the
 requested value, including clearing the upper 32 bits.
 
+[Wide.antt](src/Wide.antt) connects the packed OR expressions for MOVZ
+and MOVK to decoding, and composes one MOVZ and three MOVKs for every
+destination X0–X30 and every four 16-bit values. The result is the
+assembled 64-bit word. The sequence preserves NZCV and other general
+registers. `same_result` shows that omitting zero MOVKs above an initial
+low MOVZ leaves the same destination. Its premises ensure the skipped
+lanes already hold zero. The proof does not cover the initial choice of
+a higher lane, a MOVN seed or the bitmask-immediate alternative.
+
 [Pool.antt](src/Pool.antt) checks the arithmetic behind the
 [layout pass](../../../over/compiler/backend/codegen/optimizing/x86/assemble/src/places.rt)
 and the [relocator](../../../over/compiler/backend/codegen/optimizing/emit/src/relocate.rt).

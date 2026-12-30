@@ -47,3 +47,11 @@ to be dead at the site and any affected relative references to be adjusted.
 The runner applies them only to specific fixtures. No theorem here checks
 the shell substitution, proves liveness, or transfers the whole-function
 theorem to a modified binary.
+
+For rotation zero, the C mask selects source bit 1. The additional
+`replaces_one` lemma checks a four-word replacement using BFXIL and BFI.
+It uses the same scratch register and advances the PC by 16 bytes.
+Run `cc -O2 -Wall -Wextra -Werror portable.c -o portable && ./portable`
+on Linux ARM64 or Apple Silicon. Add `-DCHECK_FLAGM` only on hardware
+with FlagM to compare both sequences directly with RMIF. The 32,768
+checks include all flag combinations and every low byte of the source.

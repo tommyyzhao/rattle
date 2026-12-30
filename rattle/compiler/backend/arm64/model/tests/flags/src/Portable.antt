@@ -123,3 +123,56 @@ mod _ (s : Machine) where
 
   pub insert_preserves : preserved (sequence insert s)
   insert_preserves = (refl, refl, refl, omega, λ r h. grind_qf only h)
+
+-- With rotation zero, RMIF's mask 2 selects X22 bit 1, not bit 0.
+-- BFXIL first puts that bit in the unused low bit of the NZCV copy.
+abbrev pub extract_one : Instr
+extract_one = richer (field true bfm 1 1 16 22)
+
+abbrev pub insert_one : Instr
+insert_one = richer (field true bfm 35 0 16 16)
+
+abbrev pub replace_one : Instr
+replace_one = richer (set_flags 0 2 22)
+
+pub extract_one_word : decode 0xB34106D0 ≡ some extract_one
+unfolding decode decode_more decode_richer
+extract_one_word = refl
+
+pub insert_one_word : decode 0xB3630210 ≡ some insert_one
+unfolding decode decode_more decode_richer
+insert_one_word = refl
+
+pub replace_one_word : decode 0xBA0006C2 ≡ some replace_one
+unfolding decode decode_more decode_richer
+replace_one_word = refl
+
+mod _ (s : Machine) where
+  abbrev saved : Machine
+  saved = execute (mrs_nzcv 16) s
+
+  abbrev copied : Machine
+  copied = execute insert_one (execute extract_one saved)
+
+  abbrev updated : Machine
+  updated = execute (msr_nzcv 16) copied
+
+  pub bit_one : (reg copied.registers 16 / 2 ^ 29 % 2) ≡ reg s.registers 22 / 2 % 2
+  bit_one = omega
+
+  pub replaces_one : flags updated ≡ flags (execute replace_one s)
+  replaces_one =
+    let keep = execute (msr_nzcv 16) saved in
+    let n : updated.registers.n ≡ keep.registers.n = ap (λ n. eqb n 1) (omega) in
+    let z : updated.registers.z ≡ keep.registers.z = ap (λ n. eqb n 1) (omega) in
+    let v : updated.registers.v ≡ keep.registers.v = ap (λ n. eqb n 1) (omega) in
+    let c : updated.registers.c ≡ (execute replace_one s).registers.c = ap (λ n. eqb n 1) (omega) in
+    grind_qf only (n, z, v, c, restored s)
+
+  pub preserves_one :
+      (updated.bytes ≡ s.bytes)
+      × (updated.registers.sp ≡ s.registers.sp)
+      × (updated.registers.q ≡ s.registers.q)
+      × (updated.registers.pc ≡ (s.registers.pc + 16) % 2 ^ 64)
+      × ((r : ℕ) → eqb r 16 ≡ false → updated.registers.x r ≡ s.registers.x r)
+  preserves_one = (refl, refl, refl, omega, λ r h. grind_qf only h)

@@ -39,7 +39,36 @@ def exercise(root):
         print(f"{name}: {path.stat().st_size} bytes, {len(pairs)} pairs and all short lengths passed")
 
 
+def contract_controls(root, checker):
+    for crate, label, before, after in (
+        ("witness", "add_words", "(a + b)", "(a * b)"),
+        ("wordmath", "larger", "b ≤ a → result ≡ a", "a ≤ b → result ≡ a"),
+        ("chains", "undo", "result ≡ a }", "result ≡ b }"),
+    ):
+        src = Path(__file__).with_name(crate + ".rt").read_text()
+        code = (root / crate / label).read_bytes()
+        expr = MODULE["V"]["functions"](src)[label]
+        for bad in (False, True):
+            text = src
+            if bad:
+                text = text.replace(before, after, 1)
+                if label == "larger":
+                    text = text.replace("a ≤ b → result ≡ b", "b ≤ a → result ≡ b", 1)
+            claim = MODULE["contracts"](text)[label]
+            proof = MODULE["proof"](label, code, expr, claim)
+            try:
+                MODULE["V"]["check_module"](checker, MODULE["CONTRACT_IMPORTS"] + proof, 4)
+            except ValueError as error:
+                if not bad or f"file_{label}`" not in str(error):
+                    raise
+            else:
+                if bad:
+                    raise ValueError(f"accepted false postcondition for {label}")
+        print("rejected false postcondition for", label)
+
+
 def controls(root, checker):
+    contract_controls(root, checker)
     data = (root / "witness/add_words").read_bytes()
     offset = MODULE["HEADER"]
     good = MODULE["proof"]("add_words", data, "(plus first second)")

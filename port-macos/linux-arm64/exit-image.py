@@ -4,6 +4,7 @@
 import argparse
 from hashlib import sha256
 from pathlib import Path
+import re
 import runpy
 import struct
 import tempfile
@@ -57,7 +58,34 @@ from std.Path use refl, ◌≡◌
 """
 
 
-def proof(label, elf, expr):
+CONTRACT_IMPORTS = IMPORTS.replace("◌^◌", "◌^◌, ◌*◌, ◌≤◌")
+
+
+def contracts(source):
+    # Only carry a small, closed grammar into the theorem. Consume the
+    # same declaration prefix as the expression parser, in the same order.
+    remaining = re.sub(r"\A(?://[^\n]*\n)*", "", source).lstrip()
+    conditions = {}
+    for name in V["functions"](source):
+        decl = V["FUNCTION"].match(remaining)
+        if not decl or decl[1] != name:
+            raise ValueError("function and contract disagree")
+        clauses = re.findall(r"ensures\s+[a-z]+\s*\{([^{}]*)\}", decl[0])
+        normalized = tuple(" ".join(c.split()) for c in clauses)
+        if len(normalized) == 1 and re.fullmatch(
+                r"result ≡ (?:[ab]|\([ab] (?:[+*] [ab](?: \+ [ab])?|[+] 2 \^ 64 - [ab])\) % 2 \^ 64)",
+                normalized[0]):
+            conditions[name] = (normalized[0], "grind_qf")
+        elif normalized in (("a ≤ b → result ≡ a", "b ≤ a → result ≡ b"),
+                            ("b ≤ a → result ≡ a", "a ≤ b → result ≡ b")):
+            conditions[name] = (f"({normalized[0]}) × ({normalized[1]})", "(grind_qf, grind_qf)")
+        else:
+            raise ValueError(f"{name}: expected a supported arithmetic postcondition")
+        remaining = remaining[decl.end():].lstrip()
+    return conditions
+
+
+def proof(label, elf, expr, contract=None):
     if elf[:HEADER] != header(len(elf)) or not HEADER + 4 * 15 <= len(elf) <= HEADER + 4 * 96:
         raise ValueError("unexpected load layout or size")
     code = [w for (w,) in struct.iter_unpack("<I", elf[HEADER:])]
@@ -116,6 +144,10 @@ unfolding trace value decode decode_more decode_richer
   {lemma}rw ({', '.join(rules)})
     {body}
 """
+    if contract is not None:
+        predicate, reason = contract
+        goals.append(f"(let a = arg s 0 in let b = arg s 8 in let result = answer s {expr} in {predicate})")
+        proofs.append(reason)
     raw = ", ".join(f"0x{word:08X}" for (word,) in struct.iter_unpack("<I", elf))
     text = ", ".join(f"0x{word:08X}" for word in code)
     claim = "\n    × ".join(goals)
@@ -126,7 +158,7 @@ pub file_{label} : (s : Machine) →
     let m = entry s 0x400000 file in
     (file ≡ executable [ {text} ])
     × {claim}
-unfolding load extent
+unfolding load extent{' value' if contract else ''}
 file_{label} s =
   let m = entry s 0x400000 [ {raw} ] in
   (refl,
@@ -135,13 +167,15 @@ file_{label} s =
     return result
 
 
-def build(checker, source, linked, dest, replay=False):
+def build(checker, source, linked, dest, replay=False, postconditions=False):
     raw = source.read_bytes()
     terms = V["functions"](raw.decode())
+    claims = contracts(raw.decode()) if postconditions else {}
     wanted = {f"{source.stem}::{key}".encode(): key for key in terms}
     program = linked.read_bytes()
     symbols = V["symbols"](program, wanted)
-    module = IMPORTS + f"\n-- Source SHA256 {sha256(raw).hexdigest()}\n-- Linked SHA256 {sha256(program).hexdigest()}\n"
+    imports = CONTRACT_IMPORTS if postconditions else IMPORTS
+    module = imports + f"\n-- Source SHA256 {sha256(raw).hexdigest()}\n-- Linked SHA256 {sha256(program).hexdigest()}\n"
     if not replay and (dest.exists() or dest.is_symlink()):
         raise ValueError("choose a fresh output directory")
     with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
@@ -156,14 +190,15 @@ def build(checker, source, linked, dest, replay=False):
             data = path.read_bytes()
             if data != binary:
                 raise ValueError(f"{label}: does not match linked instructions and adapter")
-            module += proof(label, data, terms[label])
+            module += proof(label, data, terms[label], claims.get(label))
         V["check_module"](checker, module, 4 * len(terms))
         if not replay:
             (folder / "Validated.antt").write_text(module)
             folder.rename(dest)
         elif (dest / "Validated.antt").read_text() != module:
             raise ValueError("saved proof differs from regenerated proof")
-    print(f"{source.name}: checked {len(terms)} executables from entry through read and both exits")
+    detail = " including source postconditions" if postconditions else ""
+    print(f"{source.name}: checked {len(terms)} executables from entry through read and both exits{detail}")
 
 
 if __name__ == "__main__":
@@ -173,5 +208,6 @@ if __name__ == "__main__":
     parser.add_argument("linked", type=Path)
     parser.add_argument("destination", type=Path)
     parser.add_argument("--replay", action="store_true")
+    parser.add_argument("--contracts", action="store_true", help="also prove the source postconditions on exit")
     args = parser.parse_args()
-    build(args.checker.resolve(), args.source, args.linked, args.destination, args.replay)
+    build(args.checker.resolve(), args.source, args.linked, args.destination, args.replay, args.contracts)

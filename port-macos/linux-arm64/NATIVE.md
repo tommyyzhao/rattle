@@ -274,7 +274,17 @@ differential tests, generate images from the three matching linked
 programs under `images/witness`, `images/wordmath` and `images/chains`.
 Run `python3 "$l/test-exit-image.py" images --checker ./antt-linux`.
 It checks the low exit byte, all truncated input lengths, five instruction
-mutations and an incorrect ELF entry point.
+mutations, an incorrect ELF entry point and three false postconditions.
+
+Use `compile-leaves.sh --contracts` to require the supported source
+postconditions as part of each executable's file theorem. On the complete
+read path, the theorem equates the value passed to exit with the modeled
+expression on the two input words and proves the postconditions on that
+same value. The parser accepts the modular arithmetic and min/max
+contracts used in the three example files. It rejects other clauses.
+The short read path still requires exit 125. Use `exit-image.py --replay
+--contracts` to replay those proofs. Plain `--images` checks the expression
+without making a claim about any `ensures` clause.
 
 This path replaces the original main and runtime. It gives no guarantee
 for their behavior. Use the same source and linked program to replay.

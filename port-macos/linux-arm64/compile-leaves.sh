@@ -3,9 +3,13 @@
 # Publish a complete source, executable and leaf proof together or none of them.
 set -euo pipefail
 images=false
-if [[ ${1:-} == --images ]]; then images=true; shift; fi
+contract=()
+case ${1:-} in
+    --images) images=true; shift ;;
+    --contracts) images=true; contract=(--contracts); shift ;;
+esac
 if [[ $# != 4 ]]; then
-    echo "usage: $0 [--images] OPTIMIZER_KIT ANTT FILE.rt NEW_DIRECTORY" >&2
+    echo "usage: $0 [--images|--contracts] OPTIMIZER_KIT ANTT FILE.rt NEW_DIRECTORY" >&2
     exit 2
 fi
 here=$(cd "$(dirname "$0")" && pwd -P)
@@ -24,6 +28,6 @@ cp -- "$source" "$tmp/$name"
 "$kit/compile-native.sh" --release "$tmp/$name" "$tmp/program"
 python3 -Es "$here/validate-leaves.py" "$checker" "$tmp/$name" "$tmp/program" --emit "$tmp/Validated.antt"
 if "$images"; then
-    python3 -Es "$here/exit-image.py" "$checker" "$tmp/$name" "$tmp/program" "$tmp/images"
+    python3 -Es "$here/exit-image.py" "$checker" "$tmp/$name" "$tmp/program" "$tmp/images" "${contract[@]}"
 fi
 mv -T -- "$tmp" "$dest"

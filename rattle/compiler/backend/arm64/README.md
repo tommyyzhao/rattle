@@ -6,6 +6,7 @@ The baseline generator's proof is about a small abstract machine (`../x86/assemb
 |---|---|
 | `model/` | What A64 instructions do: the baseline instruction set and, in `Richer`, additional instructions including the acquire loads and release stores used by both generators. **It is trusted.** Floats follow `logic/semantics/ieee`, and the choice of NaNs Arm's manual. `model/tests/compare.py ANTT` compares it with this Mac's processor, on random instructions and special values, one thread at a time (add `COUNT richer` for the second kind) |
 | [Integer flags](model/tests/flags/README.md) | AnTT checks the results and flags for full-flag 64-bit addition and subtraction on X0 and X1. A separate Apple Silicon test runs the same words. |
+| [Constants](model/tests/constants/README.md) | AnTT checks MOVN halfword results, instruction fields and the address bounds used to lay out constant pools. |
 | [Relative traces](model/tests/relative/README.md) | AnTT checks which words the baseline jump, conditional jump, address and call templates fetch, and which they read as data. The checks stop at the transfer. |
 | [Optimizer instructions](performs/README.md) | Seven single-word cases for 64-bit register instructions with no live flags, assuming the specified word at the program counter. |
 | `theory/` | `Chip`: that model as a processor. `Follows`: the proof that it follows the small machine. `AddChecked`: the theorem about one function's code. `Example`: a processor that meets that theorem's assumptions |
@@ -35,6 +36,14 @@ The assembler in `over/compiler/backend/x86/assembler` writes A64, and is proved
 ## What runs
 
 These are tests, and no proof.
+
+- **Constants on Apple Silicon.** Run `rattle/compiler/backend/arm64/tests/constants.sh`
+  with the same compiler and layer as the branch test. It decodes the encoder's
+  single-word MOVN results for both halfword positions and every destination
+  X0–X30. It also feeds synthetic lines through the optimizer's encoder and
+  relocator. The native harness executes representative constants and both
+  pool references from each layout, including the last in-range address,
+  the first out-of-range address and cascades with local branches.
 
 - **Local branches on Apple Silicon.** With the native compiler and source layer
   built, run `rattle/compiler/backend/arm64/tests/local_branches.sh`. The test

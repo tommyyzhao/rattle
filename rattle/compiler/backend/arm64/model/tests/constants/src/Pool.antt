@@ -1,0 +1,35 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Byte offsets from the function start. A pool follows at the next
+-- 16-byte boundary (or the end itself), and code addresses its header.
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from std.Path use ◌≡◌
+
+abbrev pub header : ℕ → ℕ
+header len = (len + 15) / 16 * 16 - 16
+
+-- The test in the ordinary layout pass and the relocator agree.
+pub same_base : (len : ℕ) → 0 < len → (len - 1) / 16 * 16 ≡ header len
+same_base len positive = omega
+
+-- The instruction occupies at least a word. Even for the last word in
+-- a function the displacement is no more than 12 bytes backwards.
+pub backwards : (pc len : ℕ) → pc + 4 ≤ len → pc ≤ header len + 12
+backwards pc len inside = omega
+
+-- A small allocation bounds the whole code length, so no separate
+-- pool-reference mask is necessary in that case.
+pub small_buffer : (pc len capacity : ℕ)
+    → pc + 4 ≤ len → len ≤ capacity → capacity ≤ 1048576
+    → header len < pc + 1048576
+small_buffer pc len capacity inside fits small = omega
+
+-- When the prefix shrinks it can change the padding. Only the span from
+-- this PC to the end matters. The upper layout counts this short reference
+-- as 12 bytes, so its span is at least 8 bytes larger than the final span.
+pub upper_pass : (pc words upper_span : ℕ)
+    → pc + 4 ≤ 4 * words
+    → 4 * words + 8 ≤ pc + upper_span
+    → upper_span < 1048576 + 8 + 4
+    → header (4 * words) < pc + 1048576
+upper_pass pc words upper_span inside bounded kept = omega

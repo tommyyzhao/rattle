@@ -1,0 +1,11 @@
+{
+  "name": "OptimizerConstants",
+  "mounts": {
+    "std": "../../../../../../../antt/lib",
+    "native": "../../../../../../../antt/lib/native",
+    "Arm64": "../..",
+    "RattleIntegers": "../../../../../../logic/semantics/integers",
+    "RattleIeee": "../../../../../../logic/semantics/ieee"
+  },
+  "native-extensions": ["nat"]
+}

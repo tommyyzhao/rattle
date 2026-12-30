@@ -1,0 +1,102 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The two MOVN W forms used by Words::constant. Read Xd after writing Wd,
+-- so a stale or sign-extended upper half would invalidate the result.
+from Arm64.Decode use bits_from, decode, decode_more, richer
+from Arm64.Execute use Machine, execute
+from Arm64.Richer use decode_richer, move_wide, movn
+from Arm64.State use reg
+from Prim.Native.Nat use bit_or, bit_xor, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌
+from native.Bits use bit_and-eq-zero, bit_or-eq-add, bit_xor-two-pow-sub-one
+from native.Bool use eqb
+from native.Nat use mod-eq_of_lt
+from std.Bool use false
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+pub low_word : decode 0x129DB960 ≡ some (richer (move_wide false movn 0xEDCB 0 0))
+unfolding decode decode_more decode_richer
+low_word = refl
+
+pub high_word : decode 0x12BDB960 ≡ some (richer (move_wide false movn 0xEDCB 1 0))
+unfolding decode decode_more decode_richer
+high_word = refl
+
+-- Above bit 20 only the fixed opcode and the shift selector remain.
+-- Check the field layout for every encoded halfword and destination.
+pub fields : (d imm part : ℕ) → d < 31 → imm < 65536 → part < 2
+    → let w = 0x12800000 + part * 2097152 + imm * 32 + d in
+      (bits_from w 23 9 ≡ 0x25) × (bits_from w 21 2 ≡ part)
+      × (bits_from w 5 16 ≡ imm) × (bits_from w 0 5 ≡ d)
+fields d imm part dst fits shift = (omega, omega, omega, omega)
+
+-- Eliminate the earlier instruction classes before opening the next decoder.
+mod _ (d imm part : ℕ) (dst : d < 31) (fits : imm < 65536) (shift : part < 2) where
+  abbrev w : ℕ
+  w = 0x12800000 + part * 2097152 + imm * 32 + d
+
+  specific : decode_richer w ≡ some (move_wide false movn imm part d)
+  unfolding decode_richer
+  specific =
+    let a : bits_from w 24 5 ≡ 18 = omega in
+    let b : eqb (bits_from w 21 8) 89 ≡ false = grind_qf in
+    let c : bits_from w 23 6 ≡ 37 = omega in
+    let e : eqb (bits_from w 21 8) 208 ≡ false = grind_qf in
+    let f : bits_from w 29 2 ≡ 0 = omega in
+    let g : bits_from w 31 1 ≡ 0 = omega in
+    let h : bits_from w 22 1 ≡ 0 = omega in
+    let parts = fields d imm part dst fits shift in
+    rw (a, b, c, e, f, g, h, parts.2, parts.1, parts.3) refl
+
+  more : decode_more w ≡ some (richer (move_wide false movn imm part d))
+  unfolding decode_more
+  more = grind_qf only (dst, fits, shift, specific)
+
+  pub encoding : decode w ≡ some (richer (move_wide false movn imm part d))
+  unfolding decode
+  encoding = grind_qf only (dst, fits, shift, more)
+
+-- Words::constant combines the opcode, complemented immediate and
+-- register by OR. The occupied bits are disjoint for these inputs.
+abbrev pub word : ℕ → ℕ → ℕ → ℕ
+word opcode half d = bit_or (bit_or opcode (bit_xor half 0xFFFF * 32)) d
+
+abbrev pub read_back : Machine → ℕ → ℕ → Option ℕ
+read_back before d bits = elim (decode bits) [
+  none ↦ none
+  | some i ↦ some (reg (execute i before).registers d)
+]
+
+mod _ (before : Machine) (d half : ℕ) (dst : d < 31) (fits : half < 65536) where
+  abbrev imm : ℕ
+  imm = bit_xor half 0xFFFF
+
+  complement : imm ≡ 65535 - half
+  complement = rw (mod-eq_of_lt fits) at (bit_xor-two-pow-sub-one 16 half)
+
+  abbrev result : ℕ → ℕ
+  result part = reg (execute (richer (move_wide false movn imm part d)) before).registers d
+
+  pub low_half : result 0 ≡ 0xFFFF0000 + half
+  low_half = grind_qf complement
+
+  pub high_half : result 1 ≡ half * 65536 + 0xFFFF
+  high_half = grind_qf complement
+
+  small : imm < 65536
+  small = omega complement
+
+  packed : (part : ℕ) → word (0x12800000 + part * 2097152) half d
+      ≡ 0x12800000 + part * 2097152 + imm * 32 + d
+  packed part =
+    let opcode = 0x12800000 + part * 2097152 in
+    let middle = bit_or-eq-add opcode (imm * 32)
+          (bit_and-eq-zero 21 opcode (imm * 32) omega (omega small)) in
+    rw middle (bit_or-eq-add (opcode + imm * 32) d
+      (bit_and-eq-zero 5 (opcode + imm * 32) d omega omega))
+
+  pub low_constant : read_back before d (word 0x12800000 half d) ≡ some (0xFFFF0000 + half)
+  low_constant = rw (packed 0, encoding d imm 0 dst small omega, low_half) refl
+
+  pub high_constant : read_back before d (word 0x12A00000 half d) ≡ some (half * 65536 + 0xFFFF)
+  high_constant = rw (packed 1, encoding d imm 1 dst small omega, high_half) refl

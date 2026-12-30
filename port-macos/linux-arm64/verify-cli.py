@@ -18,6 +18,8 @@ FIXTURES = ("witness", "wordmath", "chains")
 def verify(compiler, tree, library, checker, destination, strict=False):
     _, hard = resource.getrlimit(resource.RLIMIT_STACK)
     resource.setrlimit(resource.RLIMIT_STACK, (64 << 20, hard))
+    identity = runpy.run_path(str(HERE / "host_id.py"))["compiler_id"]
+    initial = identity(compiler)
     with tempfile.TemporaryDirectory(dir=destination.parent) as tmp:
         work = Path(tmp)
         if strict:
@@ -56,6 +58,8 @@ def verify(compiler, tree, library, checker, destination, strict=False):
                             kit, checker, source, target], env=env, check=True)
             subprocess.run(["cmp", source, target / source.name], check=True)
             subprocess.run(["cmp", HERE / source.name, target / source.name], check=True)
+        if identity(compiler) != initial:
+            raise ValueError("compiler changed between source and executable checks")
         with (out / "SHA256SUMS").open("w") as file:
             for path in sorted(out.glob("*/*")) + sorted(out.glob("*/*/*")):
                 if path.is_file():

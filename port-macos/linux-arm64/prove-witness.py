@@ -19,7 +19,13 @@ def prove(compiler, tree, work, target, sources=HERE):
     linux = target == "aarch64-linux"
     logic_target = "x86_64-linux" if linux else target
 
+    if linux:
+        identity = runpy.run_path(str(HERE / "host_id.py"))["compiler_id"]
+        initial = identity(compiler)
+
     def step(kind, name, path, args, negative=False):
+        if linux and identity(compiler) != initial:
+            raise ValueError("the AnTT host or Rattle compiler changed during verification")
         command = [compiler, kind, "--target", target, "--threads", "1" if linux else "2", "--crate-name", name,
                    "--library-crates", "core", "--output", path, *args]
         limit = 360
@@ -31,6 +37,8 @@ def prove(compiler, tree, work, target, sources=HERE):
             proc = subprocess.run(command, cwd=tree, capture_output=True, text=True, timeout=limit)
         except subprocess.TimeoutExpired as error:
             raise ValueError(f"{kind} {name} exceeded {error.timeout}s") from None
+        if linux and identity(compiler) != initial:
+            raise ValueError("the AnTT host or Rattle compiler changed during verification")
         if negative:
             if proc.returncode != 1 or "has goals that its tactic doesn't prove" not in proc.stderr:
                 raise ValueError(f"expected an unsolved goal: {proc.stderr[-1500:]}")

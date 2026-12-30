@@ -126,7 +126,13 @@ To bundle the native source checks as well, run
 `python3 "$l/pack-validation.py" ./antt-linux checker.tar.xz --source`
 from a checkout with the generated logic. Unpack it next to the optimized
 CLI kit. The following command needs no checkout or previously checked
-core contracts. Allow time and memory for the full core check.
+core contracts. The host needs a linker build ID and access to
+`/proc/self/exe` so that AnTT can recognize contracts across processes.
+Rebuild older hosts with `build_host.py` and reinstall the kit if the ID
+is missing. Reserve at least 3 GiB RAM and allow time for the full core
+check. The driver also checks both the host and the separately mapped
+compiler image for changes between steps. Keep the kit unchanged for
+the entire run.
 
 ```sh
 k=rattle-linux-cli

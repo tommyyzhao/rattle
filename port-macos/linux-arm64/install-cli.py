@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 
 from bootstrap import LIBRARY, HERE, PORT
+from host_id import build_id
 
 WRAPPER = """#!/bin/bash
 set -eu
@@ -23,6 +24,7 @@ def install(stage, library, output, optimize=False):
         kit.mkdir()
         for name in ("rattle-host", "rattle-compiler.elf", "shims.txt"):
             shutil.copy(stage / name, kit)
+        build_id(kit / "rattle-host")
         (kit / "rattle-compiler.elf").chmod(0o644)
         (kit / "rattle-host").chmod(0o755)
         (kit / "rattle").write_text(WRAPPER)

@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import tempfile
 
+from host_id import build_id
 from bootstrap import HERE, PORT, TARGET, TREE
 
 
@@ -56,11 +57,13 @@ def build(destination):
         env = dict(os.environ, CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER="rust-lld",
                    CARGO_PROFILE_RELEASE_STRIP="symbols")
         env.pop("RUSTUP_TOOLCHAIN", None)  # Use antt-link/rust-toolchain.toml.
-        subprocess.run(["cargo", "build", "--locked", "--release", "--target", TARGET,
-                        "--target-dir", target, "--bin", "rattle-host"], cwd=host, env=env, check=True)
+        subprocess.run(["cargo", "rustc", "--locked", "--release", "--target", TARGET,
+                        "--target-dir", target, "--bin", "rattle-host",
+                        "--", "-C", "link-arg=--build-id=sha1"], cwd=host, env=env, check=True)
         out = root / "out"
         out.mkdir()
         shutil.copy(target / TARGET / "release/rattle-host", out)
+        build_id(out / "rattle-host")
         shutil.copy(host / "shims.txt", out)
         out.rename(destination)
 

@@ -133,3 +133,15 @@ advances by eight. Memory, NZCV, SP, vectors and every general register
 except X0, X4, X7 and X30 are preserved. The model assumes instruction
 and data accesses succeed. The theorem does not prove caller behavior,
 the kernel's mappings, or the optimizer for other code.
+
+## Optimized subtraction, multiplication and comparison
+
+Build `wordmath.rt` with the same kit and `--release`. Run
+`python3 witness.py --wordmath EXECUTABLE` in the Linux port directory.
+[WordImage.antt](src/WordImage.antt) contains all three function bodies.
+The linked proofs use the same bounded instruction fetch, return slot
+and observations as `release_result`. The two inputs are reduced to u64.
+Subtraction and multiplication wrap modulo 2^64. CMP followed by CSEL
+selects the greater unsigned operand, including ties. The tests in
+`test-linked.py` change SUB to ADD, multiply the first operand by itself,
+and reverse the selection condition. Each fault must break its own theorem.

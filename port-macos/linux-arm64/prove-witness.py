@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Check the arithmetic function in isolation using the seed's prover and core contracts."""
+"""Check the arithmetic functions in isolation using the seed's prover and core contracts."""
 import argparse
 from pathlib import Path
 import runpy
@@ -46,16 +46,26 @@ def prove(compiler, tree, work, target):
     tactic = work / "Lib.antt"
     tactic.write_text("pub from native.List use lengths as default_tactic\n")
     # Exclude argument parsing and printing. Keep the tested function verbatim.
-    body, marker, _ = (HERE / "witness.rt").read_text().partition("#[unconfined]\nfn main()")
-    if not marker or body.count("a.wrapping_add(b)") != 1 or "ensures value" not in body:
-        raise ValueError("unexpected arithmetic witness")
-    source = work / "witness.rt"
-    args = [*libraries, source, "--interface", work / "core.interface",
-            "--contracts", work / "core.contracts", "--antt", f"Lib.antt={tactic}"]
-    for bad in (False, True):
-        text = body.replace("a.wrapping_add(b)", "a.wrapping_sub(b)") if bad else body
-        source.write_text(text + "fn main() {}\n")
-        step("theorem", "witness", work / ("negative" if bad else "answer"), args, bad)
+    fixtures = {
+        "witness": [("a.wrapping_add(b)", "a.wrapping_sub(b)")],
+        "wordmath": [("a.wrapping_sub(b)", "a.wrapping_add(b)"),
+                     ("a.wrapping_mul(b)", "a.wrapping_sub(b)"),
+                     ("if a < b", "if b < a")],
+    }
+    for name, changes in fixtures.items():
+        body, marker, _ = (HERE / f"{name}.rt").read_text().partition("#[unconfined]\nfn main()")
+        if not marker or "ensures value" not in body:
+            raise ValueError(f"unexpected source for {name}")
+        source = work / f"{name}.rt"
+        args = [*libraries, source, "--interface", work / "core.interface",
+                "--contracts", work / "core.contracts", "--antt", f"Lib.antt={tactic}"]
+        source.write_text(body + "fn main() {}\n")
+        step("theorem", name, work / f"{name}.answer", args)
+        for before, after in changes:
+            if body.count(before) != 1:
+                raise ValueError(f"missing expression in {name}: {before}")
+            source.write_text(body.replace(before, after) + "fn main() {}\n")
+            step("theorem", name, work / "negative", args, True)
 
 
 if __name__ == "__main__":

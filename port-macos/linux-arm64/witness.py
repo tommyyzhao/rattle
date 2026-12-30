@@ -13,12 +13,13 @@ FUNCTIONS = (
     ("library", "core::num::unsigned::arithmetic::impl-u64::wrapping_add"),
     ("caller", "witness::add_words"),
 )
+WORD_FUNCTIONS = tuple((n, "wordmath::" + n) for n in ("difference", "product", "larger"))
 
 
-def extract(path, reference=False, release=False):
+def extract(path, reference=False, release=False, wordmath=False):
     data = path.read_bytes()
     start, size, _ = layout(data)
-    if not release:
+    if not (release or wordmath):
         verify(path, reference)
     # layout() requires equal file and virtual offsets for every load.
     rows = subprocess.check_output(["readelf", "-Ws", path], text=True).splitlines()
@@ -28,7 +29,8 @@ from Prim.Native.Nat use ℕ
 from std.List use List, [], ◌∷◌
 """
     last = 0x4000
-    for name, symbol in (FUNCTIONS[1:] if release else FUNCTIONS):
+    functions = WORD_FUNCTIONS if wordmath else (FUNCTIONS[1:] if release else FUNCTIONS)
+    for name, symbol in functions:
         fields, = [row.split() for row in rows if row.split()[-1:] == [symbol]]
         if fields[3:5] != ["FUNC", "GLOBAL"]:
             raise ValueError(f"expected a global function for {symbol}")
@@ -54,11 +56,14 @@ if __name__ == "__main__":
     variant = parser.add_mutually_exclusive_group()
     variant.add_argument("--reference", action="store_true")
     variant.add_argument("--release", action="store_true", help="check the inlined O3 function")
+    variant.add_argument("--wordmath", action="store_true", help="check three O3 arithmetic functions")
     args = parser.parse_args()
-    image = extract(args.executable, args.reference, args.release)
+    image = extract(args.executable, args.reference, args.release, args.wordmath)
     check = args.check or (PROOF.with_name("Reference.antt") if args.reference else PROOF)
     if args.release and not args.check:
         check = PROOF.with_name("ReleaseImage.antt")
+    if args.wordmath and not args.check:
+        check = PROOF.with_name("WordImage.antt")
     if args.emit:
         with args.emit.open("x") as output:
             output.write(image)

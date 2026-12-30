@@ -57,6 +57,17 @@ def main(checker):
             raise ValueError("expected one ADD in the O3 image")
         release.write_text(text.replace("0x8B0600E7", "0xCB0600E7"))
         check(checker, project, "wrong O3 sum", "release_result")
+        release.write_text(text)
+        words = project / "src/WordImage.antt"
+        original = words.read_text()
+        for fault, before, after, theorem in (
+                ("add instead of subtract", "0xCB0600E7", "0x8B0600E7", "difference_result"),
+                ("square instead of product", "0x9B067CE7", "0x9B077CE7", "product_result"),
+                ("reversed unsigned selection", "0x9A8730C7", "0x9A8720C7", "larger_result")):
+            if original.count(before) != 1:
+                raise ValueError(f"expected one {before} in the O3 arithmetic image")
+            words.write_text(original.replace(before, after))
+            check(checker, project, fault, theorem)
 
 
 if __name__ == "__main__":

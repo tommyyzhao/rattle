@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Exercise arithmetic and unsigned selection in the whole-program backend.
+#[inline(never)]
+pub fn difference(a: u64, b: u64) -> u64
+    ensures value { result ≡ (a + 2 ^ 64 - b) % 2 ^ 64 }
+{
+    a.wrapping_sub(b)
+}
+
+#[inline(never)]
+pub fn product(a: u64, b: u64) -> u64
+    ensures value { result ≡ (a * b) % 2 ^ 64 }
+{
+    a.wrapping_mul(b)
+}
+
+#[inline(never)]
+pub fn larger(a: u64, b: u64) -> u64
+    ensures left { b ≤ a → result ≡ a }
+    ensures right { a ≤ b → result ≡ b }
+{
+    if a < b { b } else { a }
+}
+
+#[unconfined]
+fn main() {
+    let mut args = std::env::try_args().unwrap();
+    args.next();
+    let a: u64 = args.next().unwrap().parse().unwrap();
+    let b: u64 = args.next().unwrap().parse().unwrap();
+    println!("{} {} {}", difference(a, b), product(a, b), larger(a, b));
+}

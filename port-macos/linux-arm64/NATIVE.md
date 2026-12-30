@@ -156,9 +156,17 @@ run the following from the repository root.
 python3 port-macos/linux-arm64/prove-witness.py "$RATTLE" port-macos/build/arm64/rattle
 ```
 
-This checks the exact text of `add_words` against core contracts with the
-macOS seed prover, substituting an empty main for the I/O driver. It also
-requires the prover to reject a subtraction under the same postcondition.
+This checks the exact text of `add_words`, `difference`, `product` and
+`larger` against core contracts with the macOS seed prover, substituting an
+empty main for the I/O driver. It requires the prover to reject a changed
+expression under each original contract. To compare the additional three
+functions with the proof inputs, run
+
+```sh
+rattle-linux/compile-native.sh --release "$l/wordmath.rt" wordmath
+python3 "$l/witness.py" --wordmath wordmath
+```
+
 The source and machine checks establish the same arithmetic result
 independently. Matching symbols and calling convention remain trusted.
 
@@ -167,7 +175,7 @@ relative relocation type and recognized instruction patterns. Its pattern
 counts are diagnostics. A literal can look like code, and an opcode
 change can hide a site. `test-native-elf.py` includes nine corruption
 controls. The linked witness additionally matches every word of two
-specific function symbols to proof inputs. The O3 check matches the single
-remaining function after inlining. There is no general proof of
+specific function symbols to proof inputs. The O3 checks match the remaining
+addition after inlining and three functions from `wordmath.rt`. There is no general proof of
 source elaboration, pass selection, code layout, the syscall adapter,
 concurrent execution, ELF loading or the entire compiler executable.

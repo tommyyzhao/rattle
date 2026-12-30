@@ -4,9 +4,10 @@ from Arm64.Execute use Access, Machine, access_of, execute, is_predictable, load
 from Arm64.State use reg
 from Arm64.Richer use decode_richer
 from IntegerFlags.Image use library, caller, library_pc, caller_pc
-from Prim.Native.Nat use ℕ, zero, suc, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from Prim.Native.Nat use ℕ, zero, suc, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌*◌
 use IntegerFlags.Reference as old
 use IntegerFlags.ReleaseImage as o3
+use IntegerFlags.WordImage as words
 from std.List use List, [], ◌∷◌
 from native.Bits use zero-bit_or
 from native.Bool use eqb, ltb, leb
@@ -120,10 +121,12 @@ mod _ (saved memory : ℕ → ℕ) (a b : ℕ) where
   arbitrary_equivalent = rw (reference_result, optimized_result) refl
 
   -- The optimized callee is inlined. Use only the one linked symbol.
+  abbrev leaf : ℕ → List ℕ → ℕ → Option Machine
+  leaf pc image count = walk (step pc pc pc (pc + extent image)) count
+      (some (begin pc [] pc image))
+
   abbrev released : Option Machine
-  released = walk (step o3.caller_pc o3.caller_pc o3.caller_pc
-      (o3.caller_pc + extent o3.caller)) 4
-      (some (begin o3.caller_pc [] o3.caller_pc o3.caller))
+  released = leaf o3.caller_pc o3.caller 4
 
   pub release_result : observe released ≡ post a b (saved 28)
   unfolding walk extent decode decode_more decode_richer load stored
@@ -131,3 +134,26 @@ mod _ (saved memory : ℕ → ℕ) (a b : ℕ) where
 
   pub release_equivalent : observe left ≡ observe released
   release_equivalent = rw (reference_result, release_result) refl
+
+  abbrev expected : ℕ → Option (ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ)
+  expected result = some (0x4000, 0x2008, 0x2560, result, 0x3000, 0x1800, saved 28)
+
+  abbrev x : ℕ
+  x = a % 2 ^ 64
+  abbrev y : ℕ
+  y = b % 2 ^ 64
+
+  pub difference_result : observe (leaf words.difference_pc words.difference 4)
+      ≡ expected ((x + 2 ^ 64 - y) % 2 ^ 64)
+  unfolding walk extent decode decode_more decode_richer load stored
+  difference_result = grind_qf only (zero-bit_or ((x + 2 ^ 64 - y) % 2 ^ 64))
+
+  pub product_result : observe (leaf words.product_pc words.product 4)
+      ≡ expected ((x * y) % 2 ^ 64)
+  unfolding walk extent decode decode_more decode_richer load stored
+  product_result = grind_qf only (zero-bit_or ((x * y) % 2 ^ 64))
+
+  pub larger_result : observe (leaf words.larger_pc words.larger 5)
+      ≡ expected (cond (ltb x y) y x)
+  unfolding walk extent decode decode_more decode_richer load stored
+  larger_result = grind_qf only (zero-bit_or x, zero-bit_or y)

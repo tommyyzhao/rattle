@@ -4,6 +4,7 @@ pub mod Fetch
 pub mod Image
 pub mod Reference
 pub mod ReleaseImage
+pub mod WordImage
 pub mod Linked
 pub mod Return
 pub mod Release

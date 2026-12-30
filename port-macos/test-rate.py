@@ -54,6 +54,12 @@ def batches():
                 b"++1 2 3", b"0 1 2x", b"0\v1 2", b"0 1 2\0", b"0 1 \xc2\xa0",
                 b"18446744073709551616 1 0", b"18446744073709551619 0 1"):
         yield b"0 1 0\n" + row, 2, b""
+    # Put each possible split of the largest u64 at the read boundary.
+    for split in range(21):
+        prefix = b" " * (65536 - split)
+        yield prefix + b"18446744073709551615 18446744073709551615 1000000\n", 0, b"\1"
+        yield prefix + b"18446744073709551616 1 1\n", 2, b""
+    yield b"0 1 0\n" + b"9" * 65536 + b"\xff", 1, b""
     # A late failure must suppress even a full buffer of valid decisions.
     yield b"0 1 0\n" * 100_000 + b"x\n", 2, b""
     yield b"x\n\xff", 1, b""

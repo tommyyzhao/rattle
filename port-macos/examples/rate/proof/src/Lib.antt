@@ -1,0 +1,54 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Arithmetic obligations of the streaming rate guard.
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from native.Nat use add-mul, mod-add-div, mul_assoc, mul-le-mul_left
+from std.Bool use cond, ◌&&◌, ◌||◌
+from std.Path use ap, ◌≡◌
+
+abbrev pub max : ℕ
+max = 18446744073709551615
+
+-- Subtraction wraps at 256. No punctuation before '0' becomes a digit.
+pub digit : (byte : ℕ) → byte < 256 →
+    leb ((byte + 256 - 48) % 256) 9 ≡ (leb 48 byte && leb byte 57)
+digit byte fits = grind_qf
+
+pub overflow : (old x : ℕ) → x < 10 →
+    (ltb (max / 10) old || (eqb old (max / 10) && ltb (max % 10) x))
+      ≡ ltb max (old * 10 + x)
+overflow old x decimal = grind_qf
+
+abbrev pub scale : ℕ
+scale = 1000000
+
+abbrev pub bound : ℕ → ℕ → ℕ
+bound d limit = d / scale * limit + (d % scale * limit) / scale
+
+pub safe : (d limit : ℕ) → d ≤ max → limit ≤ scale →
+    (d % scale * limit ≤ max) × (d / scale * limit ≤ max) × (bound d limit ≤ d)
+safe d limit fits valid =
+  let r = mul-le-mul_left (d % scale) valid in
+  let q = mul-le-mul_left (d / scale) valid in
+  (omega r, omega q, omega (r, q))
+
+-- Compare with the exact product used by the widened Rust reference.
+pub agrees : (n d limit : ℕ) →
+    leb n (bound d limit) ≡ leb (n * scale) (d * limit)
+agrees n d limit =
+  let q = d / scale in
+  let r = d % scale in
+  let parts = ap (λ x. x * limit) (mod-add-div d scale) in
+  let expanded = rw (add-mul r (scale * q) limit, mul_assoc scale q limit) at parts in
+  grind_qf only expanded
+
+-- A successful digit test yields the same value as ordinary subtraction.
+pub value : (byte : ℕ) → 48 ≤ byte → byte ≤ 57 →
+    (byte + 256 - 48) % 256 ≡ byte - 48
+value byte lo hi = omega
+
+pub decision : (n d limit : ℕ) →
+    let error : ℕ = 2 in
+    cond (eqb d 0 || ltb scale limit) error (cond (leb n (bound d limit)) 1 0)
+      ≡ cond (eqb d 0 || ltb scale limit) 2 (cond (leb (n * scale) (d * limit)) 1 0)
+decision n d limit = grind_qf only (agrees n d limit)

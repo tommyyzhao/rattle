@@ -67,7 +67,35 @@ def contract_controls(root, checker):
         print("rejected false postcondition for", label)
 
 
+def read_controls(root, checker):
+    code = (root / "witness/add_words").read_bytes()
+    source = Path(__file__).with_name("witness.rt").read_text()
+    contract = MODULE["contracts"](source)["add_words"]
+    module = MODULE["READ_IMPORTS"] + MODULE["proof"](
+        "add_words", code, "(plus first second)", contract, compose=True)
+    check = MODULE["V"]["check_module"]
+    check(checker, module, 5)
+    for label, original, wrong in (
+        ("wrong input offset", "input payload 8", "input payload 0"),
+        ("wrong complete count", "returned t payload 16", "returned t payload 15"),
+        ("wrong short count", "returned t payload n", "returned t payload 16"),
+    ):
+        # Change the statement, retaining the original trace and file bytes.
+        altered = module.replace(original, wrong, 1)
+        if altered == module:
+            raise ValueError("missing control: " + label)
+        try:
+            check(checker, altered, 5)
+        except ValueError as error:
+            if "process_add_words`" not in str(error):
+                raise
+        else:
+            raise ValueError("accepted " + label)
+        print("rejected", label)
+
+
 def controls(root, checker):
+    read_controls(root, checker)
     contract_controls(root, checker)
     data = (root / "witness/add_words").read_bytes()
     offset = MODULE["HEADER"]

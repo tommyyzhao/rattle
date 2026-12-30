@@ -6,10 +6,10 @@ images=false
 contract=()
 case ${1:-} in
     --images) images=true; shift ;;
-    --contracts) images=true; contract=(--contracts); shift ;;
+    --contracts|--compose) images=true; contract=("$1"); shift ;;
 esac
 if [[ $# != 4 ]]; then
-    echo "usage: $0 [--images|--contracts] OPTIMIZER_KIT ANTT FILE.rt NEW_DIRECTORY" >&2
+    echo "usage: $0 [--images|--contracts|--compose] OPTIMIZER_KIT ANTT FILE.rt NEW_DIRECTORY" >&2
     exit 2
 fi
 here=$(cd "$(dirname "$0")" && pwd -P)

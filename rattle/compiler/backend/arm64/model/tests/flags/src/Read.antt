@@ -1,0 +1,30 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Model a Linux read returning to the instruction following SVC. The
+-- bytes in the requested buffer may be arbitrary after a short read.
+-- The caller proves request before using pending, excluding none.
+from Arm64.Execute use Bytes, Machine, load, wrap
+from Arm64.State use reg
+from IntegerFlags.Process use resumed
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
+from native.Bool use leb, ltb
+from std.Bool use cond, ◌&&◌
+from std.Option use Option, none, some
+
+abbrev pub pending : Machine → Option Machine → Machine
+pending fallback none = fallback
+pending _ (some t) = t
+
+abbrev pub received : Machine → Bytes → Machine
+received t payload =
+  let base = reg t.registers 1 in
+  let count = reg t.registers 2 in
+  record t {
+    bytes = λ p. cond (leb base p && ltb p (base + count))
+      (payload (p - base)) (t.bytes p);
+  }
+
+abbrev pub returned : Machine → Bytes → ℕ → Machine
+returned t payload n = resumed (received t payload) (wrap (t.registers.pc + 4)) n
+
+abbrev pub input : Bytes → ℕ → ℕ
+input payload offset = wrap (load 8 offset payload)

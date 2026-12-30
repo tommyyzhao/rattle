@@ -8,6 +8,7 @@ pub mod WordImage
 pub mod Linked
 pub mod Translation
 pub mod Process
+pub mod Read
 pub mod CheckedSum
 pub mod Return
 pub mod Release

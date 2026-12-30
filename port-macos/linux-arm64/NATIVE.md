@@ -4,7 +4,8 @@ The experimental compiler implements interface, bodies, baseline object and
 unproved link steps. Its assembler, ELF linker and application runtime are
 built from Rattle sources. It supports little-endian Linux AArch64 with
 4 KiB or 16 KiB pages. The entry stub exits with status 126 on other page
-sizes. Use trusted inputs. Hosted images, Windows and the full proof CLI are outside this port.
+sizes. Use trusted inputs. For the separate single-threaded compiler
+with the AnTT host and source proof steps, see [CLI.md](CLI.md).
 The optional optimizer is experimental and uses a separate kit.
 
 ## Use a binary kit
@@ -285,6 +286,18 @@ contracts used in the three example files. It rejects other clauses.
 The short read path still requires exit 125. Use `exit-image.py --replay
 --contracts` to replay those proofs. Plain `--images` checks the expression
 without making a claim about any `ensures` clause.
+
+Use `compile-leaves.sh --compose` to add a fifth theorem for each file.
+[Read.antt](../../rattle/compiler/backend/arm64/model/tests/flags/src/Read.antt)
+takes the destination, count and PC directly from the state at the first
+SVC. It writes an arbitrary payload into the requested buffer, preserves
+memory outside it and resumes at PC + 4 with the return count in X0.
+The theorem proves the read request and both continuations together. It
+relates X0 at the success exit to the two little-endian words of the
+payload and checks the postconditions on that result. For a short read
+or error, every byte in the requested buffer may be arbitrary and the
+exit argument must still be 125. The kernel itself is outside the model.
+To replay these proofs, pass `--replay --compose` to `exit-image.py`.
 
 This path replaces the original main and runtime. It gives no guarantee
 for their behavior. Use the same source and linked program to replay.

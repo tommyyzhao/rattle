@@ -61,6 +61,11 @@ from std.Path use refl, ◌≡◌
 CONTRACT_IMPORTS = IMPORTS.replace("◌^◌", "◌^◌, ◌*◌, ◌≤◌")
 
 
+READ_IMPORTS = CONTRACT_IMPORTS + """from Arm64.Execute use Bytes
+from IntegerFlags.Read use input, pending, received, returned
+"""
+
+
 def contracts(source):
     # Only carry a small, closed grammar into the theorem. Consume the
     # same declaration prefix as the expression parser, in the same order.
@@ -85,7 +90,7 @@ def contracts(source):
     return conditions
 
 
-def proof(label, elf, expr, contract=None):
+def proof(label, elf, expr, contract=None, compose=False):
     if elf[:HEADER] != header(len(elf)) or not HEADER + 4 * 15 <= len(elf) <= HEADER + 4 * 96:
         raise ValueError("unexpected load layout or size")
     code = [w for (w,) in struct.iter_unpack("<I", elf[HEADER:])]
@@ -164,17 +169,48 @@ file_{label} s =
   (refl,
     {evidence})
 """
+    if compose:
+        # Give the actual SVC state to the read model. It obtains the address,
+        # size and continuation PC from that state. The fallback
+        # in pending is unreachable because request excludes a failed trace.
+        before = ", ".join(f"0x{w:08X}" for w in code[:4])
+        after = ", ".join(f"0x{w:08X}" for w in code[5:-4])
+        short = ", ".join(f"0x{w:08X}" for w in (code[5], code[6], *code[-3:-1]))
+        predicate, reason = contract
+        intro = f"""let m = entry s 0x400000 [ {raw} ] in
+  let call = trace [ {before} ] (at_pc m 0x4000E8) in
+  let t = pending m call in
+  let response = received t payload in
+  let a = input payload 0 in
+  let b = input payload 8 in
+  let result = value a b {expr} in"""
+        result += f"""
+pub process_{label} : (s : Machine) (payload : Bytes) →
+  {intro}
+  (request m call)
+  × (exits response (trace [ {after} ] (returned t payload 16)) result)
+  × ((n : ℕ) → eqb (wrap n) 16 ≡ false →
+       exits response (trace [ {short} ] (returned t payload n)) 125)
+  × ({predicate})
+unfolding load extent value trace decode decode_more decode_richer
+process_{label} s payload =
+  {intro}
+  (start_{label} m refl refl refl refl refl,
+   complete_{label} response{" refl" * (len(code)-8)},
+   λ n bad. short_{label} response n bad refl refl refl refl refl,
+   {reason})
+"""
     return result
 
 
-def build(checker, source, linked, dest, replay=False, postconditions=False):
+def build(checker, source, linked, dest, replay=False, postconditions=False, compose=False):
     raw = source.read_bytes()
     terms = V["functions"](raw.decode())
-    claims = contracts(raw.decode()) if postconditions else {}
+    claims = contracts(raw.decode()) if postconditions or compose else {}
     wanted = {f"{source.stem}::{key}".encode(): key for key in terms}
     program = linked.read_bytes()
     symbols = V["symbols"](program, wanted)
-    imports = CONTRACT_IMPORTS if postconditions else IMPORTS
+    imports = READ_IMPORTS if compose else CONTRACT_IMPORTS if postconditions else IMPORTS
     module = imports + f"\n-- Source SHA256 {sha256(raw).hexdigest()}\n-- Linked SHA256 {sha256(program).hexdigest()}\n"
     if not replay and (dest.exists() or dest.is_symlink()):
         raise ValueError("choose a fresh output directory")
@@ -190,14 +226,16 @@ def build(checker, source, linked, dest, replay=False, postconditions=False):
             data = path.read_bytes()
             if data != binary:
                 raise ValueError(f"{label}: does not match linked instructions and adapter")
-            module += proof(label, data, terms[label], claims.get(label))
-        V["check_module"](checker, module, 4 * len(terms))
+            module += proof(label, data, terms[label], claims.get(label), compose)
+        V["check_module"](checker, module, (5 if compose else 4) * len(terms))
         if not replay:
             (folder / "Validated.antt").write_text(module)
             folder.rename(dest)
         elif (dest / "Validated.antt").read_text() != module:
             raise ValueError("saved proof differs from regenerated proof")
     detail = " including source postconditions" if postconditions else ""
+    if compose:
+        detail = " with the modeled read response and source postconditions"
     print(f"{source.name}: checked {len(terms)} executables from entry through read and both exits{detail}")
 
 
@@ -209,5 +247,6 @@ if __name__ == "__main__":
     parser.add_argument("destination", type=Path)
     parser.add_argument("--replay", action="store_true")
     parser.add_argument("--contracts", action="store_true", help="also prove the source postconditions on exit")
+    parser.add_argument("--compose", action="store_true", help="connect both traces through a modeled read")
     args = parser.parse_args()
-    build(args.checker.resolve(), args.source, args.linked, args.destination, args.replay, args.contracts)
+    build(args.checker.resolve(), args.source, args.linked, args.destination, args.replay, args.contracts, args.compose)

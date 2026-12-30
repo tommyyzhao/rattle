@@ -2,3 +2,4 @@
 pub mod MoveNot
 pub mod Pool
 pub mod Wide
+pub mod Sparse

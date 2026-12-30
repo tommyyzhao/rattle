@@ -1,0 +1,269 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The sparse X-register move-wide path of Words::constant.
+from Arm64.Decode use bits_from, decode, decode_more, movk, movz, richer
+from Arm64.Execute use Machine, execute
+from Arm64.Richer use decode_richer, move_wide, movn
+from Arm64.State use reg
+from OptimizerConstants.Wide use pack, packed, keep_word, zero_word, step, four, materialize
+from Prim.Native.Nat use bit_and, bit_xor, ℕ, ◌%◌, ◌/◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.Bits use bit_and-two-pow-sub-one, bit_xor-two-pow-sub-one
+from native.Bool use eqb, ltb
+from native.Nat use mod-eq_of_lt
+from std.Bool use Bool, cond, false, true
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+from std.Logic use ◌≢◌
+
+-- Above bit 20 only the fixed opcode and the shift selector remain.
+-- Check the field layout for every encoded halfword and destination.
+pub fields : (d imm part : ℕ) → d < 31 → imm < 65536 → part < 4
+    → let w = 0x92800000 + part * 2097152 + imm * 32 + d in
+      (bits_from w 23 9 ≡ 0x125) × (bits_from w 21 2 ≡ part)
+      × (bits_from w 5 16 ≡ imm) × (bits_from w 0 5 ≡ d)
+fields d imm part dst fits shift = (omega, omega, omega, omega)
+
+-- Eliminate the earlier instruction classes before opening the next decoder.
+mod _ (d imm part : ℕ) (dst : d < 31) (fits : imm < 65536) (shift : part < 4) where
+  abbrev w : ℕ
+  w = 0x92800000 + part * 2097152 + imm * 32 + d
+
+  specific : decode_richer w ≡ some (move_wide true movn imm part d)
+  unfolding decode_richer
+  specific =
+    let a : bits_from w 24 5 ≡ 18 = omega in
+    let b : eqb (bits_from w 21 8) 89 ≡ false = grind_qf in
+    let c : bits_from w 23 6 ≡ 37 = omega in
+    let e : eqb (bits_from w 21 8) 208 ≡ false = grind_qf in
+    let f : bits_from w 29 2 ≡ 0 = omega in
+    let g : bits_from w 31 1 ≡ 1 = omega in
+    let parts = fields d imm part dst fits shift in
+    rw (a, b, c, e, f, g, parts.2, parts.1, parts.3) refl
+
+  more : decode_more w ≡ some (richer (move_wide true movn imm part d))
+  unfolding decode_more
+  more = grind_qf only (dst, fits, shift, specific)
+
+  pub encoding : decode w ≡ some (richer (move_wide true movn imm part d))
+  unfolding decode
+  encoding = grind_qf only (dst, fits, shift, more)
+
+abbrev pub fill : Bool → ℕ
+fill flips = cond flips 65535 0
+
+abbrev pub start : Bool → Machine → ℕ → ℕ → ℕ → Machine
+start flips s d k x = cond flips
+  (execute (richer (move_wide true movn (bit_xor x 65535) k d)) s)
+  (execute (movz d x k) s)
+
+abbrev pub patch : Bool → Machine → ℕ → ℕ → ℕ → Machine
+patch flips s d k x = cond (eqb x (fill flips)) s (execute (movk d x k) s)
+
+mod _ (s : Machine) (d x : ℕ) (dst : d < 31) (fits : x < 65536) where
+  complement : bit_xor x 65535 ≡ 65535 - x
+  complement = rw (mod-eq_of_lt fits) at (bit_xor-two-pow-sub-one 16 x)
+
+  pub seed0 : (b : Bool) → reg (start b s d 0 x).registers d ≡ x + fill b * 281479271743488
+  seed0 true = grind_qf only (dst, fits, complement)
+  seed0 false = grind_qf only (dst, fits)
+
+  pub seed1 : (b : Bool) → reg (start b s d 1 x).registers d
+      ≡ fill b * 1 + x * 65536 + fill b * 281479271677952
+  seed1 true = grind_qf only (dst, fits, complement)
+  seed1 false = grind_qf only (dst, fits)
+
+  pub patch1 : (b : Bool) (low : ℕ) → low < 65536
+      → reg s.registers d ≡ low + fill b * 281479271743488
+      → reg (patch b s d 1 x).registers d ≡ low + x * 65536 + fill b * 281479271677952
+  patch1 true low small old = grind_qf only (dst, fits, small, old)
+  patch1 false low small old = grind_qf only (dst, fits, small, old)
+
+  pub seed2 : (b : Bool) → reg (start b s d 2 x).registers d
+      ≡ fill b * 65537 + x * 4294967296 + fill b * 281474976710656
+  seed2 true = grind_qf only (dst, fits, complement)
+  seed2 false = grind_qf only (dst, fits)
+
+  pub patch2 : (b : Bool) (low : ℕ) → low < 4294967296
+      → reg s.registers d ≡ low + fill b * 281479271677952
+      → reg (patch b s d 2 x).registers d ≡ low + x * 4294967296 + fill b * 281474976710656
+  patch2 true low small old = grind_qf only (dst, fits, small, old)
+  patch2 false low small old = grind_qf only (dst, fits, small, old)
+
+  pub seed3 : (b : Bool) → reg (start b s d 3 x).registers d
+      ≡ fill b * 4295032833 + x * 281474976710656
+  seed3 true = grind_qf only (dst, fits, complement)
+  seed3 false = grind_qf only (dst, fits)
+
+  pub patch3 : (b : Bool) (low : ℕ) → low < 281474976710656
+      → reg s.registers d ≡ low + fill b * 281474976710656
+      → reg (patch b s d 3 x).registers d ≡ low + x * 281474976710656
+  patch3 true low small old = grind_qf only (dst, fits, small, old)
+  patch3 false low small old = grind_qf only (dst, fits, small, old)
+
+-- Start at the first non-fill lane. If all four match the fill, the
+-- encoder emits a single lane-zero seed with encoded immediate zero.
+abbrev pub sparse : Bool → Machine → ℕ → ℕ → ℕ → ℕ → ℕ → Machine
+sparse f s d a b c e =
+  let plain = fill f in
+  cond (eqb a plain)
+    (cond (eqb b plain)
+      (cond (eqb c plain)
+        (cond (eqb e plain) (start f s d 0 a) (start f s d 3 e))
+        (patch f (start f s d 2 c) d 3 e))
+      (patch f (patch f (start f s d 1 b) d 2 c) d 3 e))
+    (patch f (patch f (patch f (start f s d 0 a) d 1 b) d 2 c) d 3 e)
+
+mod _ (f : Bool) (s : Machine) (d a b c e : ℕ) (dst : d < 31)
+    (fa : a < 65536) (fb : b < 65536) (fc : c < 65536) (fe : e < 65536) where
+  small : fill f < 65536
+  small = grind_qf
+
+  from0 : reg (patch f (patch f (patch f (start f s d 0 a) d 1 b) d 2 c) d 3 e).registers d
+      ≡ a + b * 65536 + c * 4294967296 + e * 281474976710656
+  from0 =
+    let s0 = start f s d 0 a in
+    let s1 = patch f s0 d 1 b in
+    let s2 = patch f s1 d 2 c in
+    let p0 = seed0 s d a dst fa f in
+    let p1 = patch1 s0 d b dst fb f a fa p0 in
+    let p2 = patch2 s1 d c dst fc f (a + b * 65536) omega p1 in
+    patch3 s2 d e dst fe f (a + b * 65536 + c * 4294967296) omega p2
+
+  from1 : reg (patch f (patch f (start f s d 1 b) d 2 c) d 3 e).registers d
+      ≡ fill f * 1 + b * 65536 + c * 4294967296 + e * 281474976710656
+  from1 =
+    let s1 = start f s d 1 b in
+    let s2 = patch f s1 d 2 c in
+    let ab = fill f * 1 + b * 65536 in
+    let p1 = seed1 s d b dst fb f in
+    let p2 = patch2 s1 d c dst fc f ab (omega small) p1 in
+    patch3 s2 d e dst fe f (ab + c * 4294967296) (omega small) p2
+
+  from2 : reg (patch f (start f s d 2 c) d 3 e).registers d
+      ≡ fill f * 65537 + c * 4294967296 + e * 281474976710656
+  from2 = patch3 (start f s d 2 c) d e dst fe f (fill f * 65537 + c * 4294967296)
+      (omega small) (seed2 s d c dst fc f)
+
+  pub same_result : reg (sparse f s d a b c e).registers d
+      ≡ reg (materialize s d a b c e).registers d
+  same_result = grind_qf only (from0, from1, from2, seed3 s d e dst fe f, seed0 s d a dst fa f,
+      four s d a b c e dst fa fb fc fe)
+
+-- The same sequence, now feeding packed instruction words to the decoder.
+abbrev pub begin : Bool → Machine → ℕ → ℕ → ℕ → Option Machine
+begin f s d k x = step (some s) (cond f (pack 0x92800000 k (bit_xor x 65535) d)
+                                      (pack 0xD2800000 k x d))
+
+abbrev pub keep : Bool → Option Machine → ℕ → ℕ → ℕ → Option Machine
+keep f m d k x = cond (eqb x (fill f)) m (step m (pack 0xF2800000 k x d))
+
+mod _ (s : Machine) (d k x : ℕ) (dst : d < 31) (pos : k < 4) (fits : x < 65536) where
+  pub begin_ok : (f : Bool) → begin f s d k x ≡ some (start f s d k x)
+  begin_ok true =
+    let imm = bit_xor x 65535 in
+    let small : imm < 65536 = omega (complement s d x dst fits) in
+    rw (packed 0x92800000 k imm d refl pos small dst, encoding d imm k dst small pos) refl
+  begin_ok false =
+    rw (packed 0xD2800000 k x d refl pos fits dst, zero_word d x k dst fits pos) refl
+
+  pub keep_ok : (f : Bool) → keep f (some s) d k x ≡ some (patch f s d k x)
+  keep_ok f = rw (packed 0xF2800000 k x d refl pos fits dst, keep_word d x k dst fits pos) grind_qf
+
+abbrev pub run : Bool → Machine → ℕ → ℕ → ℕ → ℕ → ℕ → Option Machine
+run f s d a b c e =
+  let plain = fill f in
+  cond (eqb a plain)
+    (cond (eqb b plain)
+      (cond (eqb c plain)
+        (cond (eqb e plain) (begin f s d 0 a) (begin f s d 3 e))
+        (keep f (begin f s d 2 c) d 3 e))
+      (keep f (keep f (begin f s d 1 b) d 2 c) d 3 e))
+    (keep f (keep f (keep f (begin f s d 0 a) d 1 b) d 2 c) d 3 e)
+
+pub decoded : (f : Bool) (s : Machine) (d a b c e : ℕ) → d < 31 → a < 65536
+    → b < 65536 → c < 65536 → e < 65536
+    → run f s d a b c e ≡ some (sparse f s d a b c e)
+decoded f s d a b c e dst fa fb fc fe =
+  let s0 = start f s d 0 a in
+  let s1 = start f s d 1 b in
+  let s2 = start f s d 2 c in
+  let p1 = patch f s0 d 1 b in
+  rw (begin_ok s d 0 a dst omega fa f, begin_ok s d 1 b dst omega fb f,
+      begin_ok s d 2 c dst omega fc f, begin_ok s d 3 e dst omega fe f,
+      keep_ok s0 d 1 b dst omega fb f, keep_ok p1 d 2 c dst omega fc f,
+      keep_ok s1 d 2 c dst omega fc f, keep_ok s2 d 3 e dst omega fe f,
+      keep_ok (patch f s1 d 2 c) d 3 e dst omega fe f,
+      keep_ok (patch f p1 d 2 c) d 3 e dst omega fe f) grind_qf
+
+-- Tie the modeled code to the input u64, including the choice of fill.
+abbrev pub count : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+count x a b c e = cond (eqb a x) 1 0 + cond (eqb b x) 1 0
+                  + cond (eqb c x) 1 0 + cond (eqb e x) 1 0
+
+abbrev pub load : Machine → ℕ → ℕ → Option Machine
+load s d v =
+  let a = bit_and v 65535 in
+  let b = bit_and (v / 65536) 65535 in
+  let c = bit_and (v / 4294967296) 65535 in
+  let e = bit_and (v / 281474976710656) 65535 in
+  run (ltb (count 0 a b c e) (count 65535 a b c e)) s d a b c e
+
+abbrev pub read : Option Machine → ℕ → Option ℕ
+read m d = elim m [ none ↦ none | some s ↦ some (reg s.registers d) ]
+
+pub correct : (s : Machine) (d v : ℕ) → d < 31 → v < 18446744073709551616
+    → read (load s d v) d ≡ some v
+correct s d v dst bound =
+  let a = bit_and v 65535 in
+  let b = bit_and (v / 65536) 65535 in
+  let c = bit_and (v / 4294967296) 65535 in
+  let e = bit_and (v / 281474976710656) 65535 in
+  let f = ltb (count 0 a b c e) (count 65535 a b c e) in
+  let pa = bit_and-two-pow-sub-one 16 v in
+  let pb = bit_and-two-pow-sub-one 16 (v / 65536) in
+  let pc = bit_and-two-pow-sub-one 16 (v / 4294967296) in
+  let pe = bit_and-two-pow-sub-one 16 (v / 281474976710656) in
+  let fa : a < 65536 = omega pa in
+  let fb : b < 65536 = omega pb in
+  let fc : c < 65536 = omega pc in
+  let fe : e < 65536 = omega pe in
+  let total : a + b * 65536 + c * 4294967296 + e * 281474976710656 ≡ v =
+      omega (pa, pb, pc, pe) in
+  rw (decoded f s d a b c e dst fa fb fc fe, same_result f s d a b c e dst fa fb fc fe,
+      four s d a b c e dst fa fb fc fe, total) refl
+
+pub preserves_other : (f : Bool) (s : Machine) (d a b c e x : ℕ) → x ≢ d
+    → reg (sparse f s d a b c e).registers x ≡ reg s.registers x
+preserves_other f s d a b c e x different = grind_qf only different
+
+pub preserves_flags : (f : Bool) (s : Machine) (d a b c e : ℕ) →
+    let r = (sparse f s d a b c e).registers in
+    (r.n ≡ s.registers.n) × (r.z ≡ s.registers.z) × (r.c ≡ s.registers.c) × (r.v ≡ s.registers.v)
+preserves_flags f s d a b c e = (grind_qf, grind_qf, grind_qf, grind_qf)
+
+-- No change to the stack, vector bank or memory. Each skipped lane
+-- removes four bytes of code, except that all-fill still needs a seed.
+pub unchanged : (f : Bool) (s : Machine) (d a b c e : ℕ) →
+    let m = sparse f s d a b c e in
+    (m.registers.sp ≡ s.registers.sp) × (m.registers.q ≡ s.registers.q) × (m.bytes ≡ s.bytes)
+unchanged f s d a b c e = (grind_qf, grind_qf, grind_qf)
+
+abbrev pub length : Bool → ℕ → ℕ → ℕ → ℕ → ℕ
+length f a b c e =
+  let skip = count (fill f) a b c e in
+  cond (eqb skip 4) 1 (4 - skip)
+
+pub advances : (f : Bool) (s : Machine) (d a b c e : ℕ) →
+    (sparse f s d a b c e).registers.pc
+      ≡ (s.registers.pc + 4 * length f a b c e) % 18446744073709551616
+advances f s d a b c e = grind_qf
+
+pub bounded : (f : Bool) (a b c e : ℕ) →
+    (1 ≤ length f a b c e) × (length f a b c e ≤ 4)
+bounded f a b c e = (grind_qf, grind_qf)
+
+-- Among the two possible fills, the encoder chooses a shortest sequence.
+pub shortest : (f : Bool) (a b c e : ℕ) →
+    let flips = ltb (count 0 a b c e) (count 65535 a b c e) in
+    length flips a b c e ≤ length f a b c e
+shortest true a b c e = grind_qf
+shortest false a b c e = grind_qf

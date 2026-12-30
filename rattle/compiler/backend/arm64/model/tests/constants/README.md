@@ -17,8 +17,19 @@ destination X0–X30 and every four 16-bit values. The result is the
 assembled 64-bit word. The sequence preserves NZCV and other general
 registers. `same_result` shows that omitting zero MOVKs above an initial
 low MOVZ leaves the same destination. Its premises ensure the skipped
-lanes already hold zero. The proof does not cover the initial choice of
-a higher lane, a MOVN seed or the bitmask-immediate alternative.
+lanes already hold zero. The initial choice of lane and fill is handled separately.
+
+[Sparse.antt](src/Sparse.antt) models the move-wide branch of
+`Words::constant`. For every 64-bit input and X0–X30, `correct` extracts
+the four halfwords, counts zero and all-one lanes, and chooses MOVZ or
+MOVN. It runs the packed instruction words through the decoder and
+execution model and reads back the input. The proof includes an initial
+seed in any lane, skipped MOVKs and the all-fill case. The sequence
+preserves the other general registers, NZCV, stack pointer, vectors and
+memory. The PC advances by four bytes per emitted instruction, modulo
+2^64. The length is one to four instructions and minimal among the two
+fills. This does not establish minimality against other instruction
+classes or cover the separate logical-immediate branch.
 
 [Pool.antt](src/Pool.antt) checks the arithmetic behind the
 [layout pass](../../../over/compiler/backend/codegen/optimizing/x86/assemble/src/places.rt)

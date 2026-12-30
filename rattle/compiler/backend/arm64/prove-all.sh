@@ -1,5 +1,5 @@
 #!/bin/bash
-# prove-all.sh: proves each crate that upstream has a theorem test for, the standard library and the arm64 backend's own, four at a time by default.
+# prove-all.sh: proves each crate that upstream has a theorem test for, the standard library and the arm64 backend's own, up to four at a time by default.
 # A crate whose contracts rest on one that failed is skipped. It takes much of the disk: delete
 # port-macos/build/proved/*.theorem.cache after.
 set -eo pipefail

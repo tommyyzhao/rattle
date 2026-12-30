@@ -102,8 +102,32 @@ def run(name,st,args,o):
     if r.returncode or r.stderr: open(f'{o}.log','w').write(r.stdout+r.stderr); print((r.stdout+r.stderr)[:int(os.environ.get("SHOW","1500"))],flush=True)
     return r.returncode
 def ifs(n): return [w for d in C[n][1:] for w in('--interface',f'{out}/{d}.interface','--codegen-interface',f'{out}/{d}.codegen-interface')]
-threads=os.environ.get('RATTLE_PROOF_THREADS','1' if 'RATTLE_JOBS' in os.environ else '12')
-if not threads.isdecimal() or int(threads)<1: sys.exit("RATTLE_PROOF_THREADS must be a positive integer")
+def positive_setting(name, default):
+    value = os.environ.get(name, str(default))
+    if not value.isascii() or not value.isdecimal() or int(value) < 1:
+        sys.exit(f"{name} must be a positive integer")
+    return int(value)
+
+# Parallel theorem checks already share the machine. Avoid multiplying their
+# worker count by the thread budget for a single compiler invocation.
+def cpu_budget():
+    cpus = getattr(os, 'process_cpu_count', os.cpu_count)() or 1
+    if hasattr(os, 'sched_getaffinity'):
+        cpus = min(cpus, len(os.sched_getaffinity(0)) or 1)
+    # A cgroup v2 quota can be smaller than the CPU affinity mask.
+    try:
+        with open('/sys/fs/cgroup/cpu.max') as limit:
+            quota, period = limit.read().split()
+        if quota != 'max':
+            cpus = min(cpus, max(1, int(quota) // int(period)))
+    except (OSError, ValueError, ZeroDivisionError):
+        pass
+    return cpus
+
+cpus = cpu_budget()
+jobs = positive_setting('RATTLE_JOBS', min(4, cpus))
+parallel = step == 'theorems' or 'RATTLE_JOBS' in os.environ
+threads = str(positive_setting('RATTLE_PROOF_THREADS', 1 if parallel else min(12, cpus)))
 def discard(prefixes):
     # OUT may contain spaces. Only remove the named proof outputs and sidecars.
     for entry in os.scandir(out):
@@ -137,6 +161,12 @@ def file_digest(path):
             h.update(block)
     return h.digest()
 
+def compiler_identity():
+    # The native compiler loads its checker relative to the executable.
+    # A checker-only rebuild leaves the compiler's bytes and mtime unchanged.
+    checker = os.path.join(os.path.dirname(os.path.realpath(R)), 'libantt_link.dylib')
+    return file_digest(R) + (file_digest(checker) if os.path.isfile(checker) else b'')
+
 def contract_inputs(n, compiler, keys):
     # Timestamps alone miss deletions and edits restored by a checkout.
     # Keep theorem-only files here too: rebuilding invalidates the theorem.
@@ -169,14 +199,14 @@ def fresh(n, key, newest):
     if not os.path.isfile(f) or not os.path.isfile(f + '.inputs'):
         return False
     with open(f + '.inputs', 'rb') as stamp:
-        if stamp.read() != key:
+        if stamp.read(len(key)) != key or stamp.read(len(key) + 1) != file_digest(f):
             return False
     return os.path.getmtime(f) > max([newest, os.path.getmtime(R)] +
                                      [os.path.getmtime(f'{out}/{d}.contracts') for d in closure(n)])
 if step=='contracts':
     # A crate that rests on one that failed is skipped; the others go on, and the step fails at the end.
     failed=[]
-    compiler = file_digest(R)
+    compiler = compiler_identity()
     keys = {}
     for n in order:
         if any(d in failed for d in closure(n)): failed.append(n); print(f'{n} contracts skipped',flush=True); continue
@@ -191,7 +221,7 @@ if step=='contracts':
             failed.append(n)
         else:
             with open(f'{out}/{n}.contracts.inputs', 'wb') as stamp:
-                stamp.write(keys[n])
+                stamp.write(keys[n] + file_digest(f'{out}/{n}.contracts'))
         # A fresh contract is consumed directly. Rebuilding it always starts
         # from scratch, so its private elaboration cache cannot be reused.
         discard([f'{n}.contracts.cache'])
@@ -221,6 +251,6 @@ if step=='theorem':
 if step=='theorems':
     # Share the source layout and crate graph across all proofs. Retrieve
     # each result so a worker exception cannot be mistaken for success.
-    with ThreadPoolExecutor(int(os.environ.get('RATTLE_JOBS','4'))) as pool:
+    with ThreadPoolExecutor(jobs) as pool:
         results = list(pool.map(theorem, names))
     sys.exit(1 if any(results) else 0)

@@ -593,9 +593,16 @@ clean build uses the optimizer on arm64. Explicit `-O3` is incompatible with
 
 For proof work use a complete source tree, including AnTT's linked sources
 and the x86 model. In `rattle/compiler/backend/arm64`, run `python3 prove.py logic`
-before `bash prove-all.sh`. Exporting `RATTLE_JOBS=2` caps simultaneous theorem
-checks at two and defaults each prover to one thread. Use
-`RATTLE_PROOF_THREADS` to change the thread count per prover. A failed
+before `bash prove-all.sh`. Parallel theorem checks default to at most four
+jobs, limited by visible CPUs, with one thread per prover. Serial stages
+use up to twelve visible CPUs. Set `RATTLE_JOBS=1` on a one-core worker
+or when memory is tight. Setting a job count also defaults serial stages
+to one thread. Use `RATTLE_PROOF_THREADS` to override threads per prover.
+On Linux the default also respects a visible cgroup v2 CPU quota.
+Set both limits explicitly when the worker hides its quota.
+
+Contract reuse checks the native checker alongside the compiler and verifies
+the saved contract's contents. Older stamps rebuild once. A failed
 interface, contract or theorem now fails the runner. Inspect the per-crate
 logs in `port-macos/build/proved` before deleting proof caches. These
 checks do not establish correctness of the optimizing ARM64 generator.

@@ -20,6 +20,8 @@ class Driver(unittest.TestCase):
 import os, sys
 from pathlib import Path
 out = Path(sys.argv[sys.argv.index("--output") + 1])
+if "EXPECTED_THREADS" in os.environ:
+    assert sys.argv[sys.argv.index("--threads") + 1] == os.environ["EXPECTED_THREADS"], sys.argv
 library = Path(sys.argv[-1]).name in ("lib.rt", "lib.rs")
 if sys.argv[1] == "theorem" and library and "--then-typing" not in sys.argv:
     sys.exit("library theorem requires --then-typing")
@@ -37,11 +39,27 @@ out.write_bytes(b"untyped" if "--then-typing" in sys.argv else b"complete")
             out = root / "proof outputs"
             script = """import layer, os, runpy, sys
 layer.lay_out = lambda: os.environ["TREE"]
+if "TEST_QUOTA" in os.environ:
+    import builtins, concurrent.futures, io
+    real_open = builtins.open
+    builtins.open = lambda path, *a, **kw: (io.StringIO(os.environ["TEST_QUOTA"])
+        if path == "/sys/fs/cgroup/cpu.max" else real_open(path, *a, **kw))
+    os.process_cpu_count = lambda: 16
+    os.sched_getaffinity = lambda pid: set(range(8))
+    class Pool(concurrent.futures.ThreadPoolExecutor):
+        def __init__(self, workers):
+            assert workers == int(os.environ["EXPECTED_JOBS"]), workers
+            super().__init__(workers)
+    concurrent.futures.ThreadPoolExecutor = Pool
 runpy.run_path(sys.argv.pop(1), run_name="__main__")
 """
-            def invoke(step, fail=""):
+            def invoke(step, fail="", **settings):
                 env = dict(os.environ, RATTLE=str(compiler), TREE=tmp, OUT=str(out),
-                           TARGET="aarch64-macos", FAIL=fail, RATTLE_JOBS="1")
+                           TARGET="aarch64-macos", FAIL=fail)
+                for option in ("RATTLE_JOBS", "RATTLE_PROOF_THREADS", "EXPECTED_THREADS",
+                               "TEST_QUOTA", "EXPECTED_JOBS"):
+                    env.pop(option, None)
+                env.update(settings)
                 args = ["verdict.py", str(root / "demo.rt")] if step == "verdict" else ["prove.py", step, "core"]
                 result = subprocess.run([sys.executable, "-c", script, *args],
                                         cwd=Path(__file__).parent, env=env, capture_output=True)
@@ -103,6 +121,40 @@ runpy.run_path(sys.argv.pop(1), run_name="__main__")
             self.assertIn(rebuilt, invoke("contracts"))
             (out / "core.contracts.inputs").unlink()
             self.assertIn(rebuilt, invoke("contracts"))
+
+    def test_checker_and_contract_identity(self):
+        with self.fixture() as (core, out, invoke):
+            checker = core.parent.parent / "libantt_link.dylib"
+            contract = out / "core.contracts"
+            theorem = out / "core.theorem"
+            def rebuild():
+                theorem.touch()
+                self.assertIn(b"core contracts exit 0", invoke("contracts"))
+                self.assertFalse(theorem.exists())
+                self.assertEqual(invoke("contracts"), b"")
+            invoke("contracts")
+            for content in (b"first", b"other"):
+                checker.write_bytes(content)
+                os.utime(checker, (1, 1))
+                rebuild()
+            checker.unlink()
+            rebuild()
+            contract.write_bytes(b"tampered")
+            rebuild()
+            self.assertEqual(contract.read_bytes(), b"complete")
+
+    def test_parallel_thread_budget(self):
+        with self.fixture() as (_, out, invoke):
+            invoke("contracts", RATTLE_JOBS="2", EXPECTED_THREADS="1")
+            invoke("theorems", EXPECTED_THREADS="1")
+            invoke("theorems", RATTLE_JOBS="2", RATTLE_PROOF_THREADS="3", EXPECTED_THREADS="3")
+
+    def test_cpu_quota(self):
+        with self.fixture() as (_, out, invoke):
+            invoke("contracts", TEST_QUOTA="100000 100000", EXPECTED_THREADS="1")
+            for quota, jobs in (("50000 100000", "1"), ("200000 100000", "2"), ("max 100000", "4")):
+                invoke("theorems", TEST_QUOTA=quota, EXPECTED_JOBS=jobs, EXPECTED_THREADS="1")
+            invoke("theorems", TEST_QUOTA="100000 100000", RATTLE_JOBS="2", EXPECTED_JOBS="2")
 
     def test_edit_during_contracts(self):
         with self.fixture() as (core, out, invoke):

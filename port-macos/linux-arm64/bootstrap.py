@@ -48,17 +48,55 @@ def crates():
     return items
 
 
-def build_crates(seed, folder, *, roots=None, library=False, native=False, bundle=False, cli=False):
+def schedule(dependencies, build, jobs):
+    """Compile ready crates, preserving the caller's order for the final link."""
+    if jobs < 1:
+        raise ValueError("expected a positive job count")
+    if jobs == 1:
+        for name in dependencies:
+            build(name)
+        return
+    from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+    from graphlib import TopologicalSorter
+
+    graph = TopologicalSorter(dependencies)
+    graph.prepare()
+    active = {}
+    ready = []
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        while graph.is_active():
+            ready.extend(graph.get_ready())
+            while ready and len(active) < jobs:
+                name = ready.pop(0)
+                active[pool.submit(build, name)] = name
+            finished, _ = wait(active, return_when=FIRST_COMPLETED)
+            for task in finished:
+                task.result()
+                graph.done(active.pop(task))
+
+
+def build_crates(seed, folder, *, roots=None, library=False, native=False, bundle=False, cli=False, jobs=1):
     items = crates()
-    seen = set()
-    outputs = []
+    order = {}
+    visiting = set()
+
+    def visit(name):
+        if name in order:
+            return
+        if name in visiting:
+            raise ValueError(f"cyclic dependency at {name}")
+        visiting.add(name)
+        for dep in items[name][1]:
+            visit(dep)
+        visiting.remove(name)
+        order[name] = items[name][1]
+
+    visit("std" if library else "front")
+    if cli:
+        visit("rattle")
 
     def build(name):
-        if name in seen:
-            return
         root, needs = items[name]
-        for dep in needs:
-            build(dep)
         if isinstance(root, str) and root.startswith("build/"):
             root = PORT / "seed/generated" / root
         if roots is not None:
@@ -77,15 +115,12 @@ def build_crates(seed, folder, *, roots=None, library=False, native=False, bundl
             output = folder / f"{name}.object"
             print(f"object {name}", flush=True)
             run(seed, "object", *common, "--baseline", "--output", output, root, cwd=TREE)
-            outputs.append(output)
         else:
             run(seed, "bodies", *common, "--output", folder / f"{name}.rtb", root, cwd=TREE)
-        seen.add(name)
-
-    build("std" if library else "front")
-    if cli:
-        build("rattle")
-    return outputs if native else [folder / f"{name}.rtb" for name in sorted(seen)]
+    schedule(order, build, jobs)
+    if native:
+        return [folder / f"{name}.object" for name in order]
+    return [folder / f"{name}.rtb" for name in sorted(order)]
 
 
 def bodies(seed, folder, *, roots=None, library=False):

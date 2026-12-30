@@ -71,6 +71,19 @@ from the built CLI, pass `../built/rattle-host` as the seed and omit
 `--bootstrap`. The Rust AnTT host is a fixed dependency. It is never
 rebuilt by Rattle. Identical generations can reproduce the same bug.
 
+For parallel builds add `-j 3` to `cli-build.py` on a machine with
+capacity for three separate compiler processes. The default is one.
+Each process is single-threaded. The build launches a dependent crate
+only after its inputs succeed and preserves the serial link order.
+Run `python3 "$l/test-schedule.py"` for the scheduler regression tests.
+
+For a compiler that itself uses the optimized library, add
+`--optimize-library` to the `cli-build.py` command. Each generation
+builds its own baseline compiler and optimizes its own library MIR,
+then relinks the compiler. The comparison also covers the bootstrap
+image, MIR, optimized objects and manifests. The bootstrap subdirectory
+retains the compiler that produced those objects.
+
 Run the following from the original repository on Linux ARM64, with the
 paths adjusted to point at the build and a native AnTT checker. The
 installer copies third-party notices from this checkout.
@@ -82,12 +95,53 @@ python3 "$l/prove-witness.py" ../built/rattle-host rattle --target aarch64-linux
 python3 "$l/verify-cli.py" ../built/rattle-host rattle ../built ./antt-linux ../certified
 ```
 
-The last command starts with empty proof and output directories. It checks
+Pass `--optimize` to `install-cli.py` to build seven optimized library
+objects once during installation. This costs extra time and disk space.
+The resulting kit supports `./compile-native.sh --separate chains.rt arithmetic`
+and `./compile-native.sh --mixed witness.rt add`. The first optimizes the
+application and the second uses baseline application code. Both check the
+host, compiler image, MIR and library object manifests before reusing the
+library. For single-process application optimization use
+`./compile-native.sh --strict chains.rt arithmetic`. The wrapper checks
+the manifests and all seven `.rts` links, then requests
+`-O3 --no-fallback` for the application. Prebuilt library objects retain
+their original compilation settings. The checks detect accidental
+mismatches. The installed kit must be trusted.
+
+With the separate checker unpacked alongside the optimized CLI kit, run
+the following from their parent directory to produce an independently
+checked program for each named function.
+
+```sh
+l=leaf-check/port-macos/linux-arm64
+k=rattle-linux-cli
+bash "$l/compile-leaves.sh" --strict --unique "$k" leaf-check/antt-linux "$k/chains.rt" bundle
+python3 "$l/exit-image.py" leaf-check/antt-linux bundle/chains.rt bundle/program bundle/images --unique --replay
+```
+
+These commands check the linked functions and the standalone programs.
+The `verify-cli.py` command above also checks the source with Rattle.
+
+To bundle the native source checks as well, run
+`python3 "$l/pack-validation.py" ./antt-linux checker.tar.xz --source`
+from a checkout with the generated logic. Unpack it next to the optimized
+CLI kit. The following command needs no checkout or previously checked
+core contracts. Allow time and memory for the full core check.
+
+```sh
+k=rattle-linux-cli
+python3 leaf-check/port-macos/linux-arm64/verify-cli.py --strict \
+  "$k/rattle-host" leaf-check/rattle "$k" leaf-check/antt-linux certified
+(cd certified && sha256sum --quiet -c SHA256SUMS)
+```
+
+The `verify-cli.py` command starts with empty proof and output directories. It checks
 Linux logic, core contracts, three example crates without the I/O driver,
 and eight changed expressions that must fail. It compiles the same examples
 including their I/O drivers, validates eight optimized leaf functions and
-generates small standalone Linux executables with checked file bytes and
-postconditions. The source and machine checks share the same source files.
+generates standalone Linux executables with checked file bytes, the
+complete linked function including its return, an eight-byte stdout
+result and postconditions that uniquely determine it. The source and machine checks share the same source files.
 They rely on the small expression and contract parser, the machine model,
 AnTT, Linux loading and the syscall ABI. See [NATIVE.md](NATIVE.md) for
 the input and exit protocol. The original I/O drivers, arbitrary programs,

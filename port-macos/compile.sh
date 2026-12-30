@@ -12,8 +12,14 @@ case "${1:-}" in
   *) level=(-O3) ;;
 esac
 [ $# -ge 1 ] || { sed -n 2,3p "$0"; exit 2; }
-file=$(realpath "$1"); name=$(basename "$1"); name=${name%.*}; name=${name//[^a-zA-Z0-9_]/_}
-out=${2:-${1%.*}}; out=$(realpath "$(dirname "$out")")/$(basename "$out"); cd "$(dirname "$(realpath "$0")")"
+file=$(realpath "$1"); name=${1##*/}; name=${name%.*}; name=${name//[^a-zA-Z0-9_]/_}
+out=${2:-${1%.*}}
+case "$out" in
+  */*) dir=${out%/*}; out=$(realpath "${dir:-/}")/${out##*/} ;;
+  *) out=$(pwd -P)/$out ;;
+esac
+script=$(realpath "$0")
+cd "${script%/*}"
 std=$PWD/build/std; rattle=$PWD/build/rattle-a64
 common=(--target aarch64-macos --library-crates core,os,access,global,alloc,heap,std)
 

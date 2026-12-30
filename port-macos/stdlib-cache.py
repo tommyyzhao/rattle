@@ -7,7 +7,6 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 
 cache, compiler = map(Path, sys.argv[1:3])
 common = sys.argv[3:]
@@ -16,7 +15,10 @@ manifest = Path("../../../seed/crates.txt")
 
 
 def stamp(path):
-    s = os.stat(path)
+    return metadata(os.stat(path))
+
+
+def metadata(s):
     return s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns
 
 
@@ -24,23 +26,30 @@ def digest(rows):
     return hashlib.sha256(repr(rows).encode()).hexdigest()
 
 
-def scan_error(error):
-    raise error
+def sources(folder, ancestors):
+    # is_dir() follows the layer's file links. Keep the DirEntry so stat()
+    # reuses that lookup, including for links to sources outside the tree.
+    with os.scandir(folder) as entries:
+        for entry in entries:
+            if entry.is_dir():
+                info = entry.stat()
+                key = info.st_dev, info.st_ino
+                if key in ancestors:
+                    raise OSError(f"library directory cycle at {entry.path}")
+                yield from sources(entry.path, ancestors | {key})
+            elif entry.name.endswith((".rt", ".rs")):
+                yield entry.path, metadata(entry.stat())
 
 
 def inputs():
-    # layer.py materializes directories and links individual source files.
-    # Follow the files so a replacement at the other end is visible.
-    files = sorted(os.path.join(root, name)
-                   for root, _, names in os.walk("library", onerror=scan_error, followlinks=True)
-                   for name in names if name.endswith((".rt", ".rs")))
+    root = os.stat("library")
+    files = sorted(sources("library", {(root.st_dev, root.st_ino)}))
     # @executable_path follows the real compiler, even through a symlink.
     try:
         checker = stamp(compiler.resolve().with_name("libantt_link.dylib"))
     except FileNotFoundError:
         checker = None  # Standalone compiler.
-    return digest((common, stamp(__file__), stamp(compiler), checker, stamp(manifest),
-                   [(path, stamp(path)) for path in files]))
+    return digest((common, stamp(__file__), stamp(compiler), checker, stamp(manifest), files))
 
 
 def outputs(folder):
@@ -82,6 +91,7 @@ def prepare():
     fcntl.flock(9, fcntl.LOCK_EX)
     key = inputs()
     if not matches(key):
+        import tempfile
         with tempfile.TemporaryDirectory(dir=cache.parent, prefix="std.") as tmp:
             new, old = Path(tmp) / "new", Path(tmp) / "old"
             new.mkdir()

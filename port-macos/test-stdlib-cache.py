@@ -92,6 +92,24 @@ class LibraryCache(unittest.TestCase):
         self.compile(8)
         self.compile(8)
 
+    def test_directory_links(self):
+        modules = self.root / "external"
+        modules.mkdir()
+        (self.lib / "via").symlink_to(modules)
+        (self.lib / "alias").symlink_to(modules)
+        self.compile(1)
+        source = modules / "nested.rs"
+        source.write_text("first")
+        self.compile(2)
+        self.compile(2)
+        source.write_text("other")
+        self.compile(3)
+        (modules / "loop").symlink_to(self.lib)
+        result = self.compile(3, fail=True)
+        self.assertIn(b"directory cycle", result.stderr)
+        (modules / "loop").unlink()
+        self.compile(3)
+
     def test_compiler_checker(self):
         real = self.root / "compiler"
         self.compiler.rename(real)

@@ -24,10 +24,14 @@ from std.Option use none, some
 from std.Path use refl, ◌≡◌
 
 -- One 4-instruction unsigned range test for 1 <= (x15 - xr) mod 2^64 <= 2^40.
+abbrev shifted_of : Machine → ℕ → ℕ
+shifted_of s r =
+  let diff = wrap (wrap (total (reg s.registers 15) (invert (reg s.registers r)) 1)) in
+  wrap (wrap (wrap (total diff (invert 1) 1)) / 2 ^ 40)
+
 abbrev range_check : Machine → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
 range_check s r trap_off a b c d =
-  let diff = wrap (wrap (total (reg s.registers 15) (invert (reg s.registers r)) 1)) in
-  let shifted = wrap (wrap (wrap (total diff (invert 1) 1)) / 2 ^ 40) in
+  let shifted = shifted_of s r in
   elim (decode a) [
     none ↦ (some s ≡ none)
     | some i ↦
@@ -52,6 +56,10 @@ range_check s r trap_off a b c d =
                   × (u.registers.pc ≡ wrap (s.registers.pc + 8)) × (u.bytes ≡ s.bytes)
                   × (v.registers.pc ≡ wrap (s.registers.pc + 12)) × (v.bytes ≡ s.bytes)
                   × (w.bytes ≡ s.bytes) × (w.registers.sp ≡ s.registers.sp)
+                  × (reg w.registers 0 ≡ reg s.registers 0)
+                  × (reg w.registers 1 ≡ reg s.registers 1)
+                  × (reg w.registers 2 ≡ reg s.registers 2)
+                  × (reg w.registers 10 ≡ reg s.registers 10)
                   × (reg w.registers 14 ≡ reg s.registers 14)
                   × (reg w.registers 15 ≡ reg s.registers 15)
                   × (shifted ≡ 0 → w.registers.pc ≡ wrap (s.registers.pc + trap_off))
@@ -199,7 +207,7 @@ pub check_x{reg} : (s : Machine) →
 unfolding decode decode_more
 check_x{reg} s ha hb hc hd = rw (ha, hb, hc, hd)
   (refl, refl, refl, refl, refl, refl, refl, refl,
-   omega, refl, omega, refl, omega, refl, refl, refl, refl, refl,
+   omega, refl, omega, refl, omega, refl, refl, refl, refl, refl, refl, refl, refl, refl,
    λ hit. rw (hit) omega, λ miss. rw (miss) omega)
 """
         count += 1
@@ -265,8 +273,51 @@ pub return_to_trap : (s : Machine) →
 unfolding decode decode_more
 return_to_trap s ha hb hc = rw (ha, hb, hc)
   (refl, refl, refl, refl, omega, refl, refl)
+
+-- Rewrite a single 4-instruction range check into a concrete state
+-- specification, without expanding nested eliminators or assuming funext.
+abbrev skips : Machine → Machine → Type 0
+skips s w =
+  (w.registers.pc ≡ wrap (s.registers.pc + 16))
+  × (w.bytes ≡ s.bytes)
+  × (w.registers.sp ≡ s.registers.sp)
+  × (reg w.registers 0 ≡ reg s.registers 0)
+  × (reg w.registers 1 ≡ reg s.registers 1)
+  × (reg w.registers 2 ≡ reg s.registers 2)
+  × (reg w.registers 10 ≡ reg s.registers 10)
+  × (reg w.registers 14 ≡ reg s.registers 14)
+  × (reg w.registers 15 ≡ reg s.registers 15)
+
+-- Compose all five range checks from _overflow entry through the trap block.
+pub no_candidate_traps : (s0 s1 s2 s3 s4 s5 : Machine) →
+    skips s0 s1 → skips s1 s2 → skips s2 s3 → skips s3 s4 → skips s4 s5 →
+    load 4 (wrap (s0.registers.pc + 80)) s0.bytes ≡ 0xD4200020 →
+    load 4 (wrap (s0.registers.pc + 84)) s0.bytes ≡ 0x00000000 →
+    (s5.registers.pc ≡ wrap (s0.registers.pc + 80))
+    × (s5.bytes ≡ s0.bytes)
+    × (s5.registers.sp ≡ s0.registers.sp)
+    × (reg s5.registers 14 ≡ reg s0.registers 14)
+    × (reg s5.registers 15 ≡ reg s0.registers 15)
+    × (load 4 s5.registers.pc s5.bytes ≡ 0xD4200020)
+    × (load 4 (wrap (s5.registers.pc + 4)) s5.bytes ≡ 0x00000000)
+no_candidate_traps s0 s1 s2 s3 s4 s5 (p1, b1, sp1, _, _, _, _, r141, r151)
+  (p2, b2, sp2, _, _, _, _, r142, r152) (p3, b3, sp3, _, _, _, _, r143, r153)
+  (p4, b4, sp4, _, _, _, _, r144, r154) (p5, b5, sp5, _, _, _, _, r145, r155) ft0 ft1 =
+  let pc : s5.registers.pc ≡ wrap (s0.registers.pc + 80) =
+    rw (p5, p4, p3, p2, p1) omega in
+  let mem : s5.bytes ≡ s0.bytes =
+    rw (b5, b4, b3, b2, b1) refl in
+  let stack : s5.registers.sp ≡ s0.registers.sp =
+    rw (sp5, sp4, sp3, sp2, sp1) refl in
+  let r14 : reg s5.registers 14 ≡ reg s0.registers 14 =
+    rw (r145, r144, r143, r142, r141) refl in
+  let r15 : reg s5.registers 15 ≡ reg s0.registers 15 =
+    rw (r155, r154, r153, r152, r151) refl in
+  let step_addr : wrap (wrap (s0.registers.pc + 80) + 4) ≡ wrap (s0.registers.pc + 84) =
+    omega in
+  (pc, mem, stack, r14, r15, rw (pc, mem) ft0, rw (pc, mem, step_addr) ft1)
 """
-    count += 10
+    count += 13
     return proof, count
 
 

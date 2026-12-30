@@ -38,7 +38,9 @@ The assembler in `over/compiler/backend/x86/assembler` writes A64, and is proved
 On Apple Silicon, prepare the native compiler and source layer as for
 `constants.sh`. From the repository root, run
 `bash rattle/compiler/backend/arm64/tests/pack-words.sh words.tar.gz`.
-It runs the three native tests first. Send only the resulting archive to a
+It runs the three native tests first, then fixes entry order, permissions,
+owner and timestamps so identical inputs and tools give identical archives.
+Send only the resulting archive to a
 Linux ARM64 worker with Bash, tar and a C toolchain. In a fresh directory run
 `tar -xzf words.tar.gz && bash run-words.sh`. For Workpool request
 `arch: "arm64"`, `requires: ["bash","cc"]`, one core and 128 MiB. Let

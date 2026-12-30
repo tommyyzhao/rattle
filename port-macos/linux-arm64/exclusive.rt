@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: Apache-2.0
+// ARMv8.0 acquire/release loops for the freestanding baseline. X16 is the
+// address. X19..X21 are scratch and the input is always a virtual register.
+// Do not overwrite an input until the store succeeds or comparison fails.
+fn linux_locked(out: &mut Vec<u8>, op: LockedOp, width: Width, r: u8) {
+    let size = size_code(width) as u32 * 0x4000_0000;
+    match op {
+        LockedOp::Swap => {
+            word(out, size + 0x085F_FE13); // LDAXR X19, [X16]
+            word(out, size + 0x0814_FE00 + r as u32); // STLXR W20, Xr, [X16]
+            word(out, 0x35FF_FFD4); // CBNZ W20, -8
+            move_word(out, r, 19);
+        }
+        LockedOp::Add => {
+            word(out, size + 0x085F_FE13);
+            word(out, three_registers(0x8B00_0000, 21, 19, r));
+            word(out, size + 0x0814_FE15);
+            word(out, 0x35FF_FFB4); // CBNZ W20, -12
+            move_word(out, r, 19);
+        }
+        LockedOp::CompareSwap => {
+            word(out, 0xD340_0011 + last_bit(width) as u32 * 1024);
+            word(out, size + 0x085F_FE13);
+            word(out, 0xEB11_027F); // CMP X19, X17
+            word(out, 0x5400_0061); // B.NE to CLREX
+            word(out, size + 0x0814_FE00 + r as u32);
+            word(out, 0x35FF_FF94); // CBNZ W20, -16
+            word(out, 0xD503_3F5F); // CLREX
+            move_word(out, 0, 19);
+        }
+    }
+}

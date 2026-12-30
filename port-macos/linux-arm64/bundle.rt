@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: Apache-2.0
+// Share parsing, type checking and the layout cache between both exports
+// and the object. The caller uses a fresh directory and consumes outputs
+// only after the entire step succeeds.
+#[unconfined]
+pub fn linux_bundle(
+    arguments: &Arguments<'_>, pool: &Pool, layouts: &str,
+) -> Result<(), String> {
+    let Some(base) = layouts.strip_suffix(".rtc") else {
+        return Err(String::from("error: expected a .rtc codegen interface"));
+    };
+    let header = format!("{base}.rti");
+    if arguments.may_read(&header) || header == arguments.output {
+        return Err(format!("error: cannot write interface to {header}"));
+    }
+    disk::remove_old(&header)?;
+    disk::remove_old(layouts)?;
+    let (mut session, used) = open_for_linking(arguments, pool)?;
+    let outcome = session.interface(pool);
+    check_layouts(arguments, &session)?;
+    let interface = outcome.map_err(|errors| render::errors(&session, &errors))?;
+    let file = file_of_interface(&interface)?;
+    write_layouts(arguments, &mut session, layouts, Some(&file), pool)?;
+    disk::write_interface(&header, &interface, file)?;
+    session.omit_unused_impls();
+    let outcome = session.object(pool);
+    check_layouts(arguments, &session)?;
+    let object = outcome.map_err(|errors| render::errors(&session, &errors))?;
+    let versions = with_own_versions(&mut session, used, pool)?;
+    check_layouts(arguments, &session)?;
+    std::mem::forget(session);
+    let outcome = disk::write_object(arguments.output, versions, arguments.limits, &object, pool);
+    std::mem::forget(object);
+    outcome
+}
+
+fn linux_calls(objects: &[Object], pool: &Pool) -> Result<(), String> {
+    let wanted = codegen::system_calls::in_objects(objects, pool);
+    for name in runtime::system_call_names() {
+        if wanted.has(ItemId::root(&name)) && !matches!(name.as_str(),
+            "read" | "write" | "readv" | "writev" | "openat" | "close" | "pread64" | "pwrite64"
+            | "renameat2" | "unlinkat" | "getcwd" | "fstat" | "newfstatat"
+            | "statx" | "getpid" | "gettid" | "clock_gettime" | "exit_group") {
+            return Err(format!("error: no system call {name} on native Linux ARM64"));
+        }
+    }
+    for call in runtime::UNPROVED_CALLS {
+        let name = call.0;
+        if wanted.has(ItemId::root(name)) {
+            return Err(format!("error: no system call {name} on native Linux ARM64"));
+        }
+    }
+    Ok(())
+}

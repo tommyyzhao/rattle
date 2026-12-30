@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Check freestanding ELF structure and selected A64 templates in the linked bytes."""
+from pathlib import Path
+import struct
+import sys
+
+
+def require(test, what):
+    if not test:
+        raise ValueError(what)
+
+
+def sites(code, needle):
+    start = 0
+    while True:
+        at = code.find(needle, start)
+        if at < 0:
+            return
+        if at % 4 == 0:
+            yield at
+        start = at + 1
+
+
+def words(*values):
+    return struct.pack(f"<{len(values)}I", *values)
+
+
+def inspect_code(code, reference=False):
+    # Use the exact suffix, including the unreachable original indirect
+    # branch. A displacement or an embedded literal alone is not a site.
+    jumps = calls = additions = 0
+    for call, suffix in ((False, words(0x98000071, 0x8B110210, 0xD61F0200)),
+                         (True, words(0xF81F8C90, 0xD61F0220))):
+        for pos in sites(code, suffix):
+            branch = pos - 4
+            if call:
+                if pos < 12 or code[pos-12:pos-8] != words(0x100000D0):
+                    continue
+                original = code[pos-8:pos] == words(0x98000091, 0x8B110211)
+            else:
+                original = code[branch:pos] == words(0x100000B0)
+            require(branch >= 0 and pos + len(suffix) + 4 <= len(code), "partial branch")
+            distance, = struct.unpack_from("<i", code, pos + len(suffix))
+            target = pos + len(suffix) + 4 + distance
+            delta = target - branch
+            require(target % 4 == 0 and 0 <= target < len(code), "invalid code target")
+            if reference or not -(1 << 27) <= delta < (1 << 27):
+                require(original, f"incorrect indirect transfer at {branch:#x}")
+            else:
+                if call:
+                    require(code[pos-8:pos-4] == words(0xF81F8C90), f"missing return push at {pos-8:#x}")
+                expected = 0x14000000 | ((delta // 4) & 0x3FFFFFF)
+                require(code[branch:pos] == words(expected), f"incorrect B at {branch:#x}")
+            if call:
+                calls += 1
+            else:
+                jumps += 1
+    fixup = words(0xD53B4210, 0xD2630210, 0xD51B4210)
+    for d in range(16):
+        for pos in sites(code, words(0xAB110000 + 33*d)):
+            require(code[pos+4:pos+16] == fixup, f"incorrect carry fixup at {pos:#x}")
+            additions += 1
+    return jumps, calls, additions
+
+
+def verify(path, reference=False):
+    elf = path.read_bytes()
+    require(elf[:6] == b"\x7fELF\x02\x01" and struct.unpack_from("<HH", elf, 16) == (3, 183),
+            "expected an AArch64 little-endian ELF64 PIE")
+    entry, phoff = struct.unpack_from("<QQ", elf, 24)
+    size, count = struct.unpack_from("<HH", elf, 54)
+    require(size == 56 and phoff + count * size <= len(elf), "invalid program header table")
+    segments = [struct.unpack_from("<IIQQQQQQ", elf, phoff + i * size) for i in range(count)]
+    require(not any(s[0] == 3 for s in segments), "unexpected interpreter")
+    require([s[1] for s in segments if s[0] == 0x6474E551] == [6], "expected RW stack")
+    loads = [s for s in segments if s[0] == 1]
+    require([s[1] for s in loads] == [4, 5, 6], "expected R, RX and RW")
+    end = 0
+    for _, _, offset, addr, _, filesz, memsz, align in loads:
+        require(offset == addr and offset % 16384 == 0 and align >= 16384
+                and align & (align-1) == 0 and addr >= end and filesz <= memsz
+                and offset + filesz <= len(elf), "invalid PT_LOAD layout")
+        end = addr + memsz
+    text, length = loads[1][2], loads[1][5]
+    require(text <= entry < text + length and entry % 4 == 0, "invalid entry point")
+    dynamic, = [s for s in segments if s[0] == 2]
+    table = dict(struct.iter_unpack("<QQ", elf[dynamic[2]:dynamic[2]+dynamic[5]]))
+    require(1 not in table and table[9] == 24 and table[8] % 24 == 0 and
+            table[7] + table[8] <= loads[0][5], "unexpected dynamic dependencies or RELA")
+    for offset in range(table[7], table[7] + table[8], 24):
+        place, kind, _ = struct.unpack_from("<QQq", elf, offset)
+        require(kind == 1027 and loads[2][3] <= place <= end-8, "invalid AArch64 relocation")
+    counts = inspect_code(elf[text:text + length], reference)
+    require(all(counts), f"missing template coverage {counts}")
+    print(f"{path.name}: {len(elf)} bytes, {table[8]//24} relocations, "
+          f"{counts[0]} jumps, {counts[1]} calls, {counts[2]} additions", flush=True)
+
+
+if __name__ == "__main__":
+    for arg in sys.argv[1:]:
+        verify(Path(arg))

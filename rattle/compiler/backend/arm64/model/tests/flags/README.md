@@ -68,3 +68,32 @@ advance by 16 and preservation of memory. The input machine must contain
 the four indicated words at the fetch addresses. The theorem assumes the
 right operand is already in X17. It covers neither operand selection nor
 execution that enters in the middle of the sequence.
+
+## Linked wrapping addition on Linux ARM64
+
+[Linked.antt](src/Linked.antt) executes two complete function paths from
+[witness.rt](../../../../../../../port-macos/linux-arm64/witness.rt).
+[Image.antt](src/Image.antt) contains the linked addresses and words of
+the caller and its callee. [Reference.antt](src/Reference.antt) contains
+the corresponding ranges before sparse constants and direct transfers.
+Reproduce both with [the native layer](../../../../../../../port-macos/linux-arm64/NATIVE.md),
+using `witness.py --reference` for the reference executable. Use
+`--emit NEW_FILE` to inspect a changed image before replacing any proof
+input. Run `antt check --no-cache src` from this directory.
+
+For arbitrary input words in X7 and X6, the two executions take 51 and
+71 modeled instructions respectively. Both reach PC 0x4000 with the
+sum modulo 2^64 in X0, X4 at 0x2008 and X5 restored. The checker fetches
+and decodes each word at the current PC, checks predictability and
+alignment, and requires SP = 0x3000 at every step. It rejects writes
+outside [0x1f00, 0x2000) and permits reads only in that frame, the
+return slot, or the reference call's four-byte displacement. Replacing
+the optimized spill and reload F81D80A0 and F85D80A0 with F81000A0 and
+F85000A0 still gives the right sum but fails the frame check.
+
+The initial memory, load base, stack layout, return address, guard and
+other registers are fixed by `entry`. The comparison observes the PC
+and three registers. It does not equate dead stack bytes or scratch
+registers. The theorem assumes the A64 model, symbol extraction and the
+stated calling convention. It excludes program startup, argument parsing,
+I/O, the overflow path of the stack guard and other compiled functions.

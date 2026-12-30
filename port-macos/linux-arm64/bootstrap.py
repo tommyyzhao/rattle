@@ -41,11 +41,17 @@ def native_root(name, root, roots):
     return dest
 
 
-def bodies(seed, folder, *, roots=None, library=False):
+def crates():
     items = {name: (root, deps) for name, root, *deps in
              map(str.split, (PORT / "seed/crates.txt").read_text().splitlines())}
     items["front"] = (HERE / "front.rt", ["core", "std", "cli", "pool", "mir_library", "link_versions"])
+    return items
+
+
+def build_crates(seed, folder, *, roots=None, library=False, native=False, bundle=False):
+    items = crates()
     seen = set()
+    outputs = []
 
     def build(name):
         if name in seen:
@@ -62,21 +68,33 @@ def bodies(seed, folder, *, roots=None, library=False):
         for dep in needs:
             common.extend(["--interface", folder / f"{dep}.rti",
                            "--codegen-interface", folder / f"{dep}.rtc"])
-        if name != "front":
+        if name != "front" and not bundle:
             run(seed, "interface", *common, "--output", folder / f"{name}.rti",
                 "--codegen-output", folder / f"{name}.rtc", root, cwd=TREE)
-        run(seed, "bodies", *common, "--output", folder / f"{name}.rtb", root, cwd=TREE)
+        if native:
+            if name != "front" and bundle:
+                common.extend(["--codegen-output", folder / f"{name}.rtc"])
+            output = folder / f"{name}.object"
+            print(f"object {name}", flush=True)
+            run(seed, "object", *common, "--baseline", "--output", output, root, cwd=TREE)
+            outputs.append(output)
+        else:
+            run(seed, "bodies", *common, "--output", folder / f"{name}.rtb", root, cwd=TREE)
         seen.add(name)
 
     build("std" if library else "front")
-    return [folder / f"{name}.rtb" for name in sorted(seen)]
+    return outputs if native else [folder / f"{name}.rtb" for name in sorted(seen)]
 
 
-def bootstrap(seed, kit, work):
+def bodies(seed, folder, *, roots=None, library=False):
+    return build_crates(seed, folder, roots=roots, library=library)
+
+
+def bootstrap(seed, kit, work, *, native=False):
     cargo = PORT / "rattle-arm64"
     env = dict(os.environ, CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER="rust-lld",
                CARGO_PROFILE_RELEASE_STRIP="symbols")
-    for args in ([], ["--target", TARGET]):
+    for args in ([[]] if native else [[], ["--target", TARGET]]):
         run("cargo", "build", "--locked", "--release", "--target-dir", work / "target",
             *args, cwd=cargo, env=env)
     modules = work / "modules"
@@ -87,8 +105,12 @@ def bootstrap(seed, kit, work):
     for module in sorted(modules.glob("*.ll")):
         run("clang", "-target", "aarch64-unknown-linux-gnu", "-fPIC", "-O1",
             "-c", module, "-o", kit / "obj" / module.with_suffix(".o").name)
-    package(kit, work / "target" / TARGET / "release/rattle-arm64")
-    seed_library(kit)
+    if native:
+        for name in ("link.sh", "runtime.c"):
+            shutil.copy(HERE / name, kit)
+    else:
+        package(kit, work / "target" / TARGET / "release/rattle-arm64")
+        seed_library(kit)
 
 
 def seed_library(kit):
@@ -124,7 +146,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("seed", type=Path)
     parser.add_argument("destination", type=Path)
+    parser.add_argument("--native", action="store_true",
+                        help="build only the initial compiler for a native-layer.py tree")
     args = parser.parse_args()
+    if args.native and "steps::linux_bundle" not in (HERE / "front.rt").read_text():
+        parser.error("--native requires the staged source tree")
     out = args.destination.resolve()
     if out.exists():
         parser.error("choose a new destination")
@@ -132,5 +158,5 @@ if __name__ == "__main__":
         work = Path(tmp)
         kit = work / "kit"
         kit.mkdir()
-        bootstrap(args.seed.resolve(), kit, work)
+        bootstrap(args.seed.resolve(), kit, work, native=args.native)
         kit.rename(out)

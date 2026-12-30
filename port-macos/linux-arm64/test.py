@@ -27,8 +27,13 @@ def elf(path):
 
 def check(kit, refs, work, options):
     print("page size", os.sysconf("SC_PAGE_SIZE"), flush=True)
-    elf(kit / "frontend")
-    compiler = [kit / "compile.sh", *options]
+    if options == ["--native"]:
+        from native_elf import verify
+        verify(kit / "front")
+        compiler = [kit / "compile-native.sh"]
+    else:
+        elf(kit / "frontend")
+        compiler = [kit / "compile.sh", *options]
     for name in ("rate", "term", "budget", "handles"):
         root = PORT / "examples" / name
         source = root / ("guard.rt" if name == "rate" else "main.rt")
@@ -75,7 +80,7 @@ def check(kit, refs, work, options):
         raise ValueError(f"failed to reject invalid input safely: {result!r}")
     print("invalid input rejected, previous executable preserved")
 
-    # A missing host call must not silently compile to a constant ENOSYS.
+    # Refuse an unsupported host call before publishing a binary.
     bad.write_text('#![dialect(Rust)]\nfn main() { std::fs::create_dir("sample").unwrap(); }\n')
     result = subprocess.run([*compiler, bad, app], capture_output=True, timeout=30)
     if result.returncode != 1 or b"no system call mkdir" not in result.stderr or app.read_bytes() != old:

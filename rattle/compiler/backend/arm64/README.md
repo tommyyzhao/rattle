@@ -56,8 +56,10 @@ theorem. The unchanged instructions run on Apple Silicon when packing.
 
 These fixtures test individual instruction sequences. The separate
 [Linux bootstrap kit](../../../../port-macos/linux-arm64/README.md)
-uses LLVM and a Linux runtime. The self-hosted arm64 generator and linker
-still target macOS. Neither path establishes a proof of the optimizer.
+uses LLVM and a Linux runtime. The [freestanding Linux layer](../../../../port-macos/linux-arm64/NATIVE.md)
+also builds the baseline generator and ELF linker natively. Its two
+linked arithmetic functions have a separate execution proof. Neither path
+establishes a proof of the optimizer.
 
 ## What runs
 

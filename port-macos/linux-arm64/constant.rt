@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: Apache-2.0
+// Sparse X-register materialization, as in model/tests/constants/src/Sparse.antt.
+// Baseline temporaries and offsets are overwhelmingly signed 16-bit values.
+fn linux_constant(out: &mut Vec<u8>, d: u8, n: u64)
+    requires { d < 32 }
+{
+    if n <= 0xFFFF {
+        part(out, 0xD280_0000, d, n as u32);
+        return;
+    }
+    if !n <= 0xFFFF {
+        part(out, 0x9280_0000, d, (!n) as u32);
+        return;
+    }
+
+    let mut zeros = 0;
+    let mut ones = 0;
+    for k in 0..4u32 {
+        let lane = (n >> (16 * k)) & 0xFFFF;
+        if lane == 0 {
+            zeros += 1;
+        }
+        if lane == 0xFFFF {
+            ones += 1;
+        }
+    }
+    let flip = ones > zeros;
+    let fill: u32 = if flip { 0xFFFF } else { 0 };
+    let mut first = true;
+    for k in 0..4u32 {
+        let lane = ((n >> (16 * k)) & 0xFFFF) as u32;
+        if lane != fill {
+            if first {
+                let base: u32 = if flip { 0x9280_0000 } else { 0xD280_0000 };
+                part(out, base | (k << 21), d, lane ^ fill);
+                first = false;
+            } else {
+                part(out, 0xF280_0000 | (k << 21), d, lane);
+            }
+        }
+    }
+}

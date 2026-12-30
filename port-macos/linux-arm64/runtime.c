@@ -187,3 +187,21 @@ CALL(unlinkat, int64_t fd, int64_t path, int64_t flags, int64_t bytes) {
     if (!path_ok(path, bytes)) return -EINVAL;
     return answer(unlinkat(fd, (const char *)path, flags));
 }
+
+CALL(getcwd, int64_t dest, int64_t capacity) {
+    return answer(syscall(SYS_getcwd, (void *)dest, capacity));
+}
+
+CALL(pread64, int64_t fd, int64_t dest, int64_t size, int64_t offset) {
+    return answer(pread(fd, (void *)dest, size, offset));
+}
+
+CALL(pwrite64, int64_t fd, int64_t src, int64_t size, int64_t offset) {
+    return answer(pwrite(fd, (const void *)src, size, offset));
+}
+
+CALL(renameat2, int64_t fromfd, int64_t from, int64_t tofd, int64_t to, int64_t flags,
+     int64_t from_size, int64_t to_size) {
+    if (!path_ok(from, from_size) || !path_ok(to, to_size)) return -EINVAL;
+    return answer(syscall(SYS_renameat2, fromfd, (const char *)from, tofd, (const char *)to, flags));
+}

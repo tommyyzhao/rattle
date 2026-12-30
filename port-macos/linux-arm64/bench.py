@@ -63,21 +63,31 @@ def benchmark(args, name, work):
     if args.previous:
         paths["previous"] = work / "previous"
         builds["previous"] = timed([args.previous / "compile.sh", "--release", src, paths["previous"]])
-    paths["quick"] = work / "quick"
-    builds["quick"] = timed([args.kit / "compile.sh", src, paths["quick"]])
-    paths["release"] = work / "release"
-    command = [args.kit / "compile.sh", "--release", src, paths["release"]]
-    builds["release"] = timed(command)
-    cache = work / "cache"
-    original = paths["release"].read_bytes()
-    builds["miss"] = timed(command, cache=cache)
-    if paths["release"].read_bytes() != original:
-        raise ValueError("cache miss changed the executable")
     hits = []
-    for i in range(5):
-        hits.append(timed(command, cache=cache))
+    if args.native:
+        paths["native"] = work / "native"
+        command = [args.kit / "compile-native.sh", src, paths["native"]]
+        builds["native"] = timed(command)
+        original = paths["native"].read_bytes()
+        for i in range(2):
+            builds[f"native_repeat_{i+1}"] = timed(command)
+            if paths["native"].read_bytes() != original:
+                raise ValueError("repeat build changed the native executable")
+    else:
+        paths["quick"] = work / "quick"
+        builds["quick"] = timed([args.kit / "compile.sh", src, paths["quick"]])
+        paths["release"] = work / "release"
+        command = [args.kit / "compile.sh", "--release", src, paths["release"]]
+        builds["release"] = timed(command)
+        cache = work / "cache"
+        original = paths["release"].read_bytes()
+        builds["miss"] = timed(command, cache=cache)
         if paths["release"].read_bytes() != original:
-            raise ValueError("cache hit changed the executable")
+            raise ValueError("cache miss changed the executable")
+        for i in range(5):
+            hits.append(timed(command, cache=cache))
+            if paths["release"].read_bytes() != original:
+                raise ValueError("cache hit changed the executable")
     samples = {k: [] for k in paths}
     for i in range(6):
         for mode in list(paths)[::1 if i % 2 == 0 else -1]:
@@ -89,6 +99,7 @@ def benchmark(args, name, work):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("kit", type=Path)
+    parser.add_argument("--native", action="store_true", help="measure the freestanding compiler without a cache")
     parser.add_argument("--previous", type=Path, help="linked kit to compare against")
     parser.add_argument("--refs", type=Path, help="use prebuilt Rust references and skip timing rustc")
     args = parser.parse_args()

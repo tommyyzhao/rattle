@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Acquire/release, compare mismatch, wraparound and contended updates.
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering};
+use std::thread;
+
+#[unconfined]
+fn main() {
+    let order = Ordering::SeqCst;
+    let a = AtomicU8::new(255);
+    assert_eq!(a.fetch_add(1, order), 255);
+    assert_eq!(a.swap(91, order), 0);
+    assert_eq!(a.compare_exchange(90, 7, order, order), Err(91));
+    assert_eq!(a.compare_exchange(91, 7, order, order), Ok(91));
+    assert_eq!(a.load(order), 7);
+
+    let b = AtomicU16::new(65535);
+    assert_eq!(b.swap(40000, order), 65535);
+    assert_eq!(b.compare_exchange(40000, 65534, order, order), Ok(40000));
+    assert_eq!(b.fetch_add(3, order), 65534);
+    assert_eq!(b.load(order), 1);
+
+    let c = AtomicU32::new(0xFFFF_FFFE);
+    assert_eq!(c.fetch_add(2, order), 0xFFFF_FFFE);
+    assert_eq!(c.swap(42, order), 0);
+    assert_eq!(c.compare_exchange(0, 9, order, order), Err(42));
+    assert_eq!(c.load(order), 42);
+
+    let shared = Arc::new(AtomicU64::new(0));
+    let other = shared.clone();
+    let child = thread::spawn(move || {
+        for _ in 0..10000 {
+            other.fetch_add(1, order);
+        }
+    });
+    for _ in 0..10000 {
+        shared.fetch_add(1, order);
+    }
+    child.join();
+    assert_eq!(shared.compare_exchange(20000, u64::MAX, order, order), Ok(20000));
+    assert_eq!(shared.swap(0, order), u64::MAX);
+    println!("atomic checks passed");
+}

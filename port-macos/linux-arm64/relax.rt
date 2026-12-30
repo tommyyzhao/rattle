@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: Apache-2.0
+// Only called for assembler-generated code relocations. Leave the distance
+// field and all label offsets intact, including the virtual return address.
+// Verify the entire instruction sequence before using the shorter path.
+fn linux_relax(bytes: &mut [u8], offset: usize, place: u64, target: u64) {
+    if offset < 16 || place < 16 || place % 4 != 0 || target % 4 != 0 {
+        return;
+    }
+    let here = place - 16;
+    if bytes[offset - 16..offset] == [
+        0xB0u8, 0x00, 0x00, 0x10, // ADR X16, .+20
+        0x71, 0x00, 0x00, 0x98, // LDRSW X17, .+12
+        0x10, 0x02, 0x11, 0x8B, // ADD X16, X16, X17
+        0x00, 0x02, 0x1F, 0xD6, // BR X16
+    ][..] {
+        if branches_to(here, target) {
+            overwrite(bytes, offset - 16, Field::Jump.value(here, target));
+        }
+    } else if offset >= 20 && bytes[offset - 20..offset] == [
+        0xD0u8, 0x00, 0x00, 0x10, // ADR X16, .+24
+        0x91, 0x00, 0x00, 0x98, // LDRSW X17, .+16
+        0x11, 0x02, 0x11, 0x8B, // ADD X17, X16, X17
+        0x90, 0x8C, 0x1F, 0xF8, // STR X16, [X4, #-8]!
+        0x20, 0x02, 0x1F, 0xD6, // BR X17
+    ][..] {
+        if branches_to(here + 4, target) {
+            overwrite(bytes, offset - 16, 0xF81F_8C90);
+            overwrite(bytes, offset - 12, Field::Jump.value(here + 4, target));
+        }
+    }
+}

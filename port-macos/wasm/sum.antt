@@ -1,0 +1,6 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ◌+◌
+from std.Path use refl, ◌≡◌
+
+sum : (20 + 22) ≡ 42
+sum = refl

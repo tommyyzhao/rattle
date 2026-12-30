@@ -1,0 +1,90 @@
+// SPDX-License-Identifier: Apache-2.0
+import {readFileSync} from 'node:fs';
+import {strict as assert} from 'node:assert';
+import test from 'node:test';
+import {compileLoop} from './loops.mjs';
+import {schedule} from './scheduler.mjs';
+
+const ctx=0x200000, base=0x400000, data=0x500000;
+const vm=new WebAssembly.Module(readFileSync(new URL('.build/vm.wasm',import.meta.url)));
+function machine() {
+  return new WebAssembly.Instance(vm,{env:{
+    syscall:()=>{ throw Error('unexpected syscall'); },
+    fault:(pc,i)=>{ throw Error('fault '+pc+' '+i); },
+  }}).exports;
+}
+function install(memory,words) {
+  const code=new Uint32Array(memory.buffer,base,words.length);
+  code.set(words);
+  return words.map((_,i)=>base+4*i);
+}
+function context(memory,values) {
+  const mem=Buffer.from(memory.buffer);
+  mem.fill(0,ctx,ctx+792);
+  values.forEach((v,i)=>mem.writeBigUInt64LE(BigInt.asUintN(64,BigInt(v)),ctx+i*8));
+  mem.writeBigUInt64LE(BigInt(base),ctx+776);
+  return mem;
+}
+test('trace agrees with the ARM64 decoder on registers, NZCV, memory and exact fuel',()=>{
+  const {run,memory}=machine();
+  let seed=0x1234567890abcdefn;
+  const next=()=>seed=BigInt.asUintN(64,seed*6364136223846793005n+1n);
+  const cases=[
+    [0xab010002,0xd53b4203,0xeb010004,0xd53b4205,0x9b017c06],
+    [0xd2801232,0xf2a42352,0xf2c24692,0xf2e23472,0x928000f0,0x100000d4],
+    [0xf80000e0,0xf84000e2,0xb80080e1,0x384080e3,0x784080e4,0xb84080e5],
+    [0xf81f8ce0,0xf84084e6,0x8a010002,0xaa010003,0xca010004,0xea010005],
+    [0xab010002,0xd53b4210,0xd2630210,0xd51b4210,0x9a9f07f1,0xb3401e20,0xd3401c00],
+    [0x9ac12002,0x9ac12403,0x9ac12804,0x9ac12c05,0x9b019806],
+    [0xeb01001f,...Array.from({length:16},(_,i)=>0x9a810002+(i<<12)+i)],
+  ];
+  const edge=[0n,1n,-1n,1n<<63n,(1n<<63n)-1n];
+  for (const ops of cases) {
+    const path=install(memory,[...ops,0x14000000|(-ops.length&0x3ffffff)]);
+    const loop=compileLoop(memory,path);
+    assert(loop);
+    for (let j=0;j<64;j++) {
+      const a=j<25 ? edge[j%5] : next();
+      const b=j<25 ? edge[Math.floor(j/5)] : next();
+      const initial=[a,b,next(),next(),next(),next(),next(),data+16];
+      const mem=context(memory,initial);
+      mem.fill(0,data,data+64);
+      const count=BigInt(path.length*(j+1));
+      assert.equal(run(0,0,count,0,3),1);
+      const expected=Buffer.from(mem.subarray(ctx,ctx+784));
+      const bytes=Buffer.from(mem.subarray(data,data+64));
+      context(memory,initial);
+      mem.fill(0,data,data+64);
+      assert.equal(loop(count+1n),1n);
+      assert.deepEqual(mem.subarray(ctx,ctx+784),expected);
+      assert.deepEqual(mem.subarray(data,data+64),bytes);
+    }
+  }
+});
+
+test('side exit charges the executed prefix, invalidation and unsupported instructions fall back',()=>{
+  const {memory}=machine();
+  const mem=context(memory,[3]);
+  const path=install(memory,[0xf1000400,0x54ffffe1]); // SUBS X0,X0,1; B.NE -4
+  const loop=compileLoop(memory,path);
+  assert.equal(loop(10000n),9994n);
+  assert.equal(mem.readBigUInt64LE(ctx),0n);
+  assert.equal(mem.readBigUInt64LE(ctx+776),BigInt(base+8));
+  mem.writeUInt32LE(0,base);
+  assert.equal(loop(10n),10n);
+  assert.equal(compileLoop(memory,path),undefined);
+  const bad=compileLoop(memory,install(memory,[0xf80000e0,0x17ffffff]));
+  for (const ptr of [0,ctx,base,0x100500000n,memory.buffer.byteLength-1]) {
+    context(memory,[5,0,0,0,0,0,0,ptr]);
+    assert.equal(bad(10n),10n);
+  }
+});
+
+test('preemption, deadlock and a shared instruction limit',()=>{
+  const cpu=machine();
+  install(cpu.memory,[0x14000000]);
+  assert.throws(()=>schedule(cpu,base,data,100000n,true),/budget/);
+  // MOV X0,202; MOV X7,X4; MOV X6,128; (X2, X10 start at 0); BLR X28.
+  install(cpu.memory,[0xd2801940,0xaa0403e7,0xd2801006,0xd63f0380]);
+  assert.throws(()=>schedule(cpu,base,data,100n,false),/deadlock/);
+});

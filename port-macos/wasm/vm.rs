@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Single-threaded execution of Rattle's Linux baseline assembler templates.
+//! Execution of Rattle's Linux baseline assembler templates.
 //! The guest starts above the Rust stack. No native code or host pointers.
 
 use core::{arch::wasm32, ptr};
@@ -166,6 +166,7 @@ scalar!(scalar64, f64, u64);
 // At a path lookup the host can retain the pre-syscall state for repeat
 // builds. This slot lies between Rust's own stack and the guest image.
 // It is private to a single in-memory build session and VM version.
+#[repr(C)]
 struct Context {
     x: [u64; 32],
     v: [u64; 32],
@@ -175,27 +176,96 @@ struct Context {
     remaining: u64,
 }
 const CONTEXT: *mut Context = 0x200000 as *mut Context;
+const _: () = assert!(size_of::<Context>() == 792);
+
+// The scheduler uses 3 to resume, 4 to also look for hot back edges,
+// and 5 to record one turn of a loop. Keep the compiler dispatch separate.
+#[no_mangle]
+pub extern "C" fn context_size() -> u32 {
+    size_of::<Context>() as u32
+}
+
+#[inline(always)]
+fn hot(pc: u64, here: u64) -> bool {
+    if pc > here || here - pc > 4096 || pc < 0x400000 || pc > u32::MAX as u64 {
+        return false;
+    }
+    // The tag is checked by the host before dispatching generated code.
+    let cell = (0x220000 + (pc as usize & 0xfffc)) as *mut u32;
+    unsafe {
+        let n = ptr::read(cell);
+        if n < 1023 {
+            ptr::write(cell, n + 1);
+            return false;
+        }
+        n == 1023
+    }
+}
 
 // The adapter at entry.S translates the virtual x86 syscall ABI through x28.
 // Catch that call directly. Startup after the adapter performs its own RELA.
 #[no_mangle]
-pub extern "C" fn run(start: u32, stack: u32, mut limit: u64, hash_entry: u32, mode: u32) {
+pub extern "C" fn run(start: u32, stack: u32, limit: u64, hash_entry: u32, mode: u32) -> u32 {
+    if mode >= 3 {
+        interpret::<true>(start, stack, limit, hash_entry, mode)
+    } else {
+        interpret::<false>(start, stack, limit, hash_entry, mode)
+    }
+}
+
+fn interpret<const SCHEDULE: bool>(
+    start: u32,
+    stack: u32,
+    mut limit: u64,
+    hash_entry: u32,
+    mode: u32,
+) -> u32 {
     let mut x = [0u64; 32];
     let mut v = [0u64; 32];
     let mut high = [0u64; 32];
     let mut flags = 0;
     x[4] = stack as u64;
     let mut pc = start as u64;
-    if mode == 2 {
+    if mode == 2 || SCHEDULE {
         let saved = unsafe { ptr::read(CONTEXT) };
         x = saved.x;
         v = saved.v;
         high = saved.high;
         flags = saved.flags;
         pc = saved.pc;
-        limit = limit.min(saved.remaining);
+        if !SCHEDULE {
+            limit = limit.min(saved.remaining);
+        }
+    }
+    let mut exclusive = None;
+    macro_rules! suspend {
+        ($reason:expr, $left:expr) => {{
+            unsafe {
+                ptr::write(
+                    CONTEXT,
+                    Context {
+                        x,
+                        v,
+                        high,
+                        flags,
+                        pc,
+                        remaining: $left,
+                    },
+                )
+            };
+            return $reason;
+        }};
     }
     for index in 0..limit {
+        if SCHEDULE && mode == 5 {
+            if index > 0 && pc == start as u64 {
+                suspend!(index as u32 + 3, limit - index);
+            }
+            if index == 512 || pc < 0x400000 || pc > u32::MAX as u64 {
+                suspend!(1, limit - index);
+            }
+            unsafe { ptr::write((0x240000 + index * 4) as *mut u32, pc as u32) }
+        }
         if pc == hash_entry as u64 && hash_entry != 0 {
             x[0] = checksum(x[7], x[6]);
             pc = load(x[4], 3);
@@ -246,11 +316,17 @@ pub extern "C" fn run(start: u32, stack: u32, mut limit: u64, hash_entry: u32, m
                     x[30] = pc;
                 }
                 pc = here + signed(i, 26) * 4;
+                if SCHEDULE && mode == 4 && hot(pc, here) {
+                    suspend!(3, limit - index - 1);
+                }
                 continue;
             }
             0x54 => {
                 if condition(flags, i) {
                     pc = here + signed(i >> 5, 19) * 4;
+                    if SCHEDULE && mode == 4 && hot(pc, here) {
+                        suspend!(3, limit - index - 1);
+                    }
                 }
                 continue;
             }
@@ -262,6 +338,9 @@ pub extern "C" fn run(start: u32, stack: u32, mut limit: u64, hash_entry: u32, m
                 };
                 if (word != 0) == (i & (1 << 24) != 0) {
                     pc = here + signed(i >> 5, 19) * 4;
+                    if SCHEDULE && mode == 4 && hot(pc, here) {
+                        suspend!(3, limit - index - 1);
+                    }
                 }
                 continue;
             }
@@ -292,6 +371,9 @@ pub extern "C" fn run(start: u32, stack: u32, mut limit: u64, hash_entry: u32, m
                     }
                 }
                 x[30] = pc;
+                if SCHEDULE && matches!(x[0], 24 | 56 | 60 | 186 | 202) {
+                    suspend!(2, limit - index - 1);
+                }
                 x[0] = unsafe { syscall(x[0], x[7], x[6], x[2], x[10], x[8], x[9]) };
                 continue;
             }
@@ -423,13 +505,26 @@ pub extern "C" fn run(start: u32, stack: u32, mut limit: u64, hash_entry: u32, m
                 flags = (x[d] >> 28) as u32 & 15;
                 continue;
             }
-            0xd5 if matches!(i, 0xd503201f | 0xd503203f | 0xd5033f5f | 0xd5033bbf) => continue,
+            0xd5 if matches!(i, 0xd503201f | 0xd503203f | 0xd5033bbf) => continue,
+            0xd5 if i == 0xd5033f5f => {
+                exclusive = None;
+                continue;
+            }
             0x08 | 0x48 | 0x88 | 0xc8 if matches!(i & 0x3ffffc00, 0x085ffc00 | 0x08dffc00) => {
+                if SCHEDULE && i & 0x00800000 == 0 {
+                    exclusive = Some((a, size));
+                }
                 load(a, size)
             }
             0x08 | 0x48 | 0x88 | 0xc8 if i & 0x3fe0fc00 == 0x0800fc00 => {
-                store(a, size, x[d]);
-                x[m] = 0;
+                // A time slice or syscall handoff clears the local monitor.
+                let success = !SCHEDULE || exclusive.take() == Some((a, size));
+                if success {
+                    store(a, size, x[d]);
+                }
+                if m != 31 {
+                    x[m] = (!success) as u64;
+                }
                 continue;
             }
             0x08 | 0x48 | 0x88 | 0xc8 if i & 0x3ffffc00 == 0x089ffc00 => {
@@ -506,6 +601,9 @@ pub extern "C" fn run(start: u32, stack: u32, mut limit: u64, hash_entry: u32, m
         if d != 31 {
             x[d] = result;
         }
+    }
+    if SCHEDULE {
+        suspend!(1, 0);
     }
     fail(pc as u32, u32::MAX, limit)
 }

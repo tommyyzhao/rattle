@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import {createHash} from 'node:crypto';
-import {readFileSync as read} from 'node:fs';
+import {readFileSync as read,existsSync} from 'node:fs';
 import {brotliDecompressSync} from 'node:zlib';
 import {execute} from './host.mjs';
 import {session} from './compiler.mjs';
@@ -33,7 +33,7 @@ export function doctor() {
   if (!WebAssembly.validate(runtime)) throw Error('cannot validate interpreter');
   return {node:process.version,v8:process.versions.v8,platform:process.platform,
     arch:process.arch,format:manifest.format,kit:manifest.sha256,vm:digest(runtime),
-    bytes:manifest.bytes,proofs:false};
+    bytes:manifest.bytes,proofs:false,anttData:['antt0','antt1','antt2','antt3','std0','std1'].every(f=>existsSync(partURL(f+'.mjs')))};
 }
 
 // Cache a single successful artifact. Include paths and raw bytes, and frame
@@ -69,7 +69,7 @@ export function createCompiler({warm=true}={}) {
 }
 
 export function runProgram(bytes, {name='main',args=[],stdin='',instructions=100_000_000_000n,
-  maxOutput=16<<20,maxMemory=1024**3}={}) {
+  maxOutput=16<<20,maxMemory=1024**3,dir,tcp,fast=true}={}) {
   if (!Array.isArray(args) || [name,...args].some(s=>typeof s !== 'string' || s.includes('\0')))
     throw Error('invalid argument');
   if (!(typeof stdin === 'string' || stdin instanceof Uint8Array)) throw Error('invalid stdin');
@@ -80,7 +80,7 @@ export function runProgram(bytes, {name='main',args=[],stdin='',instructions=100
     throw Error('invalid instruction budget');
   const streams = [[],[],[]];
   const code = execute(new WebAssembly.Module(bytes),null,[name,...args],new Map(),Buffer.from(stdin),{
-    writeOutput:(fd,b)=>streams[fd].push(b),instructions,maxOutput,maxMemory,
+    writeOutput:(fd,b)=>streams[fd].push(b),instructions,maxOutput,maxMemory,dir,tcp,fast,
   });
   return {code, stdout:Buffer.concat(streams[1]), stderr:Buffer.concat(streams[2])};
 }

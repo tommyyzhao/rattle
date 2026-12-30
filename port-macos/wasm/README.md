@@ -6,7 +6,9 @@ in Vibe Work to attach the six JavaScript modules
 original attachments in its Linux sandbox, keep them together and run
 these commands. Use a foreground shell with enough time for the first build. Node is
 the only runtime dependency. The CLI and the runtime are versioned
-together, so keep the six files from one build together.
+together, so keep the six files from one build together. The optional
+proof checker needs six additional data files. See [AnTT](#antt-checks)
+for the full ten-attachment upload and acceptance test.
 
 ```sh
 node rattle.mjs doctor
@@ -148,17 +150,16 @@ linked program in an active data segment. The host starts a fresh instance,
 constructs argv and implements the two imports `env.syscall` and `env.fault`.
 Neither compilation nor execution launches a native executable.
 
-This is a compatibility runtime. ARM64 instructions remain in the program,
-and speed reflects interpretation. The native backend's proofs do not
-extend to the interpreter. The command uses the native kit's unproved link
-and the same checks and cast options as its shell driver. There is no AnTT
-proof check or self-hosted bootstrap here. The direct Wasm emitter for eight
-leaves below is a separate experiment.
+ARM64 instructions remain in the program. A hot application loop may
+run as a second core Wasm module sharing the interpreter's linear memory.
+The native backend's proofs do not extend to either execution path. The
+command uses the native kit's unproved link and the same checks and cast
+options as its shell driver. Bootstrapping the compiler from source is
+outside this kit. The direct Wasm emitter for eight leaves below is a
+separate experiment.
 
-Use trusted inputs. The VM implements the single-threaded integer and
-memory instructions used by these builds, with a limited set of Linux
-calls. Guest paths stay in memory. Networking, thread scheduling and
-host file persistence are unsupported. The interpreter includes the
+The VM implements integer and memory instructions used by these builds
+and a subset of Linux calls. It includes the
 baseline assembler's scalar f32 and f64 operations, comparisons,
 conversions, rounding and fused multiply-add. Full ARM64 emulation and
 NaN payload preservation across engines are outside this implementation.
@@ -173,6 +174,128 @@ bound total Node process memory, which also holds the kit, buffers and
 cached pages. Only the baseline
 path is supported. Unsupported instructions or operations can trap.
 
+## Guest threads, files and TCP
+
+Recompile old applications to include the scheduler. A single host thread
+runs Rattle's guest threads in round-robin order. They share linear memory
+and descriptors. The host saves the integer, floating-point and vector
+registers, flags and PC on each handoff. It implements the runtime's clone
+flags, thread IDs, yield, futex wait/wake, thread exit and process exit.
+With multiple live threads a slice is at most 65,536 decoded instructions.
+All threads consume one instruction budget. There are at most 64 live
+threads and the memory cap can bind sooner. Deadlock is reported when all
+threads wait indefinitely. A single idle futex sleep is limited to 30 s.
+Blocking host I/O pauses all guests. The scheduler provides concurrency on
+one core. It does not simulate weak-memory interleavings.
+
+```sh
+node rattle.mjs run threads.rt
+node rattle.mjs run mutex.rt
+mkdir scratch
+node rattle.mjs compile io.rt io.wasm
+node rattle.mjs run --dir scratch io.wasm write
+node rattle.mjs run --dir scratch io.wasm read
+node --test test-runtime.mjs
+```
+
+The two invocations use the same host directory. The first writes and
+renames a file. The second prints `hello` and removes the file. Use a
+dedicated, stable directory which other processes cannot replace or change
+concurrently. The guest can read, create, overwrite, rename and remove
+regular files immediately under `/work`. The first filename character must
+be ASCII alphanumeric or underscore. The remaining characters may also
+include dots, hyphens and spaces, up to 200 characters total. Links and
+nested paths are rejected. The write budget is 64 MiB per execution and
+at most 32 host files and streams can be open. Data survives closing the
+process on the same host filesystem. A cloud workspace reset may erase it.
+
+For a TCP peer on the local machine use
+`node rattle.mjs run --tcp echo=127.0.0.1:8000 io.wasm echo`. The peer must
+read five bytes and reply with five. The test starts its own loopback peer
+and splits the reply. Each named stream is opened with a read/write
+`File` at `/net/NAME`. The host connects to that configured numeric address
+and port, with a five-second timeout per operation. Use `read` in a loop
+to handle partial replies. The pinned linker rejects direct socket calls
+and some library methods that pull in `lseek`, including `read_exact` on
+this file. Listening, UDP and arbitrary DNS are unavailable.
+
+The same opt-ins are available to `runProgram` and `worker.run` as
+`{dir, tcp:{echo:{host:'127.0.0.1',port:8000}}}`. Host grants default to
+none. They are never passed to the guest compiler or selected by a JSON
+server request. The bundled interpreter still requires trusted code.
+
+## AnTT checks
+
+```sh
+node rattle.mjs prove sum.antt
+node rattle.mjs compile --proof sum.antt sample.rt sample.wasm
+node --test test-proof.mjs
+```
+
+The optional `checkProof(source)` API resolves to `{code,messages}`. Only
+status zero passes. The CLI checks the supplied module before any compile
+cache lookup or publication. A false equality, hole, missing data, failed
+worker or trap prevents publication. The check applies to the supplied
+AnTT module, independently of the Rattle source. The example proves
+20 + 22 = 42. It provides no certificate for the executable.
+
+The checker is the project's published Wasm build `5cb23fd4f93b`, using
+Node's experimental WASI preview 1. Each check gets a fresh Node child
+process, temporary directory, the project's standard library and its
+trusted precomputed import cache, so the OS reclaims AnTT's ~1 GiB Wasm
+linear memory after every verdict. WASI imports are wrapped in plain JS
+trampolines to avoid a Node 22 (V8 12.4) Fast-API GC crash in `uvwasi`.
+Supply one module up to 1 MiB in the bundled Try project. The main kernel
+runs with native natural numbers enabled. The proved kernel is absent.
+See the [AnTT Wasm notes](../../antt/tools/wasm/README.md). Use Node
+22.22.3 or newer with at least ~1.1 GiB available RAM for nested test
+harnesses (standalone `prove` and direct `checkProof()` pass inside Vibe
+Work's ~1.04 GiB cgroup). From the repository, after assembling the CLI,
+fetch the two pinned compressed artifacts and split them into data files
+with `python3 proof-kit.py .build/dist`. For offline packing, first place
+`antt.wasm.gz` and `std.bin.gz` in that directory. Both packaging and
+loading check the SHA-256 digests before decompression.
+
+To prepare a single combined Vibe run, use
+`python3 cloud.py .build/dist .build/cloud`. Upload the ten original
+`cloud0.mjs` through `cloud9.mjs` files. In a fresh directory run
+`node cloud0.mjs`, then `cd rattle-check` and run
+`node --test --test-concurrency=1 test-runtime.mjs test-proof.mjs`.
+The unpacker writes a new directory and checks the data before use.
+No package installation is needed.
+
+## ARM64 loop performance
+
+The decoder records one turn of a frequently taken short back edge.
+It compiles supported integer operations, flags, memory accesses, calls
+and conditional branches to Wasm. A changed branch target, memory
+guard or insufficient fuel returns control to the decoder. Unsupported
+paths stay interpreted. Traces are local to one execution. Set
+`fast:false` on the run API or `RATTLE_SLOW=1` to disable them.
+Compiler object generation and linking still use the ordinary decoder.
+
+```sh
+node benchmark.mjs
+node benchmark.mjs bench.wasm previous-bench.wasm
+```
+
+The first command compiles bench.rt once. The second accepts two builds
+of the same computation for a version comparison. Each timed run uses a
+fresh instance. Three seeds alternate the order of the two engines. The
+reference computes the affine recurrence by repeated squaring. Set
+`ROUNDS` and `SAMPLES` to vary the workload. On Workpool Axon, Node
+24.24.0 ARM64, job `rattle-w3-bench2` timed the same linked image with
+the previous interpreter at 26,246, 13,254 and 26,698 ms and with loop
+compilation at 1,075, 1,014 and 974 ms. The median speedup was 25.88×
+for three million iterations of this integer loop. This measurement
+includes startup and does not predict build times or other programs.
+The initial design ran the entire trace in one invocation and measured
+6.07× on a different phone. Returning periodically lets V8 enter optimized
+code during the first long loop. Inside Vibe Work's Linux x64 cloud
+sandbox (Node 22.23.5, V8 12.4), the same three-million-iteration
+benchmark measured 8.76×–10.61× across repeated runs (2,268–3,029 ms
+interpreted vs 259–293 ms with loop compilation).
+
 ## Build the offline package
 
 From this directory, with Rust's `wasm32-unknown-unknown` target installed
@@ -182,7 +305,7 @@ the modules.
 
 ```sh
 sh build.sh
-node --test test-vm.mjs
+node --test test-vm.mjs test-loops.mjs
 node resources.mjs /path/to/rattle-linux .build/dist
 python3 package.py .build/dist
 python3 check.py .build/dist
@@ -224,7 +347,7 @@ bash /path/to/rattle-linux/compile-native.sh floats.rt native
 node test-floats.mjs rattle.mjs floats.wasm ./native
 ```
 
-Only the six .mjs files are needed for use. The generator compresses the
+The basic compiler needs six .mjs files. The generator compresses the
 compiler and library into five data modules. The CLI includes the guest
 runtime and the sample source. An unpacked kit can also be used directly.
 

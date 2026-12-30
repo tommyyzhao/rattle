@@ -10,7 +10,19 @@ dist, kit, archive = map(Path, sys.argv[1:])
 files = {}
 for name in ['rattle.mjs', 'rattle.d.mts', 'example.mts', *(f'data{i}.mjs' for i in range(5))]:
     files[name] = dist / name
-for name in ['README.md', 'sample.rt', 'floats.rt', 'check.py', 'test-worker.mjs',
+if (dist / 'antt0.mjs').exists():
+    for name in ['antt0', 'antt1', 'antt2', 'antt3', 'std0', 'std1']:
+        files[name + '.mjs'] = dist / (name + '.mjs')
+    for name in ['sum.antt', 'test-proof.mjs']:
+        files[name] = root / name
+    antt = root.parent.parent / 'antt'
+    files['notices/antt/NOTICE.md'] = antt / 'NOTICE.md'
+    for directory in (antt / 'third_party').iterdir():
+        for path in directory.glob('*'):
+            if path.is_file() and path.name.startswith(('LICENSE', 'NOTICE', 'COPYRIGHT')):
+                files['notices/antt/' + path.relative_to(antt).as_posix()] = path
+for name in ['test-runtime.mjs', 'benchmark.mjs', 'bench.rt', 'threads.rt', 'mutex.rt', 'io.rt',
+             'README.md', 'sample.rt', 'floats.rt', 'check.py', 'test-worker.mjs',
              'test-session.mjs', 'test-floats.mjs', 'test-cache.mjs', 'test-collatz.mts']:
     files[name] = root / name
 for name in ['LICENSE', 'NOTICE']:

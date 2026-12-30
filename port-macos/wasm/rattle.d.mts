@@ -26,9 +26,13 @@ export interface Compiler {
 export function createCompiler(options?: {warm?: boolean}): Compiler;
 export function doctor(): {
   node: string; v8: string; platform: string; arch: string;
-  format: number; kit: string; vm: string; bytes: number; proofs: false;
+  format: number; kit: string; vm: string; bytes: number; proofs: false; anttData: boolean;
 };
+export function checkProof(source: string | Uint8Array): Promise<{code: number; messages: string}>;
 export interface RunOptions {
+  dir?: string;
+  tcp?: Record<string, {host: string; port: number}>;
+  fast?: boolean;
   name?: string;
   args?: string[];
   stdin?: string | Uint8Array;

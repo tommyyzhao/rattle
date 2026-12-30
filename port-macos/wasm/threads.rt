@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: Apache-2.0
+use std::thread;
+
+#[unconfined]
+fn main() {
+    let a = thread::spawn(|| 42u64);
+    let b = thread::spawn(|| {
+        let c = thread::spawn(|| 7u64);
+        c.join() + 2u64
+    });
+    println!("{} {}", a.join(), b.join());
+}

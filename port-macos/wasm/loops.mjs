@@ -1,0 +1,217 @@
+// SPDX-License-Identifier: Apache-2.0
+// Translate one observed ARM64 path to a core Wasm loop. No host calls,
+// code evaluation, result memoization or dependence on guest symbol names.
+// An unsupported instruction discards the whole trace before it can run.
+const uleb = n => n<128 ? [n] : [128|(n&127),...uleb(n>>>7)];
+function constant(value) {
+  let n = BigInt.asIntN(64,BigInt(value));
+  const bytes = [0x42];
+  while (n < -64n || n > 63n) {
+    bytes.push(128 | Number(n & 127n));
+    n >>= 7n;
+  }
+  bytes.push(Number(n & 127n));
+  return bytes;
+}
+const section = (tag,data) => [tag,...uleb(data.length),...data];
+const sx = (n,len) => (n<<(32-len))>>(32-len);
+const lowBits = n => (1n<<BigInt(n))-1n;
+function logicalMask(i) {
+  const s = i>>>10 & 63, r = i>>>16 & 63;
+  const len = 31-Math.clz32((i>>>16 & 64) | (~s & 63));
+  if (len<0) return;
+  const width = 1<<len;
+  const word = lowBits((s & (width-1))+1)*(lowBits(64)/lowBits(width));
+  return (word>>BigInt(r)) | (word<<BigInt(64-r));
+}
+
+// Local 0 is remaining fuel, 1..31 hold X0..X30. X31 reads as zero.
+// Keep all locals i64, including NZCV. Wasm comparison results are i32.
+const F=32, A=33, B=34, R=35, Addr=36, Next=37;
+const get = k => [0x20,k], set = k => [0x21,k];
+const reg64 = n => n===31 ? constant(0) : get(n+1);
+const binary = (a,b,op)=>[...a,...b,op];
+function conditionCode(cond) {
+  const bit = mask => [...get(F),...constant(mask),0x83,0x50,0x45];
+  const equal = [...bit(8),...bit(1),0x46];
+  const tests = [bit(4),bit(2),bit(8),bit(1),[...bit(2),...bit(4),0x45,0x71],
+    equal,[...bit(4),0x45,...equal,0x71]];
+  if ((cond&14)===14) return [0x41,1];
+  return [...tests[(cond>>1)&7],...(cond&1 ? [0x45] : [])];
+}
+
+export function compileLoop(memory,path) {
+  const mem = Buffer.from(memory.buffer);
+  const head = path[0], min = Math.min(...path), end = Math.max(...path)+4;
+  const words = path.map(pc=>mem.readUInt32LE(pc));
+  const code = [];
+  function emit(...ops) { code.push(...ops.flat()); }
+  function assign(d,value) { if (d!==31) emit(value,set(d+1)); }
+  function charge(n) { emit(get(0),constant(n),0x7d,set(0)); }
+  // Conditional exit out of the surrounding loop and block. Resume
+  // exactly at next, charging only instructions which actually ran.
+  function leaveIf(predicate,next,count) {
+    emit(predicate,0x04,0x40,next,set(Next));
+    charge(count);
+    emit(0x0c,2,0x0b);
+  }
+  const contextAt = off=>[0x41,...uleb(0x200000+off)];
+  for (let k=1;k<=31;k++) emit(contextAt((k-1)*8),0x29,3,0,set(k));
+  emit(contextAt(768),0x35,2,0,set(F),constant(head),set(Next));
+  emit(0x02,0x40,0x03,0x40,get(0),constant(path.length),0x54,0x0d,1);
+  for (const [j,pc] of path.entries()) {
+    const i=words[j], op=i>>>24, size=i>>>30;
+    const d=i&31, n=i>>>5&31, m=i>>>16&31, shift=i>>>10&63;
+    const a=reg64(n), b=reg64(m);
+    const target = path[j+1] ?? head;
+    if ((op&0x7c)===0x14) {
+      if (target!==pc+sx(i,26)*4) return;
+      if (i>>>31) assign(30,constant(pc+4));
+      continue;
+    }
+    if (op===0x54 || (op&0x7e)===0x34) {
+      const jump=pc+sx(i>>>5,19)*4;
+      let test;
+      if (op===0x54) test=conditionCode(i);
+      else {
+        test=[...reg64(d),...(i>>>31 ? [0x50] : [0xa7,0x45])];
+        if (op&1) test.push(0x45);
+      }
+      if (target!==jump && target!==pc+4) return;
+      if (target===jump) test.push(0x45);
+      leaveIf(test,constant(target===jump ? pc+4 : jump),j+1);
+      continue;
+    }
+    if (op===0xd6 && i!==0xd63f0380 &&
+        [0xd61f0000,0xd63f0000,0xd65f0000].includes((i&~0x3e0)>>>0)) {
+      // Retry indirect branches with an unexpected target in the decoder,
+      // including its address check and optional link register write.
+      leaveIf([...a,...constant(target),0x52],constant(pc),j);
+      if (i&0x200000) assign(30,constant(pc+4));
+      continue;
+    }
+    if (target!==pc+4) return;
+    if (((op&63)===0x38 && !(i&0xa00000)) || ((op&63)===0x39 && !(i&0x800000))) {
+      const scaled = op&1;
+      const mode = scaled ? 0 : shift&3;
+      const delta = scaled ? (i>>>10&4095)<<size : sx(i>>>12,9);
+      const adjusted = binary(a,constant(delta),0x7c);
+      const writing = !(i&0x400000);
+      if (mode&1 && n===31) return;
+      emit(mode===1 ? a : adjusted,set(Addr));
+      // Check the original i64 before truncation. A store into the
+      // recorded instruction range returns to the interpreter first.
+      const bad = [...get(Addr),...constant(0x400000),0x54,
+        ...get(Addr),0x3f,0,0xad,...constant(16),0x86,...constant(1<<size),0x7d,0x56,0x72];
+      if (writing) bad.push(...get(Addr),...constant(end),0x54,
+        ...get(Addr),...constant(min-(1<<size)),0x56,0x71,0x72);
+      leaveIf(bad,constant(pc),j);
+      if (mode&1) assign(n,adjusted);
+      emit(get(Addr),0xa7);
+      if (writing) emit(reg64(d),[0x3c,0x3d,0x3e,0x37][size],0,0);
+      else emit([0x31,0x33,0x35,0x29][size],0,0,d===31 ? [0x1a] : set(d+1));
+      continue;
+    }
+    if ((op&0x9f)===0x10) {
+      assign(d,constant(pc+sx(i>>>5,19)*4+(i>>>29&3)));
+      continue;
+    }
+    if (op===0x98) {
+      const at=pc+sx(i>>>5,19)*4;
+      if (at<0x400000 || at+4>mem.length) return;
+      assign(d,[0x41,...uleb(at),0x34,0,0]);
+      continue;
+    }
+    if ([0xd2,0xf2,0x92].includes(op) && (i&0x800000)) {
+      const by=BigInt((i>>>21&3)*16), part=BigInt(i>>>5&65535)<<by;
+      assign(d,op===0xf2 ? [...reg64(d),...constant(~(65535n<<by)),0x83,...constant(part),0x84]
+        : constant(op===0x92 ? ~part : part));
+      continue;
+    }
+    if ((op&0x9f)===0x91 || ((op&0x9f)===0x8b && !(i&0xe0fc00))) {
+      const rhs = op&16 ? constant((i>>>10&4095)<<((i>>>22&1)*12)) : b;
+      const sub=!!(i&0x40000000);
+      if (!(i&0x20000000)) assign(d,binary(a,rhs,sub ? 0x7d : 0x7c));
+      else {
+        emit(a,set(A),rhs,set(B),get(A),get(B),sub ? 0x7d : 0x7c,set(R));
+        // N and Z, carry/no-borrow, then signed overflow.
+        emit(get(R),constant(60),0x88,constant(8),0x83,get(R),0x50,0xad,constant(2),0x86,0x84,
+          sub ? get(A) : get(R),sub ? get(B) : get(A),sub ? 0x5a : 0x54,0xad,constant(1),0x86,0x84,
+          get(A),get(R),0x85,get(B),sub ? get(A) : get(R),0x85,0x83,constant(63),0x88,0x84,set(F));
+        assign(d,get(R));
+      }
+      continue;
+    }
+    if ((op&0x9f)===0x8a || (op&0x9f)===0x92) {
+      const type=i>>>29&3;
+      if (!(op&16) && (i&0xe0fc00)) return;
+      const mask=logicalMask(i);
+      if ((op&16) && mask==null) return;
+      const value=binary(a,op&16 ? constant(mask) : b,[0x83,0x84,0x85,0x83][type]);
+      if (type===3) {
+        emit(value,set(R),get(R),constant(60),0x88,constant(8),0x83,
+          get(R),0x50,0xad,constant(2),0x86,0x84,set(F));
+        assign(d,get(R));
+      } else assign(d,value);
+      continue;
+    }
+    if (op===0x9b && !(i&0xe00000)) {
+      assign(d,[...reg64(shift&31),...a,...b,0x7e,shift>=32 ? 0x7d : 0x7c]);
+      continue;
+    }
+    if (op===0x9a && (i&0xe00800)===0x800000) {
+      assign(d,[...a,...b,...constant(shift&1),0x7c,...conditionCode(i>>>12),0x1b]);
+      continue;
+    }
+    if (op===0x9a && (i&0xe00000)===0xc00000 && shift>=8 && shift<=11) {
+      assign(d,binary(a,b,[0x86,0x88,0x87,0x8a][shift-8]));
+      continue;
+    }
+    if (op===0xb3 || op===0xd3) {
+      const r=i>>>16&63;
+      const bits=shift>=r ? lowBits(shift-r+1) : lowBits(shift+1)<<BigInt(64-r);
+      const part=[...a,...constant(r),0x8a,...constant(bits),0x83];
+      assign(d,op===0xd3 ? part : [...reg64(d),...constant(~bits),0x83,...part,0x84]);
+      continue;
+    }
+    if ((i>>>5)===(0xd53b4200>>>5)) { assign(d,binary(get(F),constant(28),0x86)); continue; }
+    if ((i>>>5)===(0xd51b4200>>>5)) {
+      emit(reg64(d),constant(28),0x88,constant(15),0x83,set(F));
+      continue;
+    }
+    if (i===0xd503201f) continue;
+    return;
+  }
+  charge(path.length);
+  emit(0x0c,0,0x0b,0x0b);
+  for (let k=1;k<=31;k++) emit(contextAt((k-1)*8),get(k),0x37,3,0);
+  emit(contextAt(768),get(F),0x3e,2,0,contextAt(776),get(Next),0x37,3,0,get(0),0x0b);
+  const body = [1,37,0x7e,...code];
+  const bytes = new Uint8Array([
+    0,97,115,109,1,0,0,0,
+    ...section(1,[1,0x60,1,0x7e,1,0x7e]),
+    ...section(2,[1,1,101,1,109,2,0,0]), // e.m, imported memory
+    ...section(3,[1,0]),...section(7,[1,1,102,0,0]),
+    ...section(10,[1,...uleb(body.length),...body]),
+  ]);
+  const run = new WebAssembly.Instance(new WebAssembly.Module(bytes),{e:{m:memory}}).exports.f;
+  if (process.env.RATTLE_TRACE) console.error('compiled loop',head.toString(16),path.length);
+  // Return to V8 between chunks so a long first run can pick up optimized
+  // machine code once tiering finishes. No guest operation crosses a chunk.
+  const chunk = BigInt(path.length)*1024n;
+  const compiled = fuel=>{
+    const view = Buffer.from(memory.buffer);
+    if (path.some((pc,j)=>view.readUInt32LE(pc)!==words[j])) return fuel;
+    let left = fuel;
+    while (left>chunk) {
+      const remainder = run(chunk);
+      left -= chunk-remainder;
+      if (remainder || view.readBigUInt64LE(0x200000+776)!==BigInt(head)) return left;
+    }
+    left = run(left);
+    if (process.env.RATTLE_TRACE && fuel-left>100000n)
+      console.error('loop instructions',head.toString(16),Number(fuel-left));
+    return left;
+  };
+  return Object.assign(compiled,{cost:path.length,misses:0});
+}

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-// Rattle Linux baseline ABI in a private byte-file map. No guest path reaches fs.
+// Rattle Linux baseline ABI with private files and opt-in host devices.
+import {devices} from './devices.mjs';
+import {schedule} from './scheduler.mjs';
 import {createHash} from 'node:crypto';
 import {posix as path} from 'node:path';
 
@@ -49,7 +51,7 @@ export function execute(vm, image, argv, files = new Map(), input = Buffer.alloc
   let outputBytes = 0;
   let fileBytes = 0;
 
-  const {exports: {run, memory}} = new WebAssembly.Instance(vm, {env: {
+  const {exports: machine} = new WebAssembly.Instance(vm, {env: {
     syscall: (number,first,...rest) => {
       // Linux exit observes only the low byte, even for a negative i32.
       const argument = number === 60n || number === 231n ? Number(first & 255n) : Number(first);
@@ -70,6 +72,7 @@ export function execute(vm, image, argv, files = new Map(), input = Buffer.alloc
       throw Error('guest fault at '+hex(pc>>>0)+' instruction '+hex(i>>>0)+' detail '+hex(detail));
     },
   }});
+  const {run,memory} = machine;
   let mem;
   function grow(n) {
     if (!Number.isSafeInteger(n) || n > maxMemory) throw Error('guest memory limit exceeded');
@@ -101,13 +104,16 @@ export function execute(vm, image, argv, files = new Map(), input = Buffer.alloc
     put(sp+(argv.length+4)*8,4096);
   }
 
+  const mounts = devices(image ? {} : options);
   const fds = new Map([[0,{data:input,pos:0}]]);
   let fd = saved?.fd ?? 3;
   const exit = {};
   const fileName = (p, lookup = true) => {
     const end = mem.indexOf(0,p);
     if (end < p || end-p > 4096) throw Error('invalid path');
-    const name = path.resolve('/',mem.toString('utf8',p,end));
+    const raw = mem.toString('utf8',p,end);
+    const name = path.resolve('/',raw);
+    if (mounts.handles(name) && raw.split('/').includes('..')) throw Error('invalid device path');
     // Only the compiler has a checkpoint. Save before the very first
     // observation of source contents or metadata. Reissue that syscall
     // on restore, with fresh files and the original descriptor counter.
@@ -132,6 +138,7 @@ export function execute(vm, image, argv, files = new Map(), input = Buffer.alloc
     }
     const f = fds.get(id);
     if (!f) return -9;
+    if (f.device) return f.device.io(mem.subarray(p,p+count),write,offset);
     if (id === 0 && !write && readInput) {
       if (offset != null) return -29; // ESPIPE
       return count ? readInput(mem.subarray(p,p+count)) : 0;
@@ -156,18 +163,19 @@ export function execute(vm, image, argv, files = new Map(), input = Buffer.alloc
     if (offset == null) f.pos += amount;
     return amount;
   }
-  function metadata(name, at, extended) {
-    const file = files.get(name);
-    if (!file) return -2;
+  function metadata(name, at, extended, device) {
+    const size = device ? device.length() : mounts.handles(name) ? mounts.length(name) : files.get(name)?.length;
+    if (size == null) return -2;
+    if (size < 0) return size;
     mem.fill(0,at,at+(extended ? 256 : 144));
     if (extended) {
       mem.writeUInt32LE(0x7ff,at);
       mem.writeUInt16LE(0x81a4,at+28);
-      put(at+40,file.length);
+      put(at+40,size);
     } else {
       put(at+16,1);
       put(at+24,0x81a4);
-      put(at+48,file.length);
+      put(at+48,size);
       put(at+56,4096);
     }
     return 0;
@@ -178,8 +186,12 @@ export function execute(vm, image, argv, files = new Map(), input = Buffer.alloc
     switch (n) {
       case 0: case 1: case 17: case 18:
         return io(a,b,c,n===1 || n===18,n>=17 ? d : undefined);
-      case 3: return fds.delete(a) ? 0 : -9;
-      case 5: return metadata(fds.get(a)?.name,b,false);
+      case 3: {
+        const file = fds.get(a);
+        if (!fds.delete(a)) return -9;
+        return file.device?.close() ?? 0;
+      }
+      case 5: return metadata(fds.get(a)?.name,b,false,fds.get(a)?.device);
       case 9: {
         if (!(d & 32) || !b) throw Error('unsupported mmap');
         const p = next;
@@ -227,6 +239,12 @@ export function execute(vm, image, argv, files = new Map(), input = Buffer.alloc
         if (image && (c & (3|64|512)) && !/^\/(app\.object|program)(\.\d+\.partial)?$/.test(name))
           return -13;
         trace('open',name,c);
+        if (mounts.handles(name)) {
+          const device = mounts.open(name,c);
+          if (typeof device === 'number') return device;
+          fds.set(fd,{name,device});
+          return fd++;
+        }
         if (!files.has(name) && !(c & 64)) return -2;
         if ((c & 192) === 192 && files.has(name)) return -17;
         if (!files.has(name) || (c & 512)) files.set(name,Buffer.alloc(0));
@@ -236,6 +254,7 @@ export function execute(vm, image, argv, files = new Map(), input = Buffer.alloc
       case 262: return metadata(fileName(b),c,false);
       case 263: {
         const name = fileName(b,false);
+        if (mounts.handles(name)) return mounts.remove(name);
         if (!files.has(name)) return -2;
         canSave = false;
         files.delete(name);
@@ -244,12 +263,13 @@ export function execute(vm, image, argv, files = new Map(), input = Buffer.alloc
       case 316: {
         canSave = false;
         const from = fileName(b), to = fileName(d);
+        if (mounts.handles(from) || mounts.handles(to)) return e ? -22 : mounts.rename(from,to);
         if (!files.has(from)) return -2;
         files.set(to,files.get(from)); files.delete(from); return 0;
       }
       case 332: {
         const name = (c & 0x1000) && mem[b] === 0 ? fds.get(a)?.name : fileName(b);
-        return metadata(name,e,true);
+        return metadata(name,e,true,(c & 0x1000) && mem[b] === 0 ? fds.get(a)?.device : undefined);
       }
       default: throw Error('unsupported guest syscall '+n);
     }
@@ -259,12 +279,16 @@ export function execute(vm, image, argv, files = new Map(), input = Buffer.alloc
   const accelerated = image && !process.env.RATTLE_SLOW && createHash('sha256').update(image).digest('hex')
     === '4cff7b64967d42f2909d4cfd1027b9b4b662aa6d2a5dd3328a360c39ef4cdb4d';
   if (saved) trace('restored compiler');
-  try { run(start,sp,instructions,accelerated ? BASE + 0x39d470 : 0, saved ? 2 : checkpoint ? 1 : 0); }
+  try {
+    if (!image && machine.context_size)
+      return schedule(machine,start,sp,instructions,options.fast !== false && !process.env.RATTLE_SLOW);
+    run(start,sp,instructions,accelerated ? BASE + 0x39d470 : 0, saved ? 2 : checkpoint ? 1 : 0);
+  }
   catch (err) {
     if (err !== exit) throw err;
     trace('exit',exit.code,Date.now()-started,'ms',next,'bytes');
     return exit.code;
-  }
+  } finally { mounts.close(); }
   throw Error('unexpected return');
 }
 

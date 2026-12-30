@@ -7,6 +7,7 @@ import {fileURLToPath} from 'node:url';
 import {isMainThread} from 'node:worker_threads';
 import {once} from 'node:events';
 import {doctor,createCompiler,runProgram} from './api.mjs';
+import {checkProof} from './proof.mjs';
 import {execute} from './host.mjs';
 import {readSources,CompileError} from './compiler.mjs';
 import {selfTest} from './self-test.mjs';
@@ -17,13 +18,15 @@ const help = `Usage: node rattle.mjs COMMAND
   self-test                           Check builds, edits and execution
   example                             Print a complete program
   check ROOT.rt|DIR [MODULE.rt...]    Compile without linking
-  compile ROOT.rt|DIR OUTPUT.wasm [MODULE.rt...]
-  run [--stdin] APP.wasm|ROOT.rt|DIR [args...]
+  prove FILE.antt                     Check an AnTT module with the optional checker
+  compile [--proof FILE.antt] ROOT.rt|DIR OUTPUT.wasm [MODULE.rt...]
+  run [--stdin] [--dir PATH] [--tcp NAME=IP:PORT] APP.wasm|ROOT.rt|DIR [args...]
   serve                               Read one JSON request per line
 A directory must contain main.rt. Use only trusted sources and applications.
 Use --stdin to stream standard input and output while the program is running.
 Set RATTLE_CACHE to a private directory to reuse unchanged CLI builds.
-This baseline toolchain does not check AnTT proofs.`;
+--dir mounts regular files at /work and --tcp grants one /net/NAME stream.
+--proof checks a separate AnTT file before compiling. It does not verify the executable.`;
 
 function publish(file, bytes) {
   const temp = file+'.'+randomUUID()+'.tmp';
@@ -118,8 +121,27 @@ async function main([mode,...args]) {
   if (mode === 'doctor') return console.log(JSON.stringify(doctor()));
   if (mode === 'self-test') return selfTest();
   if (mode === 'serve') return serve();
-  const pipe = mode === 'run' && args[0] === '--stdin';
-  if (pipe) args.shift();
+  if (mode === 'prove' || (mode === 'compile' && args[0] === '--proof')) {
+    if (mode === 'compile') args.shift();
+    const file = args.shift();
+    if (!file?.endsWith('.antt') || (mode === 'prove' && args.length)) throw Error(help);
+    const result = await checkProof(read(file));
+    process.stderr.write(result.messages);
+    if (result.code || mode === 'prove') { process.exitCode=result.code; return; }
+  }
+  let pipe = false;
+  const options = {tcp:Object.create(null)};
+  while (mode === 'run' && args[0]?.startsWith('--')) {
+    const flag = args.shift();
+    if (flag === '--') break;
+    if (flag === '--stdin') pipe = true;
+    else if (flag === '--dir' && args[0]) options.dir = args.shift();
+    else if (flag === '--tcp') {
+      const pair = /^([A-Za-z0-9_-]+)=(.+):(\d+)$/.exec(args.shift());
+      if (!pair || options.tcp[pair[1]]) throw Error('expected --tcp NAME=IP:PORT');
+      options.tcp[pair[1]] = {host:pair[2],port:Number(pair[3])};
+    } else throw Error(help);
+  }
   const file = args.shift();
   if (!file || !['compile','check','run'].includes(mode)) throw Error(help);
   let wasm;
@@ -145,6 +167,7 @@ async function main([mode,...args]) {
     // the guest blocks on its next read, so send each reply synchronously.
     process.exitCode = execute(new WebAssembly.Module(wasm),null,[name,...args],
       new Map(),Buffer.alloc(0),{
+        ...options,
         readInput:bytes=>readSync(0,bytes,0,bytes.length,null),
         writeOutput(fd,bytes) {
           let pos = 0;
@@ -157,13 +180,13 @@ async function main([mode,...args]) {
       });
     return;
   }
-  const result = runProgram(wasm,{name,args});
+  const result = runProgram(wasm,{name,args,...options});
   process.stdout.write(result.stdout);
   process.stderr.write(result.stderr);
   process.exitCode = result.code;
 }
 
-if (isMainThread && process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMainThread && !process.env.RATTLE_ANTT_CHILD && process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   main(process.argv.slice(2)).catch(e=>{
     if (e instanceof CompileError) process.stderr.write(e.stderr);
     else console.error('rattle:',e.message);

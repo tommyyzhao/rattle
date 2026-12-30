@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: Apache-2.0
+#[unconfined]
+fn main() {
+    let mut args = std::env::try_args().unwrap();
+    args.next();
+    let mut n: u64 = args.next().unwrap().parse().unwrap();
+    let mut a: u64 = args.next().unwrap().parse().unwrap();
+    let mut b = 7u64;
+    while n != 0 {
+        a = a.wrapping_mul(6364136223846793005u64).wrapping_add(b);
+        b = b.wrapping_add(13u64);
+        n = n.wrapping_sub(1);
+    }
+    println!("{}", a);
+}

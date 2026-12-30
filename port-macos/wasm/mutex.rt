@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: Apache-2.0
+use std::sync::{Arc, Mutex};
+use std::thread;
+
+fn increment(shared: Arc<Mutex<u64>>) {
+    for _i in 0..2000u64 {
+        let mut guard = shared.lock();
+        *guard += 1;
+    }
+}
+
+#[unconfined]
+fn main() {
+    let total = Arc::new(Mutex::new(0u64));
+    let first = total.clone();
+    let second = total.clone();
+    let a = thread::spawn(move || increment(first));
+    let b = thread::spawn(move || increment(second));
+    increment(total.clone());
+    a.join();
+    b.join();
+    let answer = *total.lock();
+    println!("{}", answer);
+}

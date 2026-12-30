@@ -112,13 +112,17 @@ def main(directory, kit, tmp, name, passes, *mir):
         os.replace(built, obj)
 
 
-def native(directory, kit, tmp, name, *mir):
+def native(mode, directory, kit, tmp, name, *mir):
     # Only the optimizer is cached. The compiler always resolves the sources
     # to MIR first, then rechecks the resulting object at link time.
     os.makedirs(directory, mode=0o700, exist_ok=True)
     frontend = os.path.join(kit, "front")
     flags = ["object", "--target", "aarch64-linux", "--library-crates",
-             "core,os,access,heap,global,alloc,std", "--crate-name", name, "-O3", "--whole-program"]
+             "core,os,access,heap,global,alloc,std", "--crate-name", name, "-O3"]
+    if mode == "--release":
+        flags.append("--whole-program")
+    elif mode != "--separate":
+        sys.exit("expected --release or --separate")
     stamp = hashlib.sha256(repr(flags).encode()).hexdigest()
     entry = os.path.join(directory, stamp + ".native")
     target = os.path.join(tmp, "app.object")

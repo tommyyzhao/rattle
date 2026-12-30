@@ -36,10 +36,12 @@ def inputs(name):
 
 def timed(command, data=None, expected=None, cache=""):
     start = time.monotonic()
-    timeout = 900 if "--release" in command and Path(command[0]).name == "compile-native.sh" else 180
-    result = subprocess.run(command, input=data, capture_output=True, timeout=timeout, check=True,
+    timeout = 900 if Path(command[0]).name == "compile-native.sh" else 180
+    result = subprocess.run(command, input=data, capture_output=True, timeout=timeout,
                             env=dict(os.environ, RATTLE_OBJECT_CACHE=str(cache)))
     elapsed = time.monotonic() - start
+    if result.returncode:
+        raise RuntimeError(f"{command} failed: {result.stderr[-1600:]!r}")
     if expected is not None and (result.stdout != expected or result.stderr):
         raise ValueError(f"unexpected result from {command}")
     return round(elapsed * 1000, 2)
@@ -59,7 +61,8 @@ def benchmark(args, name, work):
                 (work / (module + ".rs")).write_text(
                     text.replace("#[derive(Drop)]\n", "").replace("#[unconfined]\n", ""))
             rs = work / "main.rs"
-        builds["rust"] = timed(["rustc", "--edition=2024", "-O", "-C", "overflow-checks=yes",
+        target = ["--target", "aarch64-unknown-linux-musl", "-C", "linker=rust-lld"] if args.rust_musl else []
+        builds["rust"] = timed(["rustc", *target, "--edition=2024", "-O", "-C", "overflow-checks=yes",
                                "-C", "strip=symbols", rs, "-o", paths["rust"]])
     if args.previous:
         paths["previous"] = work / "previous"
@@ -67,10 +70,11 @@ def benchmark(args, name, work):
     hits = []
     if args.native:
         paths["native"] = work / "native"
-        command = [args.kit / "compile-native.sh", *(["--release"] if args.release else []), src, paths["native"]]
+        options = [f"--{mode}" for mode in ("release", "separate", "mixed") if getattr(args, mode)]
+        command = [args.kit / "compile-native.sh", *options, src, paths["native"]]
         builds["native"] = timed(command)
         original = paths["native"].read_bytes()
-        if not args.release:
+        if not options or args.mixed:
             for i in range(2):
                 builds[f"native_repeat_{i+1}"] = timed(command)
                 if paths["native"].read_bytes() != original:
@@ -81,7 +85,7 @@ def benchmark(args, name, work):
         paths["release"] = work / "release"
         command = [args.kit / "compile.sh", "--release", src, paths["release"]]
         builds["release"] = timed(command)
-    if not args.native or args.release:
+    if (not args.native or args.release or args.separate) and not args.skip_cache:
         target = paths["native" if args.native else "release"]
         cache = work / "cache"
         original = target.read_bytes()
@@ -96,7 +100,9 @@ def benchmark(args, name, work):
     for i in range(6):
         for mode in list(paths)[::1 if i % 2 == 0 else -1]:
             samples[mode].append(timed([paths[mode]], data, expected))
-    print(json.dumps(dict(name=name, native_release=args.release, build_ms=builds, hits_ms=hits, runs_ms=samples,
+    print(json.dumps(dict(name=name, native_release=args.release, separate=args.separate, mixed=args.mixed,
+                          rust_musl=args.rust_musl,
+                          build_ms=builds, hits_ms=hits, runs_ms=samples,
                           medians_ms={k: statistics.median(v) for k, v in samples.items()})), flush=True)
 
 
@@ -106,10 +112,17 @@ if __name__ == "__main__":
     parser.add_argument("--native", action="store_true", help="measure the freestanding compiler")
     parser.add_argument("--previous", type=Path, help="linked kit to compare against")
     parser.add_argument("--refs", type=Path, help="use prebuilt Rust references and skip timing rustc")
-    parser.add_argument("--release", action="store_true", help="measure whole-program optimization on the native kit")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--release", action="store_true", help="measure whole-program optimization on the native kit")
+    modes.add_argument("--separate", action="store_true", help="use prepared optimized library objects")
+    modes.add_argument("--mixed", action="store_true", help="compile only the application at baseline")
+    parser.add_argument("--rust-musl", action="store_true", help="build Rust references as in references.sh")
+    parser.add_argument("--skip-cache", action="store_true", help="omit cache miss and hit timings")
     args = parser.parse_args()
-    if args.release and not args.native:
-        parser.error("--release requires --native")
+    if (args.release or args.separate or args.mixed) and not args.native:
+        parser.error("--release, --separate and --mixed require --native")
+    if args.refs and args.rust_musl:
+        parser.error("choose prebuilt references or compile them with --rust-musl")
     for name in ("rate", "term", "budget"):
         with tempfile.TemporaryDirectory(dir=".") as directory:
             benchmark(args, name, Path(directory).resolve())

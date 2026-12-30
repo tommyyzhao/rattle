@@ -26,9 +26,10 @@ def elf(path):
 
 
 def check(kit, refs, work, options):
-    timeout = 900 if options == ["--native", "--release"] else 120
+    optimized = options in (["--native", "--release"], ["--native", "--separate"])
+    timeout = 900 if optimized else 120
     print("page size", os.sysconf("SC_PAGE_SIZE"), flush=True)
-    if options in (["--native"], ["--native", "--release"]):
+    if options in (["--native"], ["--native", "--mixed"]) or optimized:
         from native_elf import verify
         verify(kit / "front")
         compiler = [kit / "compile-native.sh", *options[1:]]

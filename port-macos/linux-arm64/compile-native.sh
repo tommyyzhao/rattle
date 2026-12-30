@@ -2,9 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 # The kit needs only front, the seven library objects, and core/std interfaces.
 set -euo pipefail
-release=false
-if [[ ${1:-} == --release ]]; then release=true; shift; fi
-if [[ $# != 2 ]]; then echo "usage: $0 [--release] FILE.rt OUTPUT" >&2; exit 2; fi
+mode=baseline
+case ${1:-} in
+    --release|--separate|--mixed) mode=$1; shift ;;
+esac
+if [[ $# != 2 ]]; then echo "usage: $0 [--release|--separate|--mixed] FILE.rt OUTPUT" >&2; exit 2; fi
 kit=$(cd "$(dirname "$0")" && pwd -P)
 name=${1##*/}; name=${name%.*}; name=${name//[^a-zA-Z0-9_]/_}
 tmp=$(mktemp -d "$(dirname "$2")/.rattle.XXXXXXXX")
@@ -15,22 +17,37 @@ source_args=(--checks "$name" --lossy-casts "$name"
     --interface "$kit/core.rti" --codegen-interface "$kit/core.rtc"
     --interface "$kit/std.rti" --codegen-interface "$kit/std.rtc")
 src=$(realpath -s -- "$1")
-if "$release"; then
+library=("$kit"/{core,os,access,heap,global,alloc,std}.object)
+if [[ $mode == --mixed || $mode == --separate ]]; then
+    if [[ ! -f $kit/optimized/inputs ]]; then
+        echo "error: run prepare-library.sh on the optimizer kit first" >&2
+        exit 2
+    fi
+    (cd "$kit" && sha256sum --quiet -c optimized/inputs && cd optimized && sha256sum --quiet -c objects)
+    library=("$kit"/optimized/{core,os,access,heap,global,alloc,std}.object)
+fi
+if [[ $mode == --release || $mode == --separate ]]; then
     if [[ ! -f $kit/mir/std.rtb ]]; then
-        echo "error: --release requires a native optimizer kit with library bodies" >&2
+        echo "error: $mode requires a native optimizer kit with library bodies" >&2
         exit 2
     fi
     "$kit/front" bodies "${common[@]}" "${source_args[@]}" --output "$tmp/app.rtb" "$src"
     mir=("$tmp/app.rtb" "$kit"/mir/{core,os,access,heap,global,alloc,std}.rtb)
-    if [[ -n ${RATTLE_OBJECT_CACHE:-} ]]; then
-        python3 -I -S "$kit/object-cache.py" --native "$RATTLE_OBJECT_CACHE" "$kit" "$tmp" "$name" "${mir[@]}"
-    else
-        "$kit/front" object "${common[@]}" -O3 --whole-program --output "$tmp/app.object" "${mir[@]}"
+    inputs=()
+    scope=(--whole-program)
+    if [[ $mode == --separate ]]; then
+        inputs=("${library[@]}")
+        scope=()
     fi
-    inputs=("$tmp/app.object")
+    if [[ -n ${RATTLE_OBJECT_CACHE:-} ]]; then
+        python3 -I -S "$kit/object-cache.py" --native "$mode" "$RATTLE_OBJECT_CACHE" "$kit" "$tmp" "$name" "${mir[@]}"
+    else
+        "$kit/front" object "${common[@]}" -O3 "${scope[@]}" --output "$tmp/app.object" "${mir[@]}"
+    fi
+    inputs+=("$tmp/app.object")
 else
     "$kit/front" object "${common[@]}" --baseline "${source_args[@]}" --output "$tmp/app.object" "$src"
-    inputs=("$kit"/{core,os,access,heap,global,alloc,std}.object "$tmp/app.object")
+    inputs=("${library[@]}" "$tmp/app.object")
 fi
 "$kit/front" link "${common[@]}" --unproved --output "$tmp/program" "${inputs[@]}"
 mv -fT -- "$tmp/program" "$2"

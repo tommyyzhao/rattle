@@ -16,10 +16,18 @@ if "$native"; then
     cp "$kit"/{core,os,access,heap,global,alloc,std}.object "$out"
     cp "$root"/port-macos/linux-arm64/{compile-native.sh,NATIVE.md,witness.rt} "$out"
     if [[ -d $kit/mir ]]; then
-        cp "$root/port-macos/linux-arm64/object-cache.py" "$out"
+        cp "$root"/port-macos/linux-arm64/{object-cache.py,prepare-library.sh} "$out"
+        cp "$root"/port-macos/linux-arm64/{wordmath,chains}.rt "$out"
+        chmod 755 "$out/prepare-library.sh"
         mkdir "$out/mir"
         cp "$kit"/mir/{core,os,access,heap,global,alloc,std}.rtb "$out/mir"
         chmod 644 "$out"/mir/*.rtb
+        if [[ -d $kit/optimized ]]; then
+            mkdir "$out/optimized"
+            cp "$kit"/optimized/{inputs,objects,core.object,os.object,access.object,heap.object,global.object,alloc.object,std.object} "$out/optimized"
+            chmod 644 "$out"/optimized/*
+            (cd "$out" && sha256sum --quiet -c optimized/inputs && cd optimized && sha256sum --quiet -c objects)
+        fi
     fi
     chmod 755 "$out"/{front,compile-native.sh}
     chmod 644 "$out"/*.{object,rti,rtc}

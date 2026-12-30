@@ -1,8 +1,8 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- The direct replacement for a near branch is encoded relative to the
 -- instruction itself, including when the displacement goes backwards.
-from Arm64.Decode use bits_from, branch, decode
-from Arm64.Execute use Machine, execute, load
+from Arm64.Decode use bits_from, branch, decode, adr, ldrsw_literal, sum, add, br, str, bits64, pre
+from Arm64.Execute use Machine, execute, load, signed, wrap
 from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌<◌
 from native.Bool use eqb
 from std.Bool use false
@@ -62,3 +62,88 @@ fetched s target pc small aligned good near word =
   let imm = immediate s.registers.pc target in
   let aim = reaches s target pc small aligned good near in
   rw (word, decodes imm omega) (ap (λ pos. record s { registers = record s.registers { pc = pos } }) aim)
+
+-- Compare against the unrelaxed assembler templates. Both runs use the
+-- same starting data memory. The indirect version reads its displacement
+-- before a call pushes the return PC. The direct version does not read it.
+abbrev pub indirect_jump : Machine → Machine
+indirect_jump s =
+  let a = execute (adr 16 20) s in
+  let b = execute (ldrsw_literal 17 3) a in
+  execute (br 16) (execute (sum add 16 16 17) b)
+
+abbrev pub indirect_call : Machine → Machine
+indirect_call s =
+  let a = execute (adr 16 24) s in
+  let b = execute (ldrsw_literal 17 4) a in
+  let c = execute (sum add 17 16 17) b in
+  execute (br 17) (execute (str bits64 pre 16 4 504) c)
+
+abbrev pub push : Machine → Machine
+push s = execute (str bits64 pre 16 4 504) (execute (adr 16 24) s)
+
+abbrev pub target_at : Machine → ℕ → ℕ
+target_at s offset =
+  wrap (s.registers.pc + offset + signed 32 (load 4 (wrap (s.registers.pc + (offset - 4))) s.bytes))
+
+pub old_jump : (s : Machine) → (indirect_jump s).registers.pc ≡ target_at s 20
+old_jump s =
+  let a : wrap (wrap (s.registers.pc + 4) + 12) ≡ wrap (s.registers.pc + 16) = omega in
+  grind_qf only a
+
+pub old_call : (s : Machine) → (indirect_call s).registers.pc ≡ target_at s 24
+old_call s =
+  let a : wrap (wrap (s.registers.pc + 4) + 16) ≡ wrap (s.registers.pc + 20) = omega in
+  grind_qf only a
+
+-- All virtual registers, NZCV, the architectural stack and vectors are
+-- observable. X16 and X17 are scratch in the freestanding baseline.
+abbrev pub agrees : Machine → Machine → Type 0
+agrees t u =
+    (t.registers.pc ≡ u.registers.pc)
+    × (t.bytes ≡ u.bytes)
+    × (t.registers.sp ≡ u.registers.sp)
+    × (t.registers.q ≡ u.registers.q)
+    × (t.registers.n ≡ u.registers.n)
+    × (t.registers.z ≡ u.registers.z)
+    × (t.registers.c ≡ u.registers.c)
+    × (t.registers.v ≡ u.registers.v)
+    × ((r : ℕ) → eqb r 16 ≡ false → eqb r 17 ≡ false → t.registers.x r ≡ u.registers.x r)
+
+pub preserves_jump : (s : Machine) (imm : ℕ) →
+    (execute (branch imm) s).registers.pc ≡ target_at s 20 →
+    agrees (execute (branch imm) s) (indirect_jump s)
+preserves_jump s imm aim =
+  (grind_qf only (aim, old_jump s), refl, refl, refl, refl, refl, refl, refl,
+    λ r a b. grind_qf only (a, b))
+
+pub preserves_call : (s : Machine) (imm : ℕ) →
+    (execute (branch imm) (push s)).registers.pc ≡ target_at s 24 →
+    agrees (execute (branch imm) (push s)) (indirect_call s)
+preserves_call s imm aim =
+  (grind_qf only (aim, old_call s), refl, refl, refl, refl, refl, refl, refl,
+    λ r a b. grind_qf only (a, b))
+
+-- Discharge the target premise with the actual wrapping encoding.
+pub relax_jump : (s : Machine) →
+    let t = target_at s 20 in
+    let p = s.registers.pc in
+    p < 2 ^ 64 → p % 4 ≡ 0 → t % 4 ≡ 0 →
+    (distance p t + 2 ^ 27) % 2 ^ 64 < 2 ^ 28 →
+    agrees (execute (branch (immediate p t)) s) (indirect_jump s)
+relax_jump s fits aligned good near =
+  preserves_jump s (immediate s.registers.pc (target_at s 20))
+      (reaches s (target_at s 20) fits omega aligned good near)
+
+pub relax_call : (s : Machine) →
+    let t = target_at s 24 in
+    let p = wrap (s.registers.pc + 8) in
+    p % 4 ≡ 0 → t % 4 ≡ 0 →
+    (distance p t + 2 ^ 27) % 2 ^ 64 < 2 ^ 28 →
+    agrees (execute (branch (immediate p t)) (push s)) (indirect_call s)
+relax_call s aligned good near =
+  let t = target_at s 24 in
+  let pc : (push s).registers.pc ≡ wrap (s.registers.pc + 8) = omega in
+  let aim = reaches (push s) t omega omega (rw pc aligned) good (rw pc near) in
+  let result = preserves_call s (immediate (push s).registers.pc t) aim in
+  rw⁻¹ pc result

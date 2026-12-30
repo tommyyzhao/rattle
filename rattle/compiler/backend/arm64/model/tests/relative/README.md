@@ -28,6 +28,13 @@ within the signed 28-bit byte range, it proves that the wrapping difference
 and 26-bit encoding land on the target. The fetch theorem assumes that
 encoded word is present at the architectural PC. Decoding and execution
 then change just the PC, preserving memory and all other register state.
-This applies to a branch inside a call after the virtual return address
-has been pushed. The proof does not establish the correctness of that
-push, the choice of target, or the linker's template recognition.
+The template lemmas also compare the decoded operations of the old
+jump and call with their direct replacements. They use the displacement
+in the original byte map and require alignment and reachability from
+the new branch PC. For calls, both sides push the same virtual return
+address. The conclusion includes data memory, stack pointer, vectors,
+NZCV and every general register except the two assembler temporaries.
+This comparison executes instructions directly on the same data memory.
+The linker must separately show which bytes are instructions, supply the
+new instruction fetches, preserve the code during the push and justify
+the intended destination.

@@ -79,7 +79,9 @@ the corresponding ranges before sparse constants and direct transfers.
 Reproduce both with [the native layer](../../../../../../../port-macos/linux-arm64/NATIVE.md),
 using `witness.py --reference` for the reference executable. Use
 `--emit NEW_FILE` to inspect a changed image before replacing any proof
-input. Run `antt check --no-cache src` from this directory.
+input. Run `antt check --no-cache src` from this directory. To check
+the original and reject changes to the arithmetic, spill address and
+return address, run `python3 test-linked.py /path/to/antt`.
 
 For arbitrary input words in X7 and X6, the two executions take 51 and
 71 modeled instructions respectively. Both reach PC 0x4000 with the

@@ -3,10 +3,117 @@
 """Check independent compiler scheduling and deterministic link order."""
 from collections import Counter
 from pathlib import Path
+import runpy
+import shutil
+from tempfile import TemporaryDirectory
 import threading
 from unittest.mock import patch
 
 import bootstrap
+
+
+def test_compiler_objects(serial):
+    manifest = bootstrap.crates()
+    library = set(bootstrap.LIBRARY.split(","))
+
+    def closure(names):
+        needed = set(names)
+        todo = list(names)
+        while todo:
+            for dep in manifest[todo.pop()][1]:
+                if dep not in needed:
+                    needed.add(dep)
+                    todo.append(dep)
+        return needed
+
+    selected = closure(bootstrap.FOUNDATIONS)
+    with TemporaryDirectory() as directory:
+        stage = Path(directory)
+        original = [stage / p.name for p in serial if p.stem != "front"]
+        support = stage / "support"
+        bodies = {name: stage / "mir" / f"{name}.rtb" for name in library}
+        optimized = set()
+
+        def record(seed, mode, *args, **kwargs):
+            name = args[args.index("--crate-name") + 1]
+            index = args.index("--output") + 1
+            if name not in selected or name in optimized:
+                raise AssertionError(f"unexpected or duplicate operation on {name}")
+            if mode == "bodies":
+                if name in bodies or args[index] != support / f"{name}.rtb":
+                    raise AssertionError(f"wrong bodies for {name}")
+                bodies[name] = args[index]
+            elif mode == "object":
+                deps = closure(manifest[name][1])
+                if not deps <= optimized or "-O3" not in args or args[index] != support / f"{name}.object":
+                    raise AssertionError(f"wrong optimization order or output for {name}")
+                if args[index+1] != bodies[name] or Counter(args[index+2:]) != Counter(bodies[d] for d in deps):
+                    raise AssertionError(f"wrong transitive bodies for {name}")
+                optimized.add(name)
+            else:
+                raise AssertionError(mode)
+
+        with patch.object(bootstrap, "run", record), patch.object(
+                bootstrap, "native_root", side_effect=lambda name, root, roots: root):
+            objects = bootstrap.compiler_objects("seed", stage, None, original)
+        if optimized != selected or objects != [support / p.name if p.stem in selected else p for p in original]:
+            raise AssertionError("wrong compiler link inputs")
+        with patch.object(bootstrap, "run", side_effect=RuntimeError("O3 failed")):
+            other = stage / "failure"
+            other.mkdir()
+            try:
+                bootstrap.compiler_objects("seed", other, None, original)
+            except RuntimeError as error:
+                if str(error) != "O3 failed":
+                    raise
+            else:
+                raise AssertionError("silently used a baseline object after O3 failed")
+        print(f"{len(selected)} optimized dependencies, exact MIR closure and failure propagation checked")
+
+
+def test_comparison():
+    cli = runpy.run_path(str(bootstrap.HERE / "cli-build.py"))
+    for library, foundations in ((False, False), (True, False), (False, True)):
+        with TemporaryDirectory() as directory:
+            prior = Path(directory) / "prior"
+            current = Path(directory) / "current"
+            for pattern in cli["outputs"](library, foundations):
+                path = prior / pattern.replace("*", "sample")
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"same" * 65536 + b"end")
+            shutil.copytree(prior, current)
+            cli["compare"](prior, current, library, foundations)
+            cli["compact_stage"](prior, library, foundations)
+            if not (prior / "rattle-compiler.elf").is_file():
+                raise AssertionError("compressed the running compiler")
+            def compare():
+                cli["compare"](prior, current, library, foundations, compact=True)
+
+            compare()
+            item = current / "sample.rti"
+            original = item.read_bytes()
+            for changed in (original[:-1], original + b"!", original[:-1] + b"!", None):
+                if changed is None:
+                    item.unlink()
+                else:
+                    item.write_bytes(changed)
+                try:
+                    compare()
+                except ValueError as error:
+                    if "different" not in str(error):
+                        raise
+                else:
+                    raise AssertionError("missed altered comparison input")
+            item.write_bytes(original)
+            compressed = prior / "sample.rti.gz"
+            compressed.write_bytes(compressed.read_bytes()[:-1])
+            try:
+                compare()
+            except (EOFError, OSError):
+                pass
+            else:
+                raise AssertionError("accepted truncated archive")
+    print("compressed, uncompressed and damaged comparisons checked")
 
 
 def main():
@@ -43,6 +150,8 @@ def main():
         invocations = []
         def record(*args, **kwargs):
             name = args[args.index("--crate-name") + 1]
+            if name in {"compiler_source", "logic_hashes"} and Path(args[-1]).is_absolute():
+                raise AssertionError(f"checkout path leaked into {name}")
             truncate = name in {"x64_encode", "vector", "simplify"}
             if truncate != ("--lossy-casts" in args):
                 raise AssertionError(f"wrong cast mode for {name}")
@@ -50,8 +159,9 @@ def main():
                 raise AssertionError("cast option names a different crate")
             invocations.append(name)
 
-        with patch.object(bootstrap, "run", record):
-            files = bootstrap.build_crates("compiler", Path("out"), native=True, bundle=True,
+        with patch.object(bootstrap, "run", record), patch.object(
+                bootstrap, "native_root", side_effect=lambda name, root, roots: root):
+            files = bootstrap.build_crates("compiler", Path("out"), roots=Path("roots"), native=True, bundle=True,
                                            cli=True, jobs=jobs)
         if Counter(invocations) != Counter(path.stem for path in files):
             raise AssertionError("output list does not match build")
@@ -62,6 +172,8 @@ def main():
     serial = order(1)
     if serial != order(3) or serial[-1].stem != "rattle":
         raise AssertionError("different link order")
+    test_comparison()
+    test_compiler_objects(serial)
     print(f"{len(serial)} crates, identical link order, dependency and failure checks passed")
 
 

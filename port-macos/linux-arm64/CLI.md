@@ -71,6 +71,12 @@ from the built CLI, pass `../built/rattle-host` as the seed and omit
 `--bootstrap`. The Rust AnTT host is a fixed dependency. It is never
 rebuilt by Rattle. Identical generations can reproduce the same bug.
 
+Use `--compact` to compress the intermediate files of the previous
+generation while the next compiler builds. The driver keeps the seed
+image runnable and compares every decompressed byte in 256 KiB chunks.
+Only intermediate generations are compressed. This trades CPU time for
+disk space on smaller workers.
+
 For parallel builds add `-j 3` to `cli-build.py` on a machine with
 capacity for three separate compiler processes. The default is one.
 Each process is single-threaded. The build launches a dependent crate
@@ -152,6 +158,46 @@ They rely on the small expression and contract parser, the machine model,
 AnTT, Linux loading and the syscall ABI. See [NATIVE.md](NATIVE.md) for
 the input and exit protocol. The original I/O drivers, arbitrary programs,
 optimization passes and compiler executable have no general correctness proof.
+
+## Rebuild from the source archive on ARM64 Linux
+
+On a seed checkout with the generated logic, `python3 port-macos/linux-arm64/pack-rebuild.py rebuild.tar.xz`
+stages the CLI and packs its Rattle source dependencies. Unpack this next
+to a matching self-built kit. The following round trip only needs Linux
+ARM64, Python 3, Bash and standard Unix utilities. It requires no network,
+Rust compiler, LLVM, C compiler or assembler. The kit provides the fixed
+native AnTT host and a seed compiler.
+
+```sh
+l=rattle-rebuild/port-macos/linux-arm64
+k=rattle-linux-cli
+python3 "$l/test-schedule.py"
+python3 "$l/cli-build.py" "$k/rattle-host" "$k" rebuilt --generations 1 --optimize-library -j 2
+cmp "$k/rattle-compiler.elf" rebuilt/rattle-compiler.elf
+python3 "$l/test-cli.py" rebuilt
+python3 "$l/install-cli.py" rebuilt rebuilt new-kit --optimize
+new-kit/compile-native.sh --strict new-kit/witness.rt add
+./add 11 5
+```
+
+The new kit can seed another rebuild. It includes the matching AnTT
+host, library and license notices. The last command should print `16`.
+Use the matching `--optimize-library` seed for the image comparison.
+Omit `--generations 1` to compare all intermediate artifacts between two
+fresh generations. The archive includes the generated entry instructions
+and logic hashes. It reproduces the compiler from those staged inputs.
+Editing an upstream overlay or changing the logic requires restaging.
+
+### Optimize shared compiler crates
+
+With a full CLI seed, replace `--optimize-library` with `--optimize-compiler`
+to rebuild the seven libraries and the dependency closure of encoding,
+object, parallel, syntax and types at O3. This supplies the transitive MIR
+needed for each object. It preserves the original link order and keeps
+`baseline.elf` for comparison. An error during optimization stops the build.
+The Rattle object command can still fall back internally, so this option
+does not certify that every function was optimized. Use the same mode for
+both generations. The freestanding `--bootstrap` seed cannot do this link.
 
 ## LLVM-built CLI for development
 

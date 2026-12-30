@@ -99,6 +99,10 @@ def build_crates(seed, folder, *, roots=None, library=False, native=False, bundl
         root, needs = items[name]
         if isinstance(root, str) and root.startswith("build/"):
             root = PORT / "seed/generated" / root
+            # Rattle stores the source spelling in baseline objects.
+            # Avoid embedding a different checkout path on each worker.
+            if roots is not None:
+                root = Path(os.path.relpath(root, TREE))
         if roots is not None:
             root = native_root(name, root, roots)
         target = "aarch64-linux" if library or roots is not None else "x86_64-linux"
@@ -126,6 +130,52 @@ def build_crates(seed, folder, *, roots=None, library=False, native=False, bundl
     if native:
         return [folder / f"{name}.object" for name in order]
     return [folder / f"{name}.rtb" for name in sorted(order)]
+
+
+# These crates are shared by parsing, serialization, MIR construction and
+# linking. Include their *entire* dependency closure. A baseline object
+# cannot supply the bodies version read by an optimized dependent crate.
+FOUNDATIONS = ("encoding", "object", "parallel", "syntax", "types")
+
+
+def compiler_objects(seed, stage, roots, objects):
+    manifest = crates()
+    folder = stage / "support"
+    folder.mkdir()
+    library = set(LIBRARY.split(","))
+    cache = {}
+    paths = {obj.stem: obj for obj in objects}
+    common = ["--target", "aarch64-linux", "--library-crates", LIBRARY]
+
+    def visit(name):
+        if name in cache:
+            return cache[name]
+        root, deps = manifest[name]
+        args = [*common, "--crate-name", name]
+        inputs = {}
+        for dep in deps:
+            inputs.update(visit(dep))
+            args.extend(["--interface", stage / f"{dep}.rti",
+                         "--codegen-interface", stage / f"{dep}.rtc"])
+        if name in library:
+            own = stage / "mir" / f"{name}.rtb"
+        else:
+            own = folder / f"{name}.rtb"
+            run(seed, "bodies", *args, "--output", own, native_root(name, root, roots), cwd=TREE)
+        if name not in paths:
+            raise ValueError(f"compiler lacks a required object for {name}")
+        print(f"optimizing compiler dependency {name}", flush=True)
+        output = folder / f"{name}.object"
+        run(seed, "object", *common, "--crate-name", name, "-O3", "--output", output,
+            own, *inputs.values(), cwd=TREE)
+        paths[name] = output
+        inputs[name] = own
+        cache[name] = inputs
+        return inputs
+
+    for name in FOUNDATIONS:
+        visit(name)
+    return [paths[obj.stem] for obj in objects]
 
 
 def bodies(seed, folder, *, roots=None, library=False):

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Build one AnTT-hosted CLI image from a staged Linux ARM64 compiler tree."""
 import argparse
+import gzip
 import resource
 import runpy
 from pathlib import Path
@@ -10,7 +11,7 @@ import subprocess
 import tempfile
 import time
 
-from bootstrap import HERE, TREE, LIBRARY, build_crates, run
+from bootstrap import HERE, TREE, LIBRARY, build_crates, compiler_objects, run
 
 
 def build(seed, work, bootstrap, jobs):
@@ -58,22 +59,54 @@ def tune(stage, objects):
     run(stage / "rattle-host", "--version")
 
 
-def compare(a, b, optimize=False):
+def outputs(optimize, foundations):
     patterns = ["*.rti", "*.rtc", "*.object", "rattle-compiler.elf"]
     if optimize:
         patterns += ["mir/*.rtb", "bootstrap/rattle-compiler.elf",
                      "bootstrap/optimized/*.object", "bootstrap/optimized/objects",
                      "bootstrap/optimized/inputs"]
-    for pattern in patterns:
-        names = sorted(p.relative_to(a) for p in a.glob(pattern))
-        if not names or names != sorted(p.relative_to(b) for p in b.glob(pattern)):
+    if foundations:
+        patterns += ["mir/*.rtb", "support/*.rtb", "support/*.object", "baseline.elf"]
+    return patterns
+
+
+def compact_stage(stage, optimize=False, foundations=False):
+    """Compress comparison inputs in our private stage, keeping its CLI runnable."""
+    before = after = 0
+    for pattern in outputs(optimize, foundations):
+        if pattern == "rattle-compiler.elf":
+            continue
+        for path in stage.glob(pattern):
+            dest = path.with_name(path.name + ".gz")
+            with path.open("rb") as source, gzip.open(dest, "xb", compresslevel=1) as target:
+                shutil.copyfileobj(source, target, length=256 * 1024)
+            before += path.stat().st_size
+            after += dest.stat().st_size
+            path.unlink()
+    print(f"compressed comparison files from {before} to {after} bytes", flush=True)
+
+
+def compare(a, b, optimize=False, foundations=False, compact=False):
+    for pattern in outputs(optimize, foundations):
+        packed = compact and pattern != "rattle-compiler.elf"
+        suffix = ".gz" if packed else ""
+        names = sorted(p.relative_to(b) for p in b.glob(pattern))
+        prior = sorted(p.relative_to(a) for p in a.glob(pattern + suffix))
+        if not names or prior != [name.with_name(name.name + suffix) for name in names]:
             raise ValueError(f"different or missing outputs for {pattern}")
-        for name in names:
-            run("cmp", a / name, b / name)
+        for src, name in zip(prior, names):
+            with (gzip.open if packed else open)(a / src, "rb") as old, (b / name).open("rb") as new:
+                while True:
+                    block = old.read(256 * 1024)
+                    if block != new.read(256 * 1024):
+                        raise ValueError(f"different output for {name}")
+                    if not block:
+                        break
         print("matched", len(names), pattern, flush=True)
 
 
-def rebuild(seed, host, out, generations, bootstrap, library_bodies, optimize=False, jobs=1):
+def rebuild(seed, host, out, generations, bootstrap, library_bodies, optimize=False, jobs=1,
+            foundations=False, compact=False):
     shims = HERE / "shims.txt"
     if shims.read_bytes() != (host / "shims.txt").read_bytes():
         raise ValueError("different AnTT interfaces in source tree and host")
@@ -88,6 +121,14 @@ def rebuild(seed, host, out, generations, bootstrap, library_bodies, optimize=Fa
             image, objects = build(seed, stage, bootstrap and i == 0, jobs)
             shutil.copy(host / "rattle-host", stage)
             shutil.copy(shims, stage)
+            if foundations:
+                runpy.run_path(str(HERE / "native-build.py"))["library_bodies"](seed, stage)
+                inputs = compiler_objects(seed, stage, stage / "roots", objects)
+                image.rename(stage / "baseline.elf")
+                run(seed, "link", "--target", "aarch64-linux", "--library-crates", LIBRARY,
+                    "--unproved", "--crate-name", "rattle", "--image", shims,
+                    "--output", image, *inputs, cwd=TREE)
+                image.chmod(0o644)
             seed = stage / "rattle-host"
             subprocess.check_output([seed, "--help"])
             if optimize:
@@ -95,10 +136,12 @@ def rebuild(seed, host, out, generations, bootstrap, library_bodies, optimize=Fa
                 tune(stage, objects)
             run("sha256sum", image)
             if previous is not None:
-                compare(previous, stage, optimize)
+                compare(previous, stage, optimize, foundations, compact)
                 shutil.rmtree(previous)
+            if compact and i + 1 < generations:
+                compact_stage(stage, optimize, foundations)
             previous = stage
-        if library_bodies and not optimize:
+        if library_bodies and not optimize and not foundations:
             runpy.run_path(str(HERE / "native-build.py"))["library_bodies"](seed, previous)
         # These symlinks point into the temporary source overlay.
         shutil.rmtree(previous / "roots")
@@ -113,14 +156,22 @@ if __name__ == "__main__":
     parser.add_argument("--bootstrap", action="store_true", help="start from a freestanding seed")
     parser.add_argument("--generations", type=int, default=2)
     parser.add_argument("--library-bodies", action="store_true", help="generate MIR for release builds")
-    parser.add_argument("--optimize-library", action="store_true",
+    parser.add_argument("--compact", action="store_true",
+                        help="compress intermediate comparison files between generations")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--optimize-compiler", action="store_true",
+                       help="use an O3-capable CLI seed for the library and shared compiler crates")
+    modes.add_argument("--optimize-library", action="store_true",
                         help="relink each CLI with an optimized standard library and compare both images")
     parser.add_argument("-j", "--jobs", type=int, default=1,
                         help="maximum independent compiler processes, each with its own AnTT host")
     args = parser.parse_args()
+    if args.bootstrap and args.optimize_compiler:
+        parser.error("--optimize-compiler needs a CLI seed with AnTT image linking")
     if args.jobs < 1:
         parser.error("--jobs must be positive")
     if args.generations < 1 or args.destination.exists() or args.destination.is_symlink():
         parser.error("choose a positive generation count and an unused destination")
     rebuild(args.seed.resolve(), args.host.resolve(), args.destination.resolve(),
-            args.generations, args.bootstrap, args.library_bodies, args.optimize_library, args.jobs)
+            args.generations, args.bootstrap, args.library_bodies, args.optimize_library, args.jobs,
+            args.optimize_compiler, args.compact)

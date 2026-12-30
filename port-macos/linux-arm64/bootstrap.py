@@ -138,43 +138,58 @@ def build_crates(seed, folder, *, roots=None, library=False, native=False, bundl
 FOUNDATIONS = ("encoding", "object", "parallel", "syntax", "types")
 
 
-def compiler_objects(seed, stage, roots, objects):
+def compiler_objects(seed, stage, roots, objects, jobs=1):
+    # All interfaces and baseline objects exist before this phase. Each
+    # optimizer reads transitive MIR, never another optimizer's object.
     manifest = crates()
     folder = stage / "support"
     folder.mkdir()
     library = set(LIBRARY.split(","))
-    cache = {}
     paths = {obj.stem: obj for obj in objects}
     common = ["--target", "aarch64-linux", "--library-crates", LIBRARY]
+    graph = {}
+    closure = {}
+    visiting = set()
 
     def visit(name):
-        if name in cache:
-            return cache[name]
-        root, deps = manifest[name]
-        args = [*common, "--crate-name", name]
-        inputs = {}
-        for dep in deps:
-            inputs.update(visit(dep))
-            args.extend(["--interface", stage / f"{dep}.rti",
-                         "--codegen-interface", stage / f"{dep}.rtc"])
-        if name in library:
-            own = stage / "mir" / f"{name}.rtb"
-        else:
-            own = folder / f"{name}.rtb"
-            run(seed, "bodies", *args, "--output", own, native_root(name, root, roots), cwd=TREE)
+        if name in closure:
+            return closure[name]
+        if name in visiting:
+            raise ValueError(f"cyclic dependency at {name}")
         if name not in paths:
             raise ValueError(f"compiler lacks a required object for {name}")
-        print(f"optimizing compiler dependency {name}", flush=True)
-        output = folder / f"{name}.object"
-        run(seed, "object", *common, "--crate-name", name, "-O3", "--output", output,
-            own, *inputs.values(), cwd=TREE)
-        paths[name] = output
-        inputs[name] = own
-        cache[name] = inputs
+        visiting.add(name)
+        inputs = {}
+        for dep in manifest[name][1]:
+            inputs.update(visit(dep))
+        visiting.remove(name)
+        if name not in library:
+            graph["bodies", name] = []
+        inputs[name] = (stage / "mir" if name in library else folder) / f"{name}.rtb"
+        graph["object", name] = [("bodies", dep) for dep in inputs if dep not in library]
+        paths[name] = folder / f"{name}.object"
+        closure[name] = inputs
         return inputs
 
     for name in FOUNDATIONS:
         visit(name)
+
+    def build(task):
+        mode, name = task
+        inputs = closure[name]
+        args = [*common, "--crate-name", name]
+        if mode == "bodies":
+            root, deps = manifest[name]
+            for dep in deps:
+                args.extend(["--interface", stage / f"{dep}.rti",
+                             "--codegen-interface", stage / f"{dep}.rtc"])
+            run(seed, mode, *args, "--output", inputs[name], native_root(name, root, roots), cwd=TREE)
+        else:
+            print(f"optimizing compiler dependency {name}", flush=True)
+            run(seed, mode, *args, "-O3", "--output", paths[name], inputs[name],
+                *(path for dep, path in inputs.items() if dep != name), cwd=TREE)
+
+    schedule(graph, build, jobs)
     return [paths[obj.stem] for obj in objects]
 
 

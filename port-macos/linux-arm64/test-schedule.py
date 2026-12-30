@@ -12,7 +12,7 @@ from unittest.mock import patch
 import bootstrap
 
 
-def test_compiler_objects(serial):
+def test_compiler_objects(serial, jobs):
     manifest = bootstrap.crates()
     library = set(bootstrap.LIBRARY.split(","))
 
@@ -33,6 +33,7 @@ def test_compiler_objects(serial):
         support = stage / "support"
         bodies = {name: stage / "mir" / f"{name}.rtb" for name in library}
         optimized = set()
+        barrier = threading.Barrier(2, timeout=10)
 
         def record(seed, mode, *args, **kwargs):
             name = args[args.index("--crate-name") + 1]
@@ -45,24 +46,28 @@ def test_compiler_objects(serial):
                 bodies[name] = args[index]
             elif mode == "object":
                 deps = closure(manifest[name][1])
-                if not deps <= optimized or "-O3" not in args or args[index] != support / f"{name}.object":
+                if not (deps | {name}) <= bodies.keys() or "-O3" not in args or args[index] != support / f"{name}.object":
                     raise AssertionError(f"wrong optimization order or output for {name}")
                 if args[index+1] != bodies[name] or Counter(args[index+2:]) != Counter(bodies[d] for d in deps):
                     raise AssertionError(f"wrong transitive bodies for {name}")
+                # The precomputed library MIR lets even dependent library
+                # objects optimize concurrently. A blocked scheduler fails.
+                if jobs > 1 and name in {"core", "os"}:
+                    barrier.wait()
                 optimized.add(name)
             else:
                 raise AssertionError(mode)
 
         with patch.object(bootstrap, "run", record), patch.object(
                 bootstrap, "native_root", side_effect=lambda name, root, roots: root):
-            objects = bootstrap.compiler_objects("seed", stage, None, original)
+            objects = bootstrap.compiler_objects("seed", stage, None, original, jobs)
         if optimized != selected or objects != [support / p.name if p.stem in selected else p for p in original]:
             raise AssertionError("wrong compiler link inputs")
         with patch.object(bootstrap, "run", side_effect=RuntimeError("O3 failed")):
             other = stage / "failure"
             other.mkdir()
             try:
-                bootstrap.compiler_objects("seed", other, None, original)
+                bootstrap.compiler_objects("seed", other, None, original, jobs)
             except RuntimeError as error:
                 if str(error) != "O3 failed":
                     raise
@@ -173,7 +178,8 @@ def main():
     if serial != order(3) or serial[-1].stem != "rattle":
         raise AssertionError("different link order")
     test_comparison()
-    test_compiler_objects(serial)
+    test_compiler_objects(serial, 1)
+    test_compiler_objects(serial, 3)
     print(f"{len(serial)} crates, identical link order, dependency and failure checks passed")
 
 

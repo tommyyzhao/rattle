@@ -123,7 +123,7 @@ def rebuild(seed, host, out, generations, bootstrap, library_bodies, optimize=Fa
             shutil.copy(shims, stage)
             if foundations:
                 runpy.run_path(str(HERE / "native-build.py"))["library_bodies"](seed, stage)
-                inputs = compiler_objects(seed, stage, stage / "roots", objects)
+                inputs = compiler_objects(seed, stage, stage / "roots", objects, jobs)
                 image.rename(stage / "baseline.elf")
                 run(seed, "link", "--target", "aarch64-linux", "--library-crates", LIBRARY,
                     "--unproved", "--crate-name", "rattle", "--image", shims,

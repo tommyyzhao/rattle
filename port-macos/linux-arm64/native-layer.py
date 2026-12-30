@@ -52,24 +52,24 @@ def enable_optimizer(backend, arguments, front):
     # X28 holds the syscall gate across function calls.
     replace(backend / "codegen/optimizing/x86/target/src/lib.rt",
             "0x003f_0000_e1ff_0000", "0x003f_0000_f1ff_0000")
-    # X29 is reserved by this register allocator. Reject optional ISA
-    # operations before layout so the optimizer can decline the function.
+    # X29 is reserved by this register allocator. Lower FlagM and LSE
+    # before layout so lengths and local branch targets include all words.
     words = backend / "x86/encode/src/words.rt"
     replace(words, "self.put(0xD500_401F);", """self.put(0xD53B_421D);
         self.put(0xD263_03BD);
         self.put(0xD51B_421D);""")
-    replace(words, "        if self.len == ROOM {", """        if word & 0xFFE0_7C10 == 0xBA00_0400 {
-            self.is_bad = true;
-            return;
-        }
-        if self.len == ROOM {""")
-    replace(backend / "x86/encode/src/general.rt", "    let at = w.whole_address(mem);\n    let (log, r)",
-            """    if op != SyncOp::Load {
-        w.is_bad = true;
-        return;
-    }
-    let at = w.whole_address(mem);
-    let (log, r)""")
+    replace(words, "self.put(0xBA00_0400 | (bit + 63) % 64 << 15 | SPARE << 5 | 2);",
+            "self.linux_flag(SPARE, bit, 1);")
+    with words.open("a") as output:
+        output.write("\n" + (HERE / "optimizer-armv8.rt").read_text())
+    general = backend / "x86/encode/src/general.rt"
+    replace(general, "w.put(0xBA00_0400 | 63 << 15 | n << 5 | 2);", "w.linux_flag(n, 0, 1);")
+    replace(general, "w.put(0xBA00_0400 | (size - 1) << 15 | RIGHT << 5 | 1);",
+            "w.linux_flag(RIGHT, size - 1, 0);")
+    text = general.read_text()
+    begin = text.index("fn sync(w: &mut Words,")
+    end = text.index("fn operation(w: &mut Words,", begin)
+    replace(general, text[begin:end], (HERE / "optimizer-sync.rt").read_text() + "\n")
     replace(arguments, "!matches!(arguments.level(), Level::Baseline) {\n            return Err(String::from(\"error: native object requires --baseline\"));",
             "!matches!(arguments.level(), Level::Baseline | Level::O3) {\n            return Err(String::from(\"error: expected --baseline or -O3\"));")
     replace(front, "        if let Some(path) = arguments.codegen_output {", """        if matches!(arguments.level(), cli::arguments::Level::O3) {

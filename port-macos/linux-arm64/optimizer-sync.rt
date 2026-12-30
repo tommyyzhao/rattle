@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: Apache-2.0
+// ARMv8.0 LDAXR/STLXR. Keep both inputs alive across retries. X19 is the
+// observed word, W20 is the store status, and X21 holds the wrapping sum.
+// whole_address gives X16 or an allocated base, never a scratch register.
+fn sync(w: &mut Words, op: SyncOp, width: Width, mem: Mem, reg: Reg) {
+    let at = w.whole_address(mem);
+    let (log, r) = (log_of(width), w.g(reg));
+    let size = log << 30;
+    let count = 8 << log;
+    match op {
+        SyncOp::Load => w.two(0x08DF_FC00 | size, r, at),
+        SyncOp::Swap | SyncOp::Add => {
+            w.two(0x085F_FC00 | size, SPARE, at);
+            if op == SyncOp::Swap {
+                w.three(0x0800_FC00 | size, r, at, LEFT);
+                w.put(0x35FF_FFD4); // CBNZ W20, -8
+            } else {
+                w.three(0x8B00_0000, RIGHT, SPARE, r);
+                w.three(0x0800_FC00 | size, RIGHT, at, LEFT);
+                w.put(0x35FF_FFB4); // CBNZ W20, -12
+            }
+            if log >= 2 {
+                w.copy(Size::S64, r, SPARE);
+            } else {
+                w.insert_low(r, SPARE, count);
+            }
+        }
+        SyncOp::CompareSwap => {
+            w.field(0x5300_0000, Size::S64, VALUE, 0, 0, count - 1);
+            w.two(0x085F_FC00 | size, SPARE, at);
+            w.three(0xEB00_0000, ZERO, VALUE, SPARE);
+            w.put(0x5400_0061); // B.NE to CLREX
+            w.three(0x0800_FC00 | size, r, at, LEFT);
+            w.put(0x35FF_FF94); // CBNZ W20, -16
+            w.put(0xD503_3F5F);
+            if log >= 2 {
+                w.three(0x9A80_0000, 0, 0, SPARE);
+            } else {
+                w.insert_low(0, SPARE, count);
+            }
+        }
+    }
+}

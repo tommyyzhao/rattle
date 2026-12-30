@@ -96,9 +96,12 @@ before linking one object. Each compilation runs in a fresh process
 with one optimizer worker. The optimizer reserves several GiB of
 virtual address space for sparse tables. Pages become resident as they
 are used. The driver prints counts of retries and fallbacks. A function
-can fall back to baseline code, including when a required instruction
-would otherwise use LSE or RMIF. The allocator reserves X28 for the
-syscall adapter. The portable carry sequence uses X29 as scratch.
+can still fall back to baseline code. The allocator reserves X28 for
+the syscall adapter. Flag updates use X29 as scratch and require no
+FlagM extension. Atomic swap, fetch-add and compare-exchange use
+acquire/release exclusive loops in both generators. See the
+[flag checks](../../rattle/compiler/backend/arm64/model/tests/flags/README.md)
+for the scope of the proof. The exclusive loops have runtime tests.
 
 ### Repeated release builds
 

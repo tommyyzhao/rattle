@@ -78,7 +78,7 @@ mod _ (s : Machine) where
   pub inverts : flags (sequence toggle s) ≡ flags (execute cfinv s)
   inverts = (inversion s.registers.n s.registers.z s.registers.c s.registers.v).0
 
-  restored : flags (round_trip s) ≡ flags s
+  pub restored : flags (round_trip s) ≡ flags s
   restored = (inversion s.registers.n s.registers.z s.registers.c s.registers.v).1
 
   abbrev read : Machine

@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: Apache-2.0
+// X29 is reserved. Keep the NZCV copy in it across both field operations.
+// A low input bit can be inserted directly. BFXIL otherwise copies the
+// chosen source bit to the unused low bit of the NZCV copy first.
+impl Words {
+    pub fn linux_flag(&mut self, source: u32, bit: u32, flag: u32) {
+        if source == 29 || bit >= 64 || flag > 1 {
+            self.is_bad = true;
+            return;
+        }
+        self.put(0xD53B_421D);
+        if bit != 0 {
+            self.field(0x3300_0000, Size::S64, 29, source, bit, bit);
+        }
+        self.field(0x3300_0000, Size::S64, 29, if bit == 0 { source } else { 29 }, 36 - flag, 0);
+        self.put(0xD51B_421D);
+    }
+}

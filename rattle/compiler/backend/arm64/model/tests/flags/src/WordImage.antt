@@ -4,7 +4,7 @@ from Prim.Native.Nat use ℕ
 from std.List use List, [], ◌∷◌
 
 abbrev pub difference_pc : ℕ
-difference_pc = 0x4AD10
+difference_pc = 0x20640
 
 abbrev pub difference : List ℕ
 difference = [
@@ -12,7 +12,7 @@ difference = [
 ]
 
 abbrev pub product_pc : ℕ
-product_pc = 0x4AD30
+product_pc = 0x20660
 
 abbrev pub product : List ℕ
 product = [
@@ -20,7 +20,7 @@ product = [
 ]
 
 abbrev pub larger_pc : ℕ
-larger_pc = 0x4AD50
+larger_pc = 0x20680
 
 abbrev pub larger : List ℕ
 larger = [

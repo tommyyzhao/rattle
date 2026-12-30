@@ -4,7 +4,7 @@ from Prim.Native.Nat use ℕ
 from std.List use List, [], ◌∷◌
 
 abbrev pub caller_pc : ℕ
-caller_pc = 0x4ACA0
+caller_pc = 0x205D0
 
 abbrev pub caller : List ℕ
 caller = [

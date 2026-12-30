@@ -121,7 +121,7 @@ Run `compile-native.sh --release` with an optimizer kit on
 Linux port directory. The extractor checks the ELF layout, function
 address, length and every word against [ReleaseImage.antt](src/ReleaseImage.antt).
 There is no separate library function on this path. The inlined
-`witness::add_words` at 0x4aca0 is exactly ADD, MOV, LDR and RET.
+`witness::add_words` at 0x205d0 is exactly ADD, MOV, LDR and RET.
 
 In [Linked.antt](src/Linked.antt), `release_equivalent` relates the
 four-step execution to the 71-step reference under the same ABI setup.
@@ -145,3 +145,24 @@ Subtraction and multiplication wrap modulo 2^64. CMP followed by CSEL
 selects the greater unsigned operand, including ties. The tests in
 `test-linked.py` change SUB to ADD, multiply the first operand by itself,
 and reverse the selection condition. Each fault must break its own theorem.
+
+## Linux ARMv8.0 optimizer flags
+
+The optimizer can copy any bit of X19 to C, X22 bit 0 to C, and X21
+bit 31 or 63 to V. Recreate the checked words on Linux ARM64 from
+a staged `--optimizer` tree and a native kit. Run from this directory.
+
+```sh
+python3 ../../../../../../../port-macos/linux-arm64/emit-flags.py "$KIT" "$STAGED" > fresh.txt
+cmp fresh.txt optimizer-flags.txt
+python3 test-flags.py "$ANTT" fresh.txt
+```
+
+Without a second argument the test uses the committed encoder output.
+It creates 67 declarations in a temporary copy of this project. Each
+proof fetches the actual words, compares all four flags to RMIF with a
+fixed rotation and mask, and checks PC, SP, memory, vectors and every
+general register except X29. The checker must also reject an altered
+BFXIL that takes bit 2 instead of bit 1. X19 is already complemented
+by the time the replacement runs. This test covers the replacements
+themselves, assuming reserved X29 and the model's instruction semantics.

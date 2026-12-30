@@ -4,6 +4,7 @@
 import hashlib
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -111,5 +112,49 @@ def main(directory, kit, tmp, name, passes, *mir):
         os.replace(built, obj)
 
 
+def native(directory, kit, tmp, name, *mir):
+    # Only the optimizer is cached. The compiler always resolves the sources
+    # to MIR first, then rechecks the resulting object at link time.
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    frontend = os.path.join(kit, "front")
+    flags = ["object", "--target", "aarch64-linux", "--library-crates",
+             "core,os,access,heap,global,alloc,std", "--crate-name", name, "-O3", "--whole-program"]
+    stamp = hashlib.sha256(repr(flags).encode()).hexdigest()
+    entry = os.path.join(directory, stamp + ".native")
+    target = os.path.join(tmp, "app.object")
+    inputs = [frontend, *mir]
+    key = fingerprint([__file__, *inputs], [], flags)
+    with tempfile.TemporaryDirectory(dir=tmp) as work:
+        payload = os.path.join(work, "cached")
+        if restore(entry, payload, key):
+            with open(payload, "rb") as f:
+                size, = struct.unpack("<Q", f.read(8))
+                sys.stderr.buffer.write(f.read(size))
+                with open(target, "wb") as obj:
+                    shutil.copyfileobj(f, obj)
+            return
+        # Compile immutable local copies. A dependency could otherwise
+        # change between lookup and use, then revert before publication.
+        tool = shutil.copy(frontend, os.path.join(work, "front"))
+        copies = [shutil.copyfile(src, os.path.join(work, f"{i}.rtb"))
+                  for i, src in enumerate(mir)]
+        if key != fingerprint([__file__, tool, *copies], [], flags):
+            sys.exit("compiler inputs changed during snapshot, retry")
+        result = subprocess.run([tool, *flags, "--output", target, *copies], stderr=subprocess.PIPE)
+        sys.stderr.buffer.write(result.stderr)
+        if result.returncode:
+            sys.exit(result.returncode if result.returncode > 0 else 1)
+        if key != fingerprint([__file__, *inputs], [], flags):
+            sys.exit("compiler inputs changed during optimization, retry")
+        with open(payload, "wb") as f, open(target, "rb") as obj:
+            f.write(struct.pack("<Q", len(result.stderr)))
+            f.write(result.stderr)
+            shutil.copyfileobj(obj, f)
+        publish(entry, payload, key)
+
+
 if __name__ == "__main__":
-    main(*sys.argv[1:])
+    if sys.argv[1:2] == ["--native"]:
+        native(*sys.argv[2:])
+    else:
+        main(*sys.argv[1:])

@@ -7,7 +7,7 @@ import resource
 import subprocess
 import time
 
-from bootstrap import build_crates, LIBRARY, HERE, TREE, run
+from bootstrap import build_crates, crates, LIBRARY, HERE, TREE, run
 
 
 def link(compiler, name, binary, inputs):
@@ -26,6 +26,20 @@ def application(compiler, folder, source, binary):
     link(compiler, name, binary, [folder / f"{n}.object" for n in LIBRARY.split(",")] + [obj])
 
 
+def library_bodies(compiler, stage):
+    # The joint object step already produced all library interfaces. Use
+    # the same compiler and those exact files for the release inputs.
+    mir = stage / "mir"
+    mir.mkdir()
+    manifest = crates()
+    for name in LIBRARY.split(","):
+        root, deps = manifest[name]
+        args = ["--target", "aarch64-linux", "--library-crates", LIBRARY, "--crate-name", name]
+        for dep in deps:
+            args.extend(["--interface", stage / f"{dep}.rti", "--codegen-interface", stage / f"{dep}.rtc"])
+        run(compiler, "bodies", *args, "--output", mir / f"{name}.rtb", root, cwd=TREE)
+
+
 def rebuild(seed, out, count, smoke, split):
     roots = out / "roots"
     roots.mkdir(parents=True)
@@ -37,15 +51,21 @@ def rebuild(seed, out, count, smoke, split):
         if not smoke:
             link(seed, "front", stage / "front", objects)
         print(f"linked {len(objects)} objects in {time.monotonic()-start:.1f}s", flush=True)
+        optimized = not smoke and "objects" in crates()["front"][1]
+        if optimized:
+            library_bodies(seed, stage)
         if not smoke:
             seed = stage / "front"
         application(seed, stage, HERE / "system.rt", stage / "system")
         application(seed, stage, HERE / "atomics.rt", stage / "atomics")
         if i > 1:
             previous = out / f"stage{i-1}"
-            for pattern in ("*.rti", "*.rtc", "*.object", "front", "system", "atomics"):
-                names = sorted(f.name for f in stage.glob(pattern))
-                if not names or names != sorted(f.name for f in previous.glob(pattern)):
+            patterns = ["*.rti", "*.rtc", "*.object", "front", "system", "atomics"]
+            if optimized:
+                patterns.append("mir/*.rtb")
+            for pattern in patterns:
+                names = sorted(f.relative_to(stage) for f in stage.glob(pattern))
+                if not names or names != sorted(f.relative_to(previous) for f in previous.glob(pattern)):
                     raise ValueError(f"file sets differ for {pattern}")
                 for name in names:
                     run("cmp", previous / name, stage / name)

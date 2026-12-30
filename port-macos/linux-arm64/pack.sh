@@ -15,6 +15,12 @@ if "$native"; then
     cp "$kit"/{front,core.rti,core.rtc,std.rti,std.rtc} "$out"
     cp "$kit"/{core,os,access,heap,global,alloc,std}.object "$out"
     cp "$root"/port-macos/linux-arm64/{compile-native.sh,NATIVE.md,witness.rt} "$out"
+    if [[ -d $kit/mir ]]; then
+        cp "$root/port-macos/linux-arm64/object-cache.py" "$out"
+        mkdir "$out/mir"
+        cp "$kit"/mir/{core,os,access,heap,global,alloc,std}.rtb "$out/mir"
+        chmod 644 "$out"/mir/*.rtb
+    fi
     chmod 755 "$out"/{front,compile-native.sh}
     chmod 644 "$out"/*.{object,rti,rtc}
 else

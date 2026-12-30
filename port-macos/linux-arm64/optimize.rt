@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: Apache-2.0
+// As in the compiler's object step, bind dependencies to per-crate output.
+// Whole-program builds check every input version before combining the MIR.
+#[unconfined]
+fn optimized(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String> {
+    use cli::header::Kind;
+    use mir_library::Bodies;
+    let Some((first, others)) = arguments.inputs.as_slice().split_first() else {
+        return Err(String::from("error: missing bodies"));
+    };
+    if arguments.codegen_output.is_some() || arguments.profile.is_some() {
+        return Err(String::from("error: expected -O3 bodies without a profile"));
+    }
+    let limits = arguments.limits;
+    let (mut versions, own) = disk::read_with_limits::<Bodies>(first, Kind::Bodies, limits)?;
+    if !own.functions().iter().all(|it| it.source.is_some()) {
+        return Err(String::from("error: partial input bodies"));
+    }
+    let mut crates = vec![own];
+    let mut other_versions = Vec::new();
+    for path in others {
+        let (read, bodies) = disk::read_with_limits::<Bodies>(path, Kind::Bodies, limits)?;
+        if !bodies.functions().iter().all(|it| it.source.is_some()) {
+            return Err(format!("error: incomplete bodies in {path}"));
+        }
+        other_versions.push(read);
+        crates.push(bodies);
+    }
+    let scope = if arguments.is_whole_program {
+        let mut all = vec![versions];
+        all.append(&mut other_versions);
+        steps::check_versions(&all)?;
+        versions = link_versions::Versions::none();
+        let mut roots = vec![base::ItemId::root(arguments.crate_name).child("main")];
+        for bodies in &crates {
+            driver::add_crossings(bodies.functions(), bodies.declarations(), &mut roots);
+        }
+        let program = Bodies::program(crates, roots)
+            .map_err(|name| format!("error: duplicate item {}", name.as_str()))?;
+        crates = vec![program];
+        backend::Scope::WholeProgram
+    } else {
+        for read in &other_versions {
+            versions.add_dependency(read);
+        }
+        backend::Scope::EachCrate
+    };
+    let mut workers = o3_worker::Worker::several_for(1, false);
+    if workers.is_empty() {
+        return Err(String::from("error: cannot reserve optimizer tables"));
+    }
+    let config = backend::Config::o3(scope);
+    let compiled = objects::compile(arguments.crate_name, &crates, config, limits, &mut workers, pool)
+        .map_err(|error| cli::messages::build_error(&error, "main"))?;
+    if !compiled.fallbacks.is_empty() || !compiled.retries.is_empty() {
+        let message = format!("{} fallbacks and {} retries", compiled.fallbacks.len(), compiled.retries.len());
+        if arguments.refuses_fallback {
+            return Err(format!("error: {message}"));
+        }
+        disk::note(&message)?;
+    }
+    let result = disk::write_object(arguments.output, versions, limits, &compiled.object, pool);
+    std::mem::forget((crates, workers, compiled));
+    result
+}

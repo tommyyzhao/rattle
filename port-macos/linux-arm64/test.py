@@ -26,11 +26,12 @@ def elf(path):
 
 
 def check(kit, refs, work, options):
+    timeout = 900 if options == ["--native", "--release"] else 120
     print("page size", os.sysconf("SC_PAGE_SIZE"), flush=True)
-    if options == ["--native"]:
+    if options in (["--native"], ["--native", "--release"]):
         from native_elf import verify
         verify(kit / "front")
-        compiler = [kit / "compile-native.sh"]
+        compiler = [kit / "compile-native.sh", *options[1:]]
     else:
         elf(kit / "frontend")
         compiler = [kit / "compile.sh", *options]
@@ -39,7 +40,7 @@ def check(kit, refs, work, options):
         source = root / ("guard.rt" if name == "rate" else "main.rt")
         app = work / name
         start = time.monotonic()
-        subprocess.run([*compiler, source, app], check=True, timeout=120)
+        subprocess.run([*compiler, source, app], check=True, timeout=timeout)
         print(f"{name} built in {time.monotonic()-start:.3f}s, {app.stat().st_size} bytes", flush=True)
         elf(app)
         if name == "handles":
@@ -61,7 +62,7 @@ def check(kit, refs, work, options):
             suite["check"](work, data + more, answers + expected, binaries=binaries)
 
     system = work / "system"
-    subprocess.run([*compiler, PORT / "linux-arm64/system.rt", system], check=True, timeout=120)
+    subprocess.run([*compiler, PORT / "linux-arm64/system.rt", system], check=True, timeout=timeout)
     elf(system)
     source = work / "data file"
     source.write_bytes(b"payload")
@@ -82,7 +83,7 @@ def check(kit, refs, work, options):
 
     # Refuse an unsupported host call before publishing a binary.
     bad.write_text('#![dialect(Rust)]\nfn main() { std::fs::create_dir("sample").unwrap(); }\n')
-    result = subprocess.run([*compiler, bad, app], capture_output=True, timeout=30)
+    result = subprocess.run([*compiler, bad, app], capture_output=True, timeout=timeout)
     if result.returncode != 1 or b"no system call mkdir" not in result.stderr or app.read_bytes() != old:
         raise ValueError(f"unexpected unsupported-call result: {result!r}")
     print("unsupported host call rejected before linking")

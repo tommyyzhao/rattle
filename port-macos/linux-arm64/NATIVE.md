@@ -4,8 +4,8 @@ The experimental compiler implements interface, bodies, baseline object and
 unproved link steps. Its assembler, ELF linker and application runtime are
 built from Rattle sources. It supports little-endian Linux AArch64 with
 4 KiB or 16 KiB pages. The entry stub exits with status 126 on other page
-sizes. Use trusted inputs. Hosted images, Windows, the optimizing O3
-generator and the full proof CLI are outside this port.
+sizes. Use trusted inputs. Hosted images, Windows and the full proof CLI are outside this port.
+The optional optimizer is experimental and uses a separate kit.
 
 ## Use a binary kit
 
@@ -74,6 +74,47 @@ retains the four-word constant sequence and the indirect transfer
 templates. For that experiment add `--reference` to `native-layer.py`
 and use distinct directories for every subsequent step.
 
+## Optional optimizing compiler
+
+Keep the same baseline seed. On the seed Mac, stage a second tree with
+`python3 port-macos/linux-arm64/native-layer.py --optimizer ../linux-opt`.
+Transfer this staged source tree with the original `linux-seed` instead
+of the baseline tree. The same Linux bootstrap and packaging commands
+produce a larger compiler with the optimization passes and a `mir`
+directory containing the seven standard library crates' bodies.
+
+```sh
+l=port-macos/linux-arm64
+rattle-linux/compile-native.sh --release "$l/witness.rt" witness
+python3 "$l/witness.py" --release witness
+python3 "$l/test.py" rattle-linux /path/to/rust-references --native --release
+```
+
+This path checks the versions of all input bodies, joins the program
+reachable from main and foreign crossings, and runs the O3 object step
+before linking one object. Each compilation runs in a fresh process
+with one optimizer worker. The optimizer reserves several GiB of
+virtual address space for sparse tables. Pages become resident as they
+are used. The driver prints counts of retries and fallbacks. A function
+can fall back to baseline code, including when a required instruction
+would otherwise use LSE or RMIF. The allocator reserves X28 for the
+syscall adapter. The portable carry sequence uses X29 as scratch.
+
+### Repeated release builds
+
+Set `RATTLE_OBJECT_CACHE` to a private, trusted directory to reuse the
+optimized object when the compiler, options and every MIR input match.
+This option requires Python 3.9+. It runs source checks and the linker
+every time. A hit skips whole-program optimization and replays its notes.
+A miss copies the compiler and MIR into a temporary directory for the
+duration of the build. Each crate name has one cached release entry.
+
+```sh
+RATTLE_OBJECT_CACHE="$HOME/.cache/rattle-native" \
+    rattle-linux/compile-native.sh --release hello.rt hello
+python3 "$l/test-native-cache.py" rattle-linux
+```
+
 ## Package and test
 
 In a complete checkout with the matching notices, use the stage directory
@@ -126,6 +167,7 @@ relative relocation type and recognized instruction patterns. Its pattern
 counts are diagnostics. A literal can look like code, and an opcode
 change can hide a site. `test-native-elf.py` includes nine corruption
 controls. The linked witness additionally matches every word of two
-specific function symbols to proof inputs. There is no general proof of
+specific function symbols to proof inputs. The O3 check matches the single
+remaining function after inlining. There is no general proof of
 source elaboration, pass selection, code layout, the syscall adapter,
 concurrent execution, ELF loading or the entire compiler executable.

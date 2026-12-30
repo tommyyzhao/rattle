@@ -37,7 +37,50 @@ impl<Target: Copy> Relocation<Target> {
             "jump.linux_apply(&mut bytes, 0,")
 
 
-def stage(dest, reference):
+def optimizer(dest, manifest):
+    # Opt in only for the larger compiler. The baseline seed can still build it.
+    staged = dest / "port-macos/linux-arm64"
+    replace(staged / "bootstrap.py", '"mir_library", "link_versions"]',
+            '"mir_library", "link_versions", "objects", "backend", "o3_worker", "base", "driver"]')
+    manifest["front"][1].extend(["objects", "backend", "o3_worker", "base", "driver"])
+
+
+def enable_optimizer(backend, arguments, front):
+    over = TREE / "compiler/backend/arm64/over/compiler/backend"
+    for name in ("build/src", "codegen/src", "codegen/optimizing", "codegen/quick", "x86/encode/src", "x86/support/src"):
+        shutil.copytree(over / name, backend / name, dirs_exist_ok=True)
+    # X28 holds the syscall gate across function calls.
+    replace(backend / "codegen/optimizing/x86/target/src/lib.rt",
+            "0x003f_0000_e1ff_0000", "0x003f_0000_f1ff_0000")
+    # X29 is reserved by this register allocator. Reject optional ISA
+    # operations before layout so the optimizer can decline the function.
+    words = backend / "x86/encode/src/words.rt"
+    replace(words, "self.put(0xD500_401F);", """self.put(0xD53B_421D);
+        self.put(0xD263_03BD);
+        self.put(0xD51B_421D);""")
+    replace(words, "        if self.len == ROOM {", """        if word & 0xFFE0_7C10 == 0xBA00_0400 {
+            self.is_bad = true;
+            return;
+        }
+        if self.len == ROOM {""")
+    replace(backend / "x86/encode/src/general.rt", "    let at = w.whole_address(mem);\n    let (log, r)",
+            """    if op != SyncOp::Load {
+        w.is_bad = true;
+        return;
+    }
+    let at = w.whole_address(mem);
+    let (log, r)""")
+    replace(arguments, "!matches!(arguments.level(), Level::Baseline) {\n            return Err(String::from(\"error: native object requires --baseline\"));",
+            "!matches!(arguments.level(), Level::Baseline | Level::O3) {\n            return Err(String::from(\"error: expected --baseline or -O3\"));")
+    replace(front, "        if let Some(path) = arguments.codegen_output {", """        if matches!(arguments.level(), cli::arguments::Level::O3) {
+            return optimized(&arguments, &Pool::new(1));
+        }
+        if let Some(path) = arguments.codegen_output {""")
+    with front.open("a") as output:
+        output.write("\n" + (HERE / "optimize.rt").read_text())
+
+
+def stage(dest, reference, optimize=False):
     dest.mkdir()
     compiler = dest / "rattle/compiler"
     backend = compiler / "backend"
@@ -45,6 +88,8 @@ def stage(dest, reference):
     for name in ("linux-arm64", "seed", "rattle-arm64"):
         shutil.copytree(PORT / name, port / name, ignore=shutil.ignore_patterns("target", "__pycache__"))
     manifest = crates()
+    if optimize:
+        optimizer(dest, manifest)
     needed = set(manifest["front"][1])
     seen = set()
     while needed:
@@ -145,6 +190,8 @@ def stage(dest, reference):
         disk::remove_old_output(arguments.output)?;
         return steps::link(&arguments, &Pool::new(1));
     }""")
+    if optimize:
+        enable_optimizer(backend, arguments, port / "linux-arm64/front.rt")
 
 
 if __name__ == "__main__":
@@ -152,5 +199,6 @@ if __name__ == "__main__":
     parser.add_argument("destination", type=Path)
     parser.add_argument("--reference", action="store_true",
                         help="retain four-word constants and indirect branch templates")
+    parser.add_argument("--optimizer", action="store_true", help="include the experimental O3 generator")
     args = parser.parse_args()
-    stage(args.destination, args.reference)
+    stage(args.destination, args.reference, args.optimizer)

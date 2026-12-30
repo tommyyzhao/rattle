@@ -36,7 +36,8 @@ def inputs(name):
 
 def timed(command, data=None, expected=None, cache=""):
     start = time.monotonic()
-    result = subprocess.run(command, input=data, capture_output=True, timeout=180, check=True,
+    timeout = 900 if "--release" in command and Path(command[0]).name == "compile-native.sh" else 180
+    result = subprocess.run(command, input=data, capture_output=True, timeout=timeout, check=True,
                             env=dict(os.environ, RATTLE_OBJECT_CACHE=str(cache)))
     elapsed = time.monotonic() - start
     if expected is not None and (result.stdout != expected or result.stderr):
@@ -66,43 +67,49 @@ def benchmark(args, name, work):
     hits = []
     if args.native:
         paths["native"] = work / "native"
-        command = [args.kit / "compile-native.sh", src, paths["native"]]
+        command = [args.kit / "compile-native.sh", *(["--release"] if args.release else []), src, paths["native"]]
         builds["native"] = timed(command)
         original = paths["native"].read_bytes()
-        for i in range(2):
-            builds[f"native_repeat_{i+1}"] = timed(command)
-            if paths["native"].read_bytes() != original:
-                raise ValueError("repeat build changed the native executable")
+        if not args.release:
+            for i in range(2):
+                builds[f"native_repeat_{i+1}"] = timed(command)
+                if paths["native"].read_bytes() != original:
+                    raise ValueError("repeat build changed the native executable")
     else:
         paths["quick"] = work / "quick"
         builds["quick"] = timed([args.kit / "compile.sh", src, paths["quick"]])
         paths["release"] = work / "release"
         command = [args.kit / "compile.sh", "--release", src, paths["release"]]
         builds["release"] = timed(command)
+    if not args.native or args.release:
+        target = paths["native" if args.native else "release"]
         cache = work / "cache"
-        original = paths["release"].read_bytes()
+        original = target.read_bytes()
         builds["miss"] = timed(command, cache=cache)
-        if paths["release"].read_bytes() != original:
+        if target.read_bytes() != original:
             raise ValueError("cache miss changed the executable")
         for i in range(5):
             hits.append(timed(command, cache=cache))
-            if paths["release"].read_bytes() != original:
+            if target.read_bytes() != original:
                 raise ValueError("cache hit changed the executable")
     samples = {k: [] for k in paths}
     for i in range(6):
         for mode in list(paths)[::1 if i % 2 == 0 else -1]:
             samples[mode].append(timed([paths[mode]], data, expected))
-    print(json.dumps(dict(name=name, build_ms=builds, hits_ms=hits, runs_ms=samples,
+    print(json.dumps(dict(name=name, native_release=args.release, build_ms=builds, hits_ms=hits, runs_ms=samples,
                           medians_ms={k: statistics.median(v) for k, v in samples.items()})), flush=True)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("kit", type=Path)
-    parser.add_argument("--native", action="store_true", help="measure the freestanding compiler without a cache")
+    parser.add_argument("--native", action="store_true", help="measure the freestanding compiler")
     parser.add_argument("--previous", type=Path, help="linked kit to compare against")
     parser.add_argument("--refs", type=Path, help="use prebuilt Rust references and skip timing rustc")
+    parser.add_argument("--release", action="store_true", help="measure whole-program optimization on the native kit")
     args = parser.parse_args()
+    if args.release and not args.native:
+        parser.error("--release requires --native")
     for name in ("rate", "term", "budget"):
         with tempfile.TemporaryDirectory(dir=".") as directory:
             benchmark(args, name, Path(directory).resolve())

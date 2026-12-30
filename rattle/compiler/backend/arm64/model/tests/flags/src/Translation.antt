@@ -15,12 +15,14 @@ from std.Path use ◌≡◌
 
 pub data Expr : Type 0 where
   first second : Expr
+  literal : ℕ → Expr
   plus minus times : Expr → Expr → Expr
   choose : Expr → Expr → Expr → Expr → Expr
 
 unfoldable pub value : ℕ → ℕ → Expr → ℕ
 value a b first = a
 value a b second = b
+value a b (literal n) = n % 2 ^ 64
 value a b (plus x y) = (value a b x + value a b y) % 2 ^ 64
 value a b (minus x y) = (value a b x + 2 ^ 64 - value a b y) % 2 ^ 64
 value a b (times x y) = (value a b x * value a b y) % 2 ^ 64

@@ -18,7 +18,7 @@ def pack(checker, archive, source=False):
     files.extend(MODEL / p for p in ("antt-project.json", "src"))
     files.extend(FLAGS / p for p in ("antt-project.json", "src", "README.md", "test-flags.py",
                                      "test-linked.py", "optimizer-flags.txt"))
-    files.extend(PORT / p for p in ("NATIVE.md", "verified.py", "test-verified.py", "affine.rt",
+    files.extend(PORT / p for p in ("NATIVE.md", "verified.py", "test-verified.py", "affine.rt", "offset.rt",
                                     "replay.py", "test-replay.py", "validate-leaves.py", "compile-leaves.sh", "test-leaves.py",
                                     "exit-image.py", "write_image.py", "test-exit-image.py", "native_elf.py", "wordmath.rt", "witness.rt", "chains.rt", "witness.py"))
     for path in (ROOT / "antt/third_party").rglob("*"):

@@ -24,16 +24,37 @@ ARGS = {"a": "first", "b": "second"}
 OPS = {"add": "plus", "sub": "minus", "mul": "times"}
 
 
+# Decimal literals only. Bound the token length before conversion, then
+# check the exact u64 limit. No source spelling is passed through to AnTT.
+OPERAND = r"(?:[ab]|0|[1-9][0-9]{0,19})"
+
+
+def operand(token):
+    if token in ARGS:
+        return ARGS[token]
+    if not re.fullmatch(OPERAND, token) or int(token) >= 1 << 64:
+        raise ValueError("expected an unsigned 64-bit decimal operand")
+    return f"(literal {int(token)})"
+
+
+def with_literals(header, expressions):
+    # Keep existing proof bundles byte-replayable.
+    if any("(literal " in term for term in expressions):
+        return header.replace("times, choose", "times, choose, literal")
+    return header
+
+
 def expression(body):
     select = re.fullmatch(r"if\s+([ab])\s*<\s*([ab])\s*\{\s*([ab])\s*\}\s*else\s*\{\s*([ab])\s*\}", body)
     if select:
         return "(choose " + " ".join(ARGS[x] for x in select.groups()) + ")"
-    chain = re.fullmatch(r"([ab])(?:\s*\.\s*wrapping_(?:add|sub|mul)\s*\(\s*[ab]\s*\)){0,16}", body)
+    operation = rf"wrapping_(add|sub|mul)\s*\(\s*({OPERAND})\s*\)"
+    chain = re.fullmatch(rf"([ab])(?:\s*\.\s*{operation}){{0,16}}", body)
     if not chain:
         raise ValueError(f"unsupported expression: {body!r}")
     term = ARGS[chain[1]]
-    for op, arg in re.findall(r"wrapping_(add|sub|mul)\s*\(\s*([ab])\s*\)", body):
-        term = f"({OPS[op]} {term} {ARGS[arg]})"
+    for op, arg in re.findall(operation, body):
+        term = f"({OPS[op]} {term} {operand(arg)})"
     return term
 
 
@@ -100,7 +121,7 @@ from std.Path use refl, ◌≡◌
 def generate(crate, source, elf):
     wanted = {f"{crate}::{name}".encode(): expr for name, expr in functions(source.decode()).items()}
     targets = symbols(elf, wanted)
-    module = HEADER + f"\n-- Source SHA256 {sha256(source).hexdigest()}\n-- ELF SHA256 {sha256(elf).hexdigest()}\n"
+    module = with_literals(HEADER, wanted.values()) + f"\n-- Source SHA256 {sha256(source).hexdigest()}\n-- ELF SHA256 {sha256(elf).hexdigest()}\n"
     for index, (name, expr) in enumerate(wanted.items()):
         pc, code = targets[name]
         sequence = ", ".join(f"0x{x:08X}" for x in code)

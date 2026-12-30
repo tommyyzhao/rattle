@@ -21,6 +21,29 @@ def reject(operation, diagnostic):
         raise ValueError(f"missing rejection: {diagnostic}")
 
 
+def test_offset(checker, kit, work):
+    source = (HERE / "offset.rt").read_bytes()
+    for token in (b"048", b"0x30", b"-48", b"1_000", b"18446744073709551616"):
+        reject(lambda: prepare(source.replace(b"sub(48)", b"sub(" + token + b")")),
+               "unsigned 64-bit" if token.startswith(b"1844") else "unsupported expression")
+    reject(lambda: prepare(source.replace(b"- 48)", b"- 18446744073709551616)")),
+           "unsigned 64-bit")
+    prepare(source.replace(b"48", b"18446744073709551615"))
+    out = work / "offset"
+    if build(checker, kit, source, out) != verify(checker, source, out):
+        raise ValueError("offset digest mismatch")
+    mask = (1 << 64) - 1
+    for a, b in ((0, 0), (0, 47), (47, 1), (mask, 49), (mask, mask)):
+        actual = subprocess.check_output([out / "program"], input=struct.pack("<QQ", a, b), timeout=5)
+        if actual != struct.pack("<Q", (a + b - 48) & mask):
+            raise ValueError((a, b, actual))
+    bad = work / "wrong-offset"
+    reject(lambda: build(checker, kit, source.replace(b"- 48)", b"- 47)"), bad), "stdout_offset`")
+    if bad.exists():
+        raise ValueError("published an executable for an incorrect constant")
+    print("decimal bounds, wraparound, replay and altered constant checked", flush=True)
+
+
 def test(checker, kit, work):
     expected = (HERE / "affine.rt").read_bytes()
     out = work / "bundle"
@@ -68,3 +91,4 @@ if __name__ == "__main__":
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         test(args.checker.resolve(), args.kit.resolve(), Path(tmp))
+        test_offset(args.checker.resolve(), args.kit.resolve(), Path(tmp))

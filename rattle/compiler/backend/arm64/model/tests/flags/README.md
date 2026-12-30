@@ -31,6 +31,17 @@ ordered pairs. For example, both 0 + 0 and 0 − 0 must leave NZCV equal
 to 0110 after the full sequence. Leaving out `CFINV` gives 0100 for
 the addition.
 
+## Signed 32-bit immediates
+
+[Immediate.antt](src/Immediate.antt) checks the two instruction sequences
+observed in the rate parser. `SUB W9, W9, #48` and the pair
+`MOVN W19, #47`, `ADD W9, W9, W19` give the same zero-extended
+32-bit result for every input. The proof checks the three encodings,
+flags, memory, stack pointer, vectors and register preservation. The
+long sequence advances twice as far and overwrites X19. Its use requires
+that register to be spare. The theorem covers execution of these specific
+words. It does not prove register allocation or the surrounding branches.
+
 ## ARMv8 compatibility sequences
 
 [Portable.antt](src/Portable.antt) checks the exact replacement words

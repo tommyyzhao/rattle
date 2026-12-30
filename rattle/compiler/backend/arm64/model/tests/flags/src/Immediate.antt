@@ -1,0 +1,53 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The two instruction sequences observed in the Linux rate parser.
+-- Each computes the same zero-extended W9 result. The long path also
+-- clobbers X19, which must be spare, and has a different continuation.
+from Arm64.Decode use decode, decode_more, richer
+from Arm64.Execute use Machine, execute
+from Arm64.Richer use decode_richer, lsl, move_wide, movn, sum, sum_constant
+from Arm64.State use reg
+from IntegerFlags.Portable use flags
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌^◌
+from native.Bool use eqb
+from std.Bool use false, true
+from std.Option use some
+from std.Path use refl, ◌≡◌
+
+pub short_word : decode 0x5100C129 ≡ some (richer (sum_constant false true false 48 9 9))
+unfolding decode decode_more decode_richer
+short_word = refl
+
+pub materialize : decode 0x128005F3 ≡ some (richer (move_wide false movn 47 0 19))
+unfolding decode decode_more decode_richer
+materialize = refl
+
+pub plus_word : decode 0x0B130129 ≡ some (richer (sum false false false lsl 0 9 9 19))
+unfolding decode decode_more decode_richer
+plus_word = refl
+
+mod _ (s : Machine) where
+  abbrev direct : Machine
+  direct = execute (richer (sum_constant false true false 48 9 9)) s
+
+  abbrev via : Machine
+  via = execute (richer (sum false false false lsl 0 9 9 19))
+          (execute (richer (move_wide false movn 47 0 19)) s)
+
+  abbrev result : ℕ
+  result = (reg s.registers 9 + 2 ^ 32 - 48) % 2 ^ 32
+
+  abbrev preserves : Machine → ℕ → Type 0
+  preserves m advance =
+    (reg m.registers 9 ≡ result)
+    × (m.bytes ≡ s.bytes)
+    × (m.registers.sp ≡ s.registers.sp)
+    × (m.registers.q ≡ s.registers.q)
+    × (flags m ≡ flags s)
+    × (m.registers.pc ≡ (s.registers.pc + advance) % 2 ^ 64)
+    × ((r : ℕ) → eqb r 9 ≡ false → eqb r 19 ≡ false → m.registers.x r ≡ s.registers.x r)
+
+  pub short_effect : preserves direct 4 × (direct.registers.x 19 ≡ s.registers.x 19)
+  short_effect = ((omega, refl, refl, refl, refl, omega, λ r h _. grind_qf only h), refl)
+
+  pub long_effect : preserves via 8 × (via.registers.x 19 ≡ 2 ^ 32 - 48)
+  long_effect = ((omega, refl, refl, refl, refl, omega, λ r h k. grind_qf only (h, k)), refl)

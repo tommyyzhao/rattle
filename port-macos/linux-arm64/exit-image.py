@@ -84,9 +84,14 @@ def contracts(source):
             raise ValueError("function and contract disagree")
         clauses = re.findall(r"ensures\s+[a-z]+\s*\{([^{}]*)\}", decl[0])
         normalized = tuple(" ".join(c.split()) for c in clauses)
+        arg = V["OPERAND"]
+        binary = rf"[+*] {arg}(?: \+ {arg})?"
+        subtract = rf"(?:[+] {arg} )?[+] 2 \^ 64 - {arg}"
         if len(normalized) == 1 and re.fullmatch(
-                r"result ≡ (?:[ab]|\([ab] (?:[+*] [ab](?: \+ [ab])?|[+] 2 \^ 64 - [ab])\) % 2 \^ 64)",
+                rf"result ≡ (?:[ab]|\([ab] (?:{binary}|{subtract})\) % 2 \^ 64)",
                 normalized[0]):
+            for token in re.findall(r"[0-9]+", normalized[0]):
+                V["operand"](token)
             conditions[name] = (normalized[0], "grind_qf")
         elif normalized in (("a ≤ b → result ≡ a", "b ≤ a → result ≡ b"),
                             ("b ≤ a → result ≡ a", "a ≤ b → result ≡ b")):
@@ -223,7 +228,7 @@ def generate(stem, raw, program, postconditions=False, compose=False, stdout=Fal
         imports = READ_IMPORTS + write_image.IMPORTS
         if call_leaf:
             imports += write_image.CALL_IMPORTS
-    module = imports + f"\n-- Source SHA256 {sha256(raw).hexdigest()}\n-- Linked SHA256 {sha256(program).hexdigest()}\n"
+    module = V["with_literals"](imports, terms.values()) + f"\n-- Source SHA256 {sha256(raw).hexdigest()}\n-- Linked SHA256 {sha256(program).hexdigest()}\n"
     images = {}
     for key, label in wanted.items():
         data = image(symbols[key][1], stdout, call_leaf)

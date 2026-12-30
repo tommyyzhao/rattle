@@ -361,9 +361,18 @@ The result is 60. To supply your own function, use one public
 `#[inline(never)]` function with two `u64` arguments named `a` and `b`
 and a `u64` result. Use the modular arithmetic or min/max contracts
 shown in the examples. The expression can chain up to 16 wrapping
-additions, subtractions or multiplications by either argument, or use
-one unsigned comparison and select between arguments. The checker
-rejects unsupported source, lowering or proof obligations.
+additions, subtractions or multiplications by either argument or a
+decimal `u64` constant. Write constants without a suffix, leading zeros,
+sign or separators. Alternatively, use one unsigned comparison and
+select between arguments. The checker rejects unsupported source,
+lowering or proof obligations.
+
+For example, [offset.rt](offset.rt) subtracts 48 after adding its two
+inputs. Its executable returns 0 for 47 and 1, and wraps to 2^64 − 48
+for 0 and 0. The postcondition can describe a single modular operation,
+a product or sum followed by addition, or a sum followed by subtraction
+using an explicit addition of 2^64. The checker requires a proof that
+the postcondition uniquely determines the result.
 
 The build creates a private driver so the compiler retains the function
 with dynamic inputs. It uses `--strict` for the application. The compiler

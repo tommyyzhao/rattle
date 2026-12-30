@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+#[inline(never)]
+pub fn offset(a: u64, b: u64) -> u64
+    ensures value { result ≡ (a + b + 2 ^ 64 - 48) % 2 ^ 64 }
+{
+    a.wrapping_add(b).wrapping_sub(48)
+}

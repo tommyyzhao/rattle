@@ -10,6 +10,7 @@ fn panic(_: &core::panic::PanicInfo) -> ! {
     wasm32::unreachable()
 }
 
+#[link(wasm_import_module = "env")]
 extern "C" {
     fn syscall(n: u64, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) -> u64;
     fn fault(pc: u32, instruction: u32, info: u64);

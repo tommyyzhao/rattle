@@ -114,7 +114,7 @@ def index_cases():
         yield f"2 {expression}", "exhausted"
 
 
-def check(work, lines, expected):
+def check(work, lines, expected, *, binaries=None):
     from replay_checks import builds, check_stream
 
     data = ("\n".join(lines) + "\n").encode()
@@ -123,7 +123,9 @@ def check(work, lines, expected):
     # Only the I/O adapter needs a Rattle-specific attribute and module lookup.
     shutil.copyfile(TERM / "term.rt", work / "term.rs")
     (work / "main.rs").write_text((TERM / "main.rt").read_text().replace("#[unconfined]\n", ""))
-    for binary in builds(work, work / "main.rs", TERM / "main.rt"):
+    if binaries is None:
+        binaries = builds(work, work / "main.rs", TERM / "main.rt")
+    for binary in binaries:
         name = binary.name
         result = subprocess.run([binary], input=data, capture_output=True, timeout=60, check=True)
         if result.stderr:

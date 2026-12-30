@@ -106,14 +106,16 @@ def corpus(generate=histories):
     return bytes(inputs), bytes(answers)
 
 
-def check(folder, data, expected):
+def check(folder, data, expected, *, binaries=None):
     from replay_checks import builds, check_stream
 
     # Only Rattle needs the Drop derive and the unconfined I/O attribute.
     for name, attribute in [("budget", "#[derive(Drop)]"), ("main", "#[unconfined]")]:
         source = (EXAMPLE / (name + ".rt")).read_text()
         (folder / (name + ".rs")).write_text(source.replace(attribute + "\n", ""))
-    for binary in builds(folder, folder / "main.rs", EXAMPLE / "main.rt"):
+    if binaries is None:
+        binaries = builds(folder, folder / "main.rs", EXAMPLE / "main.rt")
+    for binary in binaries:
         label = binary.name
         result = subprocess.run([binary], input=data, capture_output=True, timeout=60, check=True)
         if result.stderr:

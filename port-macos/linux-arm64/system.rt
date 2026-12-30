@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Exercise argv, a path with a space, file metadata, page growth and a join.
+use std::env;
+use std::fs;
+use std::thread;
+
+#[unconfined]
+fn main() {
+    let mut args = env::try_args().unwrap();
+    args.next();
+    let path = args.next().unwrap();
+    let seed: u64 = args.next().unwrap().parse().unwrap();
+    let child = thread::spawn(move || {
+        let mut data = Vec::new();
+        for i in 0..70000u64 {
+            data.push(i ^ seed);
+        }
+        data[69999] + data[0]
+    });
+    let text = fs::read_to_string(&path).unwrap();
+    let bytes = fs::metadata(&path).unwrap().len();
+    println!("{} {} {}", text, bytes, child.join());
+}

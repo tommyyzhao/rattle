@@ -74,7 +74,7 @@ def check_batches(binary):
     print(f"{binary.name}: {i} batch results matched")
 
 
-def check(folder):
+def check(folder, *, binaries=None):
     data = bytearray()
     expected = bytearray()
     for n, d, limit in cases():
@@ -85,7 +85,9 @@ def check(folder):
     digest = hashlib.sha256(expected).hexdigest()
     if len(expected) != 183377 or digest != "22ae3f316c6cac0af18f149ceccc9808eeb3eb9172bdf6ae681341c57f56c554":
         raise ValueError("unexpected reference corpus")
-    for binary in builds(folder, RATE / "reference.rs", RATE / "guard.rt"):
+    if binaries is None:
+        binaries = builds(folder, RATE / "reference.rs", RATE / "guard.rt")
+    for binary in binaries:
         name = binary.name
         actual = subprocess.check_output([binary], input=bytes(data), timeout=60)
         if len(actual) != len(expected):

@@ -6,6 +6,8 @@ A native arm64 Rattle compiler for macOS, whose programs are native arm64 execut
 [ARM64 model and proofs](../rattle/compiler/backend/arm64/README.md)
 cover parts of the native backend. The LLVM path has separate [limits](#limits).
 
+For a Linux ARM64 worker, see the [Linux bootstrap kit](linux-arm64/README.md).
+
 ## LLVM build
 
 ```sh

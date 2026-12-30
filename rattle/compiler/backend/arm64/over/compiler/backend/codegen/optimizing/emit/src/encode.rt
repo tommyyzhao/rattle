@@ -16,11 +16,12 @@ ghost { from native.List use length as vec_len };
 ghost { from std.List use map };
 
 use crate::{flags, fold, frame, fuse};
-use crate::line::Line;
+use crate::line::{Line, Referent};
 use crate::{Declined, is_ok};
 use ids::FnId;
 use image::Image;
 use o3_graph::Graph;
+use x64::Inst;
 use x64_asm::{Code, ITEMS, Item, LABELS};
 use x64_assemble::places::Places;
 
@@ -50,9 +51,27 @@ pub fn encode(
     }
 
     let mut bytes: Vec<u8> = vec![0; (code.nitems + 1) * LONGEST_ITEM];
+    let mut pools: Vec<bool> = Vec::with_capacity(lines.len());
+    for position in 0..lines.len() {
+        let is_pool = matches!(lines[position], Line::AddressOf(_, Referent::Pool))
+            && matches!(
+                code.items[position],
+                Item::Inst {
+                    inst: Inst::LeaRip { .. }
+                }
+            );
+        pools.push(is_pool);
+    }
     image.len = 0;
     let id = FnId { id: 0 };
-    if !is_ok(x64_assemble::assemble(code, id, places, &mut bytes, image)) {
+    if !is_ok(x64_assemble::assemble_with_pools(
+        code,
+        id,
+        places,
+        &pools,
+        &mut bytes,
+        image,
+    )) {
         return Err(Declined::Assemble);
     }
 

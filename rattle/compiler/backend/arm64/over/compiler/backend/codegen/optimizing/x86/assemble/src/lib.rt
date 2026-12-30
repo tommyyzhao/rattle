@@ -72,7 +72,15 @@ fn distance(p: &Places, end: u32, to: Label) -> i64
 }
 
 /// Writes the item at `at`. The places say that it ends at `end`, from the function's start.
-fn item(p: &Places, item: &Item, short: bool, end: u32, bytes: &mut [u8], at: usize) -> Wrote
+fn item(
+    p: &Places,
+    item: &Item,
+    short: bool,
+    pool: bool,
+    end: u32,
+    bytes: &mut [u8],
+    at: usize,
+) -> Wrote
     requires labels_below { Below p.now.nlabels item.now }
     requires fits {
         (p.now.nlabels ≤ LABELS)
@@ -85,7 +93,20 @@ fn item(p: &Places, item: &Item, short: bool, end: u32, bytes: &mut [u8], at: us
     ensures writes { Ended (Writes bytes.new p.now at end item.now) result }
 {
     match item {
-        Item::Inst { inst } => instruction(inst, bytes, at),
+        Item::Inst { inst } => {
+            if pool && !short {
+                match instruction(inst, bytes, at) {
+                    Wrote::Until { end } if end == at + 4 => {
+                        put32(bytes, at + 4, 0);
+                        put32(bytes, at + 8, 0);
+                        Wrote::Until { end: at + 12 }
+                    }
+                    _ => Wrote::Wrong,
+                }
+            } else {
+                instruction(inst, bytes, at)
+            }
+        }
         Item::Here { label } => {
             if distance(p, end, *label) != 0 {
                 return Wrote::Wrong;
@@ -157,7 +178,7 @@ fn wrong_item(k: usize) -> Outcome
 }
 
 /// Writes the items from `start` on. Each must end where the places say. A refusal names the item.
-fn write(code: &Code, p: &Places, start: usize, bytes: &mut [u8]) -> Outcome
+fn write(code: &Code, p: &Places, pools: &[bool], start: usize, bytes: &mut [u8]) -> Outcome
     requires fine_code { Fine code.now × (p.now.nlabels ≡ code.now.nlabels) }
     requires room { (start + p.now.len < 2 ^ 31) × (start + p.now.len + 15 ≤ length bytes.old) }
     ensures { IsOk result → (id : ℕ) → Assembled (piece_of id code.now start p.now) bytes.new }
@@ -167,12 +188,13 @@ fn write(code: &Code, p: &Places, start: usize, bytes: &mut [u8]) -> Outcome
     let mut k = 0;
     while k < code.nitems {
         let size = p.sizes[k];
+        let pool = k < pools.len() && pools[k];
         let end = at + size.len as usize;
         if end > last {
             return wrong_item(k);
         }
         let offset = (end - start) as u32;
-        let wrote = item(p, &code.items[k], size.short, offset, bytes, at);
+        let wrote = item(p, &code.items[k], size.short, pool, offset, bytes, at);
         if !wrote.ended_at(end) {
             return wrong_item(k);
         }
@@ -205,8 +227,29 @@ pub fn assemble(
           × (0 < p.new.len)
     }
 {
+    assemble_with_pools(code, id, p, &[], bytes, image)
+}
+
+#[inline(always)]
+pub fn assemble_with_pools(
+    code: &Code,
+    id: FnId,
+    p: &mut Places,
+    pools: &[bool],
+    bytes: &mut [u8],
+    image: &mut Image,
+) -> Outcome
+    requires { Fine code.now × (id.id < FNS) × (image.old.len < 2 ^ 31) }
+    ensures {
+        IsOk result
+        → Assembled (piece_of id.id code.now (placed_at image.new id.id).at p.new) bytes.new
+          × (image.new.len ≡ (placed_at image.new id.id).at + p.new.len)
+          × (image.new.len ≤ length bytes.new)
+          × (0 < p.new.len)
+    }
+{
     let start = image.next_start();
-    places::search(code, p);
+    places::search_with_pools(code, p, pools);
     let len = p.len as usize;
     if len == 0 {
         return wrong_item(0);
@@ -221,7 +264,7 @@ pub fn assemble(
         frame: code.frame,
     };
     image.place(id, row, FILL, bytes);
-    write(code, p, start, bytes)
+    write(code, p, pools, start, bytes)
 }
 
 /// A branch whose distance has `count` bits, from bit `start` up.

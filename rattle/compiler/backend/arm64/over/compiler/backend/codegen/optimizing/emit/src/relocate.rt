@@ -54,15 +54,37 @@ pub fn relocate(lines: &[Line], encoded: Encoded, pool: &[u64]) -> Result<Code, 
                 if pool.is_empty() {
                     return Err(Declined::Assemble);
                 }
+                let start = if position == 0 {
+                    0
+                } else {
+                    ends[position - 1]
+                };
+                let slot = end - start;
                 // Below 0 where the last instructions take the address.
-                let by = pool_start as i64 - POOL_HEADER as i64 - (end as i64 - 4);
-                if by >= 1 << 20 {
+                let by = pool_start as i64 - POOL_HEADER as i64 - start as i64;
+                if slot == 4 {
+                    if by < -(1 << 20) || by >= 1 << 20 {
+                        return Err(Declined::Assemble);
+                    }
+                    let by = (by & 0x1F_FFFF) as u32;
+                    let at = start as usize;
+                    let word = bytes[at] as u32 % 32 | (by % 4) << 29 | (by >> 2) << 5 | 1 << 28;
+                    bytes[at..at + 4].copy_from_slice(&word.to_le_bytes());
+                } else if slot == 12 {
+                    let Line::AddressOf(dst, _) = line else {
+                        return Err(Declined::Assemble);
+                    };
+                    if by < i32::MIN as i64 || by > i32::MAX as i64 {
+                        return Err(Declined::Assemble);
+                    }
+                    if x64_encode::long_address(dst, by as i32, &mut bytes, start as usize)
+                        != Some(end as usize)
+                    {
+                        return Err(Declined::Assemble);
+                    }
+                } else {
                     return Err(Declined::Assemble);
                 }
-                let by = (by & 0x1F_FFFF) as u32;
-                let at = end as usize - 4;
-                let word = bytes[at] as u32 % 32 | (by % 4) << 29 | (by >> 2) << 5 | 1 << 28;
-                bytes[at..at + 4].copy_from_slice(&word.to_le_bytes());
             }
         }
     }

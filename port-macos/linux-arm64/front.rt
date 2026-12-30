@@ -1,0 +1,43 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+//! Linux bootstrap frontend. Mirrors the bodies step in compiler/cli/rattle,
+//! with one worker and no export, reporting or prover modes.
+#![targets("x86_64-linux")]
+
+use cli::arguments::{Arguments, Step};
+use cli::{disk, exports, render, steps};
+use mir_library::Visible;
+use pool::Pool;
+use std::process::ExitCode;
+
+#[unconfined]
+fn main() -> ExitCode {
+    let Ok(words) = std::env::try_args() else {
+        return cli::finish(Err(String::from("error: expected UTF-8 arguments")));
+    };
+    cli::finish(run(&words.skip(1).collect::<Vec<String>>()))
+}
+
+#[unconfined]
+fn run(words: &[String]) -> Result<(), String> {
+    let arguments = Arguments::parse(words)?;
+    if !matches!(arguments.step, Step::Bodies) || arguments.export_output.is_some()
+        || arguments.body_env_json || arguments.body_files_json {
+        return Err(String::from("error: expected a plain bodies step"));
+    }
+    disk::remove_old_output(arguments.output)?;
+    let pool = Pool::new(1);
+    let (mut session, mut versions) = steps::open_for_linking(&arguments, &pool)?;
+    let outcome = session.bodies_and_interfaces(&pool);
+    steps::check_layouts(&arguments, &session)?;
+    let (bodies, interface, layouts) = match outcome {
+        Ok(all) => all,
+        Err(errors) => return Err(render::errors(&session, &errors)),
+    };
+    steps::add_own_versions(&mut versions, &interface, &layouts);
+    let parts = mir_library::to_parts(&bodies, false);
+    let exported = mir_library::to_parts(&bodies.export(Visible::Generic), false);
+    versions.add_encoded("all bodies", &parts.0);
+    versions.add_encoded("exported bodies", &exported.0);
+    exports::write(arguments.output, versions, arguments.limits, parts)
+}

@@ -39,7 +39,8 @@ impl<'a> Unit<'a> {
         let symbol = self.instances.borrow()[&(id, args.clone())].clone();
         let found: &'a Defined = self.types.program.functions[&id];
         let function = found.function.as_ref().unwrap();
-        let mut flags = String::from("nounwind \"frame-pointer\"=\"non-leaf\" \"target-cpu\"=\"apple-m1\"");
+        let mut flags = String::from("nounwind \"frame-pointer\"=\"non-leaf\"");
+        if !self.linux { flags += r#" "target-cpu"="apple-m1""#; }
         if found.insistent { flags += " alwaysinline" } else if found.inline { flags += " inlinehint" }
         if found.cold { flags += " cold" }
         let table_count = self.table_list.borrow().len();

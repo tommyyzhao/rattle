@@ -27,7 +27,7 @@ fn kind(debug: String) -> String { debug.split(['(', ' ']).next().unwrap().to_st
 
 /// Translates the program whose `main` is in that crate. If `output` is a folder, it is split among files there.
 /// Gives what it couldn't translate, which aborts or fails if it runs, or doesn't link.
-fn ir(crate_name: &str, output: &Path, paths: &[PathBuf]) -> Result<Vec<String>, String> {
+fn ir(crate_name: &str, output: &Path, paths: &[PathBuf], linux: bool) -> Result<Vec<String>, String> {
     let mut crates: Vec<file::Bodies> = Vec::new();
     for path in paths {
         let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -37,13 +37,24 @@ fn ir(crate_name: &str, output: &Path, paths: &[PathBuf]) -> Result<Vec<String>,
     let main = ItemId::root(crate_name).child("main");
     if !program.functions.contains_key(&main) { return Err(format!("the crate {crate_name} has no `main`")); }
     let is_split = output.is_dir();
-    let unit = emit::Unit::new(&program, is_split);
-    let modules = unit.compile(main, if is_split { 8 << 20 } else { usize::MAX });
-    for (index, text) in modules.iter().enumerate() {
-        let path = if is_split { output.join(format!("{index:03}.ll")) } else { output.into() };
-        std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
-    }
-    Ok(unit.problems.borrow().iter().map(|(problem, count)| format!("{count} x {problem}")).collect())
+    let mut unit = emit::Unit::new(&program, is_split, linux);
+    let spool = if is_split {
+        // Unlink immediately so failed and interrupted builds leave no scratch file.
+        let name = output.join(format!(".rattle-ir-{}", std::process::id()));
+        let f = std::fs::OpenOptions::new().create_new(true).read(true).write(true)
+            .open(&name).map_err(|e| format!("{}: {e}", name.display()))?;
+        std::fs::remove_file(&name).map_err(|e| format!("{}: {e}", name.display()))?;
+        Some(f)
+    } else { None };
+    let modules = unit.compile(main, spool).map_err(|e| format!("{}: {e}", output.display()))?;
+    let problems: Vec<_> = unit.problems.take().into_iter()
+        .map(|(problem, count)| format!("{count} x {problem}")).collect();
+    if linux && !problems.is_empty() { return Err(problems.join("\n")); }
+    drop(unit);
+    drop(program);
+    drop(crates);
+    modules.write(output).map_err(|e| format!("{}: {e}", output.display()))?;
+    Ok(problems)
 }
 
 const USAGE: &str = "\
@@ -98,7 +109,7 @@ fn rattlec(args: &[String]) -> Result<i32, String> {
     let mut files: Vec<PathBuf> = LIBRARY.split(',').map(|c| lib.join(format!("{c}.bodies"))).collect();
     files.push(bodies);
     let text = if keeps { PathBuf::from(format!("{}.ll", output.display())) } else { temporary.join("program.ll") };
-    for problem in ir(&name, &text, &files)? { eprintln!("warning: {problem}"); }
+    for problem in ir(&name, &text, &files, false)? { eprintln!("warning: {problem}"); }
     run(std::process::Command::new("clang").args([level, "-Wno-override-module", "-mmacosx-version-min=14.4", "-Wl,-dead_strip", "-o"]).arg(&output).arg(&text).arg(lib.join("runtime.o")))?;
     if !runs { return Ok(0); }
     use std::os::unix::process::ExitStatusExt;
@@ -122,9 +133,13 @@ fn main() {
             Err(message) => { if !message.is_empty() { eprintln!("{}", message.trim_end()); } std::process::exit(1) }
         }
     }
-    if args.get(1).map(String::as_str) == Some("ir") {
+    if matches!(args.get(1).map(String::as_str), Some("ir" | "ir-linux")) {
+        if args.len() < 5 {
+            eprintln!("usage: rattle-arm64 ir|ir-linux CRATE OUTPUT FILE.rtb...");
+            std::process::exit(2);
+        }
         let files: Vec<PathBuf> = args[4..].iter().map(PathBuf::from).collect();
-        match ir(&args[2], Path::new(&args[3]), &files) {
+        match ir(&args[2], Path::new(&args[3]), &files, args[1] == "ir-linux") {
             Ok(problems) => return problems.iter().for_each(|p| eprintln!("{p}")),
             Err(message) => { eprintln!("{message}"); std::process::exit(1) }
         }

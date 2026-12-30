@@ -11,6 +11,9 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
 use std::rc::Rc;
+use std::fs::File;
+use std::io::{self, Read, Seek, Write as IoWrite};
+use std::path::Path;
 
 /// How a type's values are held.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -53,6 +56,7 @@ pub struct Unit<'a> {
     locals: RefCell<BTreeSet<ItemId>>,
     leaves: RefCell<HashMap<C, Option<Rc<Vec<(u64, String)>>>>>,
     pub problems: RefCell<BTreeMap<String, usize>>,
+    linux: bool,
     supported_calls: HashSet<&'static str>,
     /// How another module would declare each symbol.
     declared: RefCell<HashMap<String, String>>,
@@ -103,14 +107,14 @@ fn symbols_in(text: &str) -> HashSet<&str> {
     }
     found
 }
-fn defined_in(text: &str) -> Vec<String> {
-    let mut all = Vec::new();
+fn defined_in(text: &str) -> HashSet<&str> {
+    let mut all = HashSet::new();
     for line in text.lines() {
         let is_definition = line.starts_with("define ") || line.starts_with('@');
         if !is_definition { continue; }
         let rest = &line[line.find('@').unwrap()..];
         let end = if rest[1..].starts_with('"') { 2 + rest[2..].find('"').unwrap() + 1 } else { rest.find(['(', ' ']).unwrap() };
-        all.push(rest[..end].to_string());
+        all.insert(&rest[..end]);
     }
     all
 }
@@ -150,14 +154,15 @@ fn offset(symbol: &str, by: u64) -> String {
 }
 
 impl<'a> Unit<'a> {
-    pub fn new(program: &'a Program<'a>, is_split: bool) -> Self {
+    pub fn new(program: &'a Program<'a>, is_split: bool, linux: bool) -> Self {
         Unit {
             declared: RefCell::default(), openers: RefCell::default(), linkage: if is_split { "hidden" } else { "internal" },
             types: Types::new(program), instances: RefCell::default(), pending: RefCell::default(), layouts: RefCell::default(),
             intrinsics: RefCell::default(), tables: RefCell::default(), table_list: RefCell::default(), used_methods: RefCell::default(),
             used_parts: RefCell::default(), statics: RefCell::default(), static_list: RefCell::default(), locals: RefCell::default(),
             leaves: RefCell::default(), problems: RefCell::default(),
-            supported_calls: (if std::env::var_os("RATTLE_MACOS_CALLS").is_some() { MACOS_CALLS } else { RUNTIME })
+            linux,
+            supported_calls: (if linux { include_str!("../../linux-arm64/runtime.c") } else if std::env::var_os("RATTLE_MACOS_CALLS").is_some() { MACOS_CALLS } else { RUNTIME })
                 .split("CALL(").skip(1).filter_map(|s| s.split([',', ')']).next()).collect(),
         }
     }
@@ -165,16 +170,25 @@ impl<'a> Unit<'a> {
     pub fn problem(&self, what: String) { *self.problems.borrow_mut().entry(what).or_default() += 1; }
 
     /// The whole program, from this function on, in modules of about this many bytes. The first has the data.
-    pub fn compile(&self, main: ItemId, most: usize) -> Vec<String> {
+    pub fn compile(&mut self, main: ItemId, mut spool: Option<File>) -> io::Result<Modules> {
+        let mut lengths = Vec::new();
         let mut data = String::new();
         let main = self.function(main, Vec::new());
-        let mut functions = vec![format!("define i8 @rattle_main() nounwind {{\n  %r = call i8 {main}()\n  ret i8 %r\n}}\n\n")];
+        let mut functions = format!("define i8 @rattle_main() nounwind {{\n  %r = call i8 {main}()\n  ret i8 %r\n}}\n\n");
         let mut statics_done = 0;
         loop {
             let next = self.pending.borrow_mut().pop();
             if let Some((id, args)) = next {
-                if functions.last().unwrap().len() > most { functions.push(String::new()); }
-                self.define(functions.last_mut().unwrap(), id, args);
+                // Only split builds need temporary storage. The full set of
+                // declarations is known only after traversing the call graph.
+                if let Some(file) = &mut spool {
+                    if functions.len() > 8 << 20 {
+                        file.write_all(functions.as_bytes())?;
+                        lengths.push(functions.len());
+                        functions.clear();
+                    }
+                }
+                self.define(&mut functions, id, args);
                 continue;
             }
             let next = self.static_list.borrow().get(statics_done).copied();
@@ -185,28 +199,19 @@ impl<'a> Unit<'a> {
             if let Some((id, args)) = old { self.define(&mut String::new(), id, args); continue; }
             if self.pending.borrow().is_empty() && self.static_list.borrow().len() == statics_done { break; }
         }
-        for (_, text) in self.openers.borrow().values() { functions.last_mut().unwrap().push_str(text); }
+        for (_, text) in self.openers.take().into_values() { functions.push_str(&text); }
         self.define_tables(&mut data);
         for id in self.locals.borrow().iter() { self.define_thread_local(&mut data, *id); }
         for line in self.layouts.borrow().iter() { writeln!(data, "{line}").unwrap(); }
 
-        let mut declared = self.declared.borrow_mut();
+        let mut declared = self.declared.take();
         for line in self.intrinsics.borrow().iter() {
             let at = line.find('@').unwrap();
             declared.insert(line[at..at + line[at..].find('(').unwrap()].into(), line.clone());
         }
         declared.insert("@rattle_abort".into(), "declare void @rattle_abort(i32) cold noreturn nounwind".into());
-        let mut modules = functions;
-        if self.linkage == "internal" { modules[0].push_str(&data); } else { modules.insert(0, data); }
-        for text in &mut modules {
-            let mut wanted = BTreeSet::new();
-            for symbol in symbols_in(text) { if let Some(line) = declared.get(symbol) { wanted.insert((symbol.to_string(), line.clone())); } }
-            for symbol in defined_in(text) { wanted.retain(|w| w.0 != symbol); }
-            let mut head = String::from("target triple = \"arm64-apple-macosx14.4.0\"\n\n");
-            for (_, line) in wanted { head += &line; head.push('\n'); }
-            text.insert_str(0, &(head + "\n"));
-        }
-        modules
+        if spool.is_none() { functions.push_str(&data); data = String::new(); }
+        Ok(Modules { linux: self.linux, declared, data, functions, spool, lengths })
     }
 
     // ---- How types are held and passed
@@ -465,3 +470,84 @@ impl<'a> Unit<'a> {
 }
 
 include!("body.rs");
+
+// No borrow of the program survives into the output phase.
+pub struct Modules {
+    linux: bool,
+    declared: HashMap<String, String>,
+    data: String,
+    functions: String,
+    spool: Option<File>,
+    lengths: Vec<usize>,
+}
+
+impl Modules {
+    pub fn write(mut self, output: &Path) -> io::Result<()> {
+        let write = |path: &Path, text: &str| -> io::Result<()> {
+            // Examine each name once. Filtering the entire declaration set for
+            // every definition was quadratic for large translation units.
+            let defined = defined_in(text);
+            let mut wanted = BTreeMap::new();
+            for symbol in symbols_in(text) {
+                if !defined.contains(symbol) {
+                    if let Some(line) = self.declared.get(symbol) { wanted.insert(symbol, line); }
+                }
+            }
+            let triple = if self.linux { "aarch64-unknown-linux-gnu" } else { "arm64-apple-macosx14.4.0" };
+            let mut head = format!("target triple = \"{triple}\"\n\n");
+            for line in wanted.into_values() { writeln!(head, "{line}").unwrap(); }
+            head.push('\n');
+            let mut file = File::create(path)?;
+            file.write_all(head.as_bytes())?;
+            file.write_all(text.as_bytes())
+        };
+        let Some(mut spool) = self.spool.take() else { return write(output, &self.functions); };
+        write(&output.join("000.ll"), &self.data)?;
+        drop(self.data);
+        spool.rewind()?;
+        let mut buffer = Vec::new();
+        for (index, &len) in self.lengths.iter().enumerate() {
+            buffer.resize(len, 0);
+            spool.read_exact(&mut buffer)?;
+            let text = std::str::from_utf8(&buffer).map_err(io::Error::other)?;
+            write(&output.join(format!("{:03}.ll", index + 1)), text)?;
+        }
+        write(&output.join(format!("{:03}.ll", self.lengths.len() + 1)), &self.functions)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn split_modules_resolve_late_declarations_without_leaking_local_ones() -> io::Result<()> {
+        let root = std::env::temp_dir().join(format!("rattle-split-{}", std::process::id()));
+        std::fs::create_dir(&root)?;
+        let _guard = crate::Removed(root.clone());
+        let mut spool = File::options().read(true).write(true).create_new(true).open(root.join("tmp"))?;
+        let first = "define void @a() { call void @\"b c\"() ret void }\n";
+        let second = "define void @\"b c\"() { ret void }\n";
+        spool.write_all(first.as_bytes())?;
+        spool.write_all(second.as_bytes())?;
+        let modules = Modules {
+            linux: true,
+            declared: HashMap::from([
+                ("@a".into(), "declare void @a()".into()),
+                ("@\"b c\"".into(), "declare void @\"b c\"()".into()),
+            ]),
+            data: "@ptr = global ptr @a\n".into(),
+            functions: "define void @d() { call void @a() ret void }\n".into(),
+            lengths: vec![first.len(), second.len()],
+            spool: Some(spool),
+        };
+        modules.write(&root)?;
+        let read = |n| std::fs::read_to_string(root.join(format!("{n:03}.ll")));
+        let header = "target triple = \"aarch64-unknown-linux-gnu\"\n\n";
+        assert_eq!(read(0)?, format!("{header}declare void @a()\n\n@ptr = global ptr @a\n"));
+        assert_eq!(read(1)?, format!("{header}declare void @\"b c\"()\n\n{first}"));
+        assert_eq!(read(2)?, format!("{header}\n{second}"));
+        assert_eq!(read(3)?, format!("{header}declare void @a()\n\ndefine void @d() {{ call void @a() ret void }}\n"));
+        Ok(())
+    }
+}

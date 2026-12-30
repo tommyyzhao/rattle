@@ -38,6 +38,25 @@ def test(kit, library, tmp):
     reject([*link, "--threads", "2"], "the AnTT host requires one thread", tmp)
     reject([compiler, "build", "--unproved", "--incremental", *args, "rattle=main.rt"],
            "incremental and dev builds are not supported", tmp)
+    if (kit / "optimized").is_dir():
+        # A truncated but otherwise valid manifest passes sha256sum -c.
+        # Check in a private directory without modifying the installed kit.
+        private = tmp / "kit"
+        private.mkdir()
+        shutil.copy(kit / "compile-native.sh", private)
+        for name in ("front", "mir", "rattle-compiler.elf"):
+            (private / name).symlink_to(kit / name)
+        optimized = private / "optimized"
+        optimized.mkdir()
+        for path in (kit / "optimized").glob("*.object"):
+            (optimized / path.name).symlink_to(path)
+        build = [private / "compile-native.sh", "--mixed", kit / "witness.rt", "output"]
+        for name, expected in (("inputs", "does not match its compiler image"),
+                               ("objects", "library object mismatch")):
+            manifest = (kit / "optimized" / name).read_bytes()
+            (optimized / name).write_bytes(b"".join(manifest.splitlines(True)[:-1]))
+            reject(build, expected, tmp)
+            (optimized / name).write_bytes(manifest)
     # Replace just the ABI trailer of a private copy. The host must refuse
     # the image even for --help, before it executes any Rattle instruction.
     shutil.copy(compiler, tmp)

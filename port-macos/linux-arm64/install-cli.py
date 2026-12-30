@@ -17,7 +17,7 @@ exec "$here/rattle-host" "$@"
 """
 
 
-def install(stage, library, output):
+def install(stage, library, output, optimize=False):
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         kit = Path(tmp) / "cli"
         kit.mkdir()
@@ -53,6 +53,10 @@ def install(stage, library, output):
                     shutil.copyfile(path, dest)
         if subprocess.check_output([kit / "rattle", "--print", "target-list"]) != b"aarch64-linux\n":
             raise ValueError("expected a Linux ARM64 compiler")
+        if optimize:
+            subprocess.run([kit / "prepare-library.sh", kit], check=True)
+            for name in LIBRARY.split(","):
+                (kit / f"{name}.rts").symlink_to(f"optimized/{name}.object")
         kit.rename(output)
 
 
@@ -61,7 +65,9 @@ if __name__ == "__main__":
     parser.add_argument("stage", type=Path, help="cli-build.py output")
     parser.add_argument("library", type=Path, help="matching library objects, interfaces and mir/ directory")
     parser.add_argument("destination", type=Path)
+    parser.add_argument("--optimize", action="store_true",
+                        help="precompile seven optimized library objects for separate builds")
     args = parser.parse_args()
     if args.destination.exists() or args.destination.is_symlink():
         parser.error("choose a new destination")
-    install(args.stage.resolve(), args.library.resolve(), args.destination.resolve())
+    install(args.stage.resolve(), args.library.resolve(), args.destination.resolve(), args.optimize)

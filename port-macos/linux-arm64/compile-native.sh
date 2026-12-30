@@ -23,7 +23,21 @@ if [[ $mode == --mixed || $mode == --separate ]]; then
         echo "error: run prepare-library.sh on the optimizer kit first" >&2
         exit 2
     fi
-    (cd "$kit" && sha256sum --quiet -c optimized/inputs && cd optimized && sha256sum --quiet -c objects)
+    # Recompute the entire manifest so deleting a line cannot omit a check.
+    (
+        cd "$kit"
+        inputs=(front mir/{core,os,access,heap,global,alloc,std}.rtb)
+        if [[ -f rattle-compiler.elf ]]; then inputs+=(rattle-compiler.elf); fi
+        if ! sha256sum "${inputs[@]}" | cmp -s - optimized/inputs; then
+            echo "error: optimized library does not match its compiler image or MIR" >&2
+            exit 2
+        fi
+        cd optimized
+        if ! LC_ALL=C sha256sum ./{access,alloc,core,global,heap,os,std}.object | cmp -s - objects; then
+            echo "error: optimized library object mismatch" >&2
+            exit 2
+        fi
+    )
     library=("$kit"/optimized/{core,os,access,heap,global,alloc,std}.object)
 fi
 if [[ $mode == --release || $mode == --separate ]]; then

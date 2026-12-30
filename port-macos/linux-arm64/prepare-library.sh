@@ -11,6 +11,7 @@ tmp=$(mktemp -d .optimized.XXXXXXXX)
 trap 'rm -rf "$tmp"' EXIT
 libs=(core os access heap global alloc std)
 inputs=(front mir/{core,os,access,heap,global,alloc,std}.rtb)
+if [[ -f rattle-compiler.elf ]]; then inputs+=(rattle-compiler.elf); fi
 sha256sum "${inputs[@]}" > "$tmp/inputs"
 deps=()
 for name in "${libs[@]}"; do
@@ -20,5 +21,5 @@ for name in "${libs[@]}"; do
     deps+=("mir/$name.rtb")
 done
 sha256sum --quiet -c "$tmp/inputs"
-(cd "$tmp" && sha256sum ./*.object > objects)
+(cd "$tmp" && sha256sum ./{access,alloc,core,global,heap,os,std}.object > objects)
 mv -T "$tmp" optimized

@@ -19,3 +19,4 @@ python3 "$port/native.py" "$work/out" constants \
 "$work/out/constants" > "$work/words.s"
 clang -O2 -Wall -Wextra -Werror constants.c "$work/words.s" -o "$work/run"
 "$work/run"
+if [[ -n ${ARM64_WORDS_DIR:-} ]]; then cp "$work/words.s" "$ARM64_WORDS_DIR/constants.s"; fi

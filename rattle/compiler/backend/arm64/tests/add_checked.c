@@ -1,4 +1,4 @@
-#include <stdint.h>
+#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 // Calls it by its own convention: arguments in X7 and X6 (rdi, rsi), stack in X4, limit in X15, result in X0.
@@ -16,5 +16,5 @@ int main(void) {
   for (int a = 0; a < 256; a++) for (int b = 0; a + b < 256; b++) { n++;
     uint64_t junk = (uint64_t)(a * 7919 + b) << 8; uint64_t r = call(a | junk, b | junk << 3, &moved);
     if (r != (uint64_t)(a + b) || moved) bad++; }
-  printf("%ld calls, %ld wrong; 19 + 23 = %llu\n", n, bad, call(19, 23, &moved)); return bad != 0;
+  printf("%ld calls, %ld wrong; 19 + 23 = %" PRIu64 "\n", n, bad, call(19, 23, &moved)); return bad != 0;
 }

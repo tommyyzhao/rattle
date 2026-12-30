@@ -33,6 +33,29 @@ The assembler in `over/compiler/backend/x86/assembler` writes A64, and is proved
 - `linked_implements`: what the linker writes is laid out that way. It takes the contract of `link` as it stands, and that theorem passes here too. It leaves the start code to show `Started`: that it fills in the constants' pointers and writes down where the tables go. `can_be_started` says that this can be done for any image.
 - `add_checked_returns`: the 41 words that the compiler writes for `add_checked` return `a + b` whenever `a + b < 256`, restore the caller's frame, and change no memory but 104 bytes of stack.
 
+## Running the emitted words on Linux ARM64
+
+On Apple Silicon, prepare the native compiler and source layer as for
+`constants.sh`. From the repository root, run
+`bash rattle/compiler/backend/arm64/tests/pack-words.sh words.tar.gz`.
+It runs the three native tests first. Send only the resulting archive to a
+Linux ARM64 worker with Bash, tar and a C toolchain. In a fresh directory run
+`tar -xzf words.tar.gz && bash run-words.sh`. For Workpool request
+`arch: "arm64"`, `requires: ["bash","cc"]`, one core and 128 MiB. Let
+the scheduler select the worker.
+
+The archive contains generated assembly and C reference checks. It exercises
+the constant and pool encodings, checked addition, comparison flags and SIMD
+mask handling. On CPUs without FlagM, the runner identifies two compatibility
+variants. In these fixtures only, X16 is free across CFINV and RMIF and no
+relative reference crosses the replacements. The variants use NZCV reads
+and writes to toggle or replace C. They do not carry the original machine-code
+theorem. The unchanged instructions run on Apple Silicon when packing.
+
+This tests instruction sequences. The compiler, loader, system calls and
+standard library still target macOS. A successful run does not establish an
+ARM64 Linux port or a proof of the optimizer.
+
 ## What runs
 
 These are tests, and no proof.
@@ -62,6 +85,8 @@ These are tests, and no proof.
   conditional move or INC. The test checks both paths of conditional branches
   with clang resolving local labels. When an integer comparison replaces carry
   before ADC, the floating comparison should still use the shorter encoding.
+  A comparison followed by a folded BSL and a sign gather checks all 256
+  byte values for stale mask information.
   These tests do not establish which sequences the instruction selector produces.
 
 - **Scalar atomics on Apple Silicon.** After building the native compiler and its source layer, run

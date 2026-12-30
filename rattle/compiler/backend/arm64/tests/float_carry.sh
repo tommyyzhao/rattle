@@ -15,3 +15,4 @@ python3 "$port/native.py" "$work/out" float_carry \
 "$work/out/float_carry" > "$work/words.s"
 clang -O2 -Wall -Wextra -Werror float_carry.c "$work/words.s" -o "$work/run"
 "$work/run"
+if [[ -n ${ARM64_WORDS_DIR:-} ]]; then cp "$work/words.s" "$ARM64_WORDS_DIR/float_carry.s"; fi

@@ -172,6 +172,8 @@ python3 "$l/test.py" rattle-linux /path/to/rust-references --native
 python3 "$l/bench.py" rattle-linux --refs /path/to/rust-references --native
 # With native rustc and its aarch64-unknown-linux-musl target installed
 python3 "$l/bench.py" rattle-linux --rust-musl --native --release --skip-cache
+# With a hosted CLI installed using --optimize
+python3 "$l/bench.py" rattle-linux-cli --rust-musl --native --strict
 rattle-linux/compile-native.sh "$l/witness.rt" witness
 python3 "$l/witness.py" witness
 ```

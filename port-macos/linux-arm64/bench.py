@@ -52,6 +52,8 @@ def benchmark(args, name, work):
     src = port / "examples" / name / ("guard.rt" if name == "rate" else "main.rt")
     paths = {"rust": args.refs / (name + "-rust") if args.refs else work / "rust"}
     builds = {}
+    trials = {}
+    compilers = {}
     if not args.refs:
         if name == "rate":
             rs = src.with_name("reference.rs")
@@ -62,8 +64,9 @@ def benchmark(args, name, work):
                     text.replace("#[derive(Drop)]\n", "").replace("#[unconfined]\n", ""))
             rs = work / "main.rs"
         target = ["--target", "aarch64-unknown-linux-musl", "-C", "linker=rust-lld"] if args.rust_musl else []
-        builds["rust"] = timed(["rustc", *target, "--edition=2024", "-O", "-C", "overflow-checks=yes",
-                               "-C", "strip=symbols", rs, "-o", paths["rust"]])
+        compilers["rust"] = ["rustc", *target, "--edition=2024", "-O", "-C", "overflow-checks=yes",
+                             "-C", "strip=symbols", rs, "-o", paths["rust"]]
+        builds["rust"] = timed(compilers["rust"])
     if args.previous:
         paths["previous"] = work / "previous"
         builds["previous"] = timed([args.previous / "compile.sh", "--release", src, paths["previous"]])
@@ -72,14 +75,29 @@ def benchmark(args, name, work):
         paths["native"] = work / "native"
         options = [f"--{mode}" for mode in ("release", "separate", "mixed", "strict") if getattr(args, mode)]
         command = [args.kit / "compile-native.sh", *options, src, paths["native"]]
+        compilers["native"] = command
         builds["native"] = timed(command)
         original = paths["native"].read_bytes()
         if args.compare_native:
             paths["previous"] = work / "previous"
-            builds["previous"] = timed([args.compare_native / "compile-native.sh",
-                                        *options, src, paths["previous"]])
+            compilers["previous"] = [args.compare_native / "compile-native.sh",
+                                     *options, src, paths["previous"]]
+            builds["previous"] = timed(compilers["previous"])
             if paths["previous"].read_bytes() != original:
                 raise ValueError(f"{name}: compiler builds gave different application bytes")
+        # Rotate the first compiler each round. Each invocation gets a
+        # fresh process and absent output, with the object cache disabled.
+        trials = {key: [builds[key]] for key in compilers}
+        order = list(compilers)
+        for _ in range(1, args.build_trials):
+            order = order[1:] + order[:1]
+            for key in order:
+                paths[key].unlink()
+                trials[key].append(timed(compilers[key]))
+                if key != "rust" and paths[key].read_bytes() != original:
+                    raise ValueError(f"{name}: {key} produced different application bytes")
+        for key, values in trials.items():
+            builds[key] = statistics.median(values)
         if not options or args.mixed:
             for i in range(2):
                 builds[f"native_repeat_{i+1}"] = timed(command)
@@ -108,13 +126,15 @@ def benchmark(args, name, work):
             samples[mode].append(timed([paths[mode]], data, expected))
     print(json.dumps(dict(name=name, native_release=args.release, separate=args.separate, mixed=args.mixed, strict=args.strict,
                           rust_musl=args.rust_musl, compared_native=bool(args.compare_native),
-                          build_ms=builds, hits_ms=hits, runs_ms=samples,
+                          build_ms=builds, build_samples_ms=trials, hits_ms=hits, runs_ms=samples,
                           medians_ms={k: statistics.median(v) for k, v in samples.items()})), flush=True)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("kit", type=Path)
+    parser.add_argument("--build-trials", type=int, default=1,
+                        help="rotate native and Rust builds, reporting the median and raw samples")
     parser.add_argument("--native", action="store_true", help="measure the Linux ARM64 compiler")
     reference = parser.add_mutually_exclusive_group()
     reference.add_argument("--previous", type=Path, help="linked kit to compare against")
@@ -131,6 +151,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if (args.release or args.separate or args.mixed or args.strict) and not args.native:
         parser.error("--release, --separate, --mixed and --strict require --native")
+    if args.build_trials < 1 or (args.build_trials > 1 and (not args.native or args.previous)):
+        parser.error("use positive --build-trials with --native and without --previous")
     if args.compare_native and not args.native:
         parser.error("--compare-native requires --native")
     if args.refs and args.rust_musl:

@@ -1,0 +1,33 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The i64 accumulator in the optimized library tests signed overflow,
+-- never unsigned carry. At this point X17 holds the prior accumulator.
+from Arm64.Decode use decode, decode_more
+from Arm64.Execute use Machine, differ, is_negative, load, wrap
+from Arm64.State use reg
+from IntegerFlags.Fetch use advance
+from IntegerFlags.Translation use next_pc
+from Prim.Native.Nat use ℕ, ◌+◌
+from std.Bool use Bool, cond, not, ◌&&◌
+from std.Option use some, none
+from std.Path use refl, ◌≡◌
+
+abbrev overflow : ℕ → ℕ → Bool
+overflow x y = not (differ (is_negative x) (is_negative y))
+  && differ (is_negative x) (is_negative (wrap (x + y)))
+
+pub sum_branch : (s : Machine) →
+    load 4 s.registers.pc s.bytes ≡ 0xAB1100C6 →
+    load 4 (next_pc s.registers.pc) s.bytes ≡ 0x540000A6 →
+    let a = reg s.registers 6 in
+    let b = reg s.registers 17 in
+    let pc = next_pc s.registers.pc in
+    elim (advance (advance (some s))) [
+      none ↦ (some s ≡ none)
+      | some t ↦ (reg t.registers 6 ≡ wrap (a + b))
+        × (t.registers.pc ≡ cond (overflow a b) (wrap (pc + 20)) (next_pc pc))
+        × (t.bytes ≡ s.bytes)
+        × (t.registers.sp ≡ s.registers.sp)
+        × (t.registers.q ≡ s.registers.q)
+    ]
+unfolding decode decode_more
+sum_branch s add branch = rw (add, branch) (omega, grind_qf, refl, refl, refl)

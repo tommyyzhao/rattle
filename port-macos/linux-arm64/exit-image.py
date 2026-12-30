@@ -1,0 +1,177 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Turn an optimized leaf into a checked single-read Linux executable."""
+import argparse
+from hashlib import sha256
+from pathlib import Path
+import runpy
+import struct
+import tempfile
+
+V = runpy.run_path(str(Path(__file__).with_name("validate-leaves.py")))
+BASE = 0x400000
+HEADER = 64 + 3 * 56
+ENTRY = BASE + HEADER
+SVC = 0xD4000001
+# read(0, 0x410000, 16), using a zero-filled, non-executable data segment.
+READ = (0xD2800000, 0xD2A00821, 0xD2800202, 0xD28007E8, SVC)
+# Reload the buffer address and both u64 inputs after the kernel returns.
+LOAD = (0xD2A00821, 0xF8400027, 0xF8408026)
+EXIT = (0xD2800BA8, SVC)
+FAIL = (0xD2800FA0, *EXIT)  # exit(125)
+
+
+def header(length):
+    ident = b"\x7fELF\x02\x01\x01" + bytes(9)
+    elf = struct.pack("<16sHHIQQQIHHHHHH", ident, 2, 183, 1, ENTRY, 64, 0, 0, 64, 56, 3, 0, 0, 0)
+
+    def segment(kind, flags, addr, size, mem, align):
+        return struct.pack("<IIQQQQQQ", kind, flags, 0, addr, addr, size, mem, align)
+
+    return (elf + segment(1, 5, BASE, length, length, 65536)
+            + segment(1, 6, 0x410000, 0, 16, 65536) + segment(0x6474E551, 6, 0, 0, 0, 16))
+
+
+def image(words):
+    if words[-2:] != (0xF840849E, 0xD65F03C0):
+        raise ValueError("expected a virtual stack pop and RET")
+    body = LOAD + words[:-2] + EXIT
+    # sub x0,x0,#16 and cbnz x0,fail. Displacement is measured from CBNZ.
+    code = READ + (0xD1004000, 0xB5000000 | ((1 + len(body)) << 5)) + body + FAIL
+    return header(HEADER + 4 * len(code)) + struct.pack(f"<{len(code)}I", *code)
+
+
+IMPORTS = """-- SPDX-License-Identifier: Apache-2.0
+from Arm64.Decode use decode, decode_more
+from Arm64.Execute use Machine, load, wrap
+from Arm64.Richer use decode_richer
+from IntegerFlags.Linked use extent
+from IntegerFlags.Process use executable, trace, at_pc, resumed, request, exits, answer, arg
+from IntegerFlags.Translation use entry, value, first, second, plus, minus, times, choose
+from native.Bits use zero-bit_or
+from native.Bool use eqb
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌%◌, ◌^◌
+from std.Bool use false
+from std.List use List, [], ◌∷◌
+from std.Path use refl, ◌≡◌
+"""
+
+
+def proof(label, elf, expr):
+    if elf[:HEADER] != header(len(elf)) or not HEADER + 4 * 15 <= len(elf) <= HEADER + 4 * 96:
+        raise ValueError("unexpected load layout or size")
+    code = [w for (w,) in struct.iter_unpack("<I", elf[HEADER:])]
+    if any(code[i] != SVC for i in (4, -4, -1)):
+        raise ValueError("missing syscall boundary")
+    result = f"\n-- {label} ELF SHA256 {sha256(elf).hexdigest()}\n"
+    # Separate traces start at the ELF entry and at Linux's post-SVC PC.
+    # Each proof uses fetched words from the actual executable, even on error.
+    goals, proofs = [], []
+    for kind, steps in (("start", range(5)), ("complete", range(5, len(code)-3)),
+                        ("short", [5, 6, *range(len(code)-3, len(code))])):
+        words = ", ".join(f"0x{code[i]:08X}" for i in steps[:-1])
+        name = f"{kind}_{label}"
+        arguments = "(s : Machine)"
+        binders = ["s"]
+        premises = []
+        rules = []
+        if kind == "short":
+            arguments += " (n : ℕ)"
+            binders += ["n", "bad"]
+            premises.append("eqb (wrap n) 16 ≡ false")
+        for i in steps:
+            premises.append(f"load 4 0x{ENTRY+4*i:X} s.bytes ≡ 0x{code[i]:08X}")
+            binders.append(f"w{i}")
+            rules.append(f"w{i}")
+        if kind == "start":
+            goal = f"request s (trace [ {words} ] (at_pc s 0x4000E8))"
+            body = "(refl, refl, refl, refl, refl, refl)"
+        elif kind == "complete":
+            goal = f"exits s (trace [ {words} ] (resumed s 0x4000FC 16)) (answer s {expr})"
+            body = f"""let a = arg s 0 in
+    let b = arg s 8 in
+    (refl, grind_qf only (zero-bit_or a, zero-bit_or b, zero-bit_or (value a b {expr})), refl, refl)"""
+        else:
+            goal = f"exits s (trace [ {words} ] (resumed s 0x4000FC n)) 125"
+            rules.insert(2, "nonzero")
+            body = "(refl, refl, refl, refl)"
+        lemma = ""
+        if kind == "short":
+            lemma = "let nonzero : eqb (wrap (wrap (wrap n + (2 ^ 64 - 1 - 16) + 1))) 0 ≡ false = grind_qf only (bad) in\n  "
+        instantiated = goal.replace(" s ", " m ").replace("answer m ", "answer s ")
+        # Only the file mapping changes. Both inputs lie outside it.
+        if kind == "short":
+            goals.append("((n : ℕ) → eqb (wrap n) 16 ≡ false → " + instantiated + ")")
+            proofs.append(f"λ n bad. {name} m n bad" + " refl" * len(steps))
+        else:
+            goals.append("(" + instantiated + ")")
+            proofs.append(f"{name} m" + " refl" * len(steps))
+        assumptions = " →\n    ".join(premises)
+        result += f"""
+pub {name} : {arguments} →
+    {assumptions} →
+    {goal}
+unfolding trace value decode decode_more decode_richer
+{name} {' '.join(binders)} =
+  {lemma}rw ({', '.join(rules)})
+    {body}
+"""
+    raw = ", ".join(f"0x{word:08X}" for (word,) in struct.iter_unpack("<I", elf))
+    text = ", ".join(f"0x{word:08X}" for word in code)
+    claim = "\n    × ".join(goals)
+    evidence = ",\n    ".join(proofs)
+    result += f"""
+pub file_{label} : (s : Machine) →
+    let file : List ℕ = [ {raw} ] in
+    let m = entry s 0x400000 file in
+    (file ≡ executable [ {text} ])
+    × {claim}
+unfolding load extent
+file_{label} s =
+  let m = entry s 0x400000 [ {raw} ] in
+  (refl,
+    {evidence})
+"""
+    return result
+
+
+def build(checker, source, linked, dest, replay=False):
+    raw = source.read_bytes()
+    terms = V["functions"](raw.decode())
+    wanted = {f"{source.stem}::{key}".encode(): key for key in terms}
+    program = linked.read_bytes()
+    symbols = V["symbols"](program, wanted)
+    module = IMPORTS + f"\n-- Source SHA256 {sha256(raw).hexdigest()}\n-- Linked SHA256 {sha256(program).hexdigest()}\n"
+    if not replay and (dest.exists() or dest.is_symlink()):
+        raise ValueError("choose a fresh output directory")
+    with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
+        folder = Path(tmp) / "images"
+        folder.mkdir()
+        for key, label in wanted.items():
+            binary = image(symbols[key][1])
+            path = (dest if replay else folder) / label
+            if not replay:
+                path.write_bytes(binary)
+                path.chmod(0o755)
+            data = path.read_bytes()
+            if data != binary:
+                raise ValueError(f"{label}: does not match linked instructions and adapter")
+            module += proof(label, data, terms[label])
+        V["check_module"](checker, module, 4 * len(terms))
+        if not replay:
+            (folder / "Validated.antt").write_text(module)
+            folder.rename(dest)
+        elif (dest / "Validated.antt").read_text() != module:
+            raise ValueError("saved proof differs from regenerated proof")
+    print(f"{source.name}: checked {len(terms)} executables from entry through read and both exits")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("checker", type=Path)
+    parser.add_argument("source", type=Path)
+    parser.add_argument("linked", type=Path)
+    parser.add_argument("destination", type=Path)
+    parser.add_argument("--replay", action="store_true")
+    args = parser.parse_args()
+    build(args.checker.resolve(), args.source, args.linked, args.destination, args.replay)

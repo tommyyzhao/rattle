@@ -103,12 +103,39 @@ acquire/release exclusive loops in both generators. See the
 [flag checks](../../rattle/compiler/backend/arm64/model/tests/flags/README.md)
 for the scope of the proof. The exclusive loops have runtime tests.
 
+### Reuse optimized standard library objects
+
+For many edits to an application, a kit owner can optimize the seven
+library crates once and then compile the application separately. This
+costs several minutes of preparation on a phone. It can change code size
+and runtime. Use a writable copy of the optimizer kit.
+
+```sh
+rattle-linux/prepare-library.sh rattle-linux
+rattle-linux/compile-native.sh --separate hello.rt hello
+python3 "$l/test.py" rattle-linux /path/to/rust-references --native --separate
+```
+
+The preparation script publishes the `optimized` directory after all
+seven compiles succeed. It refuses to replace an existing directory.
+Separate builds check compiler, input and object hashes and the linker
+checks the dependencies recorded in each object. Use a fresh kit when
+upgrading. The baseline library objects lack the full MIR version records
+needed for cross-crate inlining.
+
+For a faster edit cycle, `--mixed` links a baseline application against
+the same prepared optimized library. It skips application optimization
+and can run much slower than `--release`, especially for tight loops.
+The library checksum and linker version checks still apply. Kits that
+already contain `optimized/` can use both modes immediately.
+
 ### Repeated release builds
 
 Set `RATTLE_OBJECT_CACHE` to a private, trusted directory to reuse the
 optimized object when the compiler, options and every MIR input match.
 This option requires Python 3.9+. It runs source checks and the linker
-every time. A hit skips whole-program optimization and replays its notes.
+every time. The `--release` and `--separate` modes use different entries.
+A hit skips optimization and replays its notes.
 A miss copies the compiler and MIR into a temporary directory for the
 duration of the build. Each crate name has one cached release entry.
 
@@ -130,6 +157,8 @@ gzip -cd native-linux.tar.gz | xz -T1 -3 > rattle-linux.tar.xz
 tar xf rattle-linux.tar.xz
 python3 "$l/test.py" rattle-linux /path/to/rust-references --native
 python3 "$l/bench.py" rattle-linux --refs /path/to/rust-references --native
+# With native rustc and its aarch64-unknown-linux-musl target installed
+python3 "$l/bench.py" rattle-linux --rust-musl --native --release --skip-cache
 rattle-linux/compile-native.sh "$l/witness.rt" witness
 python3 "$l/witness.py" witness
 ```
@@ -137,6 +166,106 @@ python3 "$l/witness.py" witness
 The replay suite uses the Rust references described in [README.md](README.md)
 and independent corpus oracles. Source paths can occur in diagnostics
 embedded in code. Use consistent absolute input paths for byte comparisons.
+
+## Translation validation for u64 leaves
+
+The optional validator reads a restricted Rattle source prefix and
+the matching function symbols in the final ELF. For each expression,
+it generates an AnTT theorem over an arbitrary starting machine. It
+models wrapping arithmetic after every operation, including when the
+optimizer fuses a multiply and an add into one MADD instruction. It
+checks instruction fetch, decoding and predictability at every step,
+the return value, return address, stack pop, preserved registers and
+unchanged memory. A second theorem starts at an arbitrary PC in existing
+memory, given the same sequence of fetched words. It rejects unsupported
+syntax and failed proofs.
+
+On the build host install the Linux musl standard library for the
+toolchain pinned in `antt/rust-toolchain.toml`, then cross-build the
+offline checker. The executable uses the repository's Rust AnTT CLI
+with the system allocator. The compiler does not build this checker.
+
+```sh
+l=port-macos/linux-arm64
+(cd antt && rustup target add aarch64-unknown-linux-musl)
+bash "$l/build-checker.sh" antt-linux
+python3 "$l/pack-validation.py" antt-linux validation.tar.xz
+```
+
+On ARM64 Linux extract the validation bundle and change into `leaf-check`.
+Extract the optimizer kit there, then run
+
+```sh
+l=port-macos/linux-arm64
+bash "$l/compile-leaves.sh" rattle-linux ./antt-linux "$l/chains.rt" certified
+./certified/program 11 5
+python3 "$l/validate-leaves.py" ./antt-linux certified/chains.rt certified/program
+```
+
+The output directory appears only after validation. It contains the
+exact source, executable and generated `Validated.antt` with both
+SHA-256 digests. To replay, regenerate the theorem from the source
+and executable as above. Use a writable checkout for the temporary
+project. For mutation controls, compile `wordmath.rt` the same way and
+pass the checker and that executable to `test-leaves.py`.
+
+Each leaf must be a public, non-inlined function of two u64 arguments
+named `a` and `b`. The model accepts at most sixteen chained wrapping
+adds, subtracts or multiplies by either argument, or one unsigned
+less-than selection of two arguments. It accepts straight-line leaves
+of at most 64 words. The trusted Python reader translates this syntax
+to [the model](../../rattle/compiler/backend/arm64/model/tests/flags/src/Translation.antt)
+and looks up ELF symbols. It ignores contract annotations. It does
+not establish that the source typechecks in isolation or check the
+unconfined main, other functions, the loader or exception behavior.
+The claim assumes the indicated entry convention, a readable return
+slot and a loaded, executable symbol at the indicated virtual address.
+
+### Small standalone executables
+
+After validating a normal linked program, extract the optimized arithmetic
+of each leaf into its own static Linux executable. For example, starting
+from the `certified` directory produced above, run
+
+```sh
+python3 "$l/exit-image.py" ./antt-linux certified/chains.rt certified/program images
+python3 "$l/exit-image.py" ./antt-linux certified/chains.rt certified/program images --replay
+python3 -c 'import struct,sys; sys.stdout.buffer.write(struct.pack("<QQ",11,5))' | ./images/next_product
+echo "$?"  # 66
+```
+
+The adapter replaces the virtual return pop and RET with a Linux exit.
+It issues one read from stdin for two little-endian u64 values. On a
+complete read it passes the full result in X0 to exit. The shell sees
+only the low eight bits. Any other read result, including an error,
+requests exit status 125, which can also be a valid result. This is a
+one-record test protocol. It does not retry short reads.
+
+Three generated trace theorems check execution from entry to the read
+syscall, then from the return PC to exit for complete and incomplete
+reads. They check every fetch and branch, allow only the two input loads
+as data accesses, and check the syscall instruction and argument registers.
+A fourth theorem checks the entire file against a fixed ELF64 layout and
+discharges the instruction premises from the mapped file bytes. It
+quantifies over arbitrary input memory. The checker assumes a Linux ELF
+loader and the syscall ABI, including the read writing the requested
+buffer, returning a count in X0 and resuming at the next instruction.
+The Python code validates a fixed ELF header and translates the expression.
+To require all checks before publication in one command, use
+
+```sh
+bash "$l/compile-leaves.sh" --images rattle-linux ./antt-linux "$l/chains.rt" bundle
+```
+
+The additional programs and proof are in `bundle/images`. To run the
+differential tests, generate images from the three matching linked
+programs under `images/witness`, `images/wordmath` and `images/chains`.
+Run `python3 "$l/test-exit-image.py" images --checker ./antt-linux`.
+It checks the low exit byte, all truncated input lengths, five instruction
+mutations and an incorrect ELF entry point.
+
+This path replaces the original main and runtime. It gives no guarantee
+for their behavior. Use the same source and linked program to replay.
 
 ## Verification boundary
 
@@ -159,8 +288,8 @@ run the following from the repository root.
 python3 port-macos/linux-arm64/prove-witness.py "$RATTLE" port-macos/build/arm64/rattle
 ```
 
-This checks the exact text of `add_words`, `difference`, `product` and
-`larger` against core contracts with the macOS seed prover, substituting an
+This checks all eight leaf functions in `witness.rt`, `wordmath.rt` and
+`chains.rt` against core contracts with the macOS seed prover, substituting an
 empty main for the I/O driver. It requires the prover to reject a changed
 expression under each original contract. To compare the additional three
 functions with the proof inputs, run
@@ -177,7 +306,12 @@ independently. Matching symbols and calling convention remain trusted.
 relative relocation type and recognized instruction patterns. Its pattern
 counts are diagnostics. A literal can look like code, and an opcode
 change can hide a site. `test-native-elf.py` includes nine corruption
-controls. The linked witness additionally matches every word of two
+controls. When the i64 accumulator from the optimized standard library
+is present, two additional mutations change its signed-overflow branch
+and its store. [CheckedSum.antt](../../rattle/compiler/backend/arm64/model/tests/flags/src/CheckedSum.antt)
+checks the ADDS result and the B.VS target for arbitrary operands and
+PC. That branch uses V alone. It needs no inversion of C. The linked
+witness additionally matches every word of two
 specific function symbols to proof inputs. The O3 checks match the remaining
 addition after inlining and three functions from `wordmath.rt`. There is no general proof of
 source elaboration, pass selection, code layout, the syscall adapter,

@@ -1,0 +1,81 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Check a complete straight-line execution trace up to a Linux SVC.
+-- Branches are followed at their actual target, including the error exit.
+from Arm64.Decode use decode
+from Arm64.Execute use Access, Machine, access_of, execute, is_predictable, load, reads, wrap
+from Arm64.State use reg, with_pc, with_reg
+from IntegerFlags.Translation use Expr, value
+from IntegerFlags.Linked use extent
+from Prim.Native.Nat use ℕ, ◌+◌
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+abbrev pub buffer : ℕ
+buffer = 0x410000
+
+-- ELF64 little-endian ET_EXEC, AArch64, three program headers. The
+-- complete file is RX at 0x400000. The second LOAD supplies 16 writable
+-- zero-filled bytes. The last program header requests a non-X stack.
+abbrev pub executable : List ℕ → List ℕ
+executable code =
+  let size = 232 + extent code in
+  0x464C457F ∷ 0x10102 ∷ 0 ∷ 0 ∷ 0xB70002 ∷ 1 ∷ 0x4000E8 ∷ 0 ∷
+  64 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0x380040 ∷ 3 ∷ 0 ∷
+  1 ∷ 5 ∷ 0 ∷ 0 ∷ 0x400000 ∷ 0 ∷ 0x400000 ∷ 0 ∷
+  size ∷ 0 ∷ size ∷ 0 ∷ 65536 ∷ 0 ∷
+  1 ∷ 6 ∷ 0 ∷ 0 ∷ buffer ∷ 0 ∷ buffer ∷ 0 ∷
+  0 ∷ 0 ∷ 16 ∷ 0 ∷ 65536 ∷ 0 ∷
+  0x6474E551 ∷ 6 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷
+  0 ∷ 0 ∷ 0 ∷ 0 ∷ 16 ∷ 0 ∷ code
+
+abbrev permitted : Option Access → Bool
+permitted none = true
+permitted (some (reads addr size)) =
+  eqb size 8 && (eqb addr buffer || eqb addr (buffer + 8))
+permitted _ = false
+
+unfoldable pub trace : List ℕ → Machine → Option Machine
+trace [] s = cond (eqb (load 4 s.registers.pc s.bytes) 0xD4000001) (some s) none
+trace (w ∷ ws) s =
+  let fetched = load 4 s.registers.pc s.bytes in
+  elim (decode w) [
+    none ↦ none
+    | some i ↦ cond (eqb fetched w && is_predictable i && permitted (access_of i s.registers))
+        (trace ws (execute i s)) none
+  ]
+
+abbrev pub at_pc : Machine → ℕ → Machine
+at_pc s pc = record s { registers = with_pc pc s.registers }
+
+abbrev pub resumed : Machine → ℕ → ℕ → Machine
+resumed s pc count = record s { registers = with_pc pc (with_reg 0 count s.registers) }
+
+abbrev pub request : Machine → Option Machine → Type 0
+request s state = elim state [
+  none ↦ (some s ≡ none)
+  | some t ↦
+    (t.registers.pc ≡ 0x4000F8)
+    × (reg t.registers 8 ≡ 63)
+    × (reg t.registers 0 ≡ 0)
+    × (reg t.registers 1 ≡ buffer)
+    × (reg t.registers 2 ≡ 16)
+    × (t.bytes ≡ s.bytes)
+]
+
+abbrev pub exits : Machine → Option Machine → ℕ → Type 0
+exits s state result = elim state [
+  none ↦ (some s ≡ none)
+  | some t ↦ (reg t.registers 8 ≡ 93)
+    × (reg t.registers 0 ≡ result)
+    × (t.bytes ≡ s.bytes)
+    × (t.registers.sp ≡ s.registers.sp)
+]
+
+abbrev pub arg : Machine → ℕ → ℕ
+arg s offset = wrap (load 8 (buffer + offset) s.bytes)
+
+abbrev pub answer : Machine → Expr → ℕ
+answer s e = value (arg s 0) (arg s 8) e

@@ -7,7 +7,7 @@ from pathlib import Path
 import struct
 import sys
 import tempfile
-from native_elf import verify, words
+from native_elf import CHECKED_SUM, verify, words
 
 
 def check(image, directory):
@@ -24,9 +24,13 @@ def check(image, directory):
     call = data.index(words(0x100000D0, 0xF81F8C90), start, end) + 8
     add = next(data.index(words(0xAB110000 + 33*d), start, end) for d in range(16)
                if data.find(words(0xAB110000 + 33*d), start, end) >= 0)
-    for name, pos in [("machine", 18), ("entry", 24), ("execute", header+4),
+    mutations = [("machine", 18), ("entry", 24), ("execute", header+4),
                       ("jump", jump), ("call", call), ("distance", jump+16),
-                      ("read flags", add+4), ("flip carry", add+8), ("write flags", add+12)]:
+                      ("read flags", add+4), ("flip carry", add+8), ("write flags", add+12)]
+    checked = data.find(CHECKED_SUM, start, end)
+    if checked >= 0:
+        mutations.extend([("branch condition", checked+8), ("store result", checked+12)])
+    for name, pos in mutations:
         data[pos] ^= 1
         path = directory / name
         path.write_bytes(data)
@@ -39,7 +43,7 @@ def check(image, directory):
         else:
             raise AssertionError(f"missed corruption in {name}")
         path.unlink()
-    print("nine ELF mutation controls rejected")
+    print(f"{len(mutations)} ELF mutation controls rejected")
 
 
 if __name__ == "__main__":

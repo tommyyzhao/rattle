@@ -26,6 +26,13 @@ def words(*values):
     return struct.pack(f"<{len(values)}I", *values)
 
 
+# The optimized i64 Sum::sum_one consumes only V. The branch skips the
+# store and return on signed overflow. Match the whole fast path, never
+# accept an arbitrary ADDS followed by a conditional branch.
+CHECKED_SUM = words(0xF94000F1, 0xAB1100C6, 0x540000A6, 0xF90000E6,
+                    0xD2800020, 0xF840849E, 0xD65F03C0)
+
+
 def inspect_code(code, reference=False):
     # Use the exact suffix, including the unreachable original indirect
     # branch. A displacement or an embedded literal alone is not a site.
@@ -59,6 +66,8 @@ def inspect_code(code, reference=False):
     fixup = words(0xD53B4210, 0xD2630210, 0xD51B4210)
     for d in range(16):
         for pos in sites(code, words(0xAB110000 + 33*d)):
+            if not reference and pos >= 4 and code.startswith(CHECKED_SUM, pos - 4):
+                continue
             require(code[pos+4:pos+16] == fixup, f"incorrect carry fixup at {pos:#x}")
             additions += 1
     return jumps, calls, additions

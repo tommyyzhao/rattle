@@ -139,6 +139,14 @@ placed_{index} s {' '.join(names)} =
 def validate(checker, source, exe, output=None):
     elf = exe.read_bytes()
     module, count = generate(source.stem, source.read_bytes(), elf)
+    check_module(checker, module, 2 * count)
+    if output:
+        with output.open("x") as file:
+            file.write(module)
+    print(f"{source.name}: proved {count} leaf functions, ELF SHA256 {sha256(elf).hexdigest()}")
+
+
+def check_module(checker, module, declarations):
     with tempfile.TemporaryDirectory(dir=PROJECT.parent) as tmp:
         root = Path(tmp)
         shutil.copy(PROJECT / "antt-project.json", root)
@@ -148,13 +156,9 @@ def validate(checker, source, exe, output=None):
         (root / "src/Validated.antt").write_text(module)
         result = subprocess.run([checker, "check", "--no-cache", "src"], cwd=root, timeout=240,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        accepted = f"src/Validated.antt: {2*count} declaration(s) admitted, 0 rejected, 0 with holes"
+        accepted = f"src/Validated.antt: {declarations} declaration(s) admitted, 0 rejected, 0 with holes"
         if result.returncode != 0 or accepted not in result.stdout.splitlines() or "0 not," not in result.stdout:
             raise ValueError(result.stdout[:2500])
-    if output:
-        with output.open("x") as file:
-            file.write(module)
-    print(f"{source.name}: proved {count} leaf functions, ELF SHA256 {sha256(elf).hexdigest()}")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Run the small ELF executables and challenge the proof with valid wrong code."""
+import argparse
+from itertools import product
+from pathlib import Path
+import random
+import runpy
+import struct
+import subprocess
+
+MODULE = runpy.run_path(str(Path(__file__).with_name("exit-image.py")))
+MASK = (1 << 64) - 1
+CASES = {
+    "witness/add_words": lambda a, b: a + b,
+    "wordmath/difference": lambda a, b: a - b,
+    "wordmath/product": lambda a, b: a * b,
+    "wordmath/larger": max,
+    "chains/double_plus": lambda a, b: a + a + b,
+    "chains/undo": lambda a, b: a,
+    "chains/next_product": lambda a, b: a * b + a,
+    "chains/minimum": min,
+}
+
+
+def exercise(root):
+    edges = (0, 1, 255, 256, (1 << 63) - 1, 1 << 63, MASK - 1, MASK)
+    rng = random.Random(478)
+    pairs = list(product(edges, repeat=2)) + [(rng.getrandbits(64), rng.getrandbits(64)) for _ in range(64)]
+    for name, expected in CASES.items():
+        path = root / name
+        for a, b in pairs:
+            result = subprocess.run([path], input=struct.pack("<QQ", a, b), timeout=5, capture_output=True)
+            if result.returncode != expected(a, b) & 255 or result.stdout or result.stderr:
+                raise ValueError((name, a, b, result.returncode, expected(a, b) & 255))
+        for length in range(16):
+            if subprocess.run([path], input=bytes(length), timeout=5).returncode != 125:
+                raise ValueError((name, length))
+        print(f"{name}: {path.stat().st_size} bytes, {len(pairs)} pairs and all short lengths passed")
+
+
+def controls(root, checker):
+    data = (root / "witness/add_words").read_bytes()
+    offset = MODULE["HEADER"]
+    good = MODULE["proof"]("add_words", data, "(plus first second)")
+    MODULE["V"]["check_module"](checker, MODULE["IMPORTS"] + good, 4)
+    for label, index, replacement in (
+        ("read_fd", 0, 0xD2800020), ("branch", 6, 0xB5000020), ("operand", 9, 0xF8400026),
+        ("exit_call", -5, 0xD2800BC8), ("error_code", -3, 0xD2800F80), ("entry", None, 0x4000EC),
+    ):
+        if index is None:
+            # Change only the raw file words supplied to the kernel. Bypass
+            # the Python header check to exercise the independent ELF claim.
+            proof = good.replace("0x004000E8", f"0x{replacement:08X}")
+        else:
+            damaged = bytearray(data)
+            struct.pack_into("<I", damaged, offset + index * 4 if index >= 0 else index * 4, replacement)
+            proof = MODULE["proof"]("add_words", damaged, "(plus first second)")
+        try:
+            MODULE["V"]["check_module"](checker, MODULE["IMPORTS"] + proof, 4)
+        except ValueError as error:
+            if "_add_words`" not in str(error):
+                raise
+        else:
+            raise ValueError(f"accepted mutated {label}")
+        print(f"rejected {label}")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("root", type=Path)
+    parser.add_argument("--checker", type=Path)
+    parser.add_argument("--proof-only", action="store_true")
+    args = parser.parse_args()
+    if not args.proof_only:
+        exercise(args.root.resolve())
+    if args.checker:
+        controls(args.root, args.checker.resolve())
+    elif args.proof_only:
+        parser.error("--proof-only requires --checker")

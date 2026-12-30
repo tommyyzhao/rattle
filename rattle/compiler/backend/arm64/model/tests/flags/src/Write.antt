@@ -2,7 +2,7 @@
 -- The output instruction may only store an eight-byte word to the start
 -- of the read buffer. No write to code, the stack or any other data.
 from Arm64.Decode use decode
-from Arm64.Execute use Access, Machine, access_of, execute, is_predictable, load, reads, stored, wrap, writes
+from Arm64.Execute use Access, Bytes, Machine, access_of, execute, is_predictable, load, reads, stored, wrap, writes
 from Arm64.State use reg
 from IntegerFlags.Process use buffer, resumed
 from Prim.Native.Nat use ℕ, ◌+◌
@@ -10,7 +10,7 @@ from native.Bool use eqb
 from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌∷◌
 from std.Option use Option, none, some
-from std.Path use ◌≡◌
+from std.Path use ap, ◌≡◌
 
 abbrev allowed : Option Access → Bool
 allowed none = true
@@ -44,3 +44,16 @@ output s state pc result = elim state [
 
 abbrev pub written : Machine → ℕ → Machine
 written t n = resumed t (wrap (t.registers.pc + 4)) n
+
+-- Observe precisely the eight bytes supplied to write(1,buffer,8).
+-- The memory before the store can differ between the two programs.
+abbrev pub window : Bytes → List ℕ
+window p = [ p buffer, p (buffer + 1), p (buffer + 2), p (buffer + 3),
+             p (buffer + 4), p (buffer + 5), p (buffer + 6), p (buffer + 7) ]
+
+abbrev pub packed : ℕ → List ℕ
+packed x = window (stored 8 buffer x (λ _. 0))
+
+pub content : {p q : Bytes} {x : ℕ} → p ≡ stored 8 buffer x q → window p ≡ packed x
+unfolding stored
+content h = ap window h

@@ -34,7 +34,7 @@ def invoke(leaf, start):
             0xF2A0081E, 0xF800009E, *leaf, 0xD4200000)
 
 
-def proof(label, elf, expr, contract, header, entry, call_leaf=False, unique=False, source=None):
+def execution(elf, header, entry, expr, call_leaf, initial="s"):
     """All PCs and instructions in the proof come from the emitted file."""
     raw = words(w for w, in struct.iter_unpack("<I", elf))
     code = [w for w, in struct.iter_unpack("<I", elf[header:])]
@@ -43,9 +43,6 @@ def proof(label, elf, expr, contract, header, entry, call_leaf=False, unique=Fal
         raise ValueError("expected read, write, and three exits")
     before = words(code[:4])
     after = words(code[5:-11])
-    extra = evidence = ""
-    expected = "response"
-    memory = "response.bytes"
     frame = ""
     if call_leaf:
         # The actual return skips one trap word. Keep that word in the
@@ -53,14 +50,30 @@ def proof(label, elf, expr, contract, header, entry, call_leaf=False, unique=Fal
         write = len(code) - len(WRITE) - len(DONE) - 3
         after = words(code[5:write - 1] + code[write:-11])
         frame = f"\n  let frame = record response {{ bytes = stored 8 buffer 0x{entry+4*write:X} response.bytes }} in"
-        expected = "frame"
-        memory = "frame.bytes"
+    intro = f"""let file : List ℕ = [ {raw} ] in
+  let m = entry {initial} 0x400000 file in
+  let call = trace [ {before} ] (at_pc m 0x{entry:X}) in
+  let t = pending m call in
+  let response = received t payload in{frame}
+  let a = input payload 0 in
+  let b = input payload 8 in
+  let result = value a b {expr} in
+  let out = emit [ {after} ] (returned t payload 16) in
+  let u = pending response out in"""
+    return code, intro, entry + (len(code) - 11) * 4
+
+
+def proof(label, elf, expr, contract, header, entry, call_leaf=False, unique=False, source=None):
+    code, intro, pc = execution(elf, header, entry, expr, call_leaf)
+    expected = "frame" if call_leaf else "response"
+    memory = expected + ".bytes"
+    extra = evidence = ""
+    if call_leaf:
         extra = "\n  × (reg u.registers 4 ≡ buffer + 8)"
         evidence = "\n   refl,"
     failed_read = words(code[5:7] + code[-3:-1])
     success = words(code[-10:-7])
     failed_write = words(code[-10:-8] + code[-6:-4])
-    pc = entry + (len(code) - 11) * 4
     predicate, reason = contract
     bit_facts = ""
     if expr in ("and_ab", "or_ab", "xor_ab"):
@@ -86,16 +99,6 @@ def proof(label, elf, expr, contract, header, entry, call_leaf=False, unique=Fal
   × """
         witness = "refl, (λ candidate. refl), "
         unfold = " decimal spelling"
-    intro = f"""let file : List ℕ = [ {raw} ] in
-  let m = entry s 0x400000 file in
-  let call = trace [ {before} ] (at_pc m 0x{entry:X}) in
-  let t = pending m call in
-  let response = received t payload in{frame}
-  let a = input payload 0 in
-  let b = input payload 8 in
-  let result = value a b {expr} in
-  let out = emit [ {after} ] (returned t payload 16) in
-  let u = pending response out in"""
     return f"""
 pub stdout_{label} : (s : Machine) (payload : Bytes) →
   {intro}

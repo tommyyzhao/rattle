@@ -53,7 +53,7 @@ def derive(source, linked, *, exact=False):
             "Leaf.antt": (stamp + leaf).encode(), "Program.antt": (stamp + program).encode()}
 
 
-def verify(checker, source, directory, *, exact=False):
+def read_bundle(source, directory, *, exact=False):
     if directory.is_symlink() or {p.name for p in directory.iterdir()} != FILES:
         raise ValueError("unexpected bundle contents")
     for name in FILES:
@@ -64,6 +64,11 @@ def verify(checker, source, directory, *, exact=False):
     for name, data in expected.items():
         if (directory / name).read_bytes() != data:
             raise ValueError(f"{name} differs from regenerated bundle")
+    return expected
+
+
+def verify(checker, source, directory, *, exact=False):
+    expected = read_bundle(source, directory, exact=exact)
     # Only regenerated proof text reaches AnTT. Neither executable runs.
     LEAVES["check_modules"](checker, {"Leaf": (expected["Leaf.antt"].decode(), 2),
                                       "Program": (expected["Program.antt"].decode(), 1)})

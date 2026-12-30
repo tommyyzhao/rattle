@@ -348,6 +348,34 @@ or error, every byte in the requested buffer may be arbitrary and the
 exit argument must still be 125. The kernel itself is outside the model.
 To replay these proofs, pass `--replay --compose` to `exit-image.py`.
 
+### Prove agreement between two optimized programs
+
+Use the checker packaged with `--source` and a matching optimized CLI.
+Give each input a distinct filename. The functions can have the same name.
+For example, let `before.rt` return `a.wrapping_sub(b).wrapping_add(b)` and
+`after.rt` return `a`. Give both the contract `ensures value { result ≡ a }`
+in the exact format described below.
+
+```sh
+l=leaf-check/port-macos/linux-arm64
+python3 -Es "$l/verified-batch.py" results before.rt after.rt
+python3 -Es "$l/equivalent.py" before.rt results/before after.rt results/after
+```
+
+The batch checks core logic, interfaces and contracts once in a private
+directory. Each file gets its own Rattle source theorem and exact machine
+checks. Only a successful batch publishes its output directory. There is
+no reusable cache of core proofs between invocations.
+
+The comparison regenerates both bundles from the supplied sources and
+linked bytes. AnTT checks both executions from independent machine states
+with the same 16 input bytes. It applies the first result's uniqueness
+proof to the second result's contract proof. This requires compatible
+predicates and can reject mathematically equivalent specifications
+with different spellings. The conclusion covers the eight bytes requested
+at the write boundary after a full read. It assumes Linux syscall semantics
+and does not compare elapsed time or force the kernel to accept a write.
+
 ### Build one checked function
 
 Unpack the optimized Linux CLI and the machine checker together. From

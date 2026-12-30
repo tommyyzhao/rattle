@@ -22,6 +22,30 @@ def reject(operation, diagnostic):
         raise ValueError(f"missing rejection: {diagnostic}")
 
 
+def test_agreement(checker, kit, work):
+    from equivalent import compare
+    template = (HERE / "affine.rt").read_bytes()
+    reduced = template.replace(b"affine", b"identity").replace(
+        b"(a * b + b) % 2 ^ 64", b"a").replace(b"a.wrapping_mul(b).wrapping_add(b)", b"a")
+    expanded = reduced.replace(b"    a\n", b"    a.wrapping_sub(b).wrapping_add(b)\n")
+    different = reduced.replace(b"    a\n", b"    b\n").replace("≡ a".encode(), "≡ b".encode())
+    left = (expanded, work / "before")
+    right = (reduced, work / "after")
+    other = (different, work / "different")
+    for source, directory in (left, right, other):
+        build(checker, kit, source, directory, exact=True)
+    if (left[1] / "program").read_bytes() == (right[1] / "program").read_bytes():
+        raise ValueError("expected two distinct executable traces")
+    compare(checker, left, right)
+    reject(lambda: compare(checker, left, other), "TypeMismatch: in `agreement`")
+    for a, b in [(0, 1), (0, (1 << 64) - 1), (42, 0), ((1 << 64) - 1, 17)]:
+        data = struct.pack("<QQ", a, b)
+        for _, folder in (left, right):
+            if subprocess.check_output([folder / "program"], input=data, timeout=5) != data[:8]:
+                raise ValueError(f"wrong identity result for {a}, {b}")
+    print("two different ELFs agreed, a valid different result failed agreement", flush=True)
+
+
 def test_bits(checker, kit, work):
     template = (HERE / "xor.rt").read_bytes()
     mask = (1 << 64) - 1
@@ -131,3 +155,4 @@ if __name__ == "__main__":
         test(args.checker.resolve(), args.kit.resolve(), Path(tmp))
         test_offset(args.checker.resolve(), args.kit.resolve(), Path(tmp))
         test_bits(args.checker.resolve(), args.kit.resolve(), Path(tmp))
+        test_agreement(args.checker.resolve(), args.kit.resolve(), Path(tmp))

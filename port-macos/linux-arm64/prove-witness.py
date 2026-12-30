@@ -83,13 +83,19 @@ def prove(compiler, tree, work, target, sources=HERE, *, pure=None):
                    ("if a < b", "if b < a")],
     }
     if pure is not None:
-        # The caller accepts a single pure declaration. Use those same
-        # bytes for the theorem, without its temporary execution driver.
-        source = work / "verified.rt"
-        source.write_bytes(pure + b"\nfn main() {}\n")
-        step("theorem", "verified", work / "verified.answer",
-             [*libraries, source, "--interface", work / "core.interface",
-              "--contracts", work / "core.contracts", "--antt", f"Lib.antt={tactic}"])
+        # Reuse only this invocation's checked core. Keep each declaration
+        # in its own crate, including when two variants use the same name.
+        declarations = (pure,) if isinstance(pure, bytes) else tuple(pure)
+        if not declarations:
+            raise ValueError("no declarations to check")
+        for index, declaration in enumerate(declarations):
+            folder = work / f"case{index}"
+            folder.mkdir()
+            source = folder / "verified.rt"
+            source.write_bytes(declaration + b"\nfn main() {}\n")
+            step("theorem", "verified", folder / "verified.answer",
+                 [*libraries, source, "--interface", work / "core.interface",
+                  "--contracts", work / "core.contracts", "--antt", f"Lib.antt={tactic}"])
         return
     for name, changes in fixtures.items():
         body, marker, _ = (sources / f"{name}.rt").read_text().partition("#[unconfined]\nfn main()")

@@ -19,6 +19,12 @@ in the code. The upper-pass lemma assumes that the final span from a
 short reference to the end is at least eight bytes smaller than the
 all-long span. It allows the alignment padding to change.
 
+The `small_items` lemma bounds the pool displacement when the encoder
+omits its mask for at most 4,096 items. The `writer_room` lemma shows
+that reserving the relaxed length plus 252 bytes leaves room for a
+63-word write at any cursor up to that length. Both bounds are conditional
+on the stated item lengths and cursor bounds.
+
 These statements leave the implementation's choice of instructions,
 the span premise, and the connection between emitted bytes and a
 loaded program to be proved. Run [constants.sh](../../../tests/constants.sh)

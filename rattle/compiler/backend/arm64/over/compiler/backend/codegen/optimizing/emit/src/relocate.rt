@@ -88,15 +88,15 @@ pub fn relocate(lines: &[Line], encoded: Encoded, pool: &[u64]) -> Result<Code, 
             }
         }
     }
-    Ok(finish(&bytes, relocations))
+    Ok(finish(bytes, relocations))
 }
 
-fn finish(bytes: &[u8], relocations: Vec<Relocation<Symbol>>) -> Code
-    requires { AreInside relocations (length bytes.now) }
-    ensures value { result ≡ record { bytes = bytes.now; relocations = relocations } }
-    ensures are_bytes { (i : ℕ) → slice_index bytes.now i < 256 }
+fn finish(bytes: Vec<u8>, relocations: Vec<Relocation<Symbol>>) -> Code
+    requires { AreInside relocations (length bytes) }
+    ensures value { result ≡ record { bytes = bytes; relocations = relocations } }
+    ensures are_bytes { (i : ℕ) → slice_index bytes i < 256 }
 {
-    Code::new(bytes.to_vec(), relocations)
+    Code::new(bytes, relocations)
 }
 
 fn waits_for(line: Line) -> Option<Referent>

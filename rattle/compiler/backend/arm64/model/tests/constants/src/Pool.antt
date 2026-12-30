@@ -33,3 +33,18 @@ pub upper_pass : (pc words upper_span : ℕ)
     → upper_span < 1048576 + 8 + 4
     → header (4 * words) < pc + 1048576
 upper_pass pc words upper_span inside bounded kept = omega
+
+-- Each stored item length is an unsigned byte. The mask can be omitted
+-- for up to 4096 items, including the equality case of the item-count test.
+pub small_items : (pc len items : ℕ)
+    → pc + 4 ≤ len → len ≤ 255 * items → items ≤ 1048576 / 256
+    → header len < pc + 1048576
+small_items pc len items inside bounded few = omega
+
+-- The writer checks its cursor against the layout before each item.
+-- Even an encoding that disagrees with the planned length can write a
+-- full 63-word instruction there before reporting the disagreement.
+pub writer_room : (at len words : ℕ)
+    → at ≤ len → len < 2147483648 → words ≤ 63
+    → (at + 4 * words ≤ len + 252) × (len + 252 < 4294967296)
+writer_room at len words cursor fits bounded = (omega, omega)

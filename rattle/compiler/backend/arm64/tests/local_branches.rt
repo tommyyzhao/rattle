@@ -32,13 +32,45 @@ fn check(code: &Code, words: usize) -> Vec<u8> {
     let outcome = x64_assemble::assemble(code, FnId { id: 0 }, &mut places[0], &mut bytes, &mut images[0]);
     assert!(matches!(outcome, Outcome::Ok));
     assert!(images[0].placed[0].at == 16 && images[0].len == 16 + 4 * words);
+    // The optimizer starts at offset zero. Compare both APIs after
+    // relaxation, including the final label table and branch cascades.
+    images[0].len = 0;
+    let mut single = Vec::new();
+    let result = x64_assemble::assemble_function(
+        code, FnId { id: 0 }, &mut places[0], &[], &mut single, &mut images[0],
+    );
+    assert!(matches!(result, Outcome::Ok));
+    assert!(images[0].placed[0].at == 0 && images[0].len == 4 * words);
+    assert!(single.len() == 4 * words + x64_encode::MAX_LENGTH);
+    assert!(single[..4 * words] == bytes[16..16 + 4 * words]);
     bytes
+}
+
+#[unconfined]
+fn refusals(code: &mut Code) {
+    let mut places: Vec<Places> = unsafe { Vec::one_zeroed() };
+    let mut images: Vec<Image> = unsafe { Vec::one_zeroed() };
+    let mut bytes = Vec::new();
+    let id = FnId { id: 0 };
+    let empty = x64_assemble::assemble_function(code, id, &mut places[0], &[], &mut bytes, &mut images[0]);
+    assert!(!matches!(empty, Outcome::Ok) && images[0].len == 0);
+    code.nitems = 1;
+    code.items[0] = PAUSE;
+    code.frame = 0x8000_0000;
+    bytes.clear();
+    let full = x64_assemble::assemble_function(code, id, &mut places[0], &[], &mut bytes, &mut images[0]);
+    assert!(!matches!(full, Outcome::Ok) && images[0].len == 0 && bytes.is_empty());
+    code.frame = 0;
+    bytes.resize(3 + x64_encode::MAX_LENGTH, 0);
+    let short = x64_assemble::assemble(code, id, &mut places[0], &mut bytes, &mut images[0]);
+    assert!(!matches!(short, Outcome::Ok) && images[0].len == 0);
 }
 
 #[unconfined]
 fn main() {
     let mut codes: Vec<Code> = unsafe { Vec::one_zeroed() };
     let code = &mut codes[0];
+    refusals(code);
     code.nlabels = 3;
     code.nitems = 6;
     code.items[0] = Item::Here { label: A };

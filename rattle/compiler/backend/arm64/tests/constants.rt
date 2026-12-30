@@ -81,6 +81,8 @@ fn pool(name: &str, count: usize, index: usize, width: usize, branches: usize) {
     let len = (count - 1) * 4 + width;
     assert!(encoded.ends[index] as usize == at + width, "{}: end {}", name, encoded.ends[index]);
     assert!(encoded.bytes.len() == len && encoded.ends[count - 1] as usize == len);
+    // Only one instruction of scratch may be left after writing the function.
+    assert!(encoded.bytes.capacity() <= len + x64_encode::MAX_LENGTH);
     let code = relocate(&lines, encoded, &[CONSTANT]).unwrap();
     assert!(code.relocations().is_empty());
     let bytes = code.bytes();

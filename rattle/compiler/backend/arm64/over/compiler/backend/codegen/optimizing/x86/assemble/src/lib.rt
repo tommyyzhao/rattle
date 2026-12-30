@@ -248,8 +248,63 @@ pub fn assemble_with_pools(
           × (0 < p.new.len)
     }
 {
-    let start = image.next_start();
     places::search_with_pools(code, p, pools);
+    assemble_placed(code, id, p, pools, bytes, image)
+}
+
+/// Assemble a single function at offset zero. Reserve the writer's scratch
+/// space once after relaxation, not a maximum instruction for every item.
+#[inline(always)]
+pub fn assemble_function(
+    code: &Code,
+    id: FnId,
+    p: &mut Places,
+    pools: &[bool],
+    bytes: &mut Vec<u8>,
+    image: &mut Image,
+) -> Outcome
+    requires { Fine code.now × (id.id < FNS) × (image.old.len ≡ 0) }
+    ensures {
+        IsOk result
+        → Assembled (piece_of id.id code.now (placed_at image.new id.id).at p.new) bytes.new
+          × ((placed_at image.new id.id).at ≡ 0)
+          × (image.new.len ≡ p.new.len)
+          × (image.new.len ≤ length bytes.new)
+          × (0 < p.new.len)
+    }
+{
+    places::search_with_pools(code, p, pools);
+    if p.len as usize > MAX_CODE || code.frame >= FRAME_LIMIT {
+        return CODE_IS_FULL;
+    }
+    if bytes.try_resize(p.len as usize + x64_encode::MAX_LENGTH, 0).is_err() {
+        return CODE_IS_FULL;
+    }
+    assemble_placed(code, id, p, pools, bytes, image)
+}
+
+#[inline(always)]
+fn assemble_placed(
+    code: &Code,
+    id: FnId,
+    p: &Places,
+    pools: &[bool],
+    bytes: &mut [u8],
+    image: &mut Image,
+) -> Outcome
+    requires {
+        Fine code.now × (p.now.nlabels ≡ code.now.nlabels)
+        × (id.id < FNS) × (image.old.len < 2 ^ 31)
+    }
+    ensures {
+        IsOk result
+        → Assembled (piece_of id.id code.now (placed_at image.new id.id).at p.now) bytes.new
+          × (image.new.len ≡ (placed_at image.new id.id).at + p.now.len)
+          × (image.new.len ≤ length bytes.new)
+          × (0 < p.now.len)
+    }
+{
+    let start = image.next_start();
     let len = p.len as usize;
     if len == 0 {
         return wrong_item(0);

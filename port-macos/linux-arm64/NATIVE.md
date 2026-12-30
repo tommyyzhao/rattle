@@ -129,6 +129,18 @@ and can run much slower than `--release`, especially for tight loops.
 The library checksum and linker version checks still apply. Kits that
 already contain `optimized/` can use both modes immediately.
 
+### Rebuild the compiler with the optimized library
+
+For a full optimizer tree, pass `--optimize-library` to `native-build.py`.
+Each generation first links a bootstrap compiler from its own 193 objects,
+optimizes the library from its own MIR, and relinks the compiler with the
+seven resulting objects. The second generation uses the first relinked
+compiler as its seed. The fixed-point comparison includes both compiler
+binaries, all optimized objects and the two sets of input checksums.
+This costs an additional library build per generation. The resulting
+stage can be packaged directly with `pack.sh --native`. Its compiler and
+prepared library share the same interfaces as the bootstrap compiler.
+
 ### Repeated release builds
 
 Set `RATTLE_OBJECT_CACHE` to a private, trusted directory to reuse the

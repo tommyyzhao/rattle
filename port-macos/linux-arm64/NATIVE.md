@@ -318,6 +318,21 @@ word locations for loads and only the first word for a store. Use
 `test-exit-image.py stdout --stdout --checker ./antt-linux` for the
 differential and mutation tests on a directory of three example bundles.
 
+Use `--call` in place of `--stdout` to keep the entire optimized function
+including its virtual stack pop and RET. The adapter loads both arguments,
+uses the first input slot as an eight-byte return frame and falls through
+to the exact linked function bytes. RET must skip a BRK instruction to
+reach the writer. AnTT follows the actual PC, checks the frame and the
+final X4 adjustment, and checks the result written over that frame. The
+separate leaf proof also checks the function at its original address.
+Use `--call --replay` for replay and `test-exit-image.py stdout --call
+--checker ./antt-linux` for the additional frame and return controls.
+
+When using the hosted CLI installed with `--optimize`, pass `--strict`
+before `--call` to compile the application with `-O3 --no-fallback`
+and the precompiled library. See [CLI.md](CLI.md). Whole-program
+optimization remains the default for the leaf checker.
+
 This path replaces the original main and runtime. It gives no guarantee
 for their behavior. Use the same source and linked program to replay.
 

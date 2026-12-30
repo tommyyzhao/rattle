@@ -19,7 +19,22 @@ def words(sequence):
     return ", ".join(f"0x{w:08X}" for w in sequence)
 
 
-def proof(label, elf, expr, contract, header, entry):
+CALL_IMPORTS = """from Arm64.State use reg
+"""
+
+
+def invoke(leaf, start):
+    # The two inputs have already been loaded. Reuse their first buffer
+    # slot as the virtual return stack. Skip BRK on the way to write.
+    resume = start + 4 * (4 + len(leaf) + 1)
+    if resume >> 16 != 0x40:
+        raise ValueError("unexpected continuation address")
+    # MOVZ X4,#0x41,LSL#16; MOVZ/MOVK X30; STUR X30,[X4].
+    return (0xD2A00824, 0xD280001E | ((resume & 65535) << 5),
+            0xF2A0081E, 0xF800009E, *leaf, 0xD4200000)
+
+
+def proof(label, elf, expr, contract, header, entry, call_leaf=False):
     """All PCs and instructions in the proof come from the emitted file."""
     raw = words(w for w, in struct.iter_unpack("<I", elf))
     code = [w for w, in struct.iter_unpack("<I", elf[header:])]
@@ -28,6 +43,20 @@ def proof(label, elf, expr, contract, header, entry):
         raise ValueError("expected read, write, and three exits")
     before = words(code[:4])
     after = words(code[5:-11])
+    extra = evidence = ""
+    expected = "response"
+    memory = "response.bytes"
+    frame = ""
+    if call_leaf:
+        # The actual return skips one trap word. Keep that word in the
+        # ELF equality, and require the trace to fetch at the real PC.
+        write = len(code) - len(WRITE) - len(DONE) - 3
+        after = words(code[5:write - 1] + code[write:-11])
+        frame = f"\n  let frame = record response {{ bytes = stored 8 buffer 0x{entry+4*write:X} response.bytes }} in"
+        expected = "frame"
+        memory = "frame.bytes"
+        extra = "\n  × (reg u.registers 4 ≡ buffer + 8)"
+        evidence = "\n   refl,"
     failed_read = words(code[5:7] + code[-3:-1])
     success = words(code[-10:-7])
     failed_write = words(code[-10:-8] + code[-6:-4])
@@ -37,7 +66,7 @@ def proof(label, elf, expr, contract, header, entry):
   let m = entry s 0x400000 file in
   let call = trace [ {before} ] (at_pc m 0x{entry:X}) in
   let t = pending m call in
-  let response = received t payload in
+  let response = received t payload in{frame}
   let a = input payload 0 in
   let b = input payload 8 in
   let result = value a b {expr} in
@@ -48,7 +77,7 @@ pub stdout_{label} : (s : Machine) (payload : Bytes) →
   {intro}
   (file ≡ executable [ {words(code)} ])
   × (request m call)
-  × (output response out 0x{pc:X} result)
+  × (output {expected} out 0x{pc:X} result){extra}
   × (exits u (trace [ {success} ] (written u 8)) 0)
   × ((n : ℕ) → eqb (wrap n) 8 ≡ false →
        exits u (trace [ {failed_write} ] (written u n)) 126)
@@ -61,8 +90,8 @@ stdout_{label} s payload =
   (refl,
    (refl, refl, refl, refl, refl, refl),
    (refl, refl, refl, refl, refl,
-    ap (λ r. stored 8 buffer r response.bytes)
-      (grind_qf only (zero-bit_or a, zero-bit_or b, zero-bit_or result)), refl),
+    ap (λ r. stored 8 buffer r {memory})
+      (grind_qf only (zero-bit_or a, zero-bit_or b, zero-bit_or result)), refl),{evidence}
    (refl, refl, refl, refl),
    λ n bad.
      let nz : eqb (wrap (wrap (wrap n + (2 ^ 64 - 1 - 8) + 1))) 0 ≡ false = grind_qf only (bad) in

@@ -4,9 +4,9 @@
 set -euo pipefail
 mode=baseline
 case ${1:-} in
-    --release|--separate|--mixed) mode=$1; shift ;;
+    --release|--separate|--mixed|--strict) mode=$1; shift ;;
 esac
-if [[ $# != 2 ]]; then echo "usage: $0 [--release|--separate|--mixed] FILE.rt OUTPUT" >&2; exit 2; fi
+if [[ $# != 2 ]]; then echo "usage: $0 [--release|--separate|--mixed|--strict] FILE.rt OUTPUT" >&2; exit 2; fi
 kit=$(cd "$(dirname "$0")" && pwd -P)
 name=${1##*/}; name=${name%.*}; name=${name//[^a-zA-Z0-9_]/_}
 tmp=$(mktemp -d "$(dirname "$2")/.rattle.XXXXXXXX")
@@ -18,7 +18,7 @@ source_args=(--checks "$name" --lossy-casts "$name"
     --interface "$kit/std.rti" --codegen-interface "$kit/std.rtc")
 src=$(realpath -s -- "$1")
 library=("$kit"/{core,os,access,heap,global,alloc,std}.object)
-if [[ $mode == --mixed || $mode == --separate ]]; then
+if [[ $mode == --mixed || $mode == --separate || $mode == --strict ]]; then
     if [[ ! -f $kit/optimized/inputs ]]; then
         echo "error: run prepare-library.sh on the optimizer kit first" >&2
         exit 2
@@ -39,6 +39,20 @@ if [[ $mode == --mixed || $mode == --separate ]]; then
         fi
     )
     library=("$kit"/optimized/{core,os,access,heap,global,alloc,std}.object)
+fi
+if [[ $mode == --strict ]]; then
+    libs=()
+    for c in core os access heap global alloc std; do
+        if [[ ! "$kit/$c.rts" -ef "$kit/optimized/$c.object" ]]; then
+            echo "error: --strict requires the optimized CLI kit with matching .rts links" >&2
+            exit 2
+        fi
+        libs+=("$c=$kit/$c.rti")
+    done
+    "$kit/rattle" build --unproved -O3 --no-fallback "${common[@]}" --output "$tmp/program" \
+        "${libs[@]}" "$name=$src,core,std"
+    mv -fT -- "$tmp/program" "$2"
+    exit 0
 fi
 if [[ $mode == --release || $mode == --separate ]]; then
     if [[ ! -f $kit/mir/std.rtb ]]; then

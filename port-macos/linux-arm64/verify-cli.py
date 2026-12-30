@@ -45,7 +45,7 @@ def verify(compiler, tree, library, checker, destination):
         for name in FIXTURES:
             source = sources / f"{name}.rt"
             target = out / name
-            subprocess.run(["bash", HERE / "compile-leaves.sh", "--contracts",
+            subprocess.run(["bash", HERE / "compile-leaves.sh", "--call",
                             kit, checker, source, target], env=env, check=True)
             subprocess.run(["cmp", source, target / source.name], check=True)
             subprocess.run(["cmp", HERE / source.name, target / source.name], check=True)

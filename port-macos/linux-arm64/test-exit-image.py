@@ -103,24 +103,34 @@ def read_controls(root, checker):
         print("rejected", label)
 
 
-def write_controls(root, checker):
+def write_controls(root, checker, call_leaf=False):
     import write_image
     binary = (root / "witness/add_words").read_bytes()
     source = Path(__file__).with_name("witness.rt").read_text()
     claim = MODULE["contracts"](source)["add_words"]
-    for label, index, replacement in (
+    controls = [
         ("original", 0, 0), ("wrong store value", -15, 0xF800003F),
         ("wrong output fd", -14, 0xD2800040), ("short output", -13, 0xD2800082),
         ("wrong syscall", -12, 0xD28007E8), ("wrong success status", -10, 0xD1001C00),
         ("wrong error status", -6, 0xD2800FA0),
-    ):
+    ]
+    imports = MODULE["READ_IMPORTS"] + write_image.IMPORTS
+    if call_leaf:
+        imports += write_image.CALL_IMPORTS
+        controls.extend([
+            ("missing frame store", -21, 0xF800009F),
+            ("wrong return slot", -19, 0xF840049E),
+            ("wrong return register", -18, 0xD65F0080),
+            ("fallthrough into trap", -18, 0x14000001),
+        ])
+    for label, index, replacement in controls:
         changed = bytearray(binary)
         if index:
             struct.pack_into("<I", changed, index * 4, replacement)
         proof = write_image.proof("add_words", changed, "(plus first second)", claim,
-                                  MODULE["HEADER"], MODULE["ENTRY"])
+                                  MODULE["HEADER"], MODULE["ENTRY"], call_leaf)
         try:
-            MODULE["V"]["check_module"](checker, MODULE["READ_IMPORTS"] + write_image.IMPORTS + proof, 1)
+            MODULE["V"]["check_module"](checker, imports + proof, 1)
         except ValueError as error:
             if not index or "stdout_add_words`" not in str(error):
                 raise
@@ -165,11 +175,16 @@ if __name__ == "__main__":
     parser.add_argument("--checker", type=Path)
     parser.add_argument("--proof-only", action="store_true")
     parser.add_argument("--stdout", action="store_true", help="check full-width write images")
+    parser.add_argument("--call", action="store_true", help="test full linked functions with virtual return frames")
     args = parser.parse_args()
+    if args.call:
+        args.stdout = True
     if not args.proof_only:
         exercise(args.root.resolve(), args.stdout)
     if args.checker:
-        check = write_controls if args.stdout else controls
-        check(args.root, args.checker.resolve())
+        if args.stdout:
+            write_controls(args.root, args.checker.resolve(), args.call)
+        else:
+            controls(args.root, args.checker.resolve())
     elif args.proof_only:
         parser.error("--proof-only requires --checker")

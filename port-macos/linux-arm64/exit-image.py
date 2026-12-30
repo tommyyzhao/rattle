@@ -33,7 +33,7 @@ def header(length):
             + segment(1, 6, 0x410000, 0, 16, 65536) + segment(0x6474E551, 6, 0, 0, 0, 16))
 
 
-def image(words, stdout=False):
+def image(words, stdout=False, call_leaf=False):
     if words[-2:] != (0xF840849E, 0xD65F03C0):
         raise ValueError("expected a virtual stack pop and RET")
     tail = EXIT
@@ -41,6 +41,9 @@ def image(words, stdout=False):
         from write_image import WRITE, DONE
         tail = WRITE + DONE
     body = LOAD + words[:-2] + tail
+    if call_leaf:
+        from write_image import invoke
+        body = LOAD + invoke(words, ENTRY + 4 * (len(READ) + 2 + len(LOAD))) + tail
     # sub x0,x0,#16 and cbnz x0,fail. Displacement is measured from CBNZ.
     code = READ + (0xD1004000, 0xB5000000 | ((1 + len(body)) << 5)) + body + FAIL
     return header(HEADER + 4 * len(code)) + struct.pack(f"<{len(code)}I", *code)
@@ -207,7 +210,8 @@ process_{label} s payload =
     return result
 
 
-def build(checker, source, linked, dest, replay=False, postconditions=False, compose=False, stdout=False):
+def build(checker, source, linked, dest, replay=False, postconditions=False, compose=False, stdout=False, call_leaf=False):
+    stdout = stdout or call_leaf
     raw = source.read_bytes()
     terms = V["functions"](raw.decode())
     claims = contracts(raw.decode()) if postconditions or compose or stdout else {}
@@ -218,6 +222,8 @@ def build(checker, source, linked, dest, replay=False, postconditions=False, com
     if stdout:
         import write_image
         imports = READ_IMPORTS + write_image.IMPORTS
+        if call_leaf:
+            imports += write_image.CALL_IMPORTS
     module = imports + f"\n-- Source SHA256 {sha256(raw).hexdigest()}\n-- Linked SHA256 {sha256(program).hexdigest()}\n"
     if not replay and (dest.exists() or dest.is_symlink()):
         raise ValueError("choose a fresh output directory")
@@ -225,7 +231,7 @@ def build(checker, source, linked, dest, replay=False, postconditions=False, com
         folder = Path(tmp) / "images"
         folder.mkdir()
         for key, label in wanted.items():
-            binary = image(symbols[key][1], stdout)
+            binary = image(symbols[key][1], stdout, call_leaf)
             path = (dest if replay else folder) / label
             if not replay:
                 path.write_bytes(binary)
@@ -234,7 +240,7 @@ def build(checker, source, linked, dest, replay=False, postconditions=False, com
             if data != binary:
                 raise ValueError(f"{label}: does not match linked instructions and adapter")
             if stdout:
-                module += write_image.proof(label, data, terms[label], claims[label], HEADER, ENTRY)
+                module += write_image.proof(label, data, terms[label], claims[label], HEADER, ENTRY, call_leaf)
             else:
                 module += proof(label, data, terms[label], claims.get(label), compose)
         count = 1 if stdout else 5 if compose else 4
@@ -263,5 +269,6 @@ if __name__ == "__main__":
     parser.add_argument("--contracts", action="store_true", help="also prove the source postconditions on exit")
     parser.add_argument("--compose", action="store_true", help="connect both traces through a modeled read")
     parser.add_argument("--stdout", action="store_true", help="write all eight result bytes and check the write")
+    parser.add_argument("--call", action="store_true", help="execute the entire linked leaf including its return")
     args = parser.parse_args()
-    build(args.checker.resolve(), args.source, args.linked, args.destination, args.replay, args.contracts, args.compose, args.stdout)
+    build(args.checker.resolve(), args.source, args.linked, args.destination, args.replay, args.contracts, args.compose, args.stdout, args.call)

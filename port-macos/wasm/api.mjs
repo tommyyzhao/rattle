@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: Apache-2.0
+import {createHash} from 'node:crypto';
+import {readFileSync as read} from 'node:fs';
+import {brotliDecompressSync} from 'node:zlib';
+import {execute} from './host.mjs';
+import {session} from './compiler.mjs';
+import {manifest,runtime,partURL} from './.build/embedded.mjs';
+
+const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+let libraryBytes;
+function openKit() {
+  if (!libraryBytes) {
+    const pieces = manifest.parts.map(({file,hash}) => {
+      const content = read(partURL(file));
+      if (digest(content) !== hash) throw Error('compiler data mismatch in '+file);
+      // Treat uploaded data as bytes. It is never evaluated as JavaScript.
+      const data = content.toString('ascii').split('"');
+      if (data.length !== 3) throw Error('bad compiler data format in '+file);
+      return data[1];
+    });
+    const kit = brotliDecompressSync(Buffer.from(pieces.join(''),'base64'),{
+      maxOutputLength:manifest.bytes,
+    });
+    if (kit.length !== manifest.bytes || digest(kit) !== manifest.sha256)
+      throw Error('compiler kit checksum mismatch');
+    libraryBytes = kit;
+  }
+  return name => libraryBytes.subarray(...manifest.ranges[name]);
+}
+
+export function doctor() {
+  openKit();
+  if (!WebAssembly.validate(runtime)) throw Error('cannot validate interpreter');
+  return {node:process.version,v8:process.versions.v8,platform:process.platform,
+    arch:process.arch,format:manifest.format,kit:manifest.sha256,vm:digest(runtime),
+    bytes:manifest.bytes,proofs:false};
+}
+
+// Cache a single successful artifact. Include paths and raw bytes, and frame
+// the key with JSON so neither delimiters nor module order can alias inputs.
+export function createCompiler({warm=true}={}) {
+  const build = session(runtime,openKit(),{warm});
+  let previous;
+  return (root, sources, {check=false}={}) => {
+    if (typeof root !== 'string' || !sources || typeof sources !== 'object' || Array.isArray(sources))
+      throw Error('expected a root name and a map of sources');
+    const files = Object.create(null);
+    let total = 0;
+    const names = Object.keys(sources).sort();
+    if (names.length > 4096) throw Error('too many modules');
+    for (const name of names) {
+      const text = sources[name];
+      if (typeof text !== 'string' && !(text instanceof Uint8Array))
+        throw Error('expected source text or bytes for '+name);
+      files[name] = Buffer.from(text);
+      total += files[name].length;
+      if (total > 32 << 20) throw Error('source limit exceeded');
+    }
+    const key = JSON.stringify([root,Boolean(process.env.RATTLE_SLOW),
+      names.map(name=>[name,digest(files[name])])]);
+    if (warm && key === previous?.key) {
+      return {wasm:check ? undefined : Buffer.from(previous.wasm),
+        stderr:previous.stderr,timings:{cached:true,object:0,link:0}};
+    }
+    const result = build(root, files, {check});
+    if (warm && result.wasm) previous = {key,wasm:Buffer.from(result.wasm),stderr:result.stderr};
+    return result;
+  };
+}
+
+export function runProgram(bytes, {name='main',args=[],stdin='',instructions=100_000_000_000n,
+  maxOutput=16<<20,maxMemory=1024**3}={}) {
+  if (!Array.isArray(args) || [name,...args].some(s=>typeof s !== 'string' || s.includes('\0')))
+    throw Error('invalid argument');
+  if (!(typeof stdin === 'string' || stdin instanceof Uint8Array)) throw Error('invalid stdin');
+  for (const [n,limit] of [[maxOutput,64<<20],[maxMemory,2**31]]) {
+    if (!Number.isSafeInteger(n) || n < 0 || n > limit) throw Error('invalid resource limit');
+  }
+  if (typeof instructions !== 'bigint' || instructions <= 0 || instructions > 100_000_000_000n)
+    throw Error('invalid instruction budget');
+  const streams = [[],[],[]];
+  const code = execute(new WebAssembly.Module(bytes),null,[name,...args],new Map(),Buffer.from(stdin),{
+    writeOutput:(fd,b)=>streams[fd].push(b),instructions,maxOutput,maxMemory,
+  });
+  return {code, stdout:Buffer.concat(streams[1]), stderr:Buffer.concat(streams[2])};
+}

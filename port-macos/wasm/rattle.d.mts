@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: Apache-2.0
+export type Sources = Record<string, string | Uint8Array>;
+export interface Diagnostic {
+  severity: 'error' | 'warning';
+  message: string;
+  file: string;
+  line: number;
+  column: number;
+}
+export class CompileError extends Error {
+  readonly stage: 'object' | 'link';
+  readonly code: number;
+  readonly stderr: string;
+  readonly diagnostics: Diagnostic[];
+}
+export interface Build {
+  wasm: Uint8Array;
+  stderr: string;
+  timings: { cached?: boolean; restored?: boolean; object: number; link?: number };
+}
+export interface Check extends Omit<Build, 'wasm'> { wasm: undefined }
+export interface Compiler {
+  (root: string, sources: Sources, options?: {check?: false}): Build;
+  (root: string, sources: Sources, options: {check: true}): Check;
+}
+export function createCompiler(options?: {warm?: boolean}): Compiler;
+export function doctor(): {
+  node: string; v8: string; platform: string; arch: string;
+  format: number; kit: string; vm: string; bytes: number; proofs: false;
+};
+export interface RunOptions {
+  name?: string;
+  args?: string[];
+  stdin?: string | Uint8Array;
+  instructions?: bigint;
+  maxOutput?: number;
+  maxMemory?: number;
+}
+export interface Output {code: number; stdout: Uint8Array; stderr: Uint8Array}
+export function runProgram(bytes: Uint8Array, options?: RunOptions): Output;
+export interface Control { signal?: AbortSignal; timeout?: number }
+export function createWorker(): {
+  compile(root: string, sources: Sources, options?: Control & {check?: false}): Promise<Build>;
+  compile(root: string, sources: Sources, options: Control & {check: true}): Promise<Check>;
+  run(bytes: Uint8Array, options?: RunOptions & Control): Promise<Output>;
+  close(): Promise<void>;
+};

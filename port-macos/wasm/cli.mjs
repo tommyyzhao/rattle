@@ -1,0 +1,153 @@
+// SPDX-License-Identifier: Apache-2.0
+import {existsSync,writeFileSync,readFileSync as read,renameSync,realpathSync,rmSync,readdirSync,statSync,mkdirSync} from 'node:fs';
+import {basename,join,resolve} from 'node:path';
+import {randomUUID,createHash} from 'node:crypto';
+import {createInterface} from 'node:readline';
+import {fileURLToPath} from 'node:url';
+import {isMainThread} from 'node:worker_threads';
+import {once} from 'node:events';
+import {doctor,createCompiler,runProgram} from './api.mjs';
+import {readSources,CompileError} from './compiler.mjs';
+import {selfTest} from './self-test.mjs';
+import {sample} from './.build/embedded.mjs';
+
+const help = `Usage: node rattle.mjs COMMAND
+  doctor                              Check the compiler kit and VM
+  self-test                           Check builds, edits and execution
+  example                             Print a complete program
+  check ROOT.rt|DIR [MODULE.rt...]    Compile without linking
+  compile ROOT.rt|DIR OUTPUT.wasm [MODULE.rt...]
+  run [--stdin] APP.wasm|ROOT.rt|DIR [args...]
+  serve                               Read one JSON request per line
+A directory must contain main.rt. Use only trusted sources and applications.
+Set RATTLE_CACHE to a private directory to reuse unchanged CLI builds.
+This baseline toolchain does not check AnTT proofs.`;
+
+function publish(file, bytes) {
+  const temp = file+'.'+randomUUID()+'.tmp';
+  try {
+    writeFileSync(temp,bytes,{flag:'wx'});
+    renameSync(temp,file);
+  } finally {
+    rmSync(temp,{force:true});
+  }
+}
+
+function readProject(file, modules) {
+  if (!statSync(file).isDirectory()) return [basename(file),readSources(file,modules)];
+  if (modules.length) throw Error('supply either a project directory or an explicit list of modules');
+  const files = [];
+  function visit(dir) {
+    for (const entry of readdirSync(dir,{withFileTypes:true})) {
+      if (entry.name.startsWith('.') || entry.name === 'node_modules') continue;
+      const full = join(dir,entry.name);
+      if (entry.isDirectory()) visit(full);
+      if (entry.isFile() && entry.name.endsWith('.rt')) files.push(full);
+    }
+  }
+  visit(file);
+  const main = join(file,'main.rt');
+  if (!files.includes(main)) throw Error('expected main.rt in '+file);
+  return ['main.rt',readSources(main,files.filter(f=>f!==main))];
+}
+
+// One atomic entry per root, even across a long sequence of edits.
+// The CLI itself includes the kit manifest, VM, build flags and host ABI.
+// Never use this cache for check, failed builds or compiler diagnostics.
+function buildProject(file, root, sources, check) {
+  const build = createCompiler({warm:false});
+  const dir = process.env.RATTLE_CACHE;
+  if (!dir || check || process.env.RATTLE_SLOW) return build(root,sources,{check});
+  const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+  const key = hash(JSON.stringify([hash(read(new URL(import.meta.url))),root,
+    Object.keys(sources).sort().map(name=>[name,hash(sources[name])])]));
+  const dest = join(dir,hash(resolve(file))+'.rattle-cache');
+  if (existsSync(dest)) {
+    const entry = read(dest);
+    const wasm = entry.subarray(128);
+    if (entry.toString('latin1',0,64) === key &&
+        hash(wasm) === entry.toString('latin1',64,128) && WebAssembly.validate(wasm)) {
+      if (process.env.RATTLE_TRACE) console.error('cache hit',file);
+      return {wasm};
+    }
+  }
+  const result = build(root,sources);
+  if (!result.stderr) {
+    mkdirSync(dir,{recursive:true,mode:0o700});
+    publish(dest,Buffer.concat([Buffer.from(key+hash(result.wasm)),result.wasm]));
+  }
+  return result;
+}
+
+function response(build, request) {
+  const {op,root='main.rt',sources,args,stdin} = request;
+  if (!['compile','run','check'].includes(op)) throw Error('expected compile, run or check');
+  const {wasm,timings,stderr} = build(root,sources,{check:op==='check'});
+  const result = {timings,messages:stderr};
+  if (op === 'compile') result.wasm = wasm.toString('base64');
+  if (op === 'run') {
+    const output = runProgram(wasm,{name:basename(root,'.rt'),args,stdin});
+    result.code = output.code;
+    result.stdout = output.stdout.toString();
+    result.stderr = output.stderr.toString();
+  }
+  return result;
+}
+
+async function serve() {
+  const build = createCompiler();
+  const lines = createInterface({input:process.stdin,crlfDelay:Infinity,terminal:false});
+  for await (const line of lines) {
+    let id, reply;
+    try {
+      const request = JSON.parse(line);
+      id = request.id;
+      reply = {id,ok:true,...response(build,request)};
+    } catch (e) {
+      reply = {id,ok:false,message:e.message,stage:e.stage,diagnostics:e.diagnostics};
+    }
+    if (!process.stdout.write(JSON.stringify(reply)+'\n')) await once(process.stdout,'drain');
+  }
+}
+
+async function main([mode,...args]) {
+  if (mode === '--help' || mode === 'help' || mode == null) return console.log(help);
+  if (mode === 'example') return process.stdout.write(sample);
+  if (mode === 'doctor') return console.log(JSON.stringify(doctor()));
+  if (mode === 'self-test') return selfTest();
+  if (mode === 'serve') return serve();
+  const pipe = mode === 'run' && args[0] === '--stdin';
+  if (pipe) args.shift();
+  const file = args.shift();
+  if (!file || !['compile','check','run'].includes(mode)) throw Error(help);
+  let wasm;
+  if (mode === 'run' && file.endsWith('.wasm')) {
+    wasm = read(file);
+  } else {
+    const out = mode === 'compile' ? args.shift() : null;
+    if (mode === 'compile' && !out?.endsWith('.wasm')) throw Error(help);
+    const [root,files] = readProject(file,mode === 'run' ? [] : args);
+    const result = buildProject(file,root,files,mode==='check');
+    if (result.stderr) process.stderr.write(result.stderr);
+    if (mode === 'check') return;
+    wasm = result.wasm;
+    if (out) {
+      publish(out,wasm);
+      console.error('compiled',file,'to',out,wasm.length,'bytes');
+      return;
+    }
+  }
+  const result = runProgram(wasm,{name:basename(file).replace(/\.(rt|wasm)$/,''),args,
+    stdin:pipe ? read(0) : ''});
+  process.stdout.write(result.stdout);
+  process.stderr.write(result.stderr);
+  process.exitCode = result.code;
+}
+
+if (isMainThread && process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main(process.argv.slice(2)).catch(e=>{
+    if (e instanceof CompileError) process.stderr.write(e.stderr);
+    else console.error('rattle:',e.message);
+    process.exitCode = e instanceof CompileError ? e.code : 2;
+  });
+}

@@ -29,16 +29,42 @@ function layout(image) {
   return {start: BASE + branch + (jump & 0x3ffffff)*4, end: BASE + end, fileEnd};
 }
 
-export function execute(vm, image, argv, files = new Map(), input = Buffer.alloc(0)) {
+// Keep nonzero guest pages only. A fresh memory (including a fresh Rust
+// stack) is allocated on every invocation, even on a cache hit.
+function snapshot(mem) {
+  const pages = [];
+  const zero = Buffer.alloc(PAGE);
+  for (let p = 0x200000; p < mem.length; p += PAGE) {
+    const page = mem.subarray(p, p + PAGE);
+    if (!page.equals(zero)) pages.push([p, Buffer.from(page)]);
+  }
+  return pages;
+}
+
+export function execute(vm, image, argv, files = new Map(), input = Buffer.alloc(0), options = {}) {
+  const {checkpoint, writeOutput, maxMemory = 1024 ** 3, maxOutput = 16 << 20,
+    instructions = 100_000_000_000n} = options;
+  const saved = checkpoint?.saved;
+  let canSave = checkpoint && !saved;
+  let outputBytes = 0;
+  let fileBytes = 0;
 
   const {exports: {run, memory}} = new WebAssembly.Instance(vm, {env: {
-    syscall: (...args) => BigInt(call(...args.map(Number))),
+    syscall: (number,first,...rest) => {
+      // Linux exit observes only the low byte, even for a negative i32.
+      const argument = number === 60n || number === 231n ? Number(first & 255n) : Number(first);
+      return BigInt(call(Number(number),argument,...rest.map(Number)));
+    },
     fault: (pc, i, detail) => {
+      if (i === -1) throw Error('guest instruction budget exceeded at '+hex(pc>>>0));
+      if ((i >>> 0) === 0x49fb894d)
+        throw Error('guest reached legacy overflow handler at '+hex(pc>>>0));
       throw Error('guest fault at '+hex(pc>>>0)+' instruction '+hex(i>>>0)+' detail '+hex(detail));
     },
   }});
   let mem;
   function grow(n) {
+    if (!Number.isSafeInteger(n) || n > maxMemory) throw Error('guest memory limit exceeded');
     const more = Math.ceil((n-memory.buffer.byteLength)/PAGE);
     if (more > 0) memory.grow(more);
     mem = Buffer.from(memory.buffer);
@@ -46,43 +72,67 @@ export function execute(vm, image, argv, files = new Map(), input = Buffer.alloc
   const {start,end,fileEnd} = layout(image ?? Buffer.from(memory.buffer,BASE));
   const sp = align(end, PAGE) + (64 << 20);
   let next = sp + (1 << 20);
-  grow(next);
-  image?.copy(mem, BASE, 0, fileEnd); // symbol tables must not overwrite zero-filled BSS
   const put = (p,n) => mem.writeBigUInt64LE(BigInt(n), p);
   const get = p => Number(mem.readBigUInt64LE(p));
-  put(sp, argv.length);
-  let text = sp + (argv.length+7)*8;
-  for (const [i,arg] of argv.entries()) {
-    put(sp+8+i*8,text);
-    const bytes = Buffer.from(arg+'\0');
-    if (text+bytes.length > next) throw Error('arguments too large');
-    bytes.copy(mem,text);
-    text += bytes.length;
+  if (saved) next = saved.next;
+  grow(next);
+  if (saved) {
+    for (const [at, bytes] of saved.pages) bytes.copy(mem, at);
+  } else {
+    image?.copy(mem, BASE, 0, fileEnd); // symbol tables must not overwrite zero-filled BSS
+    put(sp, argv.length);
+    let text = sp + (argv.length+7)*8;
+    for (const [i,arg] of argv.entries()) {
+      put(sp+8+i*8,text);
+      const bytes = Buffer.from(arg+'\0');
+      if (text+bytes.length > next) throw Error('arguments too large');
+      bytes.copy(mem,text);
+      text += bytes.length;
+    }
+    put(sp+(argv.length+3)*8,6);
+    put(sp+(argv.length+4)*8,4096);
   }
-  put(sp+(argv.length+3)*8,6);
-  put(sp+(argv.length+4)*8,4096);
 
   const fds = new Map([[0,{data:input,pos:0}]]);
-  let fd = 3;
+  let fd = saved?.fd ?? 3;
   const exit = {};
-  const fileName = p => {
+  const fileName = (p, lookup = true) => {
     const end = mem.indexOf(0,p);
     if (end < p || end-p > 4096) throw Error('invalid path');
-    return path.resolve('/',mem.toString('utf8',p,end));
+    const name = path.resolve('/',mem.toString('utf8',p,end));
+    // Only the compiler has a checkpoint. Save before the very first
+    // observation of source contents or metadata. Reissue that syscall
+    // on restore, with fresh files and the original descriptor counter.
+    if (canSave && (name === '/src' || name.startsWith('/src/'))) {
+      canSave = false;
+      if (lookup && fds.size === 1 && fds.get(0)?.pos === 0 && !outputBytes && !fileBytes) {
+        checkpoint.saved = {next, fd, pages: snapshot(mem)};
+        trace('saved compiler', checkpoint.saved.pages.length, 'pages');
+      }
+    }
+    return name;
   };
   function io(id, p, count, write, offset) {
+    if (p < 0 || count < 0 || p + count > mem.length) return -14;
     if (write && (id === 1 || id === 2)) {
-      (id === 1 ? process.stdout : process.stderr).write(Buffer.from(mem.subarray(p,p+count)));
+      outputBytes += count;
+      if (outputBytes > maxOutput) throw Error('guest output limit exceeded');
+      const bytes = Buffer.from(mem.subarray(p,p+count));
+      if (writeOutput) writeOutput(id, bytes);
+      else (id === 1 ? process.stdout : process.stderr).write(bytes);
       return count;
     }
     const f = fds.get(id);
     if (!f) return -9;
     const at = offset ?? f.pos;
+    if (at < 0 || !Number.isSafeInteger(at + count)) return -22;
     let data = f.data ?? files.get(f.name);
     let amount;
     if (write) {
       if (!f.writable) return -9;
       if (at+count > data.length) {
+        fileBytes += at+count - data.length;
+        if (fileBytes > maxMemory) throw Error('guest file limit exceeded');
         const enlarged = Buffer.alloc(at+count);
         data.copy(enlarged);
         files.set(f.name, data = enlarged);
@@ -111,6 +161,7 @@ export function execute(vm, image, argv, files = new Map(), input = Buffer.alloc
     return 0;
   }
   function call(n,a,b,c,d,e,f) {
+    if (n === 257 && (c & (3|64|512))) canSave = false;
     if (process.env.RATTLE_TRACE === 'all') trace('sys',n,a,b,c,d,e,f);
     switch (n) {
       case 0: case 1: case 17: case 18:
@@ -154,6 +205,8 @@ export function execute(vm, image, argv, files = new Map(), input = Buffer.alloc
       }
       case 257: {
         const name = fileName(b);
+        if (image && (c & (3|64|512)) && !/^\/(app\.object|program)(\.\d+\.partial)?$/.test(name))
+          return -13;
         trace('open',name,c);
         if (!files.has(name) && !(c & 64)) return -2;
         if ((c & 192) === 192 && files.has(name)) return -17;
@@ -162,8 +215,15 @@ export function execute(vm, image, argv, files = new Map(), input = Buffer.alloc
         return fd++;
       }
       case 262: return metadata(fileName(b),c,false);
-      case 263: return files.delete(fileName(b)) ? 0 : -2;
+      case 263: {
+        const name = fileName(b,false);
+        if (!files.has(name)) return -2;
+        canSave = false;
+        files.delete(name);
+        return 0;
+      }
       case 316: {
+        canSave = false;
         const from = fileName(b), to = fileName(d);
         if (!files.has(from)) return -2;
         files.set(to,files.get(from)); files.delete(from); return 0;
@@ -179,7 +239,8 @@ export function execute(vm, image, argv, files = new Map(), input = Buffer.alloc
   // encoding::checksum::hash in this exact kit has the baseline slice ABI.
   const accelerated = image && !process.env.RATTLE_SLOW && createHash('sha256').update(image).digest('hex')
     === '4cff7b64967d42f2909d4cfd1027b9b4b662aa6d2a5dd3328a360c39ef4cdb4d';
-  try { run(start,sp,100_000_000_000n,accelerated ? BASE + 0x39d470 : 0); }
+  if (saved) trace('restored compiler');
+  try { run(start,sp,instructions,accelerated ? BASE + 0x39d470 : 0, saved ? 2 : checkpoint ? 1 : 0); }
   catch (err) {
     if (err !== exit) throw err;
     trace('exit',exit.code,Date.now()-started,'ms',next,'bytes');

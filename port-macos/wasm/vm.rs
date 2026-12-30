@@ -1,14 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Single-threaded execution of Rattle's Linux baseline assembler templates.
 //! The guest starts above the Rust stack. No native code or host pointers.
-#![no_std]
 
 use core::{arch::wasm32, ptr};
-
-#[panic_handler]
-fn panic(_: &core::panic::PanicInfo) -> ! {
-    wasm32::unreachable()
-}
 
 #[link(wasm_import_module = "env")]
 extern "C" {
@@ -128,17 +122,80 @@ fn checksum(start: u64, len: u64) -> u64 {
     state.into_iter().fold(len, mix)
 }
 
+// Decode only the scalar floating-point templates in the ARM64 assembler.
+// Keep the two precisions distinct. In particular, FMADD rounds once and
+// FCMP has separate unordered flags for NaN operands.
+macro_rules! scalar {
+    ($fun:ident, $float:ty, $bits:ty) => {
+        fn $fun(i: u32, left: u64, right: u64, term: u64, flags: &mut u32) -> Option<u64> {
+            let a = <$float>::from_bits(left as $bits);
+            let b = <$float>::from_bits(right as $bits);
+            let value = match i & 0xffa0fc00 {
+                0x1e202800 => a + b,
+                0x1e203800 => a - b,
+                0x1e200800 => a * b,
+                0x1e201800 => a / b,
+                0x1e202000 if i & 31 == 0 => {
+                    *flags = match a.partial_cmp(&b) {
+                        Some(core::cmp::Ordering::Less) => 8,
+                        Some(core::cmp::Ordering::Equal) => 6,
+                        Some(core::cmp::Ordering::Greater) => 2,
+                        None => 3,
+                    };
+                    return None;
+                }
+                _ if i & 0xffa08000 == 0x1f000000 => {
+                    a.mul_add(b, <$float>::from_bits(term as $bits))
+                }
+                _ => match i & 0xffbffc00 {
+                    0x1e21c000 => a.sqrt(),
+                    0x1e244000 => a.round_ties_even(),
+                    0x1e254000 => a.floor(),
+                    0x1e24c000 => a.ceil(),
+                    0x1e25c000 => a.trunc(),
+                    _ => fail(0, i, 0),
+                },
+            };
+            Some(value.to_bits() as u64)
+        }
+    };
+}
+scalar!(scalar32, f32, u32);
+scalar!(scalar64, f64, u64);
+
+// At a path lookup the host can retain the pre-syscall state for repeat
+// builds. This slot lies between Rust's own stack and the guest image.
+// It is private to a single in-memory build session and VM version.
+struct Context {
+    x: [u64; 32],
+    v: [u64; 32],
+    high: [u64; 32],
+    flags: u32,
+    pc: u64,
+    remaining: u64,
+}
+const CONTEXT: *mut Context = 0x200000 as *mut Context;
+
 // The adapter at entry.S translates the virtual x86 syscall ABI through x28.
 // Catch that call directly. Startup after the adapter performs its own RELA.
 #[no_mangle]
-pub extern "C" fn run(start: u32, stack: u32, limit: u64, hash_entry: u32) {
+pub extern "C" fn run(start: u32, stack: u32, mut limit: u64, hash_entry: u32, mode: u32) {
     let mut x = [0u64; 32];
     let mut v = [0u64; 32];
     let mut high = [0u64; 32];
     let mut flags = 0;
     x[4] = stack as u64;
     let mut pc = start as u64;
-    for _ in 0..limit {
+    if mode == 2 {
+        let saved = unsafe { ptr::read(CONTEXT) };
+        x = saved.x;
+        v = saved.v;
+        high = saved.high;
+        flags = saved.flags;
+        pc = saved.pc;
+        limit = limit.min(saved.remaining);
+    }
+    for index in 0..limit {
         if pc == hash_entry as u64 && hash_entry != 0 {
             x[0] = checksum(x[7], x[6]);
             pc = load(x[4], 3);
@@ -208,7 +265,32 @@ pub extern "C" fn run(start: u32, stack: u32, limit: u64, hash_entry: u32) {
                 }
                 continue;
             }
+            // The freestanding stack-overflow stub alone writes directly
+            // via Linux AArch64 SVC. All regular calls still use X28.
+            0xd4 if i == 0xd4000001 && x[8] == 64 && x[0] == 2 => {
+                x[0] = unsafe { syscall(1, 2, x[1], x[2], 0, 0, 0) };
+                continue;
+            }
+            0xd4 if i == 0xd4200020 => {
+                unsafe { syscall(231, 133, 0, 0, 0, 0, 0) };
+                wasm32::unreachable();
+            }
             0xd6 if i == 0xd63f0380 => {
+                if mode == 1 && matches!(x[0], 257 | 262 | 332) {
+                    unsafe {
+                        ptr::write(
+                            CONTEXT,
+                            Context {
+                                x,
+                                v,
+                                high,
+                                flags,
+                                pc: here,
+                                remaining: limit - index,
+                            },
+                        );
+                    }
+                }
                 x[30] = pc;
                 x[0] = unsafe { syscall(x[0], x[7], x[6], x[2], x[10], x[8], x[9]) };
                 continue;
@@ -379,10 +461,41 @@ pub extern "C" fn run(start: u32, stack: u32, limit: u64, hash_entry: u32) {
             0x4e if i & !1023 == 0x4e183c00 => high[n],
             0x9e if i & !1023 == 0x9e670000 => {
                 v[d] = a;
+                high[d] = 0;
                 continue;
             }
             0x9e if i & !1023 == 0x9e660000 => v[n],
             0x1e if i & !1023 == 0x1e260000 => v[n] as u32 as u64,
+            0x9e if i & 0xffbffc00 == 0x9e220000 => {
+                v[d] = if i & 0x400000 != 0 {
+                    (a as i64 as f64).to_bits()
+                } else {
+                    (a as i64 as f32).to_bits() as u64
+                };
+                high[d] = 0;
+                continue;
+            }
+            0x9e if i & 0xffbffc00 == 0x9e380000 => {
+                if i & 0x400000 != 0 {
+                    f64::from_bits(v[n]) as i64 as u64
+                } else {
+                    f32::from_bits(v[n] as u32) as i64 as u64
+                }
+            }
+            0x1e | 0x1f => {
+                let term = v[(shift & 31) as usize];
+                let value = match i & !1023 {
+                    0x1e624000 => Some((f64::from_bits(v[n]) as f32).to_bits() as u64),
+                    0x1e22c000 => Some((f32::from_bits(v[n] as u32) as f64).to_bits()),
+                    _ if i & 0x400000 != 0 => scalar64(i, v[n], v[m], term, &mut flags),
+                    _ => scalar32(i, v[n], v[m], term, &mut flags),
+                };
+                if let Some(bits) = value {
+                    v[d] = bits;
+                    high[d] = 0;
+                }
+                continue;
+            }
             0x0e if i == 0x0e205a52 => {
                 v[18] = v[18].count_ones() as u64;
                 continue;
@@ -394,5 +507,5 @@ pub extern "C" fn run(start: u32, stack: u32, limit: u64, hash_entry: u32) {
             x[d] = result;
         }
     }
-    fail(pc as u32, 0, limit)
+    fail(pc as u32, u32::MAX, limit)
 }

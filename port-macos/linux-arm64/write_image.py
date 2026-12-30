@@ -1,0 +1,74 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Build and prove a one-read, one-write executable for a linked u64 leaf."""
+import struct
+
+IMPORTS = """from Arm64.Execute use stored
+from IntegerFlags.Process use buffer
+from IntegerFlags.Write use emit, output, written
+from std.Path use ap
+"""
+
+# MOVZ X1, #0x41, LSL #16, STUR X0,[X1], then write(1, X1, 8).
+WRITE = (0xD2A00821, 0xF8000020, 0xD2800020, 0xD2800102, 0xD2800808, 0xD4000001)
+# SUB X0,X0,#8, CBNZ X0,+12, exit(0) or exit(126).
+DONE = (0xD1002000, 0xB5000060, 0xD2800BA8, 0xD4000001,
+        0xD2800FC0, 0xD2800BA8, 0xD4000001)
+
+
+def words(sequence):
+    return ", ".join(f"0x{w:08X}" for w in sequence)
+
+
+def proof(label, elf, expr, contract, header, entry):
+    """All PCs and instructions in the proof come from the emitted file."""
+    raw = words(w for w, in struct.iter_unpack("<I", elf))
+    code = [w for w, in struct.iter_unpack("<I", elf[header:])]
+    if [i for i, word in enumerate(code) if word == 0xD4000001] != [
+            4, len(code)-11, len(code)-7, len(code)-4, len(code)-1]:
+        raise ValueError("expected read, write, and three exits")
+    before = words(code[:4])
+    after = words(code[5:-11])
+    failed_read = words(code[5:7] + code[-3:-1])
+    success = words(code[-10:-7])
+    failed_write = words(code[-10:-8] + code[-6:-4])
+    pc = entry + (len(code) - 11) * 4
+    predicate, reason = contract
+    intro = f"""let file : List ℕ = [ {raw} ] in
+  let m = entry s 0x400000 file in
+  let call = trace [ {before} ] (at_pc m 0x{entry:X}) in
+  let t = pending m call in
+  let response = received t payload in
+  let a = input payload 0 in
+  let b = input payload 8 in
+  let result = value a b {expr} in
+  let out = emit [ {after} ] (returned t payload 16) in
+  let u = pending response out in"""
+    return f"""
+pub stdout_{label} : (s : Machine) (payload : Bytes) →
+  {intro}
+  (file ≡ executable [ {words(code)} ])
+  × (request m call)
+  × (output response out 0x{pc:X} result)
+  × (exits u (trace [ {success} ] (written u 8)) 0)
+  × ((n : ℕ) → eqb (wrap n) 8 ≡ false →
+       exits u (trace [ {failed_write} ] (written u n)) 126)
+  × ((n : ℕ) → eqb (wrap n) 16 ≡ false →
+       exits response (trace [ {failed_read} ] (returned t payload n)) 125)
+  × ({predicate})
+unfolding load stored extent value trace emit decode decode_more decode_richer
+stdout_{label} s payload =
+  {intro}
+  (refl,
+   (refl, refl, refl, refl, refl, refl),
+   (refl, refl, refl, refl, refl,
+    ap (λ r. stored 8 buffer r response.bytes)
+      (grind_qf only (zero-bit_or a, zero-bit_or b, zero-bit_or result)), refl),
+   (refl, refl, refl, refl),
+   λ n bad.
+     let nz : eqb (wrap (wrap (wrap n + (2 ^ 64 - 1 - 8) + 1))) 0 ≡ false = grind_qf only (bad) in
+     rw nz (refl, refl, refl, refl),
+   λ n bad.
+     let nz : eqb (wrap (wrap (wrap n + (2 ^ 64 - 1 - 16) + 1))) 0 ≡ false = grind_qf only (bad) in
+     rw nz (refl, refl, refl, refl),
+   {reason})
+"""

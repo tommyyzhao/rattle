@@ -299,6 +299,25 @@ or error, every byte in the requested buffer may be arbitrary and the
 exit argument must still be 125. The kernel itself is outside the model.
 To replay these proofs, pass `--replay --compose` to `exit-image.py`.
 
+### Full-width output
+
+Pass `--stdout` to `compile-leaves.sh` for a complete ELF that accepts
+the same 16-byte input and issues one write of eight little-endian result
+bytes to stdout. Its exit statuses are 0 for a complete write, 125 for
+an incomplete read, and 126 for an incomplete write. The program does
+not retry partial transfers. A partial write may have produced a prefix
+of the result. The model assumes Linux returns from both calls. A signal
+that terminates the process is outside this assumption.
+
+The generated theorem checks the exact ELF file, follows the read,
+checks the full result and the store to the buffer, checks all write
+arguments and follows all three paths to exit. The read and write
+continuations use the syscall PC plus four. The model allows two input
+word locations for loads and only the first word for a store. Use
+`exit-image.py --stdout --replay` to replay the proof or
+`test-exit-image.py stdout --stdout --checker ./antt-linux` for the
+differential and mutation tests on a directory of three example bundles.
+
 This path replaces the original main and runtime. It gives no guarantee
 for their behavior. Use the same source and linked program to replay.
 

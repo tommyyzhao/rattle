@@ -33,10 +33,14 @@ def header(length):
             + segment(1, 6, 0x410000, 0, 16, 65536) + segment(0x6474E551, 6, 0, 0, 0, 16))
 
 
-def image(words):
+def image(words, stdout=False):
     if words[-2:] != (0xF840849E, 0xD65F03C0):
         raise ValueError("expected a virtual stack pop and RET")
-    body = LOAD + words[:-2] + EXIT
+    tail = EXIT
+    if stdout:
+        from write_image import WRITE, DONE
+        tail = WRITE + DONE
+    body = LOAD + words[:-2] + tail
     # sub x0,x0,#16 and cbnz x0,fail. Displacement is measured from CBNZ.
     code = READ + (0xD1004000, 0xB5000000 | ((1 + len(body)) << 5)) + body + FAIL
     return header(HEADER + 4 * len(code)) + struct.pack(f"<{len(code)}I", *code)
@@ -203,14 +207,17 @@ process_{label} s payload =
     return result
 
 
-def build(checker, source, linked, dest, replay=False, postconditions=False, compose=False):
+def build(checker, source, linked, dest, replay=False, postconditions=False, compose=False, stdout=False):
     raw = source.read_bytes()
     terms = V["functions"](raw.decode())
-    claims = contracts(raw.decode()) if postconditions or compose else {}
+    claims = contracts(raw.decode()) if postconditions or compose or stdout else {}
     wanted = {f"{source.stem}::{key}".encode(): key for key in terms}
     program = linked.read_bytes()
     symbols = V["symbols"](program, wanted)
     imports = READ_IMPORTS if compose else CONTRACT_IMPORTS if postconditions else IMPORTS
+    if stdout:
+        import write_image
+        imports = READ_IMPORTS + write_image.IMPORTS
     module = imports + f"\n-- Source SHA256 {sha256(raw).hexdigest()}\n-- Linked SHA256 {sha256(program).hexdigest()}\n"
     if not replay and (dest.exists() or dest.is_symlink()):
         raise ValueError("choose a fresh output directory")
@@ -218,7 +225,7 @@ def build(checker, source, linked, dest, replay=False, postconditions=False, com
         folder = Path(tmp) / "images"
         folder.mkdir()
         for key, label in wanted.items():
-            binary = image(symbols[key][1])
+            binary = image(symbols[key][1], stdout)
             path = (dest if replay else folder) / label
             if not replay:
                 path.write_bytes(binary)
@@ -226,13 +233,20 @@ def build(checker, source, linked, dest, replay=False, postconditions=False, com
             data = path.read_bytes()
             if data != binary:
                 raise ValueError(f"{label}: does not match linked instructions and adapter")
-            module += proof(label, data, terms[label], claims.get(label), compose)
-        V["check_module"](checker, module, (5 if compose else 4) * len(terms))
+            if stdout:
+                module += write_image.proof(label, data, terms[label], claims[label], HEADER, ENTRY)
+            else:
+                module += proof(label, data, terms[label], claims.get(label), compose)
+        count = 1 if stdout else 5 if compose else 4
+        V["check_module"](checker, module, count * len(terms))
         if not replay:
             (folder / "Validated.antt").write_text(module)
             folder.rename(dest)
         elif (dest / "Validated.antt").read_text() != module:
             raise ValueError("saved proof differs from regenerated proof")
+    if stdout:
+        print(f"{source.name}: proved {len(terms)} full-width outputs and all three exits")
+        return
     detail = " including source postconditions" if postconditions else ""
     if compose:
         detail = " with the modeled read response and source postconditions"
@@ -248,5 +262,6 @@ if __name__ == "__main__":
     parser.add_argument("--replay", action="store_true")
     parser.add_argument("--contracts", action="store_true", help="also prove the source postconditions on exit")
     parser.add_argument("--compose", action="store_true", help="connect both traces through a modeled read")
+    parser.add_argument("--stdout", action="store_true", help="write all eight result bytes and check the write")
     args = parser.parse_args()
-    build(args.checker.resolve(), args.source, args.linked, args.destination, args.replay, args.contracts, args.compose)
+    build(args.checker.resolve(), args.source, args.linked, args.destination, args.replay, args.contracts, args.compose, args.stdout)

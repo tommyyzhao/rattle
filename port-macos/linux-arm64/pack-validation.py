@@ -18,7 +18,7 @@ def pack(checker, archive):
     files.extend(FLAGS / p for p in ("antt-project.json", "src", "README.md", "test-flags.py",
                                      "test-linked.py", "optimizer-flags.txt"))
     files.extend(PORT / p for p in ("NATIVE.md", "validate-leaves.py", "compile-leaves.sh", "test-leaves.py",
-                                    "exit-image.py", "test-exit-image.py", "native_elf.py", "wordmath.rt", "witness.rt", "chains.rt", "witness.py"))
+                                    "exit-image.py", "write_image.py", "test-exit-image.py", "native_elf.py", "wordmath.rt", "witness.rt", "chains.rt", "witness.py"))
     for path in (ROOT / "antt/third_party").rglob("*"):
         if path.is_file() and path.name.startswith(("LICENSE", "LICENCE", "COPYING", "NOTICE", "UNLICENSE")):
             files.append(path.relative_to(ROOT))

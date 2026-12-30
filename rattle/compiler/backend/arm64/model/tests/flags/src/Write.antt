@@ -1,0 +1,46 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The output instruction may only store an eight-byte word to the start
+-- of the read buffer. No write to code, the stack or any other data.
+from Arm64.Decode use decode
+from Arm64.Execute use Access, Machine, access_of, execute, is_predictable, load, reads, stored, wrap, writes
+from Arm64.State use reg
+from IntegerFlags.Process use buffer, resumed
+from Prim.Native.Nat use ℕ, ◌+◌
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+abbrev allowed : Option Access → Bool
+allowed none = true
+allowed (some (reads addr size)) =
+  eqb size 8 && (eqb addr buffer || eqb addr (buffer + 8))
+allowed (some (writes addr size)) = eqb size 8 && eqb addr buffer
+allowed _ = false
+
+unfoldable pub emit : List ℕ → Machine → Option Machine
+emit [] s = cond (eqb (load 4 s.registers.pc s.bytes) 0xD4000001) (some s) none
+emit (word ∷ rest) s =
+  let fetched = load 4 s.registers.pc s.bytes in
+  elim (decode word) [
+    none ↦ none
+    | some i ↦ cond (eqb fetched word && is_predictable i && allowed (access_of i s.registers))
+        (emit rest (execute i s)) none
+  ]
+
+abbrev pub output : Machine → Option Machine → ℕ → ℕ → Type 0
+output s state pc result = elim state [
+  none ↦ (some s ≡ none)
+  | some t ↦
+    (t.registers.pc ≡ pc)
+    × (reg t.registers 8 ≡ 64)
+    × (reg t.registers 0 ≡ 1)
+    × (reg t.registers 1 ≡ buffer)
+    × (reg t.registers 2 ≡ 8)
+    × (t.bytes ≡ stored 8 buffer result s.bytes)
+    × (t.registers.sp ≡ s.registers.sp)
+]
+
+abbrev pub written : Machine → ℕ → Machine
+written t n = resumed t (wrap (t.registers.pc + 4)) n

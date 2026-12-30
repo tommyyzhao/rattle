@@ -23,7 +23,7 @@ CASES = {
 }
 
 
-def exercise(root):
+def exercise(root, stdout=False):
     edges = (0, 1, 255, 256, (1 << 63) - 1, 1 << 63, MASK - 1, MASK)
     rng = random.Random(478)
     pairs = list(product(edges, repeat=2)) + [(rng.getrandbits(64), rng.getrandbits(64)) for _ in range(64)]
@@ -31,11 +31,20 @@ def exercise(root):
         path = root / name
         for a, b in pairs:
             result = subprocess.run([path], input=struct.pack("<QQ", a, b), timeout=5, capture_output=True)
-            if result.returncode != expected(a, b) & 255 or result.stdout or result.stderr:
+            value = expected(a, b) & MASK
+            code = 0 if stdout else value & 255
+            output = struct.pack("<Q", value) if stdout else b""
+            if result.returncode != code or result.stdout != output or result.stderr:
                 raise ValueError((name, a, b, result.returncode, expected(a, b) & 255))
         for length in range(16):
-            if subprocess.run([path], input=bytes(length), timeout=5).returncode != 125:
+            result = subprocess.run([path], input=bytes(length), timeout=5, capture_output=True)
+            if result.returncode != 125 or result.stdout or result.stderr:
                 raise ValueError((name, length))
+        if stdout:
+            with open("/dev/full", "wb") as full:
+                failed = subprocess.run([path], input=bytes(16), stdout=full, timeout=5)
+            if failed.returncode != 126:
+                raise ValueError((name, "write failure", failed.returncode))
         print(f"{name}: {path.stat().st_size} bytes, {len(pairs)} pairs and all short lengths passed")
 
 
@@ -94,6 +103,33 @@ def read_controls(root, checker):
         print("rejected", label)
 
 
+def write_controls(root, checker):
+    import write_image
+    binary = (root / "witness/add_words").read_bytes()
+    source = Path(__file__).with_name("witness.rt").read_text()
+    claim = MODULE["contracts"](source)["add_words"]
+    for label, index, replacement in (
+        ("original", 0, 0), ("wrong store value", -15, 0xF800003F),
+        ("wrong output fd", -14, 0xD2800040), ("short output", -13, 0xD2800082),
+        ("wrong syscall", -12, 0xD28007E8), ("wrong success status", -10, 0xD1001C00),
+        ("wrong error status", -6, 0xD2800FA0),
+    ):
+        changed = bytearray(binary)
+        if index:
+            struct.pack_into("<I", changed, index * 4, replacement)
+        proof = write_image.proof("add_words", changed, "(plus first second)", claim,
+                                  MODULE["HEADER"], MODULE["ENTRY"])
+        try:
+            MODULE["V"]["check_module"](checker, MODULE["READ_IMPORTS"] + write_image.IMPORTS + proof, 1)
+        except ValueError as error:
+            if not index or "stdout_add_words`" not in str(error):
+                raise
+            print("rejected", label, flush=True)
+        else:
+            if index:
+                raise ValueError("accepted " + label)
+
+
 def controls(root, checker):
     read_controls(root, checker)
     contract_controls(root, checker)
@@ -128,10 +164,12 @@ if __name__ == "__main__":
     parser.add_argument("root", type=Path)
     parser.add_argument("--checker", type=Path)
     parser.add_argument("--proof-only", action="store_true")
+    parser.add_argument("--stdout", action="store_true", help="check full-width write images")
     args = parser.parse_args()
     if not args.proof_only:
-        exercise(args.root.resolve())
+        exercise(args.root.resolve(), args.stdout)
     if args.checker:
-        controls(args.root, args.checker.resolve())
+        check = write_controls if args.stdout else controls
+        check(args.root, args.checker.resolve())
     elif args.proof_only:
         parser.error("--proof-only requires --checker")

@@ -7,6 +7,9 @@
 //! allocation. Each `DiffEdge { a, b, c }` encodes `a - b <= c` over Z.
 //! An empty path witness succeeds iff `src == dst && 0 <= bound` (after
 //! checking `active_len <= edges.len()`), matching `v - v = 0`.
+//! Checked-prefix contract: every intermediate prefix sum must fit in `i64`
+//! (matching Blood's `witness_tests.blood`); intermediate overflow rejects
+//! with `ERR_WEIGHT_OVERFLOW` even if later edges would cancel over Z.
 use std::io::{self, Read};
 
 #[derive(Clone, Copy)]

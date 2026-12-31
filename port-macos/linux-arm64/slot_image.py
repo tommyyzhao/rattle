@@ -36,7 +36,7 @@ class SlotImage:
     MAGIC = b"RTLSLOT1"
 
     def __init__(self, *, max_slots=64, code_reserve=4096):
-        if max_slots < 1 or code_reserve < 16 or code_reserve % 16 != 0:
+        if not 1 <= max_slots <= 4096 or code_reserve < 16 or code_reserve % 16 != 0:
             raise ValueError("invalid slot image geometry")
         self.max_slots = max_slots
         self.table_off = 16
@@ -64,7 +64,9 @@ class SlotImage:
 
     @staticmethod
     def encode_branch(pc, target, *, link=False):
-        """Encode A64 B/BL with strict 4-byte alignment and +/-128 MiB range check."""
+        """Encode A64 B/BL with strict u64 bounds, 4-byte alignment and +/-128 MiB range."""
+        if not (0 <= pc < (1 << 64) and 0 <= target < (1 << 64)):
+            raise ValueError("branch addresses must fit in u64")
         if pc % 4 != 0 or target % 4 != 0:
             raise ValueError("branch addresses must be 4-byte aligned")
         delta = target - pc
@@ -77,8 +79,8 @@ class SlotImage:
     @staticmethod
     def decode_branch(pc, word_bytes):
         """Decode A64 B/BL bytes back to `(link, target)` or raise ValueError."""
-        if pc % 4 != 0 or len(word_bytes) != 4:
-            raise ValueError("expected aligned pc and 4-byte instruction")
+        if not 0 <= pc < (1 << 64) or pc % 4 != 0 or len(word_bytes) != 4:
+            raise ValueError("expected aligned u64 pc and 4-byte instruction")
         word, = struct.unpack("<I", word_bytes)
         top = word >> 26
         if top not in (0x05, 0x25):
@@ -86,7 +88,10 @@ class SlotImage:
         imm26 = word & 0x03FF_FFFF
         if imm26 & (1 << 25):
             imm26 -= 1 << 26
-        return top == 0x25, pc + (imm26 << 2)
+        target = pc + (imm26 << 2)
+        if not 0 <= target < (1 << 64):
+            raise ValueError(f"decoded branch target out of u64 range: {target}")
+        return top == 0x25, target
 
     @staticmethod
     def absolute_veneer(target):
@@ -107,16 +112,20 @@ class SlotImage:
         return bytes(self.buf[sym.body:sym.body + sym.length])
 
     def _alloc(self, needed, slack, tail):
+        if slack < 0:
+            raise ValueError("slack must be non-negative")
         cap = self.align(needed + slack)
         body = self.align(tail)
-        if body + cap > self.code_end:
+        if cap < needed or body + cap > self.code_end:
             raise ValueError("code reserve exhausted; cold rebuild required")
         return body, cap, body + cap
 
     def patch_batch(self, edits, *, expected_version=None, slack=16):
-        """Apply `{name: bytes}` atomically; roll back completely on any error."""
+        """Apply an iterable of `(name, bytes)` pairs atomically; roll back on any error."""
         if expected_version is not None and expected_version != self.version:
             raise ValueError("stale image")
+        if slack < 0:
+            raise ValueError("slack must be non-negative")
         if not edits:
             return Stats()
         seen = set()
@@ -128,6 +137,9 @@ class SlotImage:
             if name in seen:
                 raise ValueError(f"duplicate edit {name}")
             seen.add(name)
+            if not isinstance(body, (bytes, bytearray, memoryview)):
+                raise ValueError(f"expected bytes-like A64 body for {name}")
+            body = bytes(body)
             if not body or len(body) % 4 != 0:
                 raise ValueError(f"expected non-empty 4-byte-aligned A64 body for {name}")
             if name not in staged_syms:
@@ -159,21 +171,31 @@ class SlotImage:
                     staged_writes.append((self._entry_off(old.slot), struct.pack("<Q", pos)))
                     stats.relocated += 1
                     stats.bytes_written += len(body)
-        # All checks passed — commit atomically into memory.
+        # Stage all writes into a fresh copy so even an unexpected error leaves self untouched.
+        new_buf = bytearray(self.buf)
         for offset, data in staged_writes:
-            self.buf[offset:offset + len(data)] = data
+            new_buf[offset:offset + len(data)] = data
+        new_version = sha256(new_buf).hexdigest()
+        self.buf = new_buf
         self.tail = tail
         self.symbols = staged_syms
-        self.version = sha256(self.buf).hexdigest()
+        self.version = new_version
         return stats
 
-    def write_atomic(self, path):
+    def write_atomic(self, path, *, mode=None):
         target = Path(path)
         parent = target.parent
+        if mode is None:
+            try:
+                st = os.lstat(target)
+                mode = (st.st_mode & 0o777) if (st.st_mode & 0o170000) == 0o100000 else 0o600
+            except FileNotFoundError:
+                mode = 0o600
         with tempfile.NamedTemporaryFile(dir=parent, delete=False) as tmp:
             try:
                 tmp.write(self.buf)
                 tmp.flush()
+                os.fchmod(tmp.fileno(), mode)
                 os.fsync(tmp.fileno())
                 tmp.close()
                 os.replace(tmp.name, target)

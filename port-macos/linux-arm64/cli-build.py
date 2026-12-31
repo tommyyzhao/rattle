@@ -183,7 +183,7 @@ if __name__ == "__main__":
                        help="also optimize the full -O3 middle-end and backend pipeline")
     modes.add_argument("--optimize-all", action="store_true",
                        help="optimize all 192 non-prover compiler crates (objects and cli)")
-    modes.add_argument("--optimize-library", action="store_true",
+    parser.add_argument("--optimize-library", action="store_true",
                         help="relink each CLI with an optimized standard library and compare both images")
     parser.add_argument("-j", "--jobs", type=int, default=1,
                         help="maximum independent compiler processes, each with its own address space")

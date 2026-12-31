@@ -33,13 +33,17 @@ def main():
     ldr, br = struct.unpack("<II", SlotImage.dispatch_stub(3))
     assert (ldr, br) == (0xF9400F70, 0xD61F0200)
     refuse(lambda: SlotImage.dispatch_stub(4096), "out of LDR unsigned-offset range")
+    refuse(lambda: SlotImage(max_slots=4097, code_reserve=128), "invalid slot image geometry")
 
-    # Verify ARM64 B/BL encoding, exact +/-128 MiB boundaries, and 16-byte veneer.
+    # Verify ARM64 B/BL encoding, exact u64 and +/-128 MiB boundaries, and 16-byte veneer.
     for link in (False, True):
         for delta in (-(1 << 27), -4, 0, 4, (1 << 27) - 4):
             pc = 0x1000_0000
             word = SlotImage.encode_branch(pc, pc + delta, link=link)
             assert SlotImage.decode_branch(pc, word) == (link, pc + delta)
+    refuse(lambda: SlotImage.encode_branch(-4, 0), "fit in u64")
+    refuse(lambda: SlotImage.encode_branch(1 << 64, (1 << 64) + 4), "fit in u64")
+    refuse(lambda: SlotImage.decode_branch(0, SlotImage.encode_branch(0x1000, 0x0FF8)), "out of u64 range")
     refuse(lambda: SlotImage.encode_branch(0x1000_0000, 0x1000_0000 + (1 << 27)), "signed 26-bit range")
     refuse(lambda: SlotImage.encode_branch(0x1000_0000, 0x1000_0000 - (1 << 27) - 4), "signed 26-bit range")
     refuse(lambda: SlotImage.encode_branch(0x1000_0002, 0x1000_0004), "4-byte aligned")
@@ -67,14 +71,19 @@ def main():
     snapshot = bytes(img.buf)
     refuse(lambda: img.patch_batch([("f1", f1)], expected_version=v1), "stale image")
     refuse(lambda: img.patch_batch([("f1", f1), ("f1", f2)]), "duplicate edit")
+    refuse(lambda: img.patch_batch([("f3", f1)], slack=-8), "non-negative")
+    refuse(lambda: img.patch_batch([("f1", f1), ("f3", "BBBB")]), "bytes-like")
     refuse(lambda: img.patch_batch([("f2", f2), ("f3", b"\x1f\x20\x03\xd5" * 30)]), "code reserve exhausted")
     assert img.version == v3 and bytes(img.buf) == snapshot
 
-    # Atomic file write.
+    # Atomic file write preserves existing file permissions.
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp) / "slots.bin"
+        out.write_bytes(b"old")
+        out.chmod(0o644)
         img.write_atomic(out)
         assert out.read_bytes() == snapshot
+        assert (out.stat().st_mode & 0o777) == 0o644
 
     print("slot_image transactional patch, suffix preservation, stub encoding and rollback tests passed")
 

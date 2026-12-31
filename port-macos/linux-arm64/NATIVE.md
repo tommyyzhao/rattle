@@ -493,17 +493,22 @@ zero-allocation difference-bound witness checker (`a - b <= c` over Z,
 including reflexive empty witnesses and negative-cycle rejection).
 `test-dbm-witness.py` validates 140 differential, boundary, overflow,
 and adversarial cases against a Python oracle. `verify-dbm-witness.py`
-checks 15 AnTT declarations proving soundness and completeness of
-`checked_add_i64`'s sign-bit overflow guard, telescoping, reflexivity,
-and negative-cycle contradiction (with `--test` rejecting four mutated
+checks 17 AnTT declarations proving soundness and completeness of
+`checked_add_i64`'s sign-bit overflow guard, the biased-`Nat` exact
+signed addition law (`checked_add_bias_exact`), signed DBM telescoping
+with negative edge weights (`signed_diff_telescope`), reflexivity, and
+negative-cycle contradiction (with `--test` rejecting four mutated
 modules).
 
 `slot_image.py` implements a transactional ARM64 dispatch-slot patcher
 matching the `ldr x16, [x27, #8*slot]; br x16` pattern checked by
-`verify-shims.py`. Same-or-smaller updates patch in place without
-dirtying trailing bytes; growing updates allocate in the tail reserve
-and flip a single 8-byte entry pointer, rolling back atomically on stale
-images, duplicate edits, or exhausted reserve (`test-slot-image.py`).
+`verify-shims.py`, plus `B`/`BL` +/-128 MiB relocation encoding/decoding,
+16-byte absolute veneers (`ldr x16, #8; br x16; .quad target`), and
+`fsync` + parent-directory `fsync` atomic writes. Same-or-smaller updates
+patch in place without dirtying trailing bytes; growing updates allocate
+in the tail reserve and flip a single 8-byte entry pointer, rolling back
+atomically on stale images, duplicate edits, or exhausted reserve
+(`test-slot-image.py`).
 With the `--source` checker package and a standalone kit, also run
 
 ```sh

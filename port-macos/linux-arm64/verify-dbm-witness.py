@@ -8,7 +8,7 @@ from pathlib import Path
 from verified import LEAVES
 
 MODULE = """-- SPDX-License-Identifier: Apache-2.0
-from Prim.Native.Nat use ℕ, ◌+◌, ◌%◌, ◌^◌, ◌≤◌, ◌<◌
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌%◌, ◌^◌, ◌≤◌, ◌<◌
 from native.Bool use ltb
 from std.Bool use Bool, true, false, not, ◌&&◌
 from std.Path use ◌≡◌
@@ -26,6 +26,12 @@ wrap64 x = x % W64
 -- `(a >= 0) == (b >= 0) && (s >= 0) != (a >= 0)`.
 abbrev nonneg : ℕ → Bool
 nonneg x = ltb x H64
+
+-- Order-preserving bijection mapping two's-complement i64 words onto [0, 2^64 - 1]:
+-- `bias w = signed(w) + 2^63`. Thus `pa - pb <= signed(c)` is `pa + H64 <= pb + bias c`
+-- in pure Nat arithmetic, supporting negative edge weights directly.
+abbrev bias : ℕ → ℕ
+bias w = elim (nonneg w) [ true ↦ w + H64 | false ↦ w - H64 ]
 
 abbrev same_bool : Bool → Bool → Bool
 same_bool a b = elim a [ true ↦ b | false ↦ not b ]
@@ -71,19 +77,35 @@ pub neg_overflow_detected : (a b : ℕ) →
     H64 ≤ a → a < W64 → H64 ≤ b → b < W64 → a + b < W64 + H64 → overflows a b ≡ true
 neg_overflow_detected a b ha0 ha1 hb0 hb1 uv = grind_qf only (ha0, ha1, hb0, hb1, uv)
 
--- 5. Difference-bound telescoping, reflexivity, and negative-cycle contradiction.
-pub diff_edge_telescope : (pa pb pd c1 c2 : ℕ) →
-    pa ≤ pb + c1 → pb ≤ pd + c2 → pa ≤ pd + (c1 + c2)
-diff_edge_telescope pa pb pd c1 c2 h1 h2 = omega
+-- 5. Unified biased-Nat correctness: for any two i64 words passing the guard,
+--    bias(wrap64(a + b)) + H64 == bias a + bias b (exact signed addition over Z).
+pub checked_add_bias_exact : (a b : ℕ) →
+    a < W64 → b < W64 → overflows a b ≡ false →
+    bias (wrap64 (a + b)) + H64 ≡ bias a + bias b
+checked_add_bias_exact a b ha hb ok = grind_qf only (ha, hb, ok)
 
-pub diff_edge_reflexive : (p bound : ℕ) → p ≤ p + bound
-diff_edge_reflexive p bound = omega
+-- 6. Signed difference-bound telescoping (including negative weights!),
+--    reflexivity, and negative-cycle contradiction via the bias bijection.
+pub signed_diff_telescope : (pa pb pd c1 c2 : ℕ) →
+    c1 < W64 → c2 < W64 → overflows c1 c2 ≡ false →
+    pa + H64 ≤ pb + bias c1 →
+    pb + H64 ≤ pd + bias c2 →
+    pa + H64 ≤ pd + bias (wrap64 (c1 + c2))
+signed_diff_telescope pa pb pd c1 c2 hc1 hc2 ok h1 h2 =
+  let exact : bias (wrap64 (c1 + c2)) + H64 ≡ bias c1 + bias c2 =
+    checked_add_bias_exact c1 c2 hc1 hc2 ok in
+  omega (h1, h2, exact)
 
-pub neg_cycle_unsat : (p deficit : ℕ) → p + (deficit + 1) ≤ p → ⊥
-neg_cycle_unsat p deficit h = omega
+pub signed_diff_reflexive : (p bound : ℕ) →
+    bound < H64 → p + H64 ≤ p + bias bound
+signed_diff_reflexive p bound hb = grind_qf only (hb)
+
+pub signed_neg_cycle_unsat : (p c : ℕ) →
+    H64 ≤ c → c < W64 → p + H64 ≤ p + bias c → ⊥
+signed_neg_cycle_unsat p c hc0 hc1 h = grind_qf only (hc0, hc1, h)
 """
 
-DECLS = 15
+DECLS = 17
 
 
 def controls(checker):
@@ -97,13 +119,13 @@ def controls(checker):
          "H64 = 2 ^ 62",
          "in `checked_add_neg_safe`"),
         ("unsound telescoping bound",
-         "pa ≤ pd + (c1 + c2)",
-         "pa ≤ pd + c1",
-         "in `diff_edge_telescope`"),
+         "pa + H64 ≤ pd + bias (wrap64 (c1 + c2))",
+         "pa + H64 ≤ pd + bias c1",
+         "in `signed_diff_telescope`"),
         ("unsound non-strict cycle",
-         "p + (deficit + 1) ≤ p → ⊥",
-         "p + deficit ≤ p → ⊥",
-         "in `neg_cycle_unsat`"),
+         "H64 ≤ c → c < W64 → p + H64 ≤ p + bias c → ⊥",
+         "c < W64 → p + H64 ≤ p + bias c → ⊥",
+         "in `signed_neg_cycle_unsat`"),
     )
     for label, old, new, expected in cases:
         assert MODULE.count(old) == 1, label

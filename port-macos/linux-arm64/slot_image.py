@@ -62,6 +62,39 @@ class SlotImage:
         br = 0xD61F0200
         return struct.pack("<II", ldr, br)
 
+    @staticmethod
+    def encode_branch(pc, target, *, link=False):
+        """Encode A64 B/BL with strict 4-byte alignment and +/-128 MiB range check."""
+        if pc % 4 != 0 or target % 4 != 0:
+            raise ValueError("branch addresses must be 4-byte aligned")
+        delta = target - pc
+        if delta < -(1 << 27) or delta > (1 << 27) - 4:
+            raise ValueError(f"branch offset out of signed 26-bit range: {delta}")
+        imm26 = (delta >> 2) & 0x03FF_FFFF
+        opcode = 0x9400_0000 if link else 0x1400_0000
+        return struct.pack("<I", opcode | imm26)
+
+    @staticmethod
+    def decode_branch(pc, word_bytes):
+        """Decode A64 B/BL bytes back to `(link, target)` or raise ValueError."""
+        if pc % 4 != 0 or len(word_bytes) != 4:
+            raise ValueError("expected aligned pc and 4-byte instruction")
+        word, = struct.unpack("<I", word_bytes)
+        top = word >> 26
+        if top not in (0x05, 0x25):
+            raise ValueError(f"not an A64 B/BL instruction: 0x{word:08x}")
+        imm26 = word & 0x03FF_FFFF
+        if imm26 & (1 << 25):
+            imm26 -= 1 << 26
+        return top == 0x25, pc + (imm26 << 2)
+
+    @staticmethod
+    def absolute_veneer(target):
+        """Emit 16-byte A64 veneer: `ldr x16, #8; br x16; .quad target`."""
+        if target < 0 or target >= (1 << 64) or target % 4 != 0:
+            raise ValueError(f"invalid veneer target: {target}")
+        return struct.pack("<IIQ", 0x5800_0050, 0xD61F_0200, target)
+
     def _entry_off(self, slot):
         return self.table_off + 8 * slot
 
@@ -136,11 +169,20 @@ class SlotImage:
 
     def write_atomic(self, path):
         target = Path(path)
-        with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as tmp:
+        parent = target.parent
+        with tempfile.NamedTemporaryFile(dir=parent, delete=False) as tmp:
             try:
                 tmp.write(self.buf)
+                tmp.flush()
+                os.fsync(tmp.fileno())
                 tmp.close()
                 os.replace(tmp.name, target)
             finally:
                 if os.path.exists(tmp.name):
                     os.unlink(tmp.name)
+        # Ensure directory rename durability on POSIX filesystems.
+        dir_fd = os.open(parent, os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)

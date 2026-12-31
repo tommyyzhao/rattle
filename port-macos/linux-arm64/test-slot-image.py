@@ -32,6 +32,20 @@ def main():
     # Verify dispatch stub encoding matches verify-shims.py (`ldr x16, [x27, #8*slot]; br x16`).
     ldr, br = struct.unpack("<II", SlotImage.dispatch_stub(3))
     assert (ldr, br) == (0xF9400F70, 0xD61F0200)
+    refuse(lambda: SlotImage.dispatch_stub(4096), "out of LDR unsigned-offset range")
+
+    # Verify ARM64 B/BL encoding, exact +/-128 MiB boundaries, and 16-byte veneer.
+    for link in (False, True):
+        for delta in (-(1 << 27), -4, 0, 4, (1 << 27) - 4):
+            pc = 0x1000_0000
+            word = SlotImage.encode_branch(pc, pc + delta, link=link)
+            assert SlotImage.decode_branch(pc, word) == (link, pc + delta)
+    refuse(lambda: SlotImage.encode_branch(0x1000_0000, 0x1000_0000 + (1 << 27)), "signed 26-bit range")
+    refuse(lambda: SlotImage.encode_branch(0x1000_0000, 0x1000_0000 - (1 << 27) - 4), "signed 26-bit range")
+    refuse(lambda: SlotImage.encode_branch(0x1000_0002, 0x1000_0004), "4-byte aligned")
+    veneer = SlotImage.absolute_veneer(0x0040_1234)
+    assert struct.unpack("<IIQ", veneer) == (0x5800_0050, 0xD61F_0200, 0x0040_1234)
+    refuse(lambda: SlotImage.absolute_veneer(0x0040_1232), "invalid veneer target")
 
     # Shortening f1 patches in place without dirtying the unreachable suffix.
     f1_short = b"\x09\x00\x00\xd2"  # 4 B

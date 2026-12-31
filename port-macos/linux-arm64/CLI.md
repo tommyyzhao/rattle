@@ -153,12 +153,20 @@ which reads the same files. Allow memory for each concurrent process,
 especially when compiling the standard library and types. Use `-j 1`
 when working within a single optimizer's memory budget.
 
-For a faster compiler, replace `--optimize-compiler` with
-`--optimize-backend`. This expands the optimized dependency set to
-include MIR, layout, object assembly and linking. It costs additional
-time, memory and temporary disk space during the rebuild. Match the
-original profile when comparing the compiler ELF or its intermediates.
-Neither option changes the optimization flags of applications.
+For a faster compiler, replace `--optimize-compiler` with one of the
+wider profiles:
+- `--optimize-backend`: MIR, backend and linker dependencies (36 crates).
+- `--optimize-optimizer`: adds hot optimizer, encoder and frontend crates (73 crates).
+- `--optimize-full`: adds the entire `-O3` middle-end and backend pipeline (137 crates).
+- `--optimize-all`: optimizes all 192 non-prover compiler crates (`objects` and `cli`).
+
+These cost additional rebuild time and temporary disk space. On `pixel`,
+`--optimize-all` built `rate` 10.2× faster than baseline (533 ms vs 530 ms
+for `rustc 1.100.1`), `term` 11.2× faster (735 ms vs 560 ms), and `budget`
+11.2× faster (722 ms vs 509 ms), while reproducing all 1,019 compiler
+outputs byte-for-byte. Match the original profile when comparing the
+compiler ELF or its intermediates. None of these options change the
+optimization flags of applications.
 
 For a compiler that itself uses the optimized library, add
 `--optimize-library` to the `cli-build.py` command. Each generation

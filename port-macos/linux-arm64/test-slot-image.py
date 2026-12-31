@@ -1,0 +1,69 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Unit and rollback tests for slot_image.py."""
+from pathlib import Path
+import struct
+import tempfile
+
+from slot_image import SlotImage
+
+
+def refuse(fn, msg):
+    try:
+        fn()
+    except ValueError as err:
+        if msg not in str(err):
+            raise ValueError(f"expected {msg!r}, got {err!r}") from err
+    else:
+        raise AssertionError(f"expected ValueError containing {msg!r}")
+
+
+def main():
+    img = SlotImage(max_slots=4, code_reserve=128)
+    v0 = img.version
+    f1 = b"\x01\x00\x00\xd2\xc0\x03\x5f\xd6"  # 8 B
+    f2 = b"\x02\x00\x00\xd2\xc0\x03\x5f\xd6"  # 8 B
+    st = img.patch_batch([("f1", f1), ("f2", f2)], expected_version=v0, slack=8)
+    assert (st.relocated, st.patched_in_place) == (2, 0)
+    assert img.function_bytes("f1") == f1
+    old_f1_target = img.entry_target("f1")
+    old_f2_target = img.entry_target("f2")
+
+    # Verify dispatch stub encoding matches verify-shims.py (`ldr x16, [x27, #8*slot]; br x16`).
+    ldr, br = struct.unpack("<II", SlotImage.dispatch_stub(3))
+    assert (ldr, br) == (0xF9400F70, 0xD61F0200)
+
+    # Shortening f1 patches in place without dirtying the unreachable suffix.
+    f1_short = b"\x09\x00\x00\xd2"  # 4 B
+    v1 = img.version
+    st2 = img.patch_batch([("f1", f1_short)], expected_version=v1)
+    assert st2.patched_in_place == 1 and st2.relocated == 0 and st2.suffix_untouched == 4
+    assert img.entry_target("f1") == old_f1_target
+    assert img.buf[old_f1_target + 4:old_f1_target + 8] == f1[4:8]
+
+    # Growing f1 beyond capacity relocates it and leaves f2 untouched.
+    f1_big = b"\x1f\x20\x03\xd5" * 8  # 32 B > capacity 16
+    v2 = img.version
+    st3 = img.patch_batch([("f1", f1_big)], expected_version=v2, slack=0)
+    assert st3.relocated == 1 and img.entry_target("f1") != old_f1_target
+    assert img.entry_target("f2") == old_f2_target and img.function_bytes("f2") == f2
+
+    # Failure cases roll back cleanly with zero state mutation.
+    v3 = img.version
+    snapshot = bytes(img.buf)
+    refuse(lambda: img.patch_batch([("f1", f1)], expected_version=v1), "stale image")
+    refuse(lambda: img.patch_batch([("f1", f1), ("f1", f2)]), "duplicate edit")
+    refuse(lambda: img.patch_batch([("f2", f2), ("f3", b"\x1f\x20\x03\xd5" * 30)]), "code reserve exhausted")
+    assert img.version == v3 and bytes(img.buf) == snapshot
+
+    # Atomic file write.
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "slots.bin"
+        img.write_atomic(out)
+        assert out.read_bytes() == snapshot
+
+    print("slot_image transactional patch, suffix preservation, stub encoding and rollback tests passed")
+
+
+if __name__ == "__main__":
+    main()

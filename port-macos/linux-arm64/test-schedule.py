@@ -221,7 +221,7 @@ def main():
         raise AssertionError("different link order")
     test_comparison()
     test_reuse_library()
-    for targets in (bootstrap.FOUNDATIONS, bootstrap.BACKEND, bootstrap.OPTIMIZER):
+    for targets in (bootstrap.FOUNDATIONS, bootstrap.BACKEND, bootstrap.OPTIMIZER, bootstrap.FULL, bootstrap.ALL):
         test_compiler_objects(serial, 1, targets)
         test_compiler_objects(serial, 3, targets)
     test_compiler_objects(serial, 3, ("table_listings", "x64_encode", "vector", "simplify"))

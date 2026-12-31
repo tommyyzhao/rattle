@@ -156,6 +156,16 @@ OPTIMIZER = BACKEND + (
     "lower", "typeck", "borrowck", "resolve", "elaborate", "traits",
 )
 
+# Add the entire -O3 middle-end and backend pipeline.
+FULL = OPTIMIZER + (
+    "x64_machine", "x64_layout", "select_base", "expand", "loops", "vector",
+    "simplify", "share", "columns", "x64_double", "x64_select", "o3_emit",
+    "o3_passes", "o3_pipeline", "to_mid",
+)
+
+# Optimize the entire non-prover compiler (192 transitive crates).
+ALL = FULL + ("objects", "cli")
+
 
 def compiler_objects(seed, stage, roots, objects, jobs=1, *, targets=FOUNDATIONS):
     # All interfaces and baseline objects exist before this phase. Each

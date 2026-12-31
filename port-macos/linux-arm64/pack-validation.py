@@ -20,7 +20,10 @@ def pack(checker, archive, source=False):
                                      "test-linked.py", "optimizer-flags.txt"))
     files.extend(PORT / p for p in ("NATIVE.md", "verified.py", "verified_call.py", "nested.rt", "scaled.rt", "test-call.py", "test-native-call.py", "equivalent.py", "test-verified.py", "affine.rt", "offset.rt", "xor.rt",
                                     "replay.py", "test-replay.py", "validate-leaves.py", "verify-shims.py", "verify-overflow.py", "standalone.py", "compile-leaves.sh", "test-leaves.py",
-                                    "exit-image.py", "write_image.py", "test-exit-image.py", "native_elf.py", "test-overflow.py", "wordmath.rt", "witness.rt", "chains.rt", "witness.py"))
+                                    "exit-image.py", "write_image.py", "test-exit-image.py", "native_elf.py", "test-overflow.py",
+                                    "verify-dbm-witness.py", "dbm_witness.rt", "test-dbm-witness.py",
+                                    "slot_image.py", "test-slot-image.py",
+                                    "wordmath.rt", "witness.rt", "chains.rt", "witness.py"))
     for path in (ROOT / "antt/third_party").rglob("*"):
         if path.is_file() and path.name.startswith(("LICENSE", "LICENCE", "COPYING", "NOTICE", "UNLICENSE")):
             files.append(path.relative_to(ROOT))

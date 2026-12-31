@@ -485,6 +485,25 @@ end-to-end composition into the `brk #1; udf #0` trap block
 unconditional branch back to the trap, and both embedded message strings. Run it with `--test` to check all ten
 negative controls, and run `test-overflow.py` on Linux ARM64 to exercise a
 real stack overflow in both `--mixed` and `--strict` builds.
+
+### Zero-search difference-bound witness checker and slot patcher
+
+`dbm_witness.rt` implements a pure-Rattle, zero-search, zero-recursion,
+zero-allocation difference-bound witness checker (`a - b <= c` over Z,
+including reflexive empty witnesses and negative-cycle rejection).
+`test-dbm-witness.py` validates 140 differential, boundary, overflow,
+and adversarial cases against a Python oracle. `verify-dbm-witness.py`
+checks 15 AnTT declarations proving soundness and completeness of
+`checked_add_i64`'s sign-bit overflow guard, telescoping, reflexivity,
+and negative-cycle contradiction (with `--test` rejecting four mutated
+modules).
+
+`slot_image.py` implements a transactional ARM64 dispatch-slot patcher
+matching the `ldr x16, [x27, #8*slot]; br x16` pattern checked by
+`verify-shims.py`. Same-or-smaller updates patch in place without
+dirtying trailing bytes; growing updates allocate in the tail reserve
+and flip a single 8-byte entry pointer, rolling back atomically on stale
+images, duplicate edits, or exhausted reserve (`test-slot-image.py`).
 With the `--source` checker package and a standalone kit, also run
 
 ```sh

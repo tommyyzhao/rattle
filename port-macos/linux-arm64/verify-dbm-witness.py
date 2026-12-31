@@ -3,14 +3,19 @@
 """Verify dbm_witness.rt's checked_add_i64 overflow guard and DBM laws in AnTT."""
 import argparse
 from hashlib import sha256
+import json
 from pathlib import Path
 
 from verified import LEAVES
 
 MODULE = """-- SPDX-License-Identifier: Apache-2.0
+from Arm64.Decode use decode, decode_more
+from Arm64.Execute use Machine, execute
+from Arm64.State use reg
 from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌%◌, ◌^◌, ◌≤◌, ◌<◌
 from native.Bool use ltb
-from std.Bool use Bool, true, false, not, ◌&&◌
+from std.Bool use Bool, cond, true, false, not, ◌&&◌
+from std.Option use none, some
 from std.Path use ◌≡◌
 
 abbrev W64 : ℕ
@@ -103,9 +108,50 @@ signed_diff_reflexive p bound hb = grind_qf only (hb)
 pub signed_neg_cycle_unsat : (p c : ℕ) →
     H64 ≤ c → c < W64 → p + H64 ≤ p + bias c → ⊥
 signed_neg_cycle_unsat p c hc0 hc1 h = grind_qf only (hc0, hc1, h)
+
+-- 7. Machine-code bridge: `adds x2, x0, x1; cset x0, vs` (0xAB010002, 0x9A9F77E0)
+--    sets x0 to 1 iff `overflows (reg s.registers 0) (reg s.registers 1)` is true.
+pub adds_cset_vs_exact : (s : Machine) →
+    elim (decode 0xAB010002) [
+      none ↦ (some s ≡ none)
+      | some i ↦
+        let t = execute i s in
+        elim (decode 0x9A9F77E0) [
+          none ↦ (some t ≡ none)
+          | some j ↦
+            reg (execute j t).registers 0 ≡
+              cond (overflows (reg s.registers 0) (reg s.registers 1)) 1 0
+        ]
+    ]
+unfolding decode decode_more
+adds_cset_vs_exact s = grind_qf
 """
 
-DECLS = 17
+DECLS = 18
+
+
+def bind_dbm_verdict(dbm_source, module_source, theorems_passed, neg_controls_rejected,
+                     kernel_version="antt-v1"):
+    verdict = {
+        "kernel_version": kernel_version,
+        "dbm_witness_rt_sha256": sha256(dbm_source.encode("utf-8")).hexdigest(),
+        "antt_module_sha256": sha256(module_source.encode("utf-8")).hexdigest(),
+        "theorems_passed": int(theorems_passed),
+        "neg_controls_rejected": int(neg_controls_rejected),
+    }
+    canon = json.dumps(verdict, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    verdict["verdict_sha256"] = sha256(canon).hexdigest()
+    return verdict
+
+
+def verify_dbm_verdict(verdict, dbm_source, module_source):
+    if verdict.get("dbm_witness_rt_sha256") != sha256(dbm_source.encode("utf-8")).hexdigest():
+        return False
+    if verdict.get("antt_module_sha256") != sha256(module_source.encode("utf-8")).hexdigest():
+        return False
+    body = {k: v for k, v in verdict.items() if k != "verdict_sha256"}
+    canon = json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return verdict.get("verdict_sha256") == sha256(canon).hexdigest()
 
 
 def controls(checker):
@@ -153,3 +199,11 @@ if __name__ == "__main__":
     print(f"checked {DECLS} DBM witness soundness declarations, source SHA256 {sha256(source.encode()).hexdigest()}", flush=True)
     if args.test:
         controls(args.checker.resolve())
+        verdict = bind_dbm_verdict(source, MODULE, DECLS, 4)
+        if not verify_dbm_verdict(verdict, source, MODULE):
+            raise ValueError("fresh verdict failed self-verification")
+        if verify_dbm_verdict(verdict, source + "\n// mutated loop\n", MODULE):
+            raise ValueError("verdict accepted mutated dbm_witness.rt source")
+        if verify_dbm_verdict(verdict, source, MODULE + "\n-- mutated proof\n"):
+            raise ValueError("verdict accepted mutated AnTT module")
+        print(f"verdict binding verified {verdict['verdict_sha256']}", flush=True)

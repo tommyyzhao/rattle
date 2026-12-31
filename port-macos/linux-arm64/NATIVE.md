@@ -496,12 +496,14 @@ zero-allocation difference-bound witness checker (`a - b <= c` over Z,
 including reflexive empty witnesses and negative-cycle rejection).
 `test-dbm-witness.py` validates 140 differential, boundary, overflow,
 and adversarial cases against a Python oracle. `verify-dbm-witness.py`
-checks 17 AnTT declarations proving soundness and completeness of
+checks 18 AnTT declarations proving soundness and completeness of
 `checked_add_i64`'s sign-bit overflow guard, the biased-`Nat` exact
 signed addition law (`checked_add_bias_exact`), signed DBM telescoping
-with negative edge weights (`signed_diff_telescope`), reflexivity, and
-negative-cycle contradiction (with `--test` rejecting four mutated
-modules).
+with negative edge weights (`signed_diff_telescope`), reflexivity,
+negative-cycle contradiction, and the AArch64 machine-code bridge
+(`adds_cset_vs_exact`: `adds x2, x0, x1; cset x0, vs` matches `overflows`),
+with `--test` rejecting four mutated modules and binding full source and
+module SHA-256 hashes into a canonical JSON verdict.
 
 `slot_image.py` implements a transactional ARM64 dispatch-slot patcher
 matching the `ldr x16, [x27, #8*slot]; br x16` pattern checked by

@@ -12,7 +12,7 @@ import tempfile
 import time
 
 from standalone import validate
-from bootstrap import ALL, BACKEND, FOUNDATIONS, FULL, HERE, TREE, LIBRARY, OPTIMIZER, build_crates, compiler_objects, run
+from bootstrap import ALL, BACKEND, EVERYTHING, FOUNDATIONS, FULL, HERE, TREE, LIBRARY, OPTIMIZER, build_crates, compiler_objects, run
 
 
 def build(seed, work, bootstrap, jobs):
@@ -107,9 +107,11 @@ def compare(a, b, optimize=False, foundations=False, compact=False):
 
 
 def rebuild(seed, host, out, generations, bootstrap, library_bodies, optimize=False, jobs=1,
-            foundations=False, compact=False, *, backend=False, optimizer=False, full=False, all_crates=False):
-    foundations = foundations or backend or optimizer or full or all_crates
-    targets = ALL if all_crates else (FULL if full else (OPTIMIZER if optimizer else (BACKEND if backend else FOUNDATIONS)))
+            foundations=False, compact=False, *, backend=False, optimizer=False, full=False,
+            all_crates=False, everything=False):
+    foundations = foundations or backend or optimizer or full or all_crates or everything
+    targets = EVERYTHING if everything else (
+        ALL if all_crates else (FULL if full else (OPTIMIZER if optimizer else (BACKEND if backend else FOUNDATIONS))))
     shims = HERE / "shims.txt"
     if host is None:
         validate(seed.read_bytes(), shims.read_bytes())
@@ -183,6 +185,8 @@ if __name__ == "__main__":
                        help="also optimize the full -O3 middle-end and backend pipeline")
     modes.add_argument("--optimize-all", action="store_true",
                        help="optimize all 192 non-prover compiler crates (objects and cli)")
+    modes.add_argument("--optimize-everything", action="store_true",
+                       help="optimize all 211 compiler crates (including assembled, prover and rattle CLI)")
     parser.add_argument("--optimize-library", action="store_true",
                         help="relink each CLI with an optimized standard library and compare both images")
     parser.add_argument("-j", "--jobs", type=int, default=1,
@@ -192,7 +196,7 @@ if __name__ == "__main__":
         parser.error("supply a host directory or use --standalone")
     if args.standalone and (args.bootstrap or args.optimize_library):
         parser.error("standalone mode requires a direct CLI seed and supports --optimize-compiler")
-    if args.bootstrap and (args.optimize_compiler or args.optimize_backend or args.optimize_optimizer or args.optimize_full or args.optimize_all):
+    if args.bootstrap and (args.optimize_compiler or args.optimize_backend or args.optimize_optimizer or args.optimize_full or args.optimize_all or args.optimize_everything):
         parser.error("compiler optimization needs a CLI seed with AnTT image linking")
     if args.jobs < 1:
         parser.error("--jobs must be positive")
@@ -201,4 +205,4 @@ if __name__ == "__main__":
     rebuild(args.seed.resolve(), args.host.resolve() if args.host else None, args.destination.resolve(),
             args.generations, args.bootstrap, args.library_bodies, args.optimize_library, args.jobs,
             args.optimize_compiler, args.compact, backend=args.optimize_backend, optimizer=args.optimize_optimizer,
-            full=args.optimize_full, all_crates=args.optimize_all)
+            full=args.optimize_full, all_crates=args.optimize_all, everything=args.optimize_everything)

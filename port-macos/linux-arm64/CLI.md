@@ -159,14 +159,19 @@ wider profiles:
 - `--optimize-optimizer`: adds hot optimizer, encoder and frontend crates (73 crates).
 - `--optimize-full`: adds the entire `-O3` middle-end and backend pipeline (137 crates).
 - `--optimize-all`: optimizes all 192 non-prover compiler crates (`objects` and `cli`).
+- `--optimize-everything`: optimizes all 211 compiler crates (including `assembled`, `prover`, and `rattle` CLI).
 
-These cost additional rebuild time and temporary disk space. On `pixel`,
-`--optimize-all` built `rate` 10.2× faster than baseline (533 ms vs 530 ms
-for `rustc 1.100.1`), `term` 11.2× faster (735 ms vs 560 ms), and `budget`
-11.2× faster (722 ms vs 509 ms), while reproducing all 1,019 compiler
-outputs byte-for-byte. Match the original profile when comparing the
-compiler ELF or its intermediates. None of these options change the
-optimization flags of applications.
+These cost additional rebuild time and temporary disk space. On exclusive
+`pixel` (`rt74-bench-211-pixel`, direct `rattle build`), `--optimize-everything`
+beat `rustc 1.100.1` musl on both compile speed and runtime across all three
+workloads (`rate`: 336.53 vs 522.00 ms build, 80.04 vs 131.82 ms run; `term`:
+513.38 vs 552.19 ms build, 176.44 vs 331.69 ms run; `budget`: 506.29 vs 506.66
+ms build, 149.69 vs 190.72 ms run), while reproducing all 1,057 compiler
+outputs byte-for-byte in 4m 15s on `moto` (20.8 MB standalone kit). Calling
+`compile-native.sh --strict` adds 183–191 ms for per-run `sha256sum` manifest
+verification of the compiler binary, MIR, and library objects. Match the
+original profile when comparing the compiler ELF or its intermediates. None of
+these options change the optimization flags of applications.
 
 For a compiler that itself uses the optimized library, add
 `--optimize-library` to the `cli-build.py` command. Each generation

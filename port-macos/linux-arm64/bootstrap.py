@@ -166,6 +166,9 @@ FULL = OPTIMIZER + (
 # Optimize the entire non-prover compiler (192 transitive crates).
 ALL = FULL + ("objects", "cli")
 
+# Optimize all 211 compiler crates including assembled, prover and rattle CLI.
+EVERYTHING = ("rattle",)
+
 
 def compiler_objects(seed, stage, roots, objects, jobs=1, *, targets=FOUNDATIONS):
     # All interfaces and baseline objects exist before this phase. Each

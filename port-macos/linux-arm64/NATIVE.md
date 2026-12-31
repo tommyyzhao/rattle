@@ -476,13 +476,16 @@ composition over an arbitrary startup stack and the syscall implementation
 are outside these results.
 
 The ARM64 `_overflow` reporter replaces the inherited x86 bytes in the
-ordinary Linux runtime. `verify-overflow.py` checks its 18 AnTT declarations
-directly from the linked ELF bytes: all five unsigned range checks
-(`x4`, `x0`, `x1`, `x2`, `x10`) with register/memory preservation, their
-end-to-end composition into the `brk #1; udf #0` trap block
-(`no_candidate_traps`), both `main` and `<unknown>` diagnostic branches on
-`x14`, the `SYS_write` request (`x0 = 2`, `x8 = 64`, `svc #0`), the
-unconditional branch back to the trap, and both embedded message strings. Run it with `--test` to check all ten
+ordinary Linux runtime. `verify-overflow.py` checks its 27 AnTT declarations
+directly from the linked ELF bytes: `OVERFLOW_ENTRY` pinned to the actual
+`_overflow` symbol address, all five unsigned range checks (`x4`, `x0`,
+`x1`, `x2`, `x10`) with register/memory preservation, five derived
+`skip_x*` step theorems, their end-to-end composition
+(`overflow_entry_traps`) from `OVERFLOW_ENTRY` and 22 concrete ELF fetch
+words into the `brk #1; udf #0` trap block, both `main` and `<unknown>`
+diagnostic branches on `x14`, the `SYS_write` request (`x0 = 2`, `x8 = 64`,
+`svc #0`), the unconditional branch back to the trap, and both embedded
+message strings. Run it with `--test` to check all ten
 negative controls, and run `test-overflow.py` on Linux ARM64 to exercise a
 real stack overflow in both `--mixed` and `--strict` builds.
 

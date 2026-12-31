@@ -186,9 +186,13 @@ def words_of(elf, body):
 
 def generate(elf):
     entry = symbols(elf, {b"_overflow": None}, max_bytes=512)[b"_overflow"]
-    _, code = words_of(elf, entry)
-    proof = HEADER
-    count = 0
+    entry_pc, code = words_of(elf, entry)
+    proof = HEADER + f"""
+-- Linked file/virtual address of the `_overflow` symbol in this ELF image.
+abbrev OVERFLOW_ENTRY : ℕ
+OVERFLOW_ENTRY = 0x{entry_pc:X}
+"""
+    count = 1
     for idx, reg in enumerate(CANDIDATES):
         off = idx * 4
         a, b, c, d = code[off:off + 4]
@@ -316,8 +320,95 @@ no_candidate_traps s0 s1 s2 s3 s4 s5 (p1, b1, sp1, _, _, _, _, r141, r151)
   let step_addr : wrap (wrap (s0.registers.pc + 80) + 4) ≡ wrap (s0.registers.pc + 84) =
     omega in
   (pc, mem, stack, r14, r15, rw (pc, mem) ft0, rw (pc, mem, step_addr) ft1)
+
+-- Derive `skips s w` directly from a concrete 4-instruction range check and
+-- nonzero shifted distance, without assuming an abstract `skips` premise.
+abbrev step_one : Machine → ℕ → Machine
+step_one s w = elim (decode w) [ none ↦ s | some i ↦ execute i s ]
+
+abbrev step4_result : Machine → ℕ → ℕ → ℕ → ℕ → Machine
+step4_result s a b c d = step_one (step_one (step_one (step_one s a) b) c) d
 """
-    count += 13
+    count += 1
+    for idx, reg in enumerate(CANDIDATES):
+        off = idx * 4
+        a, b, c, d = code[off:off + 4]
+        proof += f"""
+pub skip_x{reg} : (s : Machine) →
+    eqb (shifted_of s {reg}) 0 ≡ false →
+    load 4 s.registers.pc s.bytes ≡ 0x{a:08X} →
+    load 4 (wrap (s.registers.pc + 4)) s.bytes ≡ 0x{b:08X} →
+    load 4 (wrap (s.registers.pc + 8)) s.bytes ≡ 0x{c:08X} →
+    load 4 (wrap (s.registers.pc + 12)) s.bytes ≡ 0x{d:08X} →
+    skips s (step4_result s (load 4 s.registers.pc s.bytes)
+      (load 4 (wrap (s.registers.pc + 4)) s.bytes)
+      (load 4 (wrap (s.registers.pc + 8)) s.bytes)
+      (load 4 (wrap (s.registers.pc + 12)) s.bytes))
+unfolding decode decode_more
+skip_x{reg} s miss ha hb hc hd =
+  rw (ha, hb, hc, hd) (rw miss omega, refl, refl, refl, refl, refl, refl, refl, refl)
+"""
+        count += 1
+
+    # Compose the five derived `skip_x*` steps pinned to OVERFLOW_ENTRY.
+    proof += f"""
+pub overflow_entry_traps : (s0 : Machine) →
+    s0.registers.pc ≡ OVERFLOW_ENTRY →
+    eqb (shifted_of s0 4) 0 ≡ false →
+    eqb (shifted_of s0 0) 0 ≡ false →
+    eqb (shifted_of s0 1) 0 ≡ false →
+    eqb (shifted_of s0 2) 0 ≡ false →
+    eqb (shifted_of s0 10) 0 ≡ false →
+    {"".join(f"load 4 (wrap (OVERFLOW_ENTRY + {4*i})) s0.bytes ≡ 0x{code[i]:08X} →\n    " for i in range(22))}let s1 = step4_result s0 (load 4 s0.registers.pc s0.bytes) (load 4 (wrap (s0.registers.pc + 4)) s0.bytes) (load 4 (wrap (s0.registers.pc + 8)) s0.bytes) (load 4 (wrap (s0.registers.pc + 12)) s0.bytes) in
+    let s2 = step4_result s1 (load 4 s1.registers.pc s1.bytes) (load 4 (wrap (s1.registers.pc + 4)) s1.bytes) (load 4 (wrap (s1.registers.pc + 8)) s1.bytes) (load 4 (wrap (s1.registers.pc + 12)) s1.bytes) in
+    let s3 = step4_result s2 (load 4 s2.registers.pc s2.bytes) (load 4 (wrap (s2.registers.pc + 4)) s2.bytes) (load 4 (wrap (s2.registers.pc + 8)) s2.bytes) (load 4 (wrap (s2.registers.pc + 12)) s2.bytes) in
+    let s4 = step4_result s3 (load 4 s3.registers.pc s3.bytes) (load 4 (wrap (s3.registers.pc + 4)) s3.bytes) (load 4 (wrap (s3.registers.pc + 8)) s3.bytes) (load 4 (wrap (s3.registers.pc + 12)) s3.bytes) in
+    let s5 = step4_result s4 (load 4 s4.registers.pc s4.bytes) (load 4 (wrap (s4.registers.pc + 4)) s4.bytes) (load 4 (wrap (s4.registers.pc + 8)) s4.bytes) (load 4 (wrap (s4.registers.pc + 12)) s4.bytes) in
+    (s5.registers.pc ≡ wrap (OVERFLOW_ENTRY + 80))
+    × (s5.bytes ≡ s0.bytes)
+    × (s5.registers.sp ≡ s0.registers.sp)
+    × (reg s5.registers 14 ≡ reg s0.registers 14)
+    × (reg s5.registers 15 ≡ reg s0.registers 15)
+    × (load 4 s5.registers.pc s5.bytes ≡ 0xD4200020)
+    × (load 4 (wrap (s5.registers.pc + 4)) s5.bytes ≡ 0x00000000)
+overflow_entry_traps s0 at_entry m4 m0 m1 m2 m10 {" ".join(f"f{i}" for i in range(22))} =
+  let a0 : wrap (OVERFLOW_ENTRY + 0) ≡ OVERFLOW_ENTRY = omega in
+  let o1 : wrap (OVERFLOW_ENTRY + 4) ≡ wrap (OVERFLOW_ENTRY + 4) = refl in
+  let o2 : wrap (OVERFLOW_ENTRY + 8) ≡ wrap (OVERFLOW_ENTRY + 8) = refl in
+  let o3 : wrap (OVERFLOW_ENTRY + 12) ≡ wrap (OVERFLOW_ENTRY + 12) = refl in
+  let k1 = skip_x4 s0 m4 (rw (at_entry, a0) f0) (rw (at_entry, o1) f1) (rw (at_entry, o2) f2) (rw (at_entry, o3) f3) in
+  let s1 = step4_result s0 (load 4 s0.registers.pc s0.bytes) (load 4 (wrap (s0.registers.pc + 4)) s0.bytes) (load 4 (wrap (s0.registers.pc + 8)) s0.bytes) (load 4 (wrap (s0.registers.pc + 12)) s0.bytes) in
+  let p1 : s1.registers.pc ≡ wrap (OVERFLOW_ENTRY + 16) = rw (k1.0, at_entry) omega in
+  let o5 : wrap (wrap (OVERFLOW_ENTRY + 16) + 4) ≡ wrap (OVERFLOW_ENTRY + 20) = omega in
+  let o6 : wrap (wrap (OVERFLOW_ENTRY + 16) + 8) ≡ wrap (OVERFLOW_ENTRY + 24) = omega in
+  let o7 : wrap (wrap (OVERFLOW_ENTRY + 16) + 12) ≡ wrap (OVERFLOW_ENTRY + 28) = omega in
+  let k2 = skip_x0 s1 (rw (k1.3, k1.8) m0) (rw (p1, k1.1) f4) (rw (p1, k1.1, o5) f5) (rw (p1, k1.1, o6) f6) (rw (p1, k1.1, o7) f7) in
+  let s2 = step4_result s1 (load 4 s1.registers.pc s1.bytes) (load 4 (wrap (s1.registers.pc + 4)) s1.bytes) (load 4 (wrap (s1.registers.pc + 8)) s1.bytes) (load 4 (wrap (s1.registers.pc + 12)) s1.bytes) in
+  let p2 : s2.registers.pc ≡ wrap (OVERFLOW_ENTRY + 32) = rw (k2.0, p1) omega in
+  let m12 : s2.bytes ≡ s0.bytes = rw (k2.1, k1.1) refl in
+  let o9 : wrap (wrap (OVERFLOW_ENTRY + 32) + 4) ≡ wrap (OVERFLOW_ENTRY + 36) = omega in
+  let o10 : wrap (wrap (OVERFLOW_ENTRY + 32) + 8) ≡ wrap (OVERFLOW_ENTRY + 40) = omega in
+  let o11 : wrap (wrap (OVERFLOW_ENTRY + 32) + 12) ≡ wrap (OVERFLOW_ENTRY + 44) = omega in
+  let k3 = skip_x1 s2 (rw (k2.4, k1.4, k2.8, k1.8) m1) (rw (p2, m12) f8) (rw (p2, m12, o9) f9) (rw (p2, m12, o10) f10) (rw (p2, m12, o11) f11) in
+  let s3 = step4_result s2 (load 4 s2.registers.pc s2.bytes) (load 4 (wrap (s2.registers.pc + 4)) s2.bytes) (load 4 (wrap (s2.registers.pc + 8)) s2.bytes) (load 4 (wrap (s2.registers.pc + 12)) s2.bytes) in
+  let p3 : s3.registers.pc ≡ wrap (OVERFLOW_ENTRY + 48) = rw (k3.0, p2) omega in
+  let m13 : s3.bytes ≡ s0.bytes = rw (k3.1, m12) refl in
+  let o13 : wrap (wrap (OVERFLOW_ENTRY + 48) + 4) ≡ wrap (OVERFLOW_ENTRY + 52) = omega in
+  let o14 : wrap (wrap (OVERFLOW_ENTRY + 48) + 8) ≡ wrap (OVERFLOW_ENTRY + 56) = omega in
+  let o15 : wrap (wrap (OVERFLOW_ENTRY + 48) + 12) ≡ wrap (OVERFLOW_ENTRY + 60) = omega in
+  let k4 = skip_x2 s3 (rw (k3.5, k2.5, k1.5, k3.8, k2.8, k1.8) m2) (rw (p3, m13) f12) (rw (p3, m13, o13) f13) (rw (p3, m13, o14) f14) (rw (p3, m13, o15) f15) in
+  let s4 = step4_result s3 (load 4 s3.registers.pc s3.bytes) (load 4 (wrap (s3.registers.pc + 4)) s3.bytes) (load 4 (wrap (s3.registers.pc + 8)) s3.bytes) (load 4 (wrap (s3.registers.pc + 12)) s3.bytes) in
+  let p4 : s4.registers.pc ≡ wrap (OVERFLOW_ENTRY + 64) = rw (k4.0, p3) omega in
+  let m14 : s4.bytes ≡ s0.bytes = rw (k4.1, m13) refl in
+  let o17 : wrap (wrap (OVERFLOW_ENTRY + 64) + 4) ≡ wrap (OVERFLOW_ENTRY + 68) = omega in
+  let o18 : wrap (wrap (OVERFLOW_ENTRY + 64) + 8) ≡ wrap (OVERFLOW_ENTRY + 72) = omega in
+  let o19 : wrap (wrap (OVERFLOW_ENTRY + 64) + 12) ≡ wrap (OVERFLOW_ENTRY + 76) = omega in
+  let k5 = skip_x10 s4 (rw (k4.6, k3.6, k2.6, k1.6, k4.8, k3.8, k2.8, k1.8) m10) (rw (p4, m14) f16) (rw (p4, m14, o17) f17) (rw (p4, m14, o18) f18) (rw (p4, m14, o19) f19) in
+  let s5 = step4_result s4 (load 4 s4.registers.pc s4.bytes) (load 4 (wrap (s4.registers.pc + 4)) s4.bytes) (load 4 (wrap (s4.registers.pc + 8)) s4.bytes) (load 4 (wrap (s4.registers.pc + 12)) s4.bytes) in
+  let base = no_candidate_traps s0 s1 s2 s3 s4 s5 k1 k2 k3 k4 k5 (rw at_entry f20) (rw at_entry f21) in
+  (rw (base.0, at_entry) omega, base.1, base.2, base.3, base.4, base.5, base.6)
+"""
+    count += 15
     return proof, count
 
 

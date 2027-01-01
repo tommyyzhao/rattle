@@ -76,14 +76,17 @@ export function createCompiler({warm=true}={}) {
   let previous;
   return (root, sources, {check=false}={}) => {
     const {files,names} = copySources(root,sources);
-    const key = JSON.stringify([root,Boolean(process.env.RATTLE_SLOW),
-      names.map(name=>[name,digest(files[name])])]);
-    if (warm && key === previous?.key) {
+    // copySources owns the bytes. Keep exactly one successful snapshot and
+    // compare the canonical path sequence and every byte before reuse.
+    const slow = Boolean(process.env.RATTLE_SLOW);
+    if (warm && previous && previous.root===root && previous.slow===slow &&
+        previous.names.length===names.length &&
+        names.every((name,i)=>previous.names[i]===name && previous.files[name].equals(files[name]))) {
       return {wasm:check ? undefined : Buffer.from(previous.wasm),
         stderr:previous.stderr,timings:{cached:true,object:0,link:0}};
     }
     const result = build(root, files, {check});
-    if (warm && result.wasm) previous = {key,wasm:Buffer.from(result.wasm),stderr:result.stderr};
+    if (warm && result.wasm) previous = {root,slow,names,files,wasm:Buffer.from(result.wasm),stderr:result.stderr};
     return result;
   };
 }

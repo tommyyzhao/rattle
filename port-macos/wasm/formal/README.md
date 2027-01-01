@@ -275,7 +275,7 @@ the predicate proof.
 
 ## Compiler, loader, loop and host composition
 
-The offline archive includes the 53-theorem audit and its 25 controls.
+The offline archive includes the 56-theorem audit and its 28 controls.
 From its root run `python3 formal/controls.py --boundary-only --lean lean`
 with Python 3.10+ and Lean 4.37.1. Run `node --test test-scheduler.mjs test-memory.mjs formal/test-boundary.mjs`
 from the same directory. Packaging checks the VM bytes and inlined host, device, scheduler
@@ -290,8 +290,8 @@ The driver combines Package, Branches, Trace and Flags with
 [Replay.lean](Replay.lean), [Selection.lean](Selection.lean) and
 [Memory.lean](Memory.lean) plus [VectorIO.lean](VectorIO.lean) and
 [Multiply.lean](Multiply.lean) in a temporary translation unit. It
-requires 53 named theorem dependency reports, rejects unexpected axioms
-and treats warnings as errors. The negative run requires 25 separate
+requires 56 named theorem dependency reports, rejects unexpected axioms
+and treats warnings as errors. The negative run requires 28 separate
 false-proposition diagnostics at the added declarations. Crashes,
 timeouts and parse errors fail the controls.
 
@@ -358,12 +358,21 @@ requests with a single cached result. A rejected build may leave the
 previous entry intact. The control with two requests mapped to one key
 shows why the theorem needs distinct inputs to have distinct keys.
 
-This assumes a fixed library, an immutable result, source-independent
-prefix selection for identical arguments and a key that separates the
-requests. It does not prove that every compiler prefix has this shape,
-that JS snapshots include every observable host effect, or that a fixed
-size digest distinguishes all inputs. Check-only and disk cache operations
-are outside this theorem. The result preserves the cold compiler's behavior,
+`Session.equal` proves that comparing the root, mode, ordered paths
+and file bytes is equivalent to equality of the complete request.
+`Session.direct` and `Session.exactSession` show that exact reuse and
+checkpoint restoration preserve cold results over any finite history,
+including failures. These theorems require no digest assumption for the
+in-memory application cache. The host retains one private source copy.
+The model assumes a fixed library, immutable copies, exact string and byte
+comparison, source-independent prefix selection for identical arguments
+and a deterministic continuation. It does not prove every compiler prefix
+has this shape or that JS snapshots include every observable host effect.
+Check-only requests and disk caching are outside the result.
+Run `node --test --test-name-pattern='in-memory hits' test-session.mjs`
+with RATTLE_DIST pointing at the CLI directory for a concrete check.
+
+The result preserves the cold compiler's behavior,
 including any compiler errors.
 
 ## Scheduling and exclusive access

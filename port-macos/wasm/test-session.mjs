@@ -140,3 +140,40 @@ test('failed project build leaves the previous file intact',t=>{
   assert.match(r.stderr,/found .bool./);
   assert.equal(readFileSync(app,'utf8'),'previous');
 });
+
+test('in-memory hits require the same root, mode, paths and private source bytes',()=>{
+  const build=createCompiler();
+  const root='main.rt', other='other.rt';
+  const source='fn main() { println!("42"); }';
+  const bytes=Buffer.from(source);
+  const files={[root]:bytes,[other]:source};
+  const first=build(root,files);
+  assert.ok(!first.timings.cached);
+  first.wasm.fill(0);
+  bytes[bytes.indexOf('2')]=51;
+  const hit=build(root,{[other]:Buffer.from(source),[root]:source});
+  assert.ok(hit.timings.cached);
+  assert.equal(runProgram(hit.wasm).stdout.toString(),'42\n');
+  const changed=build(root,files);
+  assert.ok(!changed.timings.cached);
+  assert.equal(runProgram(changed.wasm).stdout.toString(),'43\n');
+  assert.throws(()=>build(root,{[root]:'fn main() { let x: u64 = false; }'}),CompileError);
+  assert.ok(build(root,files).timings.cached);
+  const switched=build(other,files);
+  assert.ok(!switched.timings.cached);
+  assert.equal(runProgram(switched.wasm).stdout.toString(),'42\n');
+  const renamed={[other]:source,'extra.rt':bytes};
+  assert.ok(!build(other,renamed).timings.cached);
+  assert.ok(!build(other,{[other]:source}).timings.cached);
+  const old=process.env.RATTLE_SLOW;
+  try {
+    if(old) delete process.env.RATTLE_SLOW;
+    else process.env.RATTLE_SLOW='1';
+    const checked=build(other,{[other]:source},{check:true});
+    assert.ok(!checked.timings.cached);
+    assert.equal(checked.wasm,undefined);
+  } finally {
+    if(old===undefined) delete process.env.RATTLE_SLOW;
+    else process.env.RATTLE_SLOW=old;
+  }
+});

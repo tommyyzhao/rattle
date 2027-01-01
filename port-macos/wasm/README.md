@@ -162,7 +162,9 @@ and nonzero memory pages immediately before its first source lookup.
 A later build with the same compiler arguments repeats that lookup with a
 fresh in-memory filesystem, including any additions or deletions. The
 link step always starts from scratch on edits. One successful application
-is cached by the root and every supplied path and file digest. The caller
+is cached by root, execution mode, ordered paths and exact source bytes.
+The in-memory entry retains one private copy of the inputs, up to the
+32 MiB source limit, in addition to the compiled application. The caller
 receives its own copy. The API keeps these caches in memory. Use
 `createCompiler({warm:false})` to disable both caches. Timings are in
 milliseconds. A `restored` build reused the library state, and a `cached`

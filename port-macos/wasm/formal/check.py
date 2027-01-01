@@ -115,7 +115,7 @@ def audit_boundary(checker):
               'Scheduler.fifo', 'Scheduler.move', 'Scheduler.reachable', 'Scheduler.handoff',
               'Scheduler.shared', 'Scheduler.preemption', 'Scheduler.narrow',
               'Monitor.singleUse', 'Monitor.linear', 'Dispatch.turn',
-              'Session.restart', 'Session.builds',
+              'Session.restart', 'Session.builds', 'Session.equal', 'Session.direct', 'Session.exactSession',
               'Replay.complete', 'Replay.minimal', 'Replay.canonical', 'Replay.interfaces', 'Replay.loadedImage',
               'Replay.unique', 'Replay.deterministic', 'Replay.instructions',
               'Selection.larger', 'Selection.projection', 'Selection.loaded',

@@ -22,6 +22,11 @@ def check_boundary(checker):
         'wrong wake order': '(Scheduler.wake (fun _ => true) 1 [7,3]).1 = [3]',
         'oversized quantum': 'Scheduler.quantum 2 90000 = 90000',
         'stale reservation': '(Monitor.attempt none (4096,3)).2 = 0',
+        'changed bytes': ('Session.same ⟨"a",false,[("a",[0,1])]⟩ '
+                          '⟨"a",false,[("a",[0,2])]⟩ = true'),
+        'changed path': ('Session.same ⟨"a",false,[("a",[0])]⟩ '
+                         '⟨"a",false,[("b",[0])]⟩ = true'),
+        'changed mode': 'Session.same ⟨"a",true,[]⟩ ⟨"a",false,[]⟩ = true',
         'aliased cache key': ('Session.run (fun _ : Nat => 0) (fun _ => true) '
                               '(fun x => x) none [5,8] = [5,8]'),
         'overlong length': 'Replay.size 4 [129,0,42] = some (1,[42])',

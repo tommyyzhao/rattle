@@ -402,6 +402,32 @@ rounds after warm-up, unchanged median time fell from 5.409 to 4.535 ms
 (16.1%). Edited medians were 74.027 and 73.228 ms. This small difference
 does not establish a reliable speedup on edits.
 
+### Replacing 65 files in one edit
+
+Run `python3 bench-projects.py "$KIT" --workload network --shared-home --atomic --rounds 7 --gate`
+with the same kit and toolchain. The default project list stays at
+words, invoice and fanout. Selecting network with atomic saves renames
+the tariff API and its 64 callers and changes the rate. Each file is
+replaced by a separate rename preserving its size and modification
+time. Commands run after the batch finishes. The sequence rolls back
+all 65 files, reapplies them with an unbound rate, fixes only the
+tariff and repeats. Successful runs must print the expected bill.
+Both commands must report the missing name on the broken revision.
+
+[Exclusive Moto run rt102-migrate](bench-network-atomic-moto.jsonl)
+passed all 12 medians. Each round started fresh projects with retained
+user caches. Times include file replacement and process startup.
+
+| Edit | Rattle check (ms) | Blood check (ms) | Rattle run (ms) | Blood run (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Rename and change rate | 33.84 | 137.67 | 87.90 | 556.93 |
+| Roll back | 33.84 | 135.98 | 86.39 | 481.15 |
+| Repair | 29.78 | 133.89 | 81.63 | 479.11 |
+| Repeat repair unchanged | 1.60 | 8.31 | 22.93 | 35.05 |
+
+These measurements cover generated projects with a flat file layout.
+They do not include agent inference time or formal proof replay.
+
 ### Full fresh-process comparison
 
 The [exclusive Moto sweep](bench-direct-sweep-moto.jsonl)

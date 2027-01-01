@@ -136,6 +136,7 @@ def boundary_model():
     parts.append((HERE / 'BodySymbol.lean').read_text())
     parts.append((HERE / 'BodyFile.lean').read_text())
     parts.append((HERE / 'ObjectIndex.lean').read_text())
+    parts.append((HERE / 'Helper.lean').read_text())
     return '\n'.join(parts)
 
 
@@ -238,7 +239,10 @@ def audit_boundary(checker):
               'BodyFile.envelope', 'BodyFile.located', 'BodyFile.product',
               'ObjectIndex.span', 'ObjectIndex.regionsExact', 'ObjectIndex.columns', 'ObjectIndex.partition',
               'ObjectIndex.suffix', 'ObjectIndex.complete', 'ObjectIndex.member', 'ObjectIndex.inside',
-              'ObjectIndex.located', 'ObjectIndex.product')
+              'ObjectIndex.located', 'ObjectIndex.product',
+              'Helper.exactPath', 'Helper.returns', 'Helper.contract', 'Helper.definedAt',
+              'Helper.inPath', 'Helper.fromElf', 'Helper.replay', 'Helper.frame',
+              'Helper.fastOnly', 'Helper.probeExit')
 
 
 def lean(image, checker, source):

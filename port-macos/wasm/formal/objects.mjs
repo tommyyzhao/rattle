@@ -69,7 +69,8 @@ export function checkObjects(dist,object,symbols,bodies) {
   const unsignedName='core::num::unsigned::arithmetic::impl-u64::wrapping_mul';
   const signedName='core::num::signed::arithmetic::impl-i64::wrapping_mul';
   const coreBytes=core(dist);
-  const library=readObject(coreBytes,[unsignedName,signedName]).functions;
+  const subName=unsignedName.replace('wrapping_mul','wrapping_sub');
+  const library=readObject(coreBytes,[unsignedName,signedName,subName]).functions;
   const helper=library.get(unsignedName), signed=library.get(signedName);
   const wanted=['difference','product','larger','main'].map(n=>'wordmath::'+n);
   const bindings=bindFunctions(bodies,object,wanted);
@@ -122,5 +123,8 @@ export function checkObjects(dist,object,symbols,bodies) {
     const end=record.block+record.relocations.at(-1).targetAt+width;
     return file.subarray(start-file.byteOffset,end).toString('hex');
   };
+  const sub=library.get(subName);
+  assert.equal(sub.relocations.length,1);
+  console.log('subtract-helper',sub.symbol.id.toString(),raw(coreBytes,sub,2));
   console.log('records',raw(object,caller,9),raw(coreBytes,helper,2));
 }

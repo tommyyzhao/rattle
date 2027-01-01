@@ -162,6 +162,27 @@ def mir_examples(definition, line, records, elf):
                f'{str(index is None).lower()} := by decide +kernel\n')
 
 
+def helper_examples(lines):
+    sub, = (s for s in lines if s.startswith('subtract-helper '))
+    _, sub_id, sub_hex = sub.split()
+    records, = (s for s in lines if s.startswith('records '))
+    _, _, mul_hex = records.split()
+    near, = (s for s in lines if s.startswith('near '))
+    for op, identity, encoded in [('sub', int(sub_id), sub_hex), ('mul', int(near.split()[4]), mul_hex)]:
+        record = bytes.fromhex(encoded)
+        if not 0 <= identity < 2**64 or len(record) != 226:
+            raise ValueError('unexpected helper record')
+        # The baseline record ends with 116 code bytes and one eight-byte fixup list.
+        start = len(record)-124
+        for at in (None, 1, 10, start, start+28, start+72, start+80, start+108, len(record)-1):
+            changed = bytearray(record)
+            if at is not None:
+                changed[at] ^= 1
+            expect = f'some (Helper.pathFor .{op})' if at is None else 'none'
+            yield ('set_option maxRecDepth 4096 in\n'
+                   f'example : Helper.inspect .{op} {list(changed)} {identity} = {expect} := by decide +kernel\n')
+
+
 def file_examples(full, definition, line, records):
     _, payload = full.split()
     data = base64.b64decode(payload, validate=True)
@@ -252,6 +273,7 @@ if __name__ == '__main__':
         path.write_text(boundary_model()+'\n'+observed+near_example(near, records, elf)
                         +''.join(mir_examples(definition, near, records, elf))
                         +''.join(file_examples(full, definition, near, records))
+                        +''.join(helper_examples(lines))
                         +''.join(certificates(elf)))
         output = ['--root='+folder, '-o', path.with_suffix('.olean')] if extra else []
         subprocess.run([args.lean, '-j1', '-s65536', '-DwarningAsError=true', *output, path],
@@ -263,4 +285,4 @@ if __name__ == '__main__':
             subprocess.run([args.lean, '-j1', '-s131072', '-DwarningAsError=true', path],
                            env=dict(os.environ, LEAN_PATH=folder), check=True, timeout=150)
             print('checked application object, block checksums and selected function bytes')
-    print('checked linked ELF64 directory, signed startup displacement and product call, executable symbol ranges and four call paths, checked MIR identity and rejected eight altered records, resolved full bodies file and tested seven layouts')
+    print('checked linked ELF64 directory, signed startup displacement and product call, executable symbol ranges and four call paths, checked MIR identity and rejected eight altered records, resolved full bodies file and tested seven layouts, checked two helpers and rejected 16 changed records')

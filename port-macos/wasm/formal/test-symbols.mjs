@@ -23,6 +23,7 @@ from native_elf import symbols
 import json,sys
 wanted={b'wordmath::'+x:x.decode() for x in (b'difference',b'product',b'larger')}
 wanted[b'core::num::unsigned::arithmetic::impl-u64::wrapping_mul']='helper'
+wanted[b'core::num::unsigned::arithmetic::impl-u64::wrapping_sub']='subtract'
 result=symbols(sys.stdin.buffer.read(),wanted,max_bytes=8192)
 print(json.dumps({wanted[k]:v for k,v in result.items()}))
 `],{input:elf,cwd:native,encoding:'utf8'}));
@@ -145,17 +146,26 @@ function certificate(name) {
   const raw=calls.split('def '+name+' : Path := [')[1].split(']')[0];
   return [...raw.matchAll(/\((\d+),(0x[0-9a-f]+)\)/g)].map(([,p,w])=>[Number(p),Number(w)]);
 }
-const permitted=new Set(JSON.parse(calls.match(/def scratch : List W := (\[[0-9,]+\])/)[1]));
+const callerSlots=new Set(JSON.parse(calls.match(/def scratch : List W := (\[[0-9,]+\])/)[1]));
 const elfEnd=elfOffset();
 const landing=0x1000000, fp=0x12345678n;
-for(const [name,expected] of Object.entries(reference)) {
+const helpers={subtract:'difference',helper:'product'};
+for(const [name,expected] of Object.entries({...reference,subtract:reference.difference,helper:reference.product})) {
   const [offset]=symbols[name], entry=base+offset;
+  const parent=helpers[name];
+  const permitted=parent?new Set([8,32,40,48]):callerSlots;
+  let stack=0x4000000;
   assert.ok(landing>=base+elfEnd && landing<stack-512);
   mem.writeUInt32LE(0x14000000+(((entry-landing)/4)&0x3ffffff),landing);
   const traces=new Map();
   function start(a,b,target=landing) {
     mem.fill(0,ctx,ctx+792);
     mem.fill(0xa5,stack-512,stack+32);
+    if(parent) {
+      for(let r=1;r<31;r++) set(r,wrap(a+BigInt(r)*b));
+      // Include equality at the signed stack guard.
+      set(15,(a&1n)?stack-104:0);
+    }
     set(4,stack); set(5,fp); set(6,b); set(7,a); set(97,entry);
     mem.writeBigUInt64LE(BigInt(target),stack);
   }
@@ -191,9 +201,15 @@ for(const [name,expected] of Object.entries(reference)) {
     console.log('matched linked product bytes and distinguished i64.add');
   }
   for(const [a,b] of pairs) {
+    if(parent) stack=0x4000000+Number(b&255n)*16;
     start(a,b);
+    const live=parent?Array.from({length:31},(_,r)=>get(r)):[];
     const count=run(landing,0,513n,0,5)-3;
     assert.ok(count>0 && count<=512);
+    if(parent) {
+      assert.equal(count,23);
+      for(let r=0;r<31;r++) if(![0,4,16,17].includes(r)) assert.equal(get(r),live[r]);
+    }
     const path=Array.from({length:count},(_,i)=>mem.readUInt32LE(0x240000+4*i));
     assert.ok(path.every(p=>p>=base && p+4<=base+elfEnd && !(p&3)));
     assert.equal(get(98),513n-BigInt(count));
@@ -211,7 +227,7 @@ for(const [name,expected] of Object.entries(reference)) {
     if(!traces.has(key)) {
       const label=name==='larger'?(a<b?'right':'left'):name;
       const recorded=path.map(p=>[p-base,mem.readUInt32LE(p)]);
-      assert.deepEqual(recorded,certificate(label));
+      assert.deepEqual(recorded,parent?certificate(parent).slice(18,41):certificate(label));
       for(const [pos,w] of recorded) assert.equal(elf.readUInt32LE(pos),w);
       if(name==='product') checkProduct([...path,landing]);
       const loop=compileLoop(memory,[...path,landing]);
@@ -234,6 +250,23 @@ for(const [name,expected] of Object.entries(reference)) {
     assert.equal(get(0),expected(a,b));
     assert.equal(get(5),fp);
     assert.equal(get(4),BigInt(stack+8));
+  }
+  if(parent) {
+    // One byte past the guard threshold leaves the observed path before
+    // the first post-guard instruction. Stop before running the probe.
+    start(3n,5n);
+    set(15,stack-103);
+    assert.equal(run(entry+32,0,9n,0,5)-3,8);
+    assert.equal(get(97),BigInt(entry+32));
+    const guardState=Buffer.from(mem.subarray(ctx,ctx+772));
+    const guardFrame=Buffer.from(mem.subarray(stack-512,stack+32));
+    start(3n,5n);
+    set(15,stack-103);
+    const left=traces.values().next().value(24n);
+    assert.equal(get(97),BigInt(entry+32));
+    assert.equal(left,16n);
+    assert.deepEqual(mem.subarray(ctx,ctx+772),guardState);
+    assert.deepEqual(mem.subarray(stack-512,stack+32),guardFrame);
   }
   assert.equal(traces.size,name==='larger'?2:1);
   console.log('linked JIT',name,traces.size,pairs.length);

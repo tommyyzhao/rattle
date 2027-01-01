@@ -622,7 +622,7 @@ the predicate proof.
 
 ## Compiler, loader, loop and host composition
 
-The offline archive includes the 336-theorem audit and its 218 controls.
+The offline archive includes the 346-theorem audit and its 225 controls.
 From its root run `python3 formal/controls.py --boundary-only --lean lean`
 with Python 3.10+ and Lean 4.37.1. Run `node --test test-mixed-trace.mjs test-register-loop.mjs test-trace-reader.mjs test-branches.mjs test-dispatch.mjs test-object.mjs test-scheduler.mjs test-layout.mjs test-registers.mjs test-memory.mjs formal/test-boundary.mjs`
 from the same directory. Packaging checks the VM bytes and inlined compiler driver, object reader, host, device, scheduler
@@ -1388,7 +1388,7 @@ The wordmath fixture matches four retained functions by both name and
 ID and rejects a changed ID with a recomputed checksum. The ELF command
 below checks the original product record and eight mutations covering the
 ID, name, signature and source tags, packet length, target, argument and
-return. The library object, helper boundary, body checksums, helper contract and
+return. At this layer the library object, helper boundary, body checksums, helper contract and
 transcription of the packed format remain trusted inputs. No general
 MIR interpreter, optimization proof or derivation from source is implied.
 
@@ -1468,3 +1468,39 @@ The mapping of checksums to the compiler implementation remains an
 assumption. The proof assumes that the ELF reader has
 located the right symbols. Stack-probe linkage, scratch-register liveness
 and return-stack safety for arbitrary calls remain open.
+
+
+## Library helper execution
+
+[Helper.lean](Helper.lean) reads the two unsigned wrapping helpers from
+the records reported by the wordmath test. It checks the ID, name, code
+extent and probe relocation, then fetches every instruction on the fast
+path from the code bytes. `exactPath` bounds each fetch and `fromElf`
+binds the same words to the executable ELF segments under the existing
+path checks. The report checks both records and 16 changes to the IDs,
+names, instructions or relocations.
+
+`frame` allows an arbitrary register bank, initial stack pointer and
+memory in the word-addressed model. With a passing signed stack guard
+and an executable saved return address, the helper returns a wrapping
+difference or product. Only X0, X4, X16 and X17 can change. Stores are
+confined to offsets −8, −32, −40 and −48 from the incoming stack pointer.
+`fastOnly` proves both conditions necessary and sufficient for the
+23-instruction path. On guard failure `probeExit` stops after eight
+instructions at the first probe instruction.
+
+`replay` discharges the multiplication assumption in `ObjectIndex.product`
+by executing the selected helper. For every choice of fallback the call
+succeeds with the same value. The packed call, loaded interpreter path
+and mixed execution containing the Wasm multiply fragment agree on the
+result. The fragment preserves its incoming operand stack and fuel.
+This does not prove the entire trace emitter. The helper record boundary,
+interface semantics, library identity, stack-probe implementation and
+translation from the cell model to byte-addressed memory remain outside
+the theorem.
+
+The existing wordmath command also runs each helper directly on 320
+input pairs with varying aligned stacks, register contents and guard
+values. It compares the interpreter and JIT register and stack images,
+checks indirect-return retry and tests a guard one byte above the frame
+bottom. The test stops at the probe entry before invoking the slow path.

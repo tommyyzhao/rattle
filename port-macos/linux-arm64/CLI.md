@@ -644,6 +644,28 @@ Compare within each device. The Moto and Axon sweeps use different
 reread implementations. Both use fresh processes with the developer
 driver's existing reuse rules. The shipped compiler is unchanged.
 
+### Repeating the small-module gate on Pixel
+
+Run `python3 bench-edits.py "$KIT" --direct-check --layout both --sizes 1 --rounds 21 --gate`.
+The two exclusive Pixel jobs used Blood 0.0.30, the same developer
+drivers and fresh compiler processes. Each discarded one warm-up and
+alternated language order. The [original compiler](bench-small-before-pixel.jsonl)
+(`rt105-small`, `2c2b49850`) passed 13 of 16 medians. The three misses
+were sibling module checks. The [bounded rebuild](bench-small-bounded-pixel.jsonl)
+(`rt105-bounded`, `1ba418086`) passed all 16.
+
+| Sibling module check | Original (ms) | Blood alongside original (ms) | Bounded (ms) | Blood alongside bounded (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Edit | 63.26 | 51.30 | 33.99 | 52.29 |
+| Reject | 48.85 | 38.30 | 29.97 | 38.29 |
+| Repair | 63.80 | 51.42 | 33.69 | 51.87 |
+
+The second job used the packer's paired staging function on an extracted
+source tree, rebuilt the optimized compiler, verified its hash and replaced
+the compiler ELF in a disposable copy of the same kit. These measurements
+combine the staged changes and the optimized rebuild. They do not isolate
+the contribution of either change.
+
 ### Peak memory and deeper edit workloads
 
 Run memory measurements separately from the latency gate. On Linux,
@@ -970,6 +992,20 @@ the input and exit protocol. The original I/O drivers, arbitrary programs,
 optimization passes and compiler executable have no general correctness proof.
 
 ## Rebuild from the source archive on ARM64 Linux
+
+To include the bounded developer checks described above, use
+`python3 port-macos/linux-arm64/pack-rebuild.py --bounded-checks rebuild.tar.xz`
+on the seed checkout. This applies both staging scripts inside the
+temporary source tree. Skip the separate snapshot and discard steps
+when building from this archive. The option changes the compiler
+sources, so rebuild the compiler before benchmarking. It leaves the
+normal archive path unchanged.
+
+Workpool `rt105-packcheck` compared both packer modes starting from
+an already staged Linux tree. The default archive matched all 4,842
+input files. The opt-in archive had the same paths and changed only
+`cli/src/steps.rt` and `driver/files/src/disk.rt` under `rattle/compiler`.
+This comparison did not rerun the seed checkout's native staging.
 
 On a seed checkout with the generated logic, `python3 port-macos/linux-arm64/pack-rebuild.py rebuild.tar.xz`
 stages the CLI and packs its Rattle source dependencies. Unpack this next

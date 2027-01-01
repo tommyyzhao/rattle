@@ -10,7 +10,14 @@ import tempfile
 from bootstrap import HERE, PORT, TREE
 
 
-def pack(destination):
+def prepare_checks(source, bounded_checks):
+    """Apply the paired developer changes only inside the staged tree."""
+    if bounded_checks:
+        for script in ("stage-check-snapshots.py", "stage-discard-mir.py"):
+            runpy.run_path(str(HERE / script))["stage"](source)
+
+
+def pack(destination, *, bounded_checks=False):
     # A reduced build checkout may contain the compiler but omit notices
     # outside its dependency graph. Require the distribution inputs too.
     for path in (TREE / "third_party", TREE / "library/third_party", PORT.parent / "antt/third_party"):
@@ -20,6 +27,7 @@ def pack(destination):
         work = Path(directory)
         source = work / "source"
         runpy.run_path(str(HERE / "native-layer.py"))["stage"](source, False, cli=True)
+        prepare_checks(source, bounded_checks)
         # The bundled tree is a compiler input. Omit prebuilt answers,
         # LLVM tools, foreign objects, and the code for staging a new tree.
         files = {}
@@ -64,7 +72,9 @@ def pack(destination):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path)
+    parser.add_argument("--bounded-checks", action="store_true",
+                        help="stage bounded interface snapshots and skip discarded MIR serialization")
     args = parser.parse_args()
     if args.archive.exists() or args.archive.is_symlink():
         parser.error("choose a fresh output path")
-    pack(args.archive.resolve())
+    pack(args.archive.resolve(), bounded_checks=args.bounded_checks)

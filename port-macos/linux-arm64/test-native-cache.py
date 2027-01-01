@@ -42,6 +42,10 @@ def test(kit, work):
     module.write_text("pub fn get() -> u64 { 987 }\n")
     os.utime(module, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
     changed = build(b"987\n")[0]
+    # Same interface, body length and timestamp. Compare the complete
+    # binary and diagnostics against a fresh build after invalidation.
+    if changed != build(b"987\n", False)[0]:
+        raise ValueError("cached module edit differs from a clean build")
     if changed[0] == plain[0]:
         raise ValueError("module edit did not change the executable")
     module.write_text("pub fn get() -> u64 { false }\n")

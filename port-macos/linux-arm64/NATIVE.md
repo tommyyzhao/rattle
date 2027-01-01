@@ -502,8 +502,42 @@ signed addition law (`checked_add_bias_exact`), signed DBM telescoping
 with negative edge weights (`signed_diff_telescope`), reflexivity,
 negative-cycle contradiction, and the AArch64 machine-code bridge
 (`adds_cset_vs_exact`: `adds x2, x0, x1; cset x0, vs` matches `overflows`),
-with `--test` rejecting four mutated modules and binding full source and
-module SHA-256 hashes into a canonical JSON verdict.
+with `--test` rejecting four mutated modules. The verifier pins all bytes of
+the reviewed source. Update that pin only after reviewing source changes.
+
+For the 211-crate strict CLI lowering, run from this directory with the
+matching native Linux checker, model tree and installed kit. Set `KIT` and
+`CHECKER` to their paths. The last line of the test output is the receipt.
+
+```bash
+set -eo pipefail
+"$KIT/compile-native.sh" --strict dbm_witness.rt dbm
+python3 verify-dbm-witness.py --checker "$CHECKER" --elf dbm --test | tee checks.log
+tail -1 checks.log > dbm.json
+python3 verify-dbm-witness.py --checker "$CHECKER" --elf dbm --replay dbm.json
+```
+
+This checks the entire 23-word symbol against a restricted template and
+adds five AnTT declarations. One checks the actual ADD and three check
+the TST/MOV/CSET sign sequences for both operands and the sum. Each
+starts from an arbitrary machine state. The fifth proves the option tag
+from the two lifted branch predicates. Three ELF controls change the ADD
+operand and each branch polarity separately.
+Replay reruns the checker and controls before comparing the canonical
+receipt, including source, ELF, module and checker digests. Retain the
+original receipt separately. The connections between these fragments, the
+comparisons, control flow, stack and return still rely on the template.
+This does not prove the whole function, the DBM loop or the relationship
+of the entire ELF to the source. The illustrative ADDS/CSET theorem is separate.
+
+`python3 test-native-workflow.py "$KIT"` runs in a source checkout with
+a newly staged compiler. It compares strict builds of three programs from
+different checkout roots, runs the DBM and workflow oracles, and exercises
+journal recovery and competing writers. The CLI maps flock to Linux
+AArch64 syscall 32. Older kits reject the journal at link time. For
+reproducible strict builds invoke the wrapper from the source directory
+with a simple filename such as `journal.rt`. Absolute input paths can
+appear in panic locations and change the ELF build ID.
 
 `slot_image.py` implements a transactional ARM64 dispatch-slot patcher
 matching the `ldr x16, [x27, #8*slot]; br x16` pattern checked by

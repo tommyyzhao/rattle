@@ -14,6 +14,7 @@ from Arm64.Execute use Machine, execute
 from Arm64.State use reg
 from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌%◌, ◌^◌, ◌≤◌, ◌<◌
 from native.Bool use ltb
+from native.Bits use bit_and_self
 from std.Bool use Bool, cond, true, false, not, ◌&&◌
 from std.Option use none, some
 from std.Path use ◌≡◌
@@ -130,28 +131,114 @@ adds_cset_vs_exact s = grind_qf
 DECLS = 18
 
 
-def bind_dbm_verdict(dbm_source, module_source, theorems_passed, neg_controls_rejected,
-                     kernel_version="antt-v1"):
-    verdict = {
-        "kernel_version": kernel_version,
-        "dbm_witness_rt_sha256": sha256(dbm_source.encode("utf-8")).hexdigest(),
-        "antt_module_sha256": sha256(module_source.encode("utf-8")).hexdigest(),
-        "theorems_passed": int(theorems_passed),
-        "neg_controls_rejected": int(neg_controls_rejected),
+SOURCE_SHA = "9e8880bfb7008068a62fdedf1b8b74f3c389d15833ffeb6af5c9d0818f130749"
+SYMBOL = b"dbm_witness::checked_add_i64"
+
+# Restricted lowering for the 211-crate kit. Only the ADD sources and
+# branch polarities are variable. All other operands, destinations, branch
+# offsets and both return sequences must match before lifting the sign tests.
+TEMPLATE = (
+    0x8b0600e2, 0xea0700ff, 0xd2800000, 0x9a9f47e0,  # sum, x0 = nonneg(a)
+    0xea0600df, 0xd2800001, 0x9a9f47e1,              # x1 = nonneg(b)
+    0x12001c14, 0x6b21029f, 0x54000080,              # same signs -> index 13
+    0xd2800020, 0xf840849e, 0xd65f03c0,              # Some(x2)
+    0xea02005f, 0xd2800001, 0x9a9f47e1,              # x1 = nonneg(sum)
+    0x12001c34, 0x6b20029f, 0x54ffff00,              # unchanged sign -> 10
+    0xd2800002, 0xd2800000, 0xf840849e, 0xd65f03c0,  # None
+)
+
+
+def sign_lemma(words, start, src, dst):
+    test, clear, select = words[start:start + 3]
+    return f"""
+pub emitted_sign_{src} : (s : Machine) →
+    elim (decode {test:#x}) [
+      none ↦ (some s ≡ none)
+      | some i ↦
+        let t = execute i s in
+        elim (decode {clear:#x}) [
+          none ↦ (some t ≡ none)
+          | some j ↦
+            let u = execute j t in
+            elim (decode {select:#x}) [
+              none ↦ (some u ≡ none)
+              | some k ↦ reg (execute k u).registers {dst} ≡
+                  cond (nonneg (reg s.registers {src})) 1 0
+            ]
+        ]
+    ]
+unfolding decode decode_more
+emitted_sign_{src} s = grind_qf only (bit_and_self (reg s.registers {src}))
+"""
+
+
+def lifted_module(words):
+    if len(words) != len(TEMPLATE):
+        raise ValueError("unexpected checked_add_i64 extent")
+    for i, (word, expected) in enumerate(zip(words, TEMPLATE)):
+        mask = {0: (31 << 16) | (31 << 5), 9: 1, 18: 1}.get(i, 0)
+        if (word ^ expected) & ~mask:
+            raise ValueError(f"unsupported checked_add_i64 word {i}")
+
+    def branch(index, comparison):
+        return f"(not {comparison})" if words[index] & 1 else comparison
+
+    first = branch(9, "(same_bool (nonneg a) (nonneg b))")
+    second = branch(18, "(same_bool (nonneg total) (nonneg a))")
+    signs = sign_lemma(words, 1, 7, 0) + sign_lemma(words, 4, 6, 1) + sign_lemma(words, 13, 2, 1)
+    return MODULE + signs + f"""
+pub emitted_add : (s : Machine) →
+    elim (decode {words[0]:#x}) [
+      none ↦ (some s ≡ none)
+      | some i ↦ reg (execute i s).registers 2 ≡
+          wrap64 (reg s.registers 7 + reg s.registers 6)
+    ]
+unfolding decode decode_more
+emitted_add s = grind_qf
+
+pub lifted_tag : (a b : ℕ) →
+    let total = wrap64 (a + b) in
+    let tag : ℕ = cond {first} (cond {second} 1 0) 1 in
+    tag ≡ cond (overflows a b) 0 1
+lifted_tag a b = grind_qf
+"""
+
+
+def check_elf(checker, elf, test):
+    from native_elf import symbols
+    pc, words = symbols(elf, {SYMBOL: None})[SYMBOL]
+    module = lifted_module(words)
+    LEAVES["check_module"](checker, module, DECLS + 5)
+    if test:
+        for index, bit, lemma in ((0, 16, "emitted_add"), (9, 0, "lifted_tag"),
+                                  (18, 0, "lifted_tag")):
+            changed = bytearray(elf)
+            changed[pc + 4 * index + bit // 8] ^= 1 << (bit % 8)
+            _, mutated = symbols(bytes(changed), {SYMBOL: None})[SYMBOL]
+            try:
+                LEAVES["check_module"](checker, lifted_module(mutated), DECLS + 5)
+            except ValueError as error:
+                if f"in `{lemma}`" not in str(error):
+                    raise
+            else:
+                raise ValueError(f"accepted changed instruction {index}")
+        print("rejected ADD operand and both branch polarity mutations")
+    print(f"checked emitted ADD, sign tests and lifted tag at {pc:#x}, ELF SHA256 {sha256(elf).hexdigest()}")
+    return module
+
+
+def receipt(source, module, checker, elf):
+    linked = elf is not None
+    record = {
+        "coverage": "dbm-laws+decoded-add-signs+lifted-tag" if linked else "dbm-laws",
+        "dbm_witness_rt_sha256": sha256(source).hexdigest(),
+        "antt_module_sha256": sha256(module.encode()).hexdigest(),
+        "checker_sha256": sha256(checker.read_bytes()).hexdigest(),
+        "elf_sha256": sha256(elf).hexdigest() if linked else None,
+        "declarations": DECLS + (5 if linked else 0),
+        "neg_controls_rejected": 7 if linked else 4,
     }
-    canon = json.dumps(verdict, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    verdict["verdict_sha256"] = sha256(canon).hexdigest()
-    return verdict
-
-
-def verify_dbm_verdict(verdict, dbm_source, module_source):
-    if verdict.get("dbm_witness_rt_sha256") != sha256(dbm_source.encode("utf-8")).hexdigest():
-        return False
-    if verdict.get("antt_module_sha256") != sha256(module_source.encode("utf-8")).hexdigest():
-        return False
-    body = {k: v for k, v in verdict.items() if k != "verdict_sha256"}
-    canon = json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    return verdict.get("verdict_sha256") == sha256(canon).hexdigest()
+    return (json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n").encode()
 
 
 def controls(checker):
@@ -190,20 +277,24 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checker", type=Path, default=Path("antt-linux"))
     parser.add_argument("--test", action="store_true", help="also run negative controls")
+    parser.add_argument("--elf", type=Path, help="check linked dbm_witness::checked_add_i64")
+    parser.add_argument("--replay", type=Path, help="rerun all checks and compare a saved receipt")
     args = parser.parse_args()
-    # Confirm the checked predicate matches dbm_witness.rt verbatim.
-    source = (Path(__file__).resolve().parent / "dbm_witness.rt").read_text()
-    if "if (a >= 0) == (b >= 0) && (s >= 0) != (a >= 0)" not in source:
-        raise ValueError("dbm_witness.rt overflow guard changed; update verify-dbm-witness.py")
-    LEAVES["check_module"](args.checker.resolve(), MODULE, DECLS)
-    print(f"checked {DECLS} DBM witness soundness declarations, source SHA256 {sha256(source.encode()).hexdigest()}", flush=True)
-    if args.test:
-        controls(args.checker.resolve())
-        verdict = bind_dbm_verdict(source, MODULE, DECLS, 4)
-        if not verify_dbm_verdict(verdict, source, MODULE):
-            raise ValueError("fresh verdict failed self-verification")
-        if verify_dbm_verdict(verdict, source + "\n// mutated loop\n", MODULE):
-            raise ValueError("verdict accepted mutated dbm_witness.rt source")
-        if verify_dbm_verdict(verdict, source, MODULE + "\n-- mutated proof\n"):
-            raise ValueError("verdict accepted mutated AnTT module")
-        print(f"verdict binding verified {verdict['verdict_sha256']}", flush=True)
+    checker = args.checker.resolve()
+    test = args.test or args.replay is not None
+    raw = Path(__file__).with_name("dbm_witness.rt").read_bytes()
+    if sha256(raw).hexdigest() != SOURCE_SHA:
+        raise ValueError("dbm_witness.rt changed; review source and proof before updating pin")
+    elf = args.elf.read_bytes() if args.elf else None
+    if elf is None:
+        module = MODULE
+        LEAVES["check_module"](checker, module, DECLS)
+    else:
+        module = check_elf(checker, elf, test)
+    print(f"checked {DECLS} DBM declarations, source SHA256 {SOURCE_SHA}", flush=True)
+    if test:
+        controls(checker)
+        result = receipt(raw, module, checker, elf)
+        if args.replay and args.replay.read_bytes() != result:
+            raise ValueError("receipt differs from fresh verification")
+        print(result.decode(), end="")

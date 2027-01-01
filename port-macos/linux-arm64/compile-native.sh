@@ -69,6 +69,9 @@ if [[ $mode == --strict ]]; then
         fi
         libs+=("$c=$kit/$c.rti")
     done
+    # Keep the caller's simple relative source name in diagnostics and
+    # panic locations so strict builds can replay across checkout roots.
+    if [[ $1 =~ ^[a-zA-Z_][a-zA-Z_0-9]*\.rt$ ]]; then src=$1; fi
     "$kit/rattle" build --unproved -O3 --no-fallback "${entry[@]}" "${common[@]}" --output "$tmp/program" \
         "${libs[@]}" "$name=$src,core,std"
     if (( ${#entry[@]} )) && [[ ! -f $tmp/program || -L $tmp/program || -x $tmp/program ]]; then

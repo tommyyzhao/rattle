@@ -19,6 +19,31 @@ def change(path, old, new):
     path.write_text(text.replace(old, new))
 
 
+def cli_entry(entry, src):
+    # The kernel enters at the envp walk. Its NULL terminator clears X27.
+    # The proof host supplies its own table and skips the walk (entry+72).
+    scan = "    ldr x17, [x16], #8\n    cbnz x17, .Lenv"
+    if entry.count(scan) != 1:
+        raise ValueError("unexpected compiler entry sequence")
+    entry = entry.replace(scan, scan.replace("x17", "x27"))
+    routes = [("lseek", 8, 62), ("getdents64", 217, 61), ("readlinkat", 267, 78),
+              ("ftruncate", 77, 46), ("flock", 73, 32), ("fsync", 74, 82), ("fdatasync", 75, 83),
+              ("sched_getaffinity", 204, 123), ("nanosleep", 35, 101)]
+    extra = "".join(f"    route {x}, {a}    // {name}\n" for name, x, a in routes)
+    extra += (src / "cli-calls.S").read_text()
+    # Keep the startup branch displacement pinned. The adjacent read and
+    # write numbers both translate by +63, freeing four words for flock.
+    pair = "    route 0, 63     // read\n    route 1, 64     // write"
+    if entry.count(pair) != 1:
+        raise ValueError("unexpected read/write routes")
+    dispatch = """    cmp x8, #1
+    b.hi 1f
+    add x8, x8, #63
+    b .Linvoke
+1:"""
+    return entry.replace(pair, extra + dispatch), routes
+
+
 def stage(root):
     compiler = root / "rattle/compiler"
     cli = compiler / "cli"
@@ -70,20 +95,10 @@ def stage(root):
            "Step::Bodies | Step::Object | Step::Link | Step::Logic | Step::Contracts | Step::Theorem | Step::Typing | Step::Expand | Step::Lint | Step::Mir | Step::Shims | Step::Export | Step::Interpret | Step::Build | Step::TestList | Step::ContractList | Step::Imports)")
     # Extra file operations reached by the compiler and the proof driver.
     entry = (src / "entry.S").read_text()
-    # The kernel enters at the envp walk. Its NULL terminator clears X27.
-    # The proof host supplies its own table and skips the walk (entry+72).
-    scan = "    ldr x17, [x16], #8\n    cbnz x17, .Lenv"
-    if entry.count(scan) != 1:
-        raise ValueError("unexpected compiler entry sequence")
-    entry = entry.replace(scan, scan.replace("x17", "x27"))
-    routes = [("lseek", 8, 62), ("getdents64", 217, 61), ("readlinkat", 267, 78),
-              ("ftruncate", 77, 46), ("fsync", 74, 82), ("fdatasync", 75, 83),
-              ("sched_getaffinity", 204, 123), ("nanosleep", 35, 101)]
-    extra = "".join(f"    route {x}, {a}    // {name}\n" for name, x, a in routes)
-    extra += (src / "cli-calls.S").read_text()
+    entry, routes = cli_entry(entry, src)
     with tempfile.TemporaryDirectory() as tmp:
         assembly = Path(tmp) / "entry.S"
-        assembly.write_text(entry.replace("    route 0, 63", extra + "    route 0, 63"))
+        assembly.write_text(entry)
         obj = Path(tmp) / "entry.o"
         subprocess.run(["clang", "-target", "aarch64-linux-gnu", "-c", assembly, "-o", obj], check=True)
         assembler = compiler / "backend/x86/assembler/src/assembler.rt"

@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
-// Optional Linux fast path for dev.sh. The shell selects the dependency set.
+// Optional Linux fast path for dev.sh. Either driver can select flat modules.
 // Requires a trusted private cache and stable inputs, just like dev.sh.
 #define _GNU_SOURCE
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -54,7 +55,85 @@ static int matches(const char *path, const char *key, size_t len) {
     return equal;
 }
 
+// Accept the same conservative flat-module subset as dev.sh. For all
+// other projects delegate to the ordinary driver without guessing inputs.
+static char *read_source(const char *path) {
+    struct stat s;
+    if (lstat(path, &s) || !S_ISREG(s.st_mode) || s.st_size < 0 ||
+        s.st_size > 1024 * 1024) return NULL;
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    size_t n = s.st_size;
+    char *buf = malloc(n + 1);
+    if (!buf) fail("source");
+    int valid = fread(buf, 1, n, f) == n && fgetc(f) == EOF &&
+                !ferror(f) && !memchr(buf, 0, n);
+    if (fclose(f) || !valid) { free(buf); return NULL; }
+    buf[n] = 0;
+    return buf;
+}
+
+static int flat(const char *s) {
+    return s && !strstr(s, "mod") && !strstr(s, "include") &&
+           !strstr(s, "env!") && !strstr(s, "path") && !strstr(s, "macro");
+}
+
+static int collect(char **args, int capacity) {
+    char *s = read_source("main.rt");
+    if (!s) return 0;
+    int count = 6;
+    const char *letters = "_abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    while (!strncmp(s, "mod ", 4)) {
+        s += 4;
+        if (!*s || !strchr(letters, *s) || count >= capacity) return 0;
+        size_t len = strspn(s, "_abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789");
+        if (len > 250 || strncmp(s + len, ";\n", 2)) return 0;
+        char *name = strndup(s, len);
+        struct stat st;
+        if (!name || !lstat(name, &st) || errno != ENOENT) return 0;
+        if (asprintf(&args[count], "./%s.rt", name) < 0) fail("module");
+        free(name);
+        char *body = read_source(args[count++]);
+        if (!flat(body)) return 0;
+        free(body);
+        s += len + 2;
+    }
+    return flat(s) ? count : 0;
+}
+
+static int direct(char **args, int capacity, char **argv) {
+    char *kit = strdup(argv[0]);
+    if (!kit) fail("driver");
+    char *slash = strrchr(kit, '/');
+    if (!slash) return 0;  // Require an explicit path to the installed driver.
+    if (slash == kit) slash[1] = 0;
+    else *slash = 0;
+    char *script = join(kit, "dev.sh"), *cache = getenv("RATTLE_DEV_CACHE");
+    struct stat st;
+    if (!strcmp(argv[1], "check") && !strcmp(argv[2], "main.rt") &&
+        cache && !stat(cache, &st) && S_ISDIR(st.st_mode)) {
+        struct rlimit limit;
+        if (!getrlimit(RLIMIT_STACK, &limit) && limit.rlim_max >= 67108864) {
+            limit.rlim_cur = 67108864;
+            if (!setrlimit(RLIMIT_STACK, &limit)) {
+                args[0] = argv[0]; args[1] = cache; args[2] = kit;
+                args[3] = "main"; args[4] = script; args[5] = argv[2];
+                int count = collect(args, capacity);
+                if (count) return count;
+            }
+        }
+    }
+    execl(script, script, argv[1], argv[2], (char *)NULL);
+    fail(script);
+    return 0;
+}
+
 int main(int argc, char **argv) {
+    char *args[134];
+    if (argc == 3) {
+        argc = direct(args, 134, argv);
+        argv = args;
+    }
     if (argc == 2 && !strcmp(argv[1], "--probe")) {
         puts("rattle-dev-check-v1");
         return 0;

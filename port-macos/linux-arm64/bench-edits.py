@@ -81,7 +81,7 @@ def measure(root, dev, mode, count, rounds, split, session=None):
     for case, pair in samples.items():
         ratio = median(pair["rattle"]) / median(pair["blood"])
         passed &= ratio <= 1.10
-        print(json.dumps(dict(mode=mode, session=session is not None, layout="module" if split else "single", functions=count, case=case, ms=pair,
+        print(json.dumps(dict(mode=mode, driver="session" if session else dev.name, session=session is not None, layout="module" if split else "single", functions=count, case=case, ms=pair,
                               ratio=ratio, within_10_percent=ratio <= 1.1)), flush=True)
     return passed
 
@@ -92,7 +92,9 @@ if __name__ == "__main__":
     parser.add_argument("--rounds", type=int, default=7)
     parser.add_argument("--sizes", nargs="+", type=int, default=[1, 100])
     parser.add_argument("--layout", choices=("single", "module", "both"), default="single")
-    parser.add_argument("--session-compiler", type=Path, help="keep a staged MIR checker open for check cases")
+    check = parser.add_mutually_exclusive_group()
+    check.add_argument("--direct-check", action="store_true")
+    check.add_argument("--session-compiler", type=Path, help="keep a staged MIR checker open for check cases")
     parser.add_argument("--gate", action="store_true", help="fail if any median exceeds 1.10 times Blood")
     args = parser.parse_args()
     if min(args.rounds, *args.sizes) < 1:
@@ -108,7 +110,7 @@ if __name__ == "__main__":
                         from check_session import CheckSession
                         context = CheckSession(args.session_compiler, kit, root)
                     with context as session:
-                        passed &= measure(root, kit / "dev.sh", mode, size, args.rounds,
+                        passed &= measure(root, kit / ("dev-check" if args.direct_check and mode == "check" else "dev.sh"), mode, size, args.rounds,
                                           layout == "module", session)
     if args.gate and not passed:
         raise SystemExit("edit latency target missed; see per-case ratios")

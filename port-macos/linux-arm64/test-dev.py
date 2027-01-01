@@ -9,14 +9,15 @@ import sys
 import tempfile
 
 
-def test(kit, root):
+def test(kit, root, direct=False):
     cache = root / "private"
     cache.mkdir(mode=0o700)
     record = cache / "check"
     source = root / "main.rt"
 
     def invoke(mode="check", ok=True):
-        p = subprocess.run([kit / "dev.sh", mode, "main.rt"], cwd=root,
+        driver = "dev-check" if direct and mode == "check" else "dev.sh"
+        p = subprocess.run([kit / driver, mode, "main.rt"], cwd=root,
                            env=dict(os.environ, RATTLE_DEV_CACHE=str(cache)),
                            capture_output=True, timeout=60)
         if (p.returncode == 0) != ok or (not ok and b"u64" not in p.stderr):
@@ -124,10 +125,41 @@ def test(kit, root):
     if invoke("run") != b"7\n" or not all(os.path.samestat(a, b) for a, b in
                                             zip(previous, (record.stat(), app.stat()))):
         raise ValueError("ambiguous dependency was cached")
+    if direct:
+        # Replace only this test kit's symlink with a delegation marker.
+        driver = kit / "dev.sh"
+        driver.unlink()
+        driver.write_text("#!/bin/sh\nexit 47\n")
+        driver.chmod(0o755)
+
+        def check_route(expected, file="main.rt"):
+            result = subprocess.run([kit / "dev-check", "check", file], cwd=root,
+                                    env=dict(os.environ, RATTLE_DEV_CACHE=str(cache)),
+                                    capture_output=True, timeout=60)
+            if result.returncode != expected:
+                raise ValueError((file, result.returncode, expected, result.stderr[-500:]))
+
+        source.write_text(text)
+        check_route(0)
+        check_route(47, "other.rt")
+        for suspect in ("include", "env!", "macro", "path", "mod", "\x00"):
+            source.write_text(text + "// " + suspect)
+            check_route(47)
+        source.write_text(text + "// " + "x" * (1024 * 1024))
+        check_route(47)
+        source.write_text("mod helper;\n" + text)
+        helper.write_text("pub fn value() -> u64 { 1 }\n")
+        (root / "helper").mkdir()
+        check_route(47)
+        (root / "helper").rmdir()
+        helper.unlink()
+        helper.symlink_to(other)
+        check_route(47)
+        print("direct check and conservative delegation controls passed")
     print("second sibling edit and conservative bypass passed")
     print("executable reuse, damage, compiler image and library replacement, warm check, restored timestamp, invalid run, corrupt record, repair and module edit passed")
 
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
-        test(Path(sys.argv[1]).resolve(), Path(tmp))
+        test(Path(sys.argv[1]).resolve(), Path(tmp), "--direct" in sys.argv[2:])

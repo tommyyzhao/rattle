@@ -319,6 +319,63 @@ respectively. These are separate seven-round trials on one worker,
 with the same Blood and Clang versions as on Moto. Neither includes
 compiler installation, proof checking or agent inference time.
 
+### Migrating twelve consumers of one API
+
+`python3 bench-words.py "$KIT" --workload fanout --rounds 7 --gate`
+builds 14 files. Each of 12 zones calls the same tiered tariff function.
+A rename breaks all consumers. Updating six must still produce an error
+with the old name, and updating the remaining six must restore the
+computed bill. The benchmark checks the exact number of edited files
+and uses a separate calculation of total usage and excess charges.
+It also tests body edits, unchanged requests, a type error, repair and
+changed input. All eight cases run in both check and run modes.
+
+With the static helper installed and the private cache configured,
+`"$KIT/dev-check" check main.rt` selects flat modules directly. Use
+an explicit path to the executable. For other root names, ambiguous
+dependencies, files over 1 MiB or more than 128 siblings the helper
+delegates to `dev.sh`. Both paths require stable inputs during a check.
+Run `python3 test-dev.py "$KIT" --direct` for the direct path and add
+`--direct-check` to the benchmark to time it. Run mode always uses
+`dev.sh`. The persistent alternative takes `--session-compiler`.
+
+The [Pixel trial](bench-fanout-static-pixel.jsonl) (`rt82-fan87`)
+used `dev.sh` with the static helper. All eight run cases and six of
+eight checks met the gate. Body edits took 1.149× Blood and repairs
+1.159×. These are seven measured rounds on an exclusive ARM64 worker
+using Blood 0.0.30, Clang 19.1.7 and compiler `2c2b49850`.
+
+A separate [Moto trial](bench-fanout-direct-moto.jsonl) with direct
+checks (`rt82-direct88`) passed 16 of 16. The largest ratio was 0.824
+for a type error. Different devices preclude treating these two trials
+as a measure of the change in driver cost.
+
+### Full fresh-process comparison
+
+The [exclusive Moto sweep](bench-direct-sweep-moto.jsonl)
+(`rt88-sweep`) first ran the fanout baseline via `dev.sh` with the
+static helper, then all three application workloads and both generated
+layouts with direct checks. This file contains the 16 baseline cases
+followed by the 94 comparison cases. Each row includes seven timings
+per language after a warm-up. In the two fanout passes the median
+unchanged check went from 4.68 ms to 0.98 ms and a body edit from
+30.37 ms to 26.48 ms. Driver order was fixed across passes. The
+languages alternated within each pass.
+
+All 46 application cases and 45 of 48 generated cases passed. All three
+misses were fresh checks of a one-function sibling module. Edit,
+type error and repair took 1.250×, 1.334× and 1.239× Blood respectively.
+The overall gate therefore failed. A persistent checker changes the
+startup cost and is measured separately.
+
+```bash
+python3 bench-words.py "$KIT" --workload fanout --rounds 7
+for workload in words invoice fanout; do
+    python3 bench-words.py "$KIT" --workload "$workload" --rounds 7 --direct-check --gate
+done
+python3 bench-edits.py "$KIT" --layout both --sizes 1 100 500 --rounds 7 --direct-check --gate
+```
+
 ## Standalone compiler
 
 A guarded `rattle-compiler.elf` runs directly on Linux. The standalone kit

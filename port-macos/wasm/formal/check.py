@@ -80,6 +80,11 @@ def audit(checker, path, *theorems):
             raise ValueError("unexpected Lean dependencies: " + line)
 
 
+def audit_branches(checker, path=HERE / 'Branches.lean'):
+    audit(checker, path, 'Branches.target', 'Branches.direct_step', 'Branches.conditional',
+          'Branches.resume', 'Branches.immediate', 'Compare.refinement', 'Compare.branch')
+
+
 def lean(image, checker, source):
     terms = extracted(source)
     pairs = ', '.join(f'("{name}", "{terms[name]}")' for name in NAMES)
@@ -114,8 +119,7 @@ if __name__ == '__main__':
         audit(args.lean, HERE / 'Trace.lean', 'Trace.accounting')
         audit(args.lean, HERE / 'Flags.lean', 'Flags.refinement')
         audit(args.lean, HERE / 'Conditions.lean', 'Conditions.predicate')
-        audit(args.lean, HERE / 'Branches.lean', 'Branches.target', 'Branches.direct_step',
-              'Branches.conditional', 'Branches.resume', 'Branches.immediate')
+        audit_branches(args.lean)
         lean(data, args.lean, args.source.resolve())
     if args.antt:
         antt(data, args.source.resolve(), args.antt.resolve())

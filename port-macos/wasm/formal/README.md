@@ -172,11 +172,37 @@ narrowing. A branch can set a PC that faults on the next fetch. Trace
 recording is narrower than interpreter execution and accepts aligned
 addresses from 0x400000, while the interpreter's address floor is 0x200000.
 
-These theorems assume the opcode, operands and predicate have been
-decoded correctly. They do not verify the JS or Rust implementations
-or decode the complete trace. Run `node --test test-loops.mjs` for
+The target theorems take the opcode, operands and predicate as inputs.
+They do not verify the JS or Rust implementations or decode the
+complete trace. Run `node --test test-loops.mjs` for
 execution checks including wraparound, memory growth, stale destinations,
 equal successors, direct calls and 32-bit versus 64-bit zero tests.
+
+## Compare and branch
+
+The Compare namespace in [Branches.lean](Branches.lean) starts with a
+raw 32-bit word. It checks the CBZ/CBNZ classifier against bits 30–25,
+extracts the width, operation, displacement field and register number,
+and rejects other opcodes in this classifier. Its byte table contains
+the 128 predicate fragments captured from the emitter. The stack model
+executes local.get, i64.const zero, i32.wrap_i64 and the two eqz instructions.
+Local zero is fuel. Register 31 always reads as zero.
+
+`Compare.refinement` proves that each accepted predicate pushes exactly
+i32 zero or one over any initial stack and register values.
+`Compare.branch` composes this with the conditional transfer model for
+a valid predicted successor. It gives the guest PC and the instruction
+count charged on a side exit. A continued trace defers that charge.
+This assumes the register locals have already been loaded correctly.
+
+Run both the Lean audit and `node --test test-loops.mjs`. The Node tests
+compare the live emitter with the table across all top bytes and registers
+and five displacement fields. They check both predictions in both engines
+and use five register patterns to distinguish all 32 sources in V8.
+The Lean controls replace the CBZ W0 fragment with a valid CBZ X0
+fragment and require the byte equality to fail.
+The surrounding trace prologue, exit encoding and epilogue are outside
+the predicate proof.
 
 ## Trust boundary
 

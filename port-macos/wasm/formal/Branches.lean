@@ -167,3 +167,132 @@ theorem immediate (pc raw : Int) (taken : Bool) (tail : List Int)
 #print axioms resume
 #print axioms immediate
 end Branches
+
+namespace Compare
+
+-- Captured from compareBranch. Rows are CBZ W, CBNZ W, CBZ X, CBNZ X.
+def code : List (List (List Nat)) := [
+  [[32,1,167,69],[32,2,167,69],[32,3,167,69],[32,4,167,69],[32,5,167,69],[32,6,167,69],[32,7,167,69],[32,8,167,69],[32,9,167,69],[32,10,167,69],[32,11,167,69],[32,12,167,69],[32,13,167,69],[32,14,167,69],[32,15,167,69],[32,16,167,69],[32,17,167,69],[32,18,167,69],[32,19,167,69],[32,20,167,69],[32,21,167,69],[32,22,167,69],[32,23,167,69],[32,24,167,69],[32,25,167,69],[32,26,167,69],[32,27,167,69],[32,28,167,69],[32,29,167,69],[32,30,167,69],[32,31,167,69],[66,0,167,69]],
+  [[32,1,167,69,69],[32,2,167,69,69],[32,3,167,69,69],[32,4,167,69,69],[32,5,167,69,69],[32,6,167,69,69],[32,7,167,69,69],[32,8,167,69,69],[32,9,167,69,69],[32,10,167,69,69],[32,11,167,69,69],[32,12,167,69,69],[32,13,167,69,69],[32,14,167,69,69],[32,15,167,69,69],[32,16,167,69,69],[32,17,167,69,69],[32,18,167,69,69],[32,19,167,69,69],[32,20,167,69,69],[32,21,167,69,69],[32,22,167,69,69],[32,23,167,69,69],[32,24,167,69,69],[32,25,167,69,69],[32,26,167,69,69],[32,27,167,69,69],[32,28,167,69,69],[32,29,167,69,69],[32,30,167,69,69],[32,31,167,69,69],[66,0,167,69,69]],
+  [[32,1,80],[32,2,80],[32,3,80],[32,4,80],[32,5,80],[32,6,80],[32,7,80],[32,8,80],[32,9,80],[32,10,80],[32,11,80],[32,12,80],[32,13,80],[32,14,80],[32,15,80],[32,16,80],[32,17,80],[32,18,80],[32,19,80],[32,20,80],[32,21,80],[32,22,80],[32,23,80],[32,24,80],[32,25,80],[32,26,80],[32,27,80],[32,28,80],[32,29,80],[32,30,80],[32,31,80],[66,0,80]],
+  [[32,1,80,69],[32,2,80,69],[32,3,80,69],[32,4,80,69],[32,5,80,69],[32,6,80,69],[32,7,80,69],[32,8,80,69],[32,9,80,69],[32,10,80,69],[32,11,80,69],[32,12,80,69],[32,13,80,69],[32,14,80,69],[32,15,80,69],[32,16,80,69],[32,17,80,69],[32,18,80,69],[32,19,80,69],[32,20,80,69],[32,21,80,69],[32,22,80,69],[32,23,80,69],[32,24,80,69],[32,25,80,69],[32,26,80,69],[32,27,80,69],[32,28,80,69],[32,29,80,69],[32,30,80,69],[32,31,80,69],[66,0,80,69]]
+]
+
+-- Classifier used in loops.mjs and a separate ISA field specification.
+def classify (op : Nat) : Option Nat :=
+  if op &&& 126 = 52 then some (2*(op/128) + op%2) else none
+
+theorem opcode : ∀ op : Fin 256, classify op.val =
+    if op.val / 2 % 64 = 26 then some (2*(op.val/128) + op.val%2) else none := by
+  decide +kernel
+
+def decode (w : Nat) : Option (Nat × Nat × Nat) :=
+  (classify (w/2^24)).map fun k => (k, w/32 % 2^19, w % 32)
+
+theorem fields (w : Nat) (bound : w < 2^32) :
+    decode w = if w / 2^25 % 64 = 26 then
+      some (2*(w/2^31) + w/2^24%2, w/32 % 2^19, w%32) else none := by
+  have h := opcode ⟨w/2^24, by omega⟩
+  unfold decode
+  rw [h]
+  simp [Nat.div_div_eq_div_mul]
+
+abbrev Word := BitVec 64
+inductive Slot where
+  | wide (x : Word)
+  | narrow (x : BitVec 32)
+open Slot
+
+def flag (p : Bool) : Slot := narrow (if p then 1 else 0)
+
+-- Local zero is fuel. X0 through X30 live in locals 1 through 31.
+def run (regs : Nat → Word) : List Nat → List Slot → Option (List Slot)
+  | [], s => some s
+  | 32 :: (r+1) :: cs, s => if r < 31 then run regs cs (wide (regs r) :: s) else none
+  | 66 :: 0 :: cs, s => run regs cs (wide 0 :: s)
+  | 167 :: cs, wide x :: s => run regs cs (narrow (x.setWidth 32) :: s)
+  | 80 :: cs, wide x :: s => run regs cs (flag (x == 0) :: s)
+  | 69 :: cs, narrow x :: s => run regs cs (flag (x == 0) :: s)
+  | _, _ => none
+
+def bytes (k r : Nat) :=
+  (if r = 31 then [66,0] else [32,r+1]) ++
+  (if k < 2 then [167,69] else [80]) ++
+  (if k%2 = 1 then [69] else [])
+
+theorem emitted : ∀ k : Fin 4, ∀ r : Fin 32,
+    (code[k.val]?.bind fun row => row[r.val]?) = some (bytes k.val r.val) := by
+  decide +kernel
+
+-- The reference test uses natural numbers. It ignores the supplied value
+-- of register 31 and checks the low word for W instructions.
+def taken (k r : Nat) (regs : Nat → Word) : Bool :=
+  let x := if r = 31 then 0 else (regs r).toNat
+  let value := if k < 2 then x % 2^32 else x
+  if k%2 = 1 then value != 0 else value == 0
+
+theorem execute (k r : Nat) (hr : r < 32) (regs : Nat → Word) (s : List Slot) :
+    run regs (bytes k r) s = some (flag (taken k r regs) :: s) := by
+  have eq64 : (regs r == 0) = ((regs r).toNat == 0) := by
+    apply Bool.eq_iff_iff.mpr
+    rw [beq_iff_eq, beq_iff_eq, ← BitVec.toNat_inj]; rfl
+  have eq32 : ((regs r).setWidth 32 == 0) = ((regs r).toNat % 2^32 == 0) := by
+    apply Bool.eq_iff_iff.mpr
+    simp only [beq_iff_eq, ← BitVec.toNat_inj,
+      BitVec.toNat_setWidth]
+    rfl
+  by_cases zr : r = 31
+  · subst r
+    by_cases w : k < 2 <;> by_cases nz : k%2 = 1 <;> simp [bytes, taken, w, nz, run, flag]
+  · have index : r < 31 := by omega
+    by_cases w : k < 2 <;> by_cases nz : k%2 = 1 <;>
+      simp only [bytes, taken, zr, index, w, nz, ite_true, ite_false, List.cons_append,
+        List.nil_append, run, flag, eq64, eq32] <;> simp <;> split <;> simp_all
+
+def predicate (w : Nat) (regs : Nat → Word) (s : List Slot) := do
+  let (k, _, r) ← decode w
+  let row ← code[k]?
+  let cs ← row[r]?
+  run regs cs s
+
+theorem refinement (w : Nat) (bound : w < 2^32) (regs : Nat → Word) (s : List Slot) :
+    predicate w regs s =
+      if w / 2^25 % 64 = 26 then
+        some (flag (taken (2*(w/2^31) + w/2^24%2) (w%32) regs) :: s)
+      else none := by
+  unfold predicate
+  rw [fields w bound]
+  split
+  · let k : Fin 4 := ⟨2*(w/2^31) + w/2^24%2, by omega⟩
+    let r : Fin 32 := ⟨w%32, by omega⟩
+    have h := emitted k r
+    change (code[k.val]?.bind fun row => row[r.val]?.bind fun cs => run regs cs s) = _
+    rw [← Option.bind_assoc, h]
+    exact execute k.val r.val r.isLt regs s
+  · rfl
+
+#print axioms refinement
+
+-- Compose the predicate with the W7 exit model. A continued trace
+-- defers the charge until its next exit or complete turn.
+def step (w : Nat) (regs : Nat → Word) (pc predicted : Int) (j : Nat) : Option Branches.Outcome := do
+  let [narrow test] ← predicate w regs [] | none
+  Branches.trace pc (pc + Branches.sx (w/32 : Nat) 19 * 4) predicted (test != 0) j
+
+theorem branch (w : Nat) (bound : w < 2^32) (op : w / 2^25 % 64 = 26)
+    (regs : Nat → Word) (pc predicted : Int) (j : Nat)
+    (ok : predicted = pc + Branches.sx (w/32 : Nat) 19 * 4 ∨ predicted = pc + 4)
+    (lo : 0 ≤ predicted) (hi : predicted < 2^32) :
+    let take := taken (2*(w/2^31) + w/2^24%2) (w%32) regs;
+    let dest := pc + (if take then Branches.displacement (w/32 : Nat) 19 else 4);
+    step w regs pc predicted j =
+      some ⟨dest % 2^64, if predicted = dest then 0 else j+1⟩ := by
+  unfold step
+  rw [refinement w bound]
+  simp only [op, ite_true]
+  cases h : taken (2*(w/2^31) + w/2^24%2) (w%32) regs
+  · exact Branches.conditional pc _ predicted false j ok lo hi
+  · exact Branches.conditional pc _ predicted true j ok lo hi
+
+#print axioms branch
+end Compare

@@ -2,7 +2,7 @@
 import {readFileSync} from 'node:fs';
 import {strict as assert} from 'node:assert';
 import test from 'node:test';
-import {compileLoop,conditionCode} from './loops.mjs';
+import {compileLoop,conditionCode,compareBranch} from './loops.mjs';
 import {schedule} from './scheduler.mjs';
 
 const ctx=0x200000, base=0x400000, data=0x500000;
@@ -290,4 +290,82 @@ test('an untaken invalid target does not fault, impossible successors decline',(
   assert.equal(mem.readBigUInt64LE(ctx+776),BigInt(pc));
   assert.equal(run(0,0,2n,0,3),1);
   assert.equal(mem.readBigUInt64LE(ctx+776),BigInt(pc));
+});
+
+test('CBZ and CBNZ raw opcodes and emitted bytes match the Lean predicates',()=>{
+  const model=readFileSync(new URL('formal/Branches.lean',import.meta.url),'utf8');
+  const rows=JSON.parse(model.match(/^def code : List \(List \(List Nat\)\) := (\[[\s\S]*?\n\])$/m)[1]);
+  const opcodes=[0x34,0x35,0xb4,0xb5];
+  for (let top=0;top<256;top++) {
+    const kind=opcodes.indexOf(top);
+    for (const field of [0,1,0x3ffff,0x40000,0x7ffff]) {
+      for (let rt=0;rt<32;rt++) {
+        const word=top*2**24+field*32+rt;
+        assert.deepEqual(compareBranch(word),kind<0 ? undefined : rows[kind][rt]);
+      }
+    }
+  }
+});
+
+test('compare branches select the right register and width on either recorded path',()=>{
+  const {memory,run}=machine();
+  const values=[0n,1n,1n<<31n,1n<<32n,1n<<63n,(1n<<64n)-1n];
+  for (const bits of [32,64]) for (const nonzero of [false,true]) {
+    for (let rt=0;rt<32;rt++) {
+      const op=(bits===32 ? 0x34000000 : 0xb4000000)+(nonzero ? 0x1000000 : 0);
+      // Either successor unconditionally jumps back to the head.
+      install(memory,[op+64+rt,0x17ffffff,0x17fffffe]);
+      for (const predicted of [false,true]) {
+        const loop=compileLoop(memory,[base,base+(predicted ? 8 : 4)]);
+        assert(loop);
+        for (const input of values) {
+          const take=(rt!==31 && BigInt.asUintN(bits,input)!==0n)===nonzero;
+          const initial=Array(31).fill(input===0n ? 1n : 0n);
+          if (rt!==31) initial[rt]=input;
+          const mem=context(memory,initial);
+          mem.writeUInt32LE(11,ctx+768);
+          const start=Buffer.from(mem.subarray(ctx,ctx+784));
+          const spent=take===predicted ? 2n : 1n;
+          assert.equal(run(0,0,spent,0,3),1);
+          const expected=Buffer.from(mem.subarray(ctx,ctx+784));
+          assert.equal(expected.readBigUInt64LE(776),BigInt(spent===2n ? base : base+(take ? 8 : 4)));
+          assert.deepEqual(expected.subarray(0,776),start.subarray(0,776));
+          start.copy(mem,ctx);
+          assert.equal(loop(2n),2n-spent);
+          assert.deepEqual(mem.subarray(ctx,ctx+784),expected);
+        }
+      }
+    }
+  }
+});
+
+test('five register patterns distinguish every CBZ and CBNZ source in V8',()=>{
+  // Execute the actual fragment as a function of fuel and X0..X30.
+  // The i32 result must be exactly zero or one, not merely truthy.
+  const section=(id,bytes)=>[id,bytes.length,...bytes];
+  function instantiate(fragment) {
+    const body=[0,...fragment,11];
+    const wasm=Uint8Array.from([
+      0,97,115,109,1,0,0,0,
+      ...section(1,[1,96,32,...Array(32).fill(126),1,127]),
+      ...section(3,[1,0]),...section(7,[1,1,102,0,0]),
+      ...section(10,[1,body.length,...body]),
+    ]);
+    return new WebAssembly.Instance(new WebAssembly.Module(wasm)).exports.f;
+  }
+  for (const op of [0x34,0x35,0xb4,0xb5]) {
+    const signatures=[];
+    for (let rt=0;rt<32;rt++) {
+      const check=instantiate(compareBranch(op*2**24+rt));
+      let pattern=0;
+      for (let bit=0;bit<5;bit++) {
+        const regs=Array.from({length:31},(_,i)=>(i>>bit)&1 ? 0n : 2n);
+        const result=check(0n,...regs);
+        assert.equal(result,((rt>>bit)&1)^(op&1));
+        pattern|=result<<bit;
+      }
+      signatures.push(pattern);
+    }
+    assert.equal(new Set(signatures).size,32);
+  }
 });

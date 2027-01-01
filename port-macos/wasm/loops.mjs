@@ -40,6 +40,16 @@ export function conditionCode(cond) {
   return [...tests[(cond>>1)&7],...(cond&1 ? [0x45] : [])];
 }
 
+// Only bits 31, 24 and 4:0 select a predicate. Bits 23:5 are the
+// displacement and are consumed separately by the branch target logic.
+export function compareBranch(word) {
+  const op=word>>>24;
+  if ((op&0x7e)!==0x34) return;
+  const test=[...reg64(word&31),...(word>>>31 ? [0x50] : [0xa7,0x45])];
+  if (op&1) test.push(0x45);
+  return test;
+}
+
 export function compileLoop(memory,path) {
   const mem = Buffer.from(memory.buffer);
   // Mode 5 records up to 512 guest instructions. Decline bad recordings
@@ -74,14 +84,9 @@ export function compileLoop(memory,path) {
       if (i>>>31) assign(30,constant(pc+4));
       continue;
     }
-    if (op===0x54 || (op&0x7e)===0x34) {
+    const test=op===0x54 ? conditionCode(i) : compareBranch(i);
+    if (test) {
       const jump=pc+sx(i>>>5,19)*4;
-      let test;
-      if (op===0x54) test=conditionCode(i);
-      else {
-        test=[...reg64(d),...(i>>>31 ? [0x50] : [0xa7,0x45])];
-        if (op&1) test.push(0x45);
-      }
       if (target!==jump && target!==pc+4) return;
       if (jump===pc+4) continue; // Both outcomes follow the same path.
       if (target===jump) test.push(0x45);

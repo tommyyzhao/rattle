@@ -3,10 +3,31 @@
 import argparse
 from pathlib import Path
 import subprocess
-
+import tempfile
 from unittest.mock import patch
 
-from check import antt, bodies, extracted, lean
+from check import HERE, antt, audit_branches, bodies, extracted, lean
+
+
+def check_wrong_width(checker):
+    audit_branches(checker)
+    model = (HERE / 'Branches.lean').read_text()
+    # Replace the W0 test with a valid X0 test, leaving the opcode and
+    # all other entries unchanged. They differ when X0 equals 2^32.
+    original = '[32,1,167,69]'
+    if model.count(original) != 1:
+        raise ValueError("missing unique CBZ W0 site")
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / 'WrongWidth.lean'
+        path.write_text(model.replace(original, '[32,1,80]'))
+        try:
+            audit_branches(checker, path)
+        except ValueError as error:
+            if 'some (bytes' not in str(error) or 'is false' not in str(error):
+                raise
+        else:
+            raise AssertionError('CBZ W0 accepted an X0 predicate')
+    print('control passed CBZ width', flush=True)
 
 
 def variants(image):
@@ -57,6 +78,7 @@ if __name__ == '__main__':
     image = args.image.read_bytes()
     if args.lean:
         lean(image, args.lean, args.source.resolve())
+        check_wrong_width(args.lean)
         # Keep the image and all byte checks intact. Only the extracted
         # source witness changes, so the new expression equality must fail.
         terms = extracted(args.source.resolve())

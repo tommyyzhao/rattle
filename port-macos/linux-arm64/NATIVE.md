@@ -524,8 +524,19 @@ starts from an arbitrary machine state. The fifth proves the option tag
 from the two lifted branch predicates. Three ELF controls change the ADD
 operand and each branch polarity separately.
 Replay reruns the checker and controls before comparing the canonical
-receipt, including source, ELF, module and checker digests. Retain the
-original receipt separately. The connections between these fragments, the
+receipt. It binds source, ELF, generated module, checker and the manifests
+and AnTT sources of all six mounted projects, including unused modules.
+The verifier checks those project inputs and the checker before and after
+the run. Use a stable trusted tree. Changes to the projects require a new
+receipt, including when upgrading from the older receipt format. Retain
+the original receipt separately.
+
+Only a completed refusal with the expected diagnostic and matching rejection
+counts qualifies as a negative control. Limits, signals and incomplete
+reports fail the run. Run `python3 test-dbm-receipt.py` in this directory
+to exercise the report parser and project binding with injected faults.
+These checks do not establish which axioms or native operations a theorem
+uses. The connections between these fragments, the
 comparisons, control flow, stack and return still rely on the template.
 This does not prove the whole function, the DBM loop or the relationship
 of the entire ELF to the source. The illustrative ADDS/CSET theorem is separate.

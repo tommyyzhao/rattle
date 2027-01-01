@@ -217,7 +217,7 @@ def check_elf(checker, elf, test):
             _, mutated = symbols(bytes(changed), {SYMBOL: None})[SYMBOL]
             try:
                 LEAVES["check_module"](checker, lifted_module(mutated), DECLS + 5)
-            except ValueError as error:
+            except LEAVES["ProofRejected"] as error:
                 if f"in `{lemma}`" not in str(error):
                     raise
             else:
@@ -227,13 +227,46 @@ def check_elf(checker, elf, test):
     return module
 
 
-def receipt(source, module, checker, elf):
+def proof_inputs(checker):
+    """Bind every source in the mounted projects, including unused modules."""
+    root = LEAVES["PROJECT"].resolve()
+    projects = {"IntegerFlags": root}
+    for name, path in json.loads((root / "antt-project.json").read_bytes())["mounts"].items():
+        projects[name] = (root / path).resolve(strict=True)
+    if set(projects) != {"IntegerFlags", "Arm64", "std", "native", "RattleIntegers", "RattleIeee"}:
+        raise ValueError("unexpected AnTT projects")
+    files = {}
+    for name, folder in projects.items():
+        manifest = folder / "antt-project.json"
+        raw = manifest.read_bytes()
+        config = json.loads(raw)
+        extensions = [] if name == "std" else ["nat"]
+        if config["name"] != name or config.get("native-extensions", []) != extensions:
+            raise ValueError(f"unexpected project or native extensions in {manifest}")
+        for dep, path in config.get("mounts", {}).items():
+            if projects.get(dep) != (folder / path).resolve(strict=True):
+                raise ValueError(f"unexpected mount for {dep} in {manifest}")
+        files[name + "/antt-project.json"] = sha256(raw).hexdigest()
+        src = folder / "src"
+        if not (src / "Lib.antt").is_file():
+            raise ValueError(f"missing AnTT library in {src}")
+        for path in src.rglob("*"):
+            if path.is_symlink():
+                raise ValueError(f"unexpected symlink in proof sources: {path}")
+            if path.suffix == ".antt":
+                files[name + "/" + path.relative_to(folder).as_posix()] = sha256(path.read_bytes()).hexdigest()
+    encoded = json.dumps(files, sort_keys=True, separators=(",", ":")).encode()
+    return {"checker_sha256": sha256(checker.read_bytes()).hexdigest(),
+            "proof_inputs_sha256": sha256(encoded).hexdigest(), "proof_input_files": len(files)}
+
+
+def receipt(source, module, inputs, elf):
     linked = elf is not None
     record = {
         "coverage": "dbm-laws+decoded-add-signs+lifted-tag" if linked else "dbm-laws",
         "dbm_witness_rt_sha256": sha256(source).hexdigest(),
         "antt_module_sha256": sha256(module.encode()).hexdigest(),
-        "checker_sha256": sha256(checker.read_bytes()).hexdigest(),
+        **inputs,
         "elf_sha256": sha256(elf).hexdigest() if linked else None,
         "declarations": DECLS + (5 if linked else 0),
         "neg_controls_rejected": 7 if linked else 4,
@@ -265,7 +298,7 @@ def controls(checker):
         mutated = MODULE.replace(old, new, 1)
         try:
             LEAVES["check_module"](checker, mutated, DECLS)
-        except ValueError as error:
+        except LEAVES["ProofRejected"] as error:
             if expected not in str(error):
                 raise ValueError(f"{label}: unexpected error {error}") from error
         else:
@@ -286,6 +319,7 @@ if __name__ == "__main__":
     if sha256(raw).hexdigest() != SOURCE_SHA:
         raise ValueError("dbm_witness.rt changed; review source and proof before updating pin")
     elf = args.elf.read_bytes() if args.elf else None
+    inputs = proof_inputs(checker)
     if elf is None:
         module = MODULE
         LEAVES["check_module"](checker, module, DECLS)
@@ -294,7 +328,9 @@ if __name__ == "__main__":
     print(f"checked {DECLS} DBM declarations, source SHA256 {SOURCE_SHA}", flush=True)
     if test:
         controls(checker)
-        result = receipt(raw, module, checker, elf)
+        if proof_inputs(checker) != inputs:
+            raise ValueError("AnTT inputs changed during verification")
+        result = receipt(raw, module, inputs, elf)
         if args.replay and args.replay.read_bytes() != result:
             raise ValueError("receipt differs from fresh verification")
         print(result.decode(), end="")

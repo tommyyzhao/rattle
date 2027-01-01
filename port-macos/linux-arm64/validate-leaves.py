@@ -157,6 +157,10 @@ def validate(checker, source, exe, output=None):
     print(f"{source.name}: proved {count} leaf functions, ELF SHA256 {sha256(elf).hexdigest()}")
 
 
+class ProofRejected(ValueError):
+    """A complete AnTT check refused declarations in the requested module."""
+
+
 def check_module(checker, module, declarations):
     check_modules(checker, {"Validated": (module, declarations)})
 
@@ -176,10 +180,27 @@ def check_modules(checker, modules):
         result = subprocess.run([checker, "check", "--no-cache", "src"], cwd=root, timeout=240,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         lines = result.stdout.splitlines()
+        summaries = [line for line in lines if " checked together:" in line]
+        summary = re.fullmatch(
+            r"antt-project\.json: 1 library checked together: [1-9][0-9]* module\(s\)(, 1 with errors)?, "
+            r"([0-9]+) declaration\(s\) admitted, ([0-9]+) not, in [0-9]+\.[0-9]+ s",
+            summaries[0]) if len(summaries) == 1 else None
+        expected = sum(count for _, count in modules.values())
         for name, (_, declarations) in modules.items():
-            accepted = f"src/{name}.antt: {declarations} declaration(s) admitted, 0 rejected, 0 with holes"
-            if result.returncode != 0 or lines.count(accepted) != 1 or "0 not," not in result.stdout:
-                raise ValueError(result.stdout[:2500])
+            prefix = f"src/{name}.antt: "
+            reports = [line for line in lines if line.startswith(prefix)]
+            report = re.fullmatch(
+                re.escape(prefix) + r"([0-9]+) declaration\(s\) admitted, ([0-9]+) rejected, 0 with holes",
+                reports[0]) if len(reports) == 1 else None
+            if report and summary and int(report[1]) + int(report[2]) == declarations:
+                if (result.returncode == 0 and report[2] == summary[3] == "0"
+                        and not summary[1] and int(summary[2]) >= expected):
+                    continue
+                if (result.returncode == 1 and len(modules) == 1 and summary[1]
+                        and int(summary[2]) >= int(report[1]) and int(report[2]) > 0
+                        and report[2] == summary[3]):
+                    raise ProofRejected(result.stdout[:2500])
+            raise ValueError(f"AnTT check failed (exit {result.returncode}): {result.stdout[:2500]}")
 
 
 if __name__ == "__main__":

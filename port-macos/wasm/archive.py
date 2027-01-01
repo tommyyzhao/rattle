@@ -38,7 +38,7 @@ files['test-registers.mjs'] = root / 'test-registers.mjs'
 files['test-memory.mjs'] = root / 'test-memory.mjs'
 for name in ['README.md', 'check.py', 'controls.py', 'Boundary.lean', 'Scheduler.lean',
              'Dispatch.lean', 'Session.lean', 'Replay.lean', 'Selection.lean', 'Calls.lean', 'Registers.lean', 'Stack.lean', 'Segments.lean', 'Elf.lean', 'Relocation.lean', 'ObjectFile.lean', 'TraceExit.lean', 'ContextExit.lean', 'BranchBytes.lean', 'TraceModule.lean', 'RegisterLoop.lean', 'MixedTrace.lean', 'LinkedTrace.lean', 'LoadedCalls.lean', 'FlagWrite.lean', 'Package.lean', 'Trace.lean', 'Conditions.lean',
-             'VersionBlock.lean', 'Multiply.lean', 'VectorIO.lean', 'Memory.lean', 'MemoryGuard.lean', 'Address.lean', 'Flags.lean', 'Branches.lean', 'Wasm.lean', 'Wasm.antt']:
+             'VersionBlock.lean', 'Multiply.lean', 'VectorIO.lean', 'Memory.lean', 'MemoryGuard.lean', 'Address.lean', 'Transfer.lean', 'Flags.lean', 'Branches.lean', 'Wasm.lean', 'Wasm.antt']:
     files['formal/' + name] = root / 'formal' / name
 files['formal/test-boundary.mjs'] = root / 'formal' / 'test-boundary.mjs'
 files['formal/peer.mjs'] = root / 'formal' / 'peer.mjs'

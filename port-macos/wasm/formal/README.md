@@ -590,7 +590,7 @@ the predicate proof.
 
 ## Compiler, loader, loop and host composition
 
-The offline archive includes the 193-theorem audit and its 134 controls.
+The offline archive includes the 201-theorem audit and its 144 controls.
 From its root run `python3 formal/controls.py --boundary-only --lean lean`
 with Python 3.10+ and Lean 4.37.1. Run `node --test test-mixed-trace.mjs test-register-loop.mjs test-trace-reader.mjs test-branches.mjs test-dispatch.mjs test-object.mjs test-scheduler.mjs test-layout.mjs test-registers.mjs test-memory.mjs formal/test-boundary.mjs`
 from the same directory. Packaging checks the VM bytes and inlined object reader, host, device, scheduler
@@ -606,8 +606,8 @@ The driver combines Package, Branches, Trace and Flags with
 [Memory.lean](Memory.lean) plus [VectorIO.lean](VectorIO.lean) and
 [Multiply.lean](Multiply.lean) with [VersionBlock.lean](VersionBlock.lean)
 in a temporary translation unit. It
-requires 193 named theorem dependency reports, rejects unexpected axioms
-and treats warnings as errors. The negative run requires 134 separate
+requires 201 named theorem dependency reports, rejects unexpected axioms
+and treats warnings as errors. The negative run requires 144 separate
 false-proposition diagnostics at the added declarations. Crashes,
 timeouts and parse errors fail the controls.
 
@@ -820,13 +820,40 @@ python3 formal/address.py address.log --lean lean
 node --test test-memory.mjs
 ```
 
-The recorder checks 364 instruction slices and 364 Wasm-valid changed
-base operands. The runtime tests include aliased loads and stores,
-wrapping retries and 4,097 data stores followed by a crossing store
-that changes the cached code. The report relies on the recorder and
-trace reader for slice boundaries and on a valid module. The proof stops
-at the wrapped address. The final load/store opcode, spilled context
-and actual cached callback are outside this theorem.
+### Complete immediate loads and stores
+
+[Transfer.lean](Transfer.lean) checks the remaining memory opcode,
+alignment, offset, store source and load assignment or drop. The
+`complete` theorem combines these operations with the effective address
+and retry proof. The accepted parts must concatenate to the whole
+recorded instruction fragment. The modeled result is the updated
+register bank and byte memory or a retry with the original state.
+
+`written` equates a recursive little-endian byte writer to the guest
+store range formula, including every byte outside the range. `readAfter`
+proves that a same-width reload yields the residue modulo 256 raised
+to the byte count, at any alignment. Both models use the same
+little-endian reader. Signed loads use the separate `Access.signed`
+result. The decoder and opcode semantics are hand-written.
+
+`sequence` compares any finite consecutive list of accepted accesses
+with a guest that fetches each next instruction from the latest memory.
+`preserved` and `retained` justify validating the list against the initial
+image even when stores update subsequent load data. The first retry
+stops both executions. The model assumes a common protected range,
+fixed memory size, initialized locals, valid module and sufficient
+entry fuel. It excludes interleaved host writes and other instruction
+classes, including the closing branch and spill code.
+
+The commands above check 364 complete fragments and reject 364 changed
+bases and 364 shifted memory offsets. A six-access example exercises
+post-indexing, signed byte reload, halfword round trip and a dependent
+64-bit store/load. The proof driver also changes the final guest load
+destination and requires rejection. Runtime tests compare both engines
+for every byte value with and without an early store retry. They also
+cover aliases, wrapping retries and 4,097 data stores followed by a
+crossing store that changes cached code. The report relies on the
+recorder and independent trace reader for module and fragment boundaries.
 
 ### Memory execution tests
 

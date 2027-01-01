@@ -317,3 +317,34 @@ test('repeated stores preserve trace fetches until a crossing store retries',()=
   assert.equal(loop(2n),2n);
   assert.deepEqual(m.subarray(ctx,ctx+784),snapshot);
 });
+
+test('dependent accesses agree through a complete turn and an early store retry',()=>{
+  const {reset,run,memory}=machine();
+  const words=[0xf8008420,0x389ff022,0x79000422,0x79400423,0xf90000c3,0xf94000c5,0x17fffffa];
+  reset(words,cell);
+  const loop=compileLoop(memory,words.map((_,j)=>pc+4*j));
+  for(const crossing of [false,true]) for(let high=0;high<256;high++) {
+    const value=BigInt(high)<<56n|0x123456789abcdn;
+    function start() {
+      const m=reset(words,cell,value);
+      m.fill(0xa5,cell-1,cell+32);
+      m.writeBigUInt64LE(BigInt(crossing?pc-1:cell+16),ctx+48);
+      return m;
+    }
+    const m=start(), count=crossing?4:7;
+    assert.equal(run(0,0,BigInt(count),0,3),1);
+    const regs=Buffer.from(m.subarray(ctx,ctx+784));
+    const data=Buffer.from(m.subarray(cell-1,cell+32));
+    start();
+    assert.equal(loop(7n),BigInt(7-count));
+    assert.deepEqual(m.subarray(ctx,ctx+784),regs);
+    assert.deepEqual(m.subarray(cell-1,cell+32),data);
+    const signed=BigInt.asIntN(8,BigInt(high));
+    assert.equal(m.readBigUInt64LE(ctx+8),BigInt(cell+8));
+    assert.equal(m.readBigUInt64LE(ctx+16),u64(signed));
+    assert.equal(m.readBigUInt64LE(ctx+24),BigInt.asUintN(16,signed));
+    assert.equal(m.readBigUInt64LE(ctx+40),crossing?0n:BigInt.asUintN(16,signed));
+    assert.equal(m.readBigUInt64LE(ctx+776),BigInt(crossing?pc+16:pc));
+    assert.deepEqual(words.map((_,i)=>m.readUInt32LE(pc+4*i)),words);
+  }
+});

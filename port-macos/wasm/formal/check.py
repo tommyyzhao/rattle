@@ -123,6 +123,7 @@ def boundary_model():
     parts.append((HERE / 'LoadedCalls.lean').read_text())
     parts.append((HERE / 'MemoryGuard.lean').read_text())
     parts.append((HERE / 'Address.lean').read_text())
+    parts.append((HERE / 'Transfer.lean').read_text())
     return '\n'.join(parts)
 
 
@@ -186,7 +187,10 @@ def audit_boundary(checker):
               'MemoryGuard.decision', 'MemoryGuard.proceed', 'MemoryGuard.handoff',
               'MemoryGuard.interpreter', 'Address.displacement', 'Address.address',
               'Address.updated', 'Address.execute', 'Address.storeValue', 'Address.resume',
-              'Address.stable', 'Address.history', 'Address.reuse')
+              'Address.stable', 'Address.history', 'Address.reuse',
+              'Transfer.written', 'Transfer.readBound', 'Transfer.equivalent',
+              'Transfer.readAfter', 'Transfer.complete', 'Transfer.preserved',
+              'Transfer.retained', 'Transfer.sequence')
 
 
 def lean(image, checker, source):

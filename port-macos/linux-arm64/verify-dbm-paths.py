@@ -10,8 +10,18 @@ from native_elf import symbols
 
 DBM = runpy.run_path(str(Path(__file__).with_name("verify-dbm-witness.py")))
 ROUTES = ("mixed", "safe", "overflow")
-COUNT = DBM["DECLS"] + 7 + len(ROUTES)
+COUNT = DBM["DECLS"] + 9 + len(ROUTES)
 HEADER = """
+abbrev signed_result : ℕ → ℕ → Bool → ℕ → Type 0
+signed_result a b failed payload = elim failed [
+    false ↦ bias payload + H64 ≡ bias a + bias b
+    | true ↦ (c : ℕ) → c < W64 → bias c + H64 ≡ bias a + bias b → ⊥
+]
+
+no_signed_sum : (a b : ℕ) → a < W64 → b < W64 →
+    overflows a b ≡ true → signed_result a b true 0
+no_signed_sum a b ha hb ov c hc eq = grind_qf only (ha, hb, ov, hc, eq)
+
 abbrev unwrap : Option Machine → Machine → Machine
 unwrap state s = elim state [ none ↦ s | some t ↦ t ]
 """
@@ -118,10 +128,16 @@ def path_lemma(words, route):
         args = fetch("u", start, stop, "dest", "mem")
         first, stack, memory, sp = "h.0, k.0", "k.4, h.4", "mem", "rw (k.5, h.5) refl"
         value = "k.2, h.2"
+    failed = "false" if success else "true"
+    facts = "signs" if direct else "(signs, result)"
+    proof.append(f"  let ov : overflows {a} {b} ≡ {failed} = rw {facts} refl in")
+    law = "checked_add_bias_exact" if success else "no_signed_sum"
+    proof.append(f"  let exact = {law} {a} {b} (omega) (omega) ov in")
+    signed = f"rw ({value}) exact" if success else "exact"
     proof.append(f"  rw ({first})")
     proof.append(f"    (rw ({args.replace(' ', ', ')})")
     payload = f"rw ({value}) refl" if success else "refl"
-    proof.append(f"      (refl, {payload}, rw ({stack}, {memory}) refl, omega ({stack}), {sp}, {memory}))")
+    proof.append(f"      (refl, {payload}, rw ({stack}, {memory}) refl, omega ({stack}), {sp}, {memory}, {signed}))")
     return f"""
 pub path_{route} : (s : Machine) →
 {chr(10).join(loads)}
@@ -134,6 +150,7 @@ pub path_{route} : (s : Machine) →
         × (reg t.registers 4 ≡ wrap64 (reg s.registers 4 + 8))
         × (t.registers.sp ≡ s.registers.sp)
         × (t.bytes ≡ s.bytes)
+        × signed_result {a} {b} {failed} (reg t.registers 2)
     ]
 unfolding decode decode_more decode_richer
 path_{route} s {" ".join(names)} =
@@ -173,6 +190,7 @@ outcome s same stable =
         × (reg t.registers 4 ≡ wrap64 (reg s.registers 4 + 8))
         × (t.registers.sp ≡ s.registers.sp)
         × (t.bytes ≡ s.bytes)
+        × signed_result {a} {b} overflowed (reg t.registers 2)
     ]
 
 by_signs : (s : Machine) (x y : Bool) →
@@ -218,6 +236,9 @@ def verify(checker, elf, test):
     leaves["check_module"](checker, module, COUNT)
     print(f"checked mixed, safe and overflow paths at {pc:#x}, ELF SHA256 {sha256(elf).hexdigest()}", flush=True)
     if test:
+        off_by_one = module.replace("bias payload + H64 ≡", "bias payload + H64 + 1 ≡")
+        leaves["expect_rejection"](checker, off_by_one, COUNT, "path_mixed")
+        print("rejected off-by-one signed result in path_mixed", flush=True)
         for index, bit, name in ((9, 5, "emitted_block_0"), (18, 5, "emitted_block_13"),
                                  (10, 5, "path_mixed"), (19, 5, "path_overflow")):
             changed = bytearray(elf)

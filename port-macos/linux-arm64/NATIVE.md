@@ -570,8 +570,15 @@ select three paths. Mixed signs return in 13 steps. Matching signs with
 a safe sum take 19 steps, including a backward branch. Overflow takes
 20 steps. Each path establishes the option tag in X0, the payload in X2
 (zero on overflow), the return PC loaded through X4, X4 advanced by eight,
-unchanged architectural SP and unchanged memory. The four controls alter
-each branch displacement, the success tag and the overflow payload.
+unchanged architectural SP and unchanged memory.
+
+Each path also proves a signed arithmetic postcondition. With `bias`
+mapping a signed value to its value plus 2^63, success establishes
+`bias(X2) + 2^63 = bias(input X7) + bias(input X6)`. On overflow, no
+64-bit word can satisfy that equation in place of X2. This rules out
+both a wrong payload and a spurious refusal of a representable sum.
+The controls change the equation by one and separately alter each
+branch displacement, the success tag and the overflow payload.
 
 This is a machine-level theorem about that symbol in the ARM64 model.
 It assumes readable memory, including the virtual stack. It does not

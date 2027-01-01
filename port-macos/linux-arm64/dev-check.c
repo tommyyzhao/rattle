@@ -28,19 +28,27 @@ static void metadata(FILE *key, const char *path, struct stat s) {
             s.st_ctim.tv_sec, s.st_ctim.tv_nsec, s.st_mtim.tv_sec, s.st_mtim.tv_nsec);
 }
 
+// An editor can restore identical inputs with a fresh inode. Both drivers
+// frame every source path and its exact bytes, independent of save history.
+static void source_header(FILE *key, const char *path, size_t size) {
+    fprintf(key, "src:%zu:%s:%zu:", strlen(path), path, size);
+}
+
 static void stamp(FILE *key, const char *path, int source) {
     struct stat s;
     if (stat(path, &s)) fail(path);
-    metadata(key, path, s);
-    if (source) {
+    if (!source) metadata(key, path, s);
+    else {
+        source_header(key, path, s.st_size);
         FILE *file = fopen(path, "rb");
         if (!file) fail(path);
         char buf[16384];
-        size_t n;
+        size_t n, total = 0;
         while ((n = fread(buf, 1, sizeof buf, file))) {
+            total += n;
             if (fwrite(buf, 1, n, key) != n) fail("cache key");
         }
-        if (ferror(file) || fclose(file)) fail(path);
+        if (ferror(file) || fclose(file) || total != (size_t)s.st_size) fail(path);
     }
 }
 
@@ -74,7 +82,7 @@ static char *read_source(FILE *key, const char *path) {
                 !ferror(f) && !memchr(buf, 0, n);
     if (fclose(f) || !valid) { free(buf); return NULL; }
     // Use the exact bytes scanned for dependencies as the cache key.
-    metadata(key, path, s);
+    source_header(key, path, n);
     if (fwrite(buf, 1, n, key) != n) fail("cache key");
     buf[n] = 0;
     return buf;
@@ -139,6 +147,10 @@ static int direct(char **args, FILE *key, char **argv) {
 }
 
 int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "--run-sources")) {
+        // dev.sh hashes this stream only when the entire pipeline succeeds.
+        return collect(stdout) && !fflush(stdout) && !ferror(stdout) ? 0 : 1;
+    }
     if (argc == 2 && !strcmp(argv[1], "--probe")) {
         puts("rattle-dev-check-v1");
         return 0;
@@ -148,7 +160,10 @@ int main(int argc, char **argv) {
     size_t len = 0;
     FILE *stream = open_memstream(&key, &len);
     if (!stream) fail("open_memstream");
-    fputs("native-check-v3\n", stream);
+    char *cwd = getcwd(NULL, 0);
+    if (!cwd) fail("getcwd");
+    fprintf(stream, "native-check-v4\n%zu:%s\n", strlen(cwd), cwd);
+    free(cwd);
     if (argc == 3) {
         if (!direct(args, stream, argv)) return 2;
         argv = args;

@@ -18,7 +18,7 @@ DEFAULTS = {"words": "bench-words.py", "invoice": "invoice_workload.py", "fanout
 APPS = {**DEFAULTS, "network": "network_workload.py"}
 
 
-def project(root, kit, lang, mode, app, n, homes, atomic, migration):
+def project(root, kit, lang, mode, app, n, homes, atomic, migration, stale_caller):
     home = homes / lang
     home.mkdir(exist_ok=True)
     work = root / lang
@@ -46,6 +46,7 @@ def project(root, kit, lang, mode, app, n, homes, atomic, migration):
         (cwd / key).write_text(text)
     if migration:
         # Rename the API and its 64 consumers without changing byte counts.
+        old_name = name
         name = {"fee": "tax", "cost": "levy"}[name]
         caller = [name] * len(caller)
         after = app["sources"](lang, name, caller, rate + 1, data)
@@ -62,16 +63,24 @@ def project(root, kit, lang, mode, app, n, homes, atomic, migration):
     steps = ("first", "repeat", "delete", "invalid", "restore", "repeat-restored")
     if atomic:
         steps = ("first", "replace", "rollback", "invalid", "restore", "repeat-restored")
+    if stale_caller:
+        consumers = [key for key in changed if key != leaf]
+        # Rotate through the branches, including the last caller in round one.
+        target = consumers[(-17 * n + 16) % len(consumers)]
+        steps += ("stale", "fix-caller", "repeat-fixed")
     for case in steps:
         start = time.perf_counter_ns()
-        if atomic and case in ("replace", "rollback", "invalid", "restore"):
+        if atomic and case in ("replace", "rollback", "invalid", "restore", "stale", "fix-caller"):
             # The invalid save installs the complete migration with
             # one bad rate. Only the tariff needs repair afterwards.
-            for key in ([leaf] if case == "restore" else changed):
+            edits = [leaf] if case == "restore" else changed
+            if case in ("stale", "fix-caller"):
+                edits = [target]
+            for key in edits:
                 stamp = stamps[key]
                 dest = cwd / key
                 tmp = dest.with_suffix(".tmp")
-                content = (before if case == "rollback" else after)[key].encode()
+                content = (before if case in ("rollback", "stale") else after)[key].encode()
                 tmp.write_bytes(invalid if case == "invalid" and key == leaf else content)
                 os.utime(tmp, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
                 tmp.replace(dest)
@@ -83,10 +92,15 @@ def project(root, kit, lang, mode, app, n, homes, atomic, migration):
             os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
         proc = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, timeout=90)
         ms = (time.perf_counter_ns() - start) / 1e6
-        if case in ("replace", "rollback", "invalid", "restore") and any(
+        if case in ("replace", "rollback", "invalid", "restore", "stale", "fix-caller") and any(
                 (cwd / key).stat().st_mtime_ns != stamp.st_mtime_ns for key, stamp in stamps.items()):
             raise ValueError("timestamp not restored")
-        if case in ("delete", "invalid"):
+        if case == "stale":
+            diagnostic = proc.stdout + proc.stderr
+            if not n:
+                print(lang, case, diagnostic[:400], file=sys.stderr, flush=True)
+            valid = proc.returncode == 1 and old_name.encode() in diagnostic and target.encode() in diagnostic
+        elif case in ("delete", "invalid"):
             diagnostic = proc.stdout + proc.stderr
             if not n and mode == "check":
                 print(lang, case, diagnostic[:280], file=sys.stderr, flush=True)
@@ -103,7 +117,7 @@ def project(root, kit, lang, mode, app, n, homes, atomic, migration):
         yield case, ms
 
 
-def measure(kit, workload, mode, rounds, homes=None, atomic=False):
+def measure(kit, workload, mode, rounds, homes=None, atomic=False, stale_caller=False):
     app = runpy.run_path(str(HERE / APPS[workload]))
     samples = {}
     for n in range(rounds + 1):
@@ -111,7 +125,7 @@ def measure(kit, workload, mode, rounds, homes=None, atomic=False):
             # Each step alternates languages. Both generators must finish.
             order = ("blood", "rattle") if n % 2 else ("rattle", "blood")
             streams = [project(Path(directory), kit, lang, mode, app, n, homes or Path(directory), atomic,
-                               atomic and workload == "network") for lang in order]
+                               atomic and workload == "network", stale_caller) for lang in order]
             for first, second in zip(*streams, strict=True):
                 if first[0] != second[0]:
                     raise ValueError("different project steps")
@@ -122,7 +136,7 @@ def measure(kit, workload, mode, rounds, homes=None, atomic=False):
     for case, pair in samples.items():
         ratio = median(pair["rattle"]) / median(pair["blood"])
         passed &= ratio <= 1.10
-        print(json.dumps(dict(workload=workload, mode=mode, case=case, ms=pair, atomic=atomic, shared_home=homes is not None,
+        print(json.dumps(dict(workload=workload, mode=mode, case=case, ms=pair, atomic=atomic, stale_caller=stale_caller, shared_home=homes is not None,
                               ratio=ratio, within_10_percent=ratio <= 1.10)), flush=True)
     return passed
 
@@ -137,7 +151,11 @@ if __name__ == "__main__":
                         help="keep user caches across rounds, with fresh project directories")
     parser.add_argument("--atomic", action="store_true",
                         help="replace a module by rename, undo, break and repair it")
+    parser.add_argument("--stale-caller", action="store_true",
+                        help="undo and repair just one caller after the network migration")
     args = parser.parse_args()
+    if args.stale_caller and (args.workload != "network" or not args.atomic):
+        parser.error("--stale-caller requires --atomic --workload network")
     if args.rounds < 1:
         parser.error("positive rounds required")
     passed = True
@@ -145,6 +163,6 @@ if __name__ == "__main__":
         for mode in ("check", "run"):
             with tempfile.TemporaryDirectory() as directory:
                 homes = Path(directory) if args.shared_home else None
-                passed &= measure(args.kit.resolve(), workload, mode, args.rounds, homes, args.atomic)
+                passed &= measure(args.kit.resolve(), workload, mode, args.rounds, homes, args.atomic, args.stale_caller)
     if args.gate and not passed:
         raise SystemExit("project latency target missed")

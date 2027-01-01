@@ -64,8 +64,15 @@ source_key() {
     [[ ! $rest =~ mod|include|env!|path|macro ]]
 }
 eligible=
-if [[ -n $cache && -d $cache && -f $src && ! -L $src ]] && LC_ALL=C source_key; then
-    eligible=yes
+native_sources=
+if [[ -n $cache && -d $cache && -f $src && ! -L $src ]]; then
+    if [[ $mode == run && $src == main.rt && -x $kit/dev-check ]]; then
+        # Let run_key establish eligibility while reading the exact bytes.
+        native_sources=yes
+        eligible=yes
+    elif LC_ALL=C source_key; then
+        eligible=yes
+    fi
 fi
 if [[ $mode == check && -n $eligible && -x $kit/front ]]; then
     if [[ -x $kit/dev-check ]]; then
@@ -121,8 +128,14 @@ fi
 # Serialize replacement, pin the selected inode before unlocking, and
 # always execute the program again. Never cache stdout or a test result.
 run_key() {
-    stat -Lc '%d:%i:%s:%z:%y' -- "${compiler[@]}" "$kit"/{core,os,access,heap,global,alloc,std}.{rti,rtc,rto,rtb} "$0" "${sources[@]}" &&
-        sha256sum -- "${sources[@]}"
+    # A repaired source may have a new inode. Keep kit identity strict.
+    pwd -P &&
+        stat -Lc '%d:%i:%s:%z:%y' -- "${compiler[@]}" "$kit"/{core,os,access,heap,global,alloc,std}.{rti,rtc,rto,rtb} "$0" &&
+        if [[ $native_sources ]]; then
+            "$kit/dev-check" --run-sources | sha256sum
+        else
+            sha256sum -- "${sources[@]}"
+        fi
 }
 run_cache=
 if [[ $mode == run && -n $eligible && -d /proc/self/fd ]]; then

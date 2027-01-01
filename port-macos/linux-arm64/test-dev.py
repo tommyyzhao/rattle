@@ -117,6 +117,18 @@ def test(kit, root, direct=False):
     invoke()
     if invoke("run") != b"12345\n" or not os.path.samestat(old_app, app.stat()) or not os.path.samestat(old_check, record.stat()):
         raise ValueError("unchanged flat module was not reused")
+    # An invalid save must not evict the last usable result. Restore the
+    # exact bytes by rename, then require reuse even with a different inode.
+    replacement.write_bytes(helper.read_bytes())
+    helper.write_text("pub fn value() -> u64 { false }\n")
+    invoke(ok=False)
+    invoke("run", ok=False)
+    replacement.replace(helper)
+    invoke()
+    if invoke("run") != b"12345\n" or not os.path.samestat(old_app, app.stat()):
+        raise ValueError("identical repair rebuilt the application")
+    if (kit / "dev-check").is_file() and not os.path.samestat(old_check, record.stat()):
+        raise ValueError("identical repair repeated the native check")
     stamp = helper.stat()
     helper.write_text("pub fn value() -> u64 { 67890 }\n")
     os.utime(helper, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))

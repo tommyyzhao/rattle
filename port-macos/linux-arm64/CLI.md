@@ -59,10 +59,14 @@ accept a downloaded cache. Unset the variable to bypass reuse. Remove the
 directory after the session. Keep inputs stable during a command. In
 particular, do not switch symlinks or replace a kit during a build.
 
-Only silent successful checks are remembered. The key uses exact source
-bytes and file metadata including inode and change time. Both modes track
-the launcher and any separate hosted compiler image. The run path
-checks source and executable hashes, tracks the installed compiler and
+Only silent successful checks are remembered. The native check helper
+records the working directory, source paths and exact length-prefixed
+contents. An invalid edit followed by an identical repair can reuse the
+last successful check even when a rename replaced the source inode.
+The shell-only check may still recheck on metadata changes. Both modes
+track the launcher and any separate hosted compiler image. The run path
+checks the working directory, source paths and hashes, verifies the
+executable hash, tracks the installed compiler and
 library files by metadata, and uses a lock when replacing the executable.
 A hit still runs the binary. There is one entry per mode. Simple modules
 are eligible when the root begins with one or more lines of the exact form
@@ -427,6 +431,39 @@ user caches. Times include file replacement and process startup.
 
 These measurements cover generated projects with a flat file layout.
 They do not include agent inference time or formal proof replay.
+
+### Repairing one stale caller
+
+Add `--stale-caller` to the network command above. After the successful
+migration the harness puts one of the 64 callers back on the old API.
+It rotates the caller across rounds and requires an error naming the
+file and referencing the old symbol. It then restores that one file
+by rename and repeats. Each success in run mode must print the oracle
+answer. A failed build must not replace the last successful cache entry.
+
+On exclusive Pixel, `rt103-pair` ran seven rounds per driver after
+warm-up with Blood 0.0.30. The [original driver](bench-stale-before-pixel.jsonl)
+at 24e1b923d took 72.87 ms to check the repaired caller and 204.37 ms
+to run it. [Reusing identical content](bench-stale-repair-pixel.jsonl)
+brought those medians to 5.14 and 68.82 ms. The stale run still took
+132.22 ms against Blood's 97.87 ms. Driver versions ran sequentially,
+with language order alternating within each version.
+
+For `run main.rt` with the native helper, the driver now hashes the
+same framed source stream the helper uses for checks. This avoids a
+separate shell scan of 74 files. The pipeline must succeed before
+reuse is allowed. Unsupported dependencies still bypass the cache.
+The trusted kit and stable input assumptions above still apply.
+
+[Exclusive Pixel replay rt103-stream](bench-stale-stream-pixel.jsonl)
+passed all 18 medians over seven measured rounds. The stale run was
+closest to the limit at 1.092×. This is a narrow margin on one device.
+
+| Step | Rattle check (ms) | Blood check (ms) | Rattle run (ms) | Blood run (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Stale caller | 57.43 | 93.27 | 102.37 | 93.74 |
+| Repair caller | 4.44 | 19.95 | 36.71 | 76.87 |
+| Repeat | 4.07 | 18.97 | 36.92 | 75.69 |
 
 ### Full fresh-process comparison
 

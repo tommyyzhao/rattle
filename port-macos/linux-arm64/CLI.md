@@ -666,6 +666,33 @@ the compiler ELF in a disposable copy of the same kit. These measurements
 combine the staged changes and the optimized rebuild. They do not isolate
 the contribution of either change.
 
+### Editing a nested delimiter scanner
+
+Run `python3 bench-words.py "$KIT" --direct-check --workload nesting --rounds 7 --gate`.
+Three files define a depth weight, a scanner and a caller. A tilde
+escapes the next byte. The scanner scores matched pairs at closing
+time. The Python oracle strips escape pairs first and scores openings
+with an explicit stack. Cases include a stale caller, a type error,
+repair, premature closing, an unmatched opening, a trailing escape
+and 4,096 nested pairs. Malformed data must produce zero. The harness
+checks changed file counts and the result or expected diagnostic.
+
+Two exclusive Pixel jobs used Blood 0.0.30, alternating languages over
+seven rounds after warm-up. The [original kit](bench-nesting-before-pixel.jsonl)
+(`rt106-depth`, `2c2b49850`) passed 19 of 22 medians. All three misses
+were checks. The [bounded kit](bench-nesting-bounded-pixel.jsonl)
+(`rt106-optdepth`, `1ba418086`) passed all 22. The jobs ran separately.
+
+| Case | Original (ms) | Blood alongside original (ms) | Bounded (ms) | Blood alongside bounded (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Check body edit | 64.17 | 49.11 | 34.96 | 51.34 |
+| Report type error | 48.40 | 40.99 | 31.99 | 41.72 |
+| Check repair | 64.75 | 51.74 | 35.60 | 52.65 |
+| Run deep input | 153.63 | 628.63 | 155.30 | 636.32 |
+
+The run times include writing the edit, compiling and executing the
+program. They do not measure scanner throughput in isolation.
+
 ### Peak memory and deeper edit workloads
 
 Run memory measurements separately from the latency gate. On Linux,

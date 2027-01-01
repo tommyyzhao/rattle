@@ -16,7 +16,7 @@ HERE = Path(__file__).resolve().parent
 APPS = {"words": "bench-words.py", "invoice": "invoice_workload.py", "fanout": "fanout_workload.py"}
 
 
-def project(root, kit, lang, mode, app, n, homes):
+def project(root, kit, lang, mode, app, n, homes, atomic):
     home = homes / lang
     home.mkdir(exist_ok=True)
     work = root / lang
@@ -49,16 +49,25 @@ def project(root, kit, lang, mode, app, n, homes):
     if original == updated or {len(invalid), len(replacement)} != {stamp.st_size}:
         raise ValueError("need distinct answers and equal-size edits")
 
-    for case in ("first", "repeat", "delete", "invalid", "restore", "repeat-restored"):
+    steps = ("first", "repeat", "delete", "invalid", "restore", "repeat-restored")
+    if atomic:
+        steps = ("first", "replace", "rollback", "invalid", "restore", "repeat-restored")
+    for case in steps:
         start = time.perf_counter_ns()
-        if case == "delete":
+        if atomic and case in ("replace", "rollback", "invalid", "restore"):
+            tmp = path.with_suffix(".tmp")
+            content = {"invalid": invalid, "rollback": before[leaf].encode()}.get(case, replacement)
+            tmp.write_bytes(content)
+            os.utime(tmp, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+            tmp.replace(path)
+        elif case == "delete":
             path.unlink()
         elif case in ("invalid", "restore"):
             path.write_bytes(invalid if case == "invalid" else replacement)
             os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
         proc = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, timeout=90)
         ms = (time.perf_counter_ns() - start) / 1e6
-        if case in ("invalid", "restore") and path.stat().st_mtime_ns != stamp.st_mtime_ns:
+        if case in ("replace", "rollback", "invalid", "restore") and path.stat().st_mtime_ns != stamp.st_mtime_ns:
             raise ValueError("timestamp not restored")
         if case in ("delete", "invalid"):
             diagnostic = proc.stdout + proc.stderr
@@ -70,21 +79,21 @@ def project(root, kit, lang, mode, app, n, homes):
                 needle = path.name.encode() if case == "delete" else b"nothing named `q`"
             valid = proc.returncode == 1 and needle in diagnostic
         else:
-            expected = original if case in ("first", "repeat") else updated
+            expected = original if case in ("first", "repeat", "rollback") else updated
             valid = proc.returncode == 0 and (mode == "check" or proc.stdout == expected)
         if not valid:
             raise ValueError((lang, mode, case, proc.returncode, proc.stdout[-300:], proc.stderr[-600:]))
         yield case, ms
 
 
-def measure(kit, workload, mode, rounds, homes=None):
+def measure(kit, workload, mode, rounds, homes=None, atomic=False):
     app = runpy.run_path(str(HERE / APPS[workload]))
     samples = {}
     for n in range(rounds + 1):
         with tempfile.TemporaryDirectory() as directory:
             # Each step alternates languages. Both generators must finish.
             order = ("blood", "rattle") if n % 2 else ("rattle", "blood")
-            streams = [project(Path(directory), kit, lang, mode, app, n, homes or Path(directory)) for lang in order]
+            streams = [project(Path(directory), kit, lang, mode, app, n, homes or Path(directory), atomic) for lang in order]
             for first, second in zip(*streams, strict=True):
                 if first[0] != second[0]:
                     raise ValueError("different project steps")
@@ -95,7 +104,7 @@ def measure(kit, workload, mode, rounds, homes=None):
     for case, pair in samples.items():
         ratio = median(pair["rattle"]) / median(pair["blood"])
         passed &= ratio <= 1.10
-        print(json.dumps(dict(workload=workload, mode=mode, case=case, ms=pair, shared_home=homes is not None,
+        print(json.dumps(dict(workload=workload, mode=mode, case=case, ms=pair, atomic=atomic, shared_home=homes is not None,
                               ratio=ratio, within_10_percent=ratio <= 1.10)), flush=True)
     return passed
 
@@ -107,6 +116,8 @@ if __name__ == "__main__":
     parser.add_argument("--gate", action="store_true")
     parser.add_argument("--shared-home", action="store_true",
                         help="keep user caches across rounds, with fresh project directories")
+    parser.add_argument("--atomic", action="store_true",
+                        help="replace a module by rename, undo, break and repair it")
     args = parser.parse_args()
     if args.rounds < 1:
         parser.error("positive rounds required")
@@ -115,6 +126,6 @@ if __name__ == "__main__":
         for mode in ("check", "run"):
             with tempfile.TemporaryDirectory() as directory:
                 homes = Path(directory) if args.shared_home else None
-                passed &= measure(args.kit.resolve(), workload, mode, args.rounds, homes)
+                passed &= measure(args.kit.resolve(), workload, mode, args.rounds, homes, args.atomic)
     if args.gate and not passed:
         raise SystemExit("project latency target missed")

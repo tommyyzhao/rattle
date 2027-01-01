@@ -630,6 +630,24 @@ invoice run took 159.93 ms versus 3,760.42 ms with fresh homes and
 strongly affects the comparison. Compare languages within a row.
 The two compiler versions ran on different devices.
 
+### Atomic editor saves and undo
+
+Run `python3 bench-projects.py "$KIT" --shared-home --atomic --rounds 7 --gate`.
+Each project starts with a valid module. Replace it by renaming a sibling
+file over it, undo that edit, introduce an unbound name, repair it with
+the edited version and repeat. All saves retain the original size and
+mtime. The timer includes the save. Run mode checks the original answer
+after undo and the new answer after repair. Both modes require the
+expected error on the invalid edit.
+
+Two exclusive Moto runs with compiler 2c2b49850 and Blood 0.0.30 passed
+all 36 command medians each. The slowest relative case both times was
+checking a fanout rollback. In [seven rounds](bench-projects-atomic-moto.jsonl)
+Rattle took 24.84 ms against 23.70 ms (1.048×). In the
+[eleven-round repeat](bench-projects-atomic-repeat-moto.jsonl) it took
+24.97 ms against 23.87 ms (1.046×). These are same-device command
+latencies for three generated projects with retained user caches.
+
 ## Standalone compiler
 
 A guarded `rattle-compiler.elf` runs directly on Linux. The standalone kit

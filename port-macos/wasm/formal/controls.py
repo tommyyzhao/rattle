@@ -50,6 +50,12 @@ def check_boundary(checker):
         'trailing version': 'VersionBlock.parse [0,0,1] = some ([],[])',
         'truncated version': 'VersionBlock.parseOne [0,1,2,3] = some (([],197121),[])',
         'wrong destination': 'Multiply.execute 1 1 [32,1,33,17] [] 0 = some 1',
+        'missing frame push': ('(Calls.step 0xf81f8085 (Calls.start 512000 3 2 99 0 (fun _ => 0))).map '
+                               '(fun s => s.mem (Calls.stack - 8)) = some 0'),
+        'wrong probe branch': ('(Calls.run [(512000,0x540000ca)] (Calls.start 512000 0 0 0 0 (fun _ => 0))).map '
+                               'Calls.State.pc = some (Calls.base + 512004)'),
+        'missing nested slot': '160#64 ∉ Calls.scratch',
+        'unmapped return': 'Calls.executable 0x1fffff',
     }
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / 'Wrong.lean'

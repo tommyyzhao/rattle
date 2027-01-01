@@ -192,7 +192,39 @@ other writer changes the code or frame. It omits the prologue, epilogue,
 startup relocations, the caller and other instructions. Its word
 interpreter covers the executed paths of this fixed block. The test
 binds the source hash and the actual word range outside the kernel.
-The difference and product symbols have runtime comparisons only here.
+The complete call paths have a separate proof below.
+
+## Linked calls and returns
+
+[Calls.lean](Calls.lean) models four concrete paths in the linked
+wordmath image. Subtraction and multiplication each execute 48 words
+including an out-of-line wrapping helper. Unsigned maximum executes 33
+words on either path. Each step checks the actual PC against the next
+certificate offset. A skipped word, wrong helper target or stale return
+address can invalidate that sequence.
+
+For arbitrary 64-bit arguments, initial frame pointer, in-range return
+target and old stack cells, the proofs establish the result, return PC,
+restored X5, X4 advanced by eight, preserved return slot and preservation
+of every modeled cell outside ten scratch slots and the return slot.
+`Calls.value` connects the bitvector results to modular arithmetic and
+maximum. `Calls.loaded` reads every certified instruction from the replayed
+package under the ELF word and extent premises. `Calls.retry` accounts
+for retrying a return when its recorded caller changes.
+
+The entry model uses a stack at 64 MiB, a zero stack limit register,
+128 MiB memory, and zeroes for unspecified registers. It projects integer
+comparisons to the predicates used by these paths. Stack cells are aligned
+words in a separate store. No other writer may modify code or the stack.
+The model omits faults outside those assumptions, startup, host effects,
+and equivalence of the JS and Rust decoders to Lean.
+
+The symbol test above checks the certificates against the ELF, instantiated
+memory and actual interpreter traces. It closes each path with a single
+synthetic branch in unused guest memory, runs the generated Wasm trace,
+compares all integer and SIMD register storage, flags and a stack window,
+then changes the return address and checks the interpreter retry. This is a
+runtime comparison of the JIT. The call proofs use the modeled instructions.
 
 ## Trace accounting
 
@@ -294,7 +326,7 @@ the predicate proof.
 
 ## Compiler, loader, loop and host composition
 
-The offline archive includes the 63-theorem audit and its 32 controls.
+The offline archive includes the 69-theorem audit and its 36 controls.
 From its root run `python3 formal/controls.py --boundary-only --lean lean`
 with Python 3.10+ and Lean 4.37.1. Run `node --test test-scheduler.mjs test-memory.mjs formal/test-boundary.mjs`
 from the same directory. Packaging checks the VM bytes and inlined host, device, scheduler
@@ -306,12 +338,12 @@ In the repository, run the Lean and control commands above with the original lea
 The driver combines Package, Branches, Trace and Flags with
 [Boundary.lean](Boundary.lean), [Scheduler.lean](Scheduler.lean),
 [Dispatch.lean](Dispatch.lean), [Session.lean](Session.lean),
-[Replay.lean](Replay.lean), [Selection.lean](Selection.lean) and
+[Replay.lean](Replay.lean), [Selection.lean](Selection.lean), [Calls.lean](Calls.lean) and
 [Memory.lean](Memory.lean) plus [VectorIO.lean](VectorIO.lean) and
 [Multiply.lean](Multiply.lean) with [VersionBlock.lean](VersionBlock.lean)
 in a temporary translation unit. It
-requires 63 named theorem dependency reports, rejects unexpected axioms
-and treats warnings as errors. The negative run requires 32 separate
+requires 69 named theorem dependency reports, rejects unexpected axioms
+and treats warnings as errors. The negative run requires 36 separate
 false-proposition diagnostics at the added declarations. Crashes,
 timeouts and parse errors fail the controls.
 

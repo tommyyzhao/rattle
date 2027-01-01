@@ -103,6 +103,7 @@ def boundary_model():
     parts.append((HERE / 'VectorIO.lean').read_text())
     parts.append((HERE / 'Multiply.lean').read_text())
     parts.append((HERE / 'VersionBlock.lean').read_text())
+    parts.append((HERE / 'Calls.lean').read_text())
     return '\n'.join(parts)
 
 
@@ -127,7 +128,8 @@ def audit_boundary(checker):
               'Multiply.exactHigh', 'Multiply.bounds', 'Multiply.refinement', 'Multiply.invoice',
               'VersionBlock.invert', 'VersionBlock.canonicalLength', 'VersionBlock.one',
               'VersionBlock.rows', 'VersionBlock.groupBytes', 'VersionBlock.block',
-              'VersionBlock.linkedBytes')
+              'VersionBlock.linkedBytes',
+              'Calls.subtract', 'Calls.multiply', 'Calls.select', 'Calls.value', 'Calls.loaded', 'Calls.retry')
 
 
 def lean(image, checker, source):

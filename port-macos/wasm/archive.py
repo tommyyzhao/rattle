@@ -29,7 +29,7 @@ for name in ['loops.mjs', 'scheduler.mjs', 'devices.mjs', 'host.mjs']:
 files['test-scheduler.mjs'] = root / 'test-scheduler.mjs'
 files['test-memory.mjs'] = root / 'test-memory.mjs'
 for name in ['README.md', 'check.py', 'controls.py', 'Boundary.lean', 'Scheduler.lean',
-             'Dispatch.lean', 'Session.lean', 'Replay.lean', 'Selection.lean', 'Package.lean', 'Trace.lean', 'Conditions.lean',
+             'Dispatch.lean', 'Session.lean', 'Replay.lean', 'Selection.lean', 'Calls.lean', 'Package.lean', 'Trace.lean', 'Conditions.lean',
              'VersionBlock.lean', 'Multiply.lean', 'VectorIO.lean', 'Memory.lean', 'Flags.lean', 'Branches.lean', 'Wasm.lean', 'Wasm.antt']:
     files['formal/' + name] = root / 'formal' / name
 files['formal/test-boundary.mjs'] = root / 'formal' / 'test-boundary.mjs'

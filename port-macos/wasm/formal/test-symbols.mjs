@@ -2,6 +2,7 @@
 // Inspect the staged ELF with the independent native reader. Invoke actual
 // baseline symbols through the guest ABI, without the command-line parser.
 import assert from 'node:assert/strict';
+import {compileLoop} from '../loops.mjs';
 import {createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {existsSync,readFileSync} from 'node:fs';
@@ -89,3 +90,72 @@ assert.equal(wrong.code,0);
 assert.equal(wrong.stdout.toString(),'1 6 2\n');
 assert.notEqual(wrong.stdout.toString(),runProgram(wasm,{args:['3','2']}).stdout.toString());
 console.log('matched 30 selection words and distinguished an inverted conditional select');
+
+// Close an observed function call with one branch in unused guest memory.
+// Keep the stack outside the code interval so writes exercise the JIT.
+const calls=readFileSync(new URL('Calls.lean',import.meta.url),'utf8');
+function certificate(name) {
+  const raw=calls.split('def '+name+' : Path := [')[1].split(']')[0];
+  return [...raw.matchAll(/\((\d+),(0x[0-9a-f]+)\)/g)].map(([,p,w])=>[Number(p),Number(w)]);
+}
+const permitted=new Set(JSON.parse(calls.match(/def scratch : List W := (\[[0-9,]+\])/)[1]));
+const elfEnd=elfOffset();
+const landing=0x1000000, fp=0x12345678n;
+for(const [name,expected] of Object.entries(reference)) {
+  const [offset]=symbols[name], entry=base+offset;
+  assert.ok(landing>=base+elfEnd && landing<stack-512);
+  mem.writeUInt32LE(0x14000000+(((entry-landing)/4)&0x3ffffff),landing);
+  const traces=new Map();
+  function start(a,b,target=landing) {
+    mem.fill(0,ctx,ctx+792);
+    mem.fill(0xa5,stack-512,stack+32);
+    set(4,stack); set(5,fp); set(6,b); set(7,a); set(97,entry);
+    mem.writeBigUInt64LE(BigInt(target),stack);
+  }
+  for(const [a,b] of pairs) {
+    start(a,b);
+    const count=run(landing,0,513n,0,5)-3;
+    assert.ok(count>0 && count<=512);
+    const path=Array.from({length:count},(_,i)=>mem.readUInt32LE(0x240000+4*i));
+    assert.ok(path.every(p=>p>=base && p+4<=base+elfEnd && !(p&3)));
+    assert.equal(get(98),513n-BigInt(count));
+    assert.equal(get(97),BigInt(landing));
+    assert.equal(get(0),expected(a,b));
+    assert.equal(get(4),BigInt(stack+8));
+    assert.equal(get(5),fp);
+    assert.equal(mem.readBigUInt64LE(stack),BigInt(landing));
+    for(let off=8;off<=512;off+=8) if(!permitted.has(off))
+      assert.equal(mem.readBigUInt64LE(stack-off),0xa5a5a5a5a5a5a5a5n,'unexpected store at -'+off);
+    assert.ok(mem.subarray(stack+8,stack+32).every(x=>x===0xa5));
+    const frame=Buffer.from(mem.subarray(stack-512,stack+32));
+    const state=Buffer.from(mem.subarray(ctx,ctx+772));
+    const key=path.join(',');
+    if(!traces.has(key)) {
+      const label=name==='larger'?(a<b?'right':'left'):name;
+      const recorded=path.map(p=>[p-base,mem.readUInt32LE(p)]);
+      assert.deepEqual(recorded,certificate(label));
+      for(const [pos,w] of recorded) assert.equal(elf.readUInt32LE(pos),w);
+      const loop=compileLoop(memory,[...path,landing]);
+      assert.ok(loop,name+' path '+key);
+      traces.set(key,loop);
+    }
+    start(a,b);
+    const loop=traces.get(key), fuel=BigInt(count+1);
+    assert.equal(loop(fuel),0n);
+    assert.equal(get(97),BigInt(entry));
+    assert.deepEqual(mem.subarray(ctx,ctx+772),state);
+    assert.deepEqual(mem.subarray(stack-512,stack+32),frame);
+    // A different caller target must retry the indirect branch, without
+    // charging either the branch or the synthetic landing instruction.
+    start(a,b,stop);
+    assert.equal(loop(fuel),2n);
+    assert.equal(get(97),BigInt(path.at(-1)));
+    assert.equal(run(0,0,1n,0,3),1);
+    assert.equal(get(97),BigInt(stop));
+    assert.equal(get(0),expected(a,b));
+    assert.equal(get(5),fp);
+    assert.equal(get(4),BigInt(stack+8));
+  }
+  assert.equal(traces.size,name==='larger'?2:1);
+  console.log('linked JIT',name,traces.size,pairs.length);
+}

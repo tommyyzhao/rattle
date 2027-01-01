@@ -590,7 +590,7 @@ the predicate proof.
 
 ## Compiler, loader, loop and host composition
 
-The offline archive includes the 201-theorem audit and its 144 controls.
+The offline archive includes the 215-theorem audit and its 150 controls.
 From its root run `python3 formal/controls.py --boundary-only --lean lean`
 with Python 3.10+ and Lean 4.37.1. Run `node --test test-mixed-trace.mjs test-register-loop.mjs test-trace-reader.mjs test-branches.mjs test-dispatch.mjs test-object.mjs test-scheduler.mjs test-layout.mjs test-registers.mjs test-memory.mjs formal/test-boundary.mjs`
 from the same directory. Packaging checks the VM bytes and inlined object reader, host, device, scheduler
@@ -606,8 +606,8 @@ The driver combines Package, Branches, Trace and Flags with
 [Memory.lean](Memory.lean) plus [VectorIO.lean](VectorIO.lean) and
 [Multiply.lean](Multiply.lean) with [VersionBlock.lean](VersionBlock.lean)
 in a temporary translation unit. It
-requires 201 named theorem dependency reports, rejects unexpected axioms
-and treats warnings as errors. The negative run requires 144 separate
+requires 215 named theorem dependency reports, rejects unexpected axioms
+and treats warnings as errors. The negative run requires 150 separate
 false-proposition diagnostics at the added declarations. Crashes,
 timeouts and parse errors fail the controls.
 
@@ -1063,6 +1063,47 @@ the complete zero-fill ranges. The checker compares the observed byte
 length to the model's page rounding, stack allowance and argv space.
 This assumes successful memory growth. Saved checkpoint restoration and
 subsequent writes to the stack, argv and guest memory are separate.
+
+## Cold startup arguments
+
+[Arguments.lean](Arguments.lean) models the initial frame created by
+`host.mjs`. Each argument is a list of UTF-8 bytes without its terminator.
+The stack starts 64 MiB beyond the page-rounded load extent. The first
+word is the argument count. Nonzero absolute pointers, a null pointer,
+an empty environment, the pair AT_PAGESZ and 4096, and a terminating
+zero pair precede the strings. Wasm allocation pages are 65,536 bytes.
+
+* `placed` proves alignment and separation from every load, assuming a
+  frame that fits the 1 MiB reservation and a successful memory32 request.
+* `argument` relates every table slot to its exact string suffix and the
+  first NUL for arbitrary NUL-free arguments, including empty strings.
+* `startup` decodes the count and scans the actual modeled little-endian
+  slots. For a nonempty vector, the scan ends at the environment and
+  finds the final argument's address as its maximum. The final NUL ends
+  exactly at the frame boundary. `aux` checks the environment and
+  auxiliary words. The public API supplies a program name even when
+  there are no additional arguments.
+
+Run the following in the offline archive.
+
+```sh
+node formal/arguments.mjs > argv.log
+python3 formal/arguments.py argv.log --lean lean
+```
+
+A guest writes its 1 MiB argument reservation to stdout before changing
+its stack. The recorder compares the raw ELF loader and packaged program
+with acceleration enabled and disabled, plus the bundled public API.
+It checks rejection of embedded NULs and exercises empty and multibyte
+arguments, growth, exact capacity and one byte over capacity. Lean
+replays six captured frames and distinguishes 36 changed bytes.
+
+This matches the pointer and NUL scan conventions in the native startup
+proofs. The Wasm host bypasses the native adapter and uses a fixed empty
+environment. The proof assumes encoded byte strings, fresh zero-filled
+memory and the modeled frame. It does not extract the JavaScript writer,
+verify Unicode conversion, cover checkpoint restoration, or compose
+the Lean argument model with native AnTT machine execution.
 
 ## Near calls
 

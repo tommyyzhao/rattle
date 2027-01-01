@@ -133,6 +133,13 @@ def check_boundary(checker):
         'unexpected link': 'RegisterLoop.back 0x400000 1 0x97ffffff = true',
         'oversize register loop': 'RegisterLoop.back 0x400000 512 0x17fffe00 = true',
         'unaligned register loop': 'RegisterLoop.back 0x400001 1 0x17ffffff = true',
+        'missing argv terminator': '(Arguments.scan 1 8 0 (Arguments.word 42)).isSome = true',
+        'truncated argv sentinel': '(Arguments.scan 1 8 0 [0,0,0,0,0,0,0]).isSome = true',
+        'minimum argument pointer': ('Arguments.scan 3 8 0 (Arguments.word 72 ++ Arguments.word 96 ++ '
+                                     'Arguments.word 0) = some (72,32,[])'),
+        'environment starts at sentinel': 'Arguments.scan 1 16 0 (Arguments.word 0) = some (0,16,[])',
+        'empty argument skipped': 'Arguments.strings [[],[65]] = [65,0]',
+        'wrong guest page size': 'Elf.little Arguments.env 16 8 = 16384',
         'store offset one': '(Transfer.decode [32,1,55,0,1]).isSome = true',
         'missing W zero extension': '(Transfer.decode [44,0,0,33,1]).isSome = true',
         'load modifies fuel': '(Transfer.decode [41,0,0,33,0]).isSome = true',

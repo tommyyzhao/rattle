@@ -1,0 +1,27 @@
+rt107-full
+checked 139 compiler shims, image SHA256 2c2b49850b5613a70e64a6495b9cd83877fbe62507675bcd5816d0c3ccf90536
+rt107-rebuilt
+built 212 objects in 27.9s
+linked 211 objects in 29.9s total
+1ba418086130cd1de5ca32d1392eb25084e94ffd46242fb72392a4a0eb625dde  stage1/rattle-compiler.elf
+rebuilt/rattle-compiler.elf: OK
+checked 139 compiler shims, image SHA256 1ba418086130cd1de5ca32d1392eb25084e94ffd46242fb72392a4a0eb625dde
+rt107-neg
+rejected changed stack path at entry + 96 in sysinfo_request
+rejected changed stack path at entry + 872 in resume_loads
+rejected changed stack path at entry + 1608 in stack_guard
+rejected changed stack path at entry + 1644 in stack_guard
+rejected changed stack path at entry + 1680 in stack_guard
+rejected changed stack path at entry + 1684 in reject_stack
+rt108-full
+checked 139 compiler shims, image SHA256 2c2b49850b5613a70e64a6495b9cd83877fbe62507675bcd5816d0c3ccf90536
+rt108-rebuilt
+built 212 objects in 33.1s
+linked 211 objects in 35.7s total
+1ba418086130cd1de5ca32d1392eb25084e94ffd46242fb72392a4a0eb625dde  stage1/rattle-compiler.elf
+rebuilt/rattle-compiler.elf: OK
+checked 139 compiler shims, image SHA256 1ba418086130cd1de5ca32d1392eb25084e94ffd46242fb72392a4a0eb625dde
+rt108-neg
+rejected changed stack path at entry + 540 in signal_request
+rejected changed stack path at entry + 1704 in signal_request
+rejected changed stack path at entry + 1712 in signal_request

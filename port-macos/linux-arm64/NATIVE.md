@@ -564,7 +564,7 @@ The model overlays those bytes on an arbitrary machine and sets its PC.
 AnTT computes each little-endian fetch from the overlay. Only the
 stack predicates and page-size conditions remain as inputs to these
 theorems. A separate check requires the file-backed RX segment to
-extend through the instruction at entry + 1608. Changing
+extend through both stack guard destinations, up to entry + 3544. Changing
 the last byte of the runtime branch while keeping the instruction
 specification fixed must invalidate `image_4096`.
 
@@ -572,7 +572,7 @@ The [Axon replay](startup-raw-axon.log) (`rt87-imagefull`) checked
 all four image paths and 139 shims on compiler `2c2b49850`. The
 altered branch byte and all earlier negative controls were rejected.
 
-The runtime overlay spans 616 bytes starting at entry + 992. For both
+The runtime overlay spans 732 bytes starting at entry + 992. For both
 supported page sizes, `argv_4096` and `argv_16384` compose the startup
 result with six further fetches. At entry + 1016, X3 holds the initial
 stack address, X7 and X9 point eight bytes beyond it, X2 holds the
@@ -754,10 +754,38 @@ Axon rejected a changed syscall number and displacement, a shifted
 soft-limit field, inversion of each of the three conditional selects,
 and a different rounding shift. Each failed in the expected theorem.
 
+The entry proof carries the original stack pointer in X4 through the
+argument, environment and auxiliary vector scans. X5 holds the computed
+aligned stack top after the bounds calculation. The syscall adapter saves
+these values in X21 and X22 and restores them around both modeled replies.
+
+Starting at +1608, `stack_guard` follows 19 instructions. Let
+`base = (X5 - X6) mod 2^64` and `need = (base + 20512) mod 2^64`.
+X6 becomes base, X3 becomes base plus 16384 modulo 2^64 and X1
+becomes need. If need is unsigned less than or equal to the original
+stack pointer, control transfers to +1704. Otherwise `reject_stack`
+proves the branch at +1684 goes to +3544. Memory and X27/X28 survive
+the comparison. `follow_guard` composes these results with the selected
+stack size for each supported page size.
+
+When the comparison succeeds, `signal_request` follows 66 more
+instructions from +1704 to the SVC at +852. It proves Linux ARM64
+syscall number 135 (rt_sigprocmask), arguments (3, base, 0, 8) in
+X0–X3, and return address +1724 in X30. This is a probe. The theorem
+stops before SVC and does not assume any particular error response.
+
+[Workpool replays](startup-guard.log) checked both page sizes and
+139 shims on each compiler image. The first run (`rt107`) covered
+the stack comparison and rejected six changes to saves, restores,
+arithmetic and branches. The second (`rt108`) included the probe
+and rejected three changes to the request number and arguments.
+Both optimized rebuilds matched the pinned compiler digest.
+
 The model assumes readable, mapped stack and instruction memory. It
 does not establish loader placement, valid stack layout, termination
 on unterminated vectors, kernel behavior, the units or accuracy of the
-returned fields, or execution starting at +1608.
+returned fields, absence of arithmetic wraparound, or execution after
+the signal probe or at +3544.
 
 The ARM64 `_overflow` reporter replaces the inherited x86 bytes in the
 ordinary Linux runtime. `verify-overflow.py` checks its 27 AnTT declarations

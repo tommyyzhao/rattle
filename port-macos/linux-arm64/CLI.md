@@ -252,6 +252,17 @@ for Rattle and 97.95 ms for Blood. The body edit through execution took
 168.80 ms and 751.93 ms respectively. These figures describe this small
 two-module application with warm filesystem caches.
 
+[Session measurements](bench-words-session-moto.jsonl) on exclusive
+ARM64 Moto (Workpool `rt82-words-session`, same Blood and Clang versions)
+passed all 14 gates in seven rounds. The worker rebuilt the session
+compiler, checked the complete optimized image digest against the fixed
+point above, and passed the transport and 11 differential checks before
+measurement. The body edit took 1.10 ms to check with the warm session
+and 32.14 ms with a new Blood CLI process. Run mode still used the
+ordinary standalone kit. Its largest ratio was 0.466 for type rejection.
+The different hardware precludes inferring a session speedup from the
+Axon and Moto timings.
+
 ## Standalone compiler
 
 A guarded `rattle-compiler.elf` runs directly on Linux. The standalone kit

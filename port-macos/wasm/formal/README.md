@@ -622,7 +622,7 @@ the predicate proof.
 
 ## Compiler, loader, loop and host composition
 
-The offline archive includes the 251-theorem audit and its 174 controls.
+The offline archive includes the 263-theorem audit and its 180 controls.
 From its root run `python3 formal/controls.py --boundary-only --lean lean`
 with Python 3.10+ and Lean 4.37.1. Run `node --test test-mixed-trace.mjs test-register-loop.mjs test-trace-reader.mjs test-branches.mjs test-dispatch.mjs test-object.mjs test-scheduler.mjs test-layout.mjs test-registers.mjs test-memory.mjs formal/test-boundary.mjs`
 from the same directory. Packaging checks the VM bytes and inlined object reader, host, device, scheduler
@@ -638,8 +638,8 @@ The driver combines Package, Branches, Trace and Flags with
 [Memory.lean](Memory.lean) plus [VectorIO.lean](VectorIO.lean) and
 [Multiply.lean](Multiply.lean) with [VersionBlock.lean](VersionBlock.lean)
 in a temporary translation unit. It
-requires 251 named theorem dependency reports, rejects unexpected axioms
-and treats warnings as errors. The negative run requires 174 separate
+requires 263 named theorem dependency reports, rejects unexpected axioms
+and treats warnings as errors. The negative run requires 180 separate
 false-proposition diagnostics at the added declarations. Crashes,
 timeouts and parse errors fail the controls.
 
@@ -944,6 +944,40 @@ node formal/address.mjs > address.log
 python3 formal/address.py address.log --lean lean
 node --test test-memory.mjs
 ```
+
+### Repeated memory loops
+
+[MemoryLoop.lean](MemoryLoop.lean) covers a contiguous sequence of
+immediate loads and stores followed by a direct branch to the head.
+`verified` binds the guest backedge, canonical module envelope, body
+fragments, i64 entry guard, lap subtraction, retry charge, final state
+and store history for one loan. A retry leaves the faulting instruction
+for the interpreter and preserves the effects of preceding operations.
+The induction uses the latest memory at each guest fetch. `cached`
+derives preservation of the entire recorded range across a successful
+sequence of checked grants, including the final branch. In this class
+the store history follows from execution of the validated fragments.
+
+The execution model starts with the guest register bank and byte memory.
+It assumes correct context entry and spill, the supplied page count,
+private code metadata and no external writes during the invocation.
+It uses the project's fragment semantics and guard decoder. It does
+not verify V8, arbitrary mixed traces or acceptance of every possible
+return by the JavaScript checker.
+
+From the extracted archive run
+
+```sh
+node formal/memory-loop.mjs > images.log
+python3 formal/memory-loop.py images.log --lean lean
+```
+
+The three complete modules exercise unaligned data, dependent signed
+loads, writeback, memory growth and multi-chunk retries. The fixture
+compares raw V8, the cache wrapper and interpreter state. Lean checks
+each whole image, six projected returns (fuel, PC, X0–X6 and two data
+words), six altered balances, 18 valid Wasm operand mutations and three
+changed guest backedges.
 
 ### Complete immediate loads and stores
 

@@ -129,6 +129,7 @@ def boundary_model():
     parts.append((HERE / 'Prefix.lean').read_text())
     parts.append((HERE / 'Recording.lean').read_text())
     parts.append((HERE / 'Cache.lean').read_text())
+    parts.append((HERE / 'MemoryLoop.lean').read_text())
     return '\n'.join(parts)
 
 
@@ -208,7 +209,10 @@ def audit_boundary(checker):
               'Recording.accepted', 'Recording.turn',
               'TraceCache.words', 'TraceCache.bytes', 'TraceCache.current', 'TraceCache.stable',
               'TraceCache.checked', 'TraceCache.stale', 'TraceCache.dispatch', 'TraceCache.slice',
-              'TraceCache.retained', 'TraceCache.revalidate', 'TraceCache.reload', 'TraceCache.turn')
+              'TraceCache.retained', 'TraceCache.revalidate', 'TraceCache.reload', 'TraceCache.turn',
+              'MemoryLoop.layout', 'MemoryLoop.join', 'MemoryLoop.effects', 'MemoryLoop.simulate',
+              'MemoryLoop.cover', 'MemoryLoop.loan', 'MemoryLoop.cached', 'MemoryLoop.retry',
+              'MemoryLoop.charge', 'MemoryLoop.accounting', 'MemoryLoop.execution', 'MemoryLoop.verified')
 
 
 def lean(image, checker, source):

@@ -157,7 +157,11 @@ The bundled ARM64 frontend supports `bodies` and rejects the separate
 interfaces and check flags. Capture checks the compiler, interface and
 dependency versions on those two independent outputs. Object generation
 does not consume the captured file. Replay establishes byte agreement
-for this build, with no proof of general source or MIR semantics.
+for this build. Capture now checks the sequential full-crate bodies
+format, including record lengths, tags, checksums and the empty directory
+footer. Packed MIR is opaque to this check. The separate
+[body and symbol proof](formal/README.md#from-a-stored-mir-definition-to-a-linked-function)
+covers a direct binary call, with general source and MIR semantics open.
 
 ### What is reused
 

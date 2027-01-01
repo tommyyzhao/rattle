@@ -287,3 +287,66 @@ function checkDirectory(info,data,groups,declarations) {
   cursor.take(12); // front and declared already checked before opening the index
   cursor.finish();
 }
+
+// cli/rattle/src/bodies.rt emits the full crate with has_directory=false.
+// Parse StoredBodies in order. Packed MIR remains opaque, including the
+// references packet. An exported directory requires a different reader.
+export function readBodies(file) {
+  const header=stageHeader(file,'bodies');
+  const first=header.offset+12, end=file.length-24;
+  requireObject(end>=first+8,'bodies footer');
+  for(const p of [end,end+12])
+    requireObject(checkedPayload(file.subarray(p,p+12),'bodies footer').readUInt32LE()===0,
+      'bodies directory');
+  const cursor=new ObjectCursor(checkedPayload(file.subarray(first,end),'bodies'));
+  function flag() {
+    const tag=cursor.byte();
+    requireObject(tag<=1,'bodies tag');
+    return tag;
+  }
+  function defined() {
+    const start=cursor.pos, id=cursor.u64(), name=cursor.take(cursor.count());
+    const signature=flag()?cursor.string():undefined;
+    let source;
+    if(flag()) {
+      source=cursor.string();
+      flag(); flag(); flag(); // inline, insistent and cold
+      if(flag()) cursor.u32();
+      cursor.u32(); // loop depth
+      cursor.string();
+    }
+    return {id,name,signature,source,bytes:cursor.bytes.subarray(start,cursor.pos)};
+  }
+  const functions=[];
+  for(let i=cursor.count();i>0;i--) functions.push(defined());
+  for(let i=cursor.count();i>0;i--) {
+    cursor.u64();
+    cursor.take(cursor.count());
+    cursor.string();
+  }
+  cursor.take(8*cursor.count()); // roots
+  for(let i=cursor.count();i>0;i--) cursor.take(cursor.count()); // foreign names
+  for(let i=cursor.count();i>0;i--) defined(); // linked definitions
+  cursor.finish();
+  return {header,functions};
+}
+
+// Request explicit retained functions. Optimization can discard definitions
+// or synthesize new ones, so a total bijection is not a stage invariant.
+export function bindFunctions(bodies,object,names) {
+  const {functions}=readBodies(bodies);
+  const emitted=readObject(object,names).functions;
+  const keys=new Map(), ids=new Map();
+  for(const row of functions) {
+    const key=row.name.toString('hex');
+    keys.set(key,keys.has(key)?null:row);
+    ids.set(row.id,ids.has(row.id)?null:row);
+  }
+  const result=new Map();
+  for(const [name,fn] of emitted) {
+    const row=keys.get(fn.name.toString('hex'));
+    requireObject(row && row.source?.length && ids.get(fn.symbol.id)===row,'body identity '+name);
+    result.set(name,{row,fn});
+  }
+  return result;
+}

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {objectChecksum,readObject} from './object.mjs';
+import {objectChecksum,readObject,readBodies,bindFunctions} from './object.mjs';
 
 const bytes=Buffer.of, join=(...parts)=>Buffer.concat(parts);
 const u32=n=>{const b=Buffer.alloc(4); b.writeUInt32LE(n); return b;};
@@ -57,4 +57,36 @@ test('the lazy directory must agree with the sequential blocks',()=>{
     [{last:0},/bucket end/],[{pageStart:1},/page record/],
     [{changePageSum:true},/page checksum/],
   ]) assert.throws(()=>readObject(fixture(opts)),reason);
+});
+
+function bodies({id=42,label=name,tag=1,source=1,hint=0,duplicate=false,
+                 linked=false,extra=bytes(),directory=0}={}) {
+  const header=join(Buffer.from('rattle fixture bodies\n'),u64(10),seal(bytes(0,0)),seal(u32(128)));
+  const row=join(u64(id),bytes(label.length),label,bytes(tag),tag?sized(fake):bytes(),
+    bytes(source),source?join(sized(bytes(17)),bytes(hint,0,1,1),u32(11),u32(2),sized(fake)):bytes());
+  const payload=join(bytes(linked?0:duplicate?2:1),linked?bytes():row,duplicate?row:bytes(),
+    bytes(1),u64(99),bytes(1,65),sized(fake),bytes(1),u64(id),bytes(1,1,66),
+    bytes(linked?1:0),linked?row:bytes(),extra);
+  return join(header,seal(payload),seal(u32(directory)),seal(u32(directory)));
+}
+
+test('bind retained functions by definition ID and name, never by a packet substring',()=>{
+  const object=fixture();
+  for(const tag of [0,1]) {
+    const {row,fn}=bindFunctions(bodies({tag}),object,['real']).get('real');
+    assert.equal(row.id,fn.symbol.id);
+    assert.deepEqual(row.source,bytes(17));
+    assert.equal(fn.code.readUInt32LE(),123);
+  }
+  for(const options of [{id:43},{label:Buffer.from('fake')},{duplicate:true},{linked:true},{source:0}])
+    assert.throws(()=>bindFunctions(bodies(options),object,['real']),/body identity/);
+});
+
+test('read full body framing, including options, declarations and checksummed footers',()=>{
+  const good=bodies();
+  for(let i=0;i<good.length;i++) assert.throws(()=>readBodies(good.subarray(0,i)));
+  for(const options of [{tag:2},{source:2},{hint:2},{extra:bytes(1)},{directory:1}])
+    assert.throws(()=>readBodies(bodies(options)),/invalid object/);
+  good[good.length-33]^=1;
+  assert.throws(()=>readBodies(good),/bodies checksum/);
 });

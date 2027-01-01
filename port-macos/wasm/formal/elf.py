@@ -128,6 +128,38 @@ def near_example(line, records, elf):
             f'{src} {dst} = true := by decide +kernel\n')
 
 
+def mir_examples(definition, line, records, elf):
+    # near_example independently compares the linked words with the ELF.
+    near_example(line, records, elf)
+    _, payload = definition.split()
+    row = bytes.fromhex(payload)
+    _, caller, helper = records.split()
+    _, pc, target, _, reference, before, after = line.split()
+    # This emitted function has a short name and a present header.
+    if len(row) < 32 or row[8] >= 255:
+        raise ValueError('unexpected MIR record')
+    header = 9 + row[8]
+    if row[header:header+1] != b'\x01' or len(row) < header+5:
+        raise ValueError('missing MIR signature')
+    source = header + 5 + int.from_bytes(row[header+1:header+5], 'little')
+    if row[source:source+5] != struct.pack('<BI', 1, 59) or len(row) < source+64:
+        raise ValueError('unexpected MIR packet')
+    start = source+5
+    ref = int(reference)
+    if row[start+38:start+46] != ref.to_bytes(8, 'little'):
+        raise ValueError('MIR target differs from relocation')
+    args = (f'{list(bytes.fromhex(caller))} {list(bytes.fromhex(helper))} '
+            f'{int(pc)+0x400000} {int(target)+0x400000} {ref} '
+            f'{list(map(int, before.split(",")))} {list(map(int, after.split(",")))}')
+    for index in (None, 0, 9, header, source, source+1, start+38, start+55, start+58):
+        changed = bytearray(row)
+        if index is not None:
+            changed[index] ^= 1
+        yield ('set_option maxRecDepth 4096 in\n'
+               f'example : BodySymbol.productCall {list(changed)} {args} = '
+               f'{str(index is None).lower()} := by decide +kernel\n')
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('report', type=Path)
@@ -144,11 +176,13 @@ if __name__ == '__main__':
     memory, = (s for s in lines if s.startswith('memory '))
     near, = (s for s in lines if s.startswith('near '))
     records, = (s for s in lines if s.startswith('records '))
+    definition, = (s for s in lines if s.startswith('definition '))
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / 'Linked.lean'
         offsets = symbol_offsets(lines, elf)
         observed = examples(line, [int(x) for x in memory.split()[1:]], offsets, elf)
         path.write_text(boundary_model()+'\n'+observed+near_example(near, records, elf)
+                        +''.join(mir_examples(definition, near, records, elf))
                         +''.join(certificates(elf)))
         subprocess.run([args.lean, '-j1', '-DwarningAsError=true', path], check=True, timeout=90)
-    print('checked linked ELF64 directory, signed startup displacement and product call, executable symbol ranges and four call paths')
+    print('checked linked ELF64 directory, signed startup displacement and product call, executable symbol ranges and four call paths, checked MIR identity and rejected eight altered records')

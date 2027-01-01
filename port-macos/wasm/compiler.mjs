@@ -2,7 +2,7 @@
 // Mirror linux-arm64/compile-native.sh, with both steps inside Wasm.
 import {readFileSync as read} from 'node:fs';
 import {basename,dirname,relative} from 'node:path';
-import {stageHeader,readObject} from './object.mjs';
+import {readBodies,readObject} from './object.mjs';
 import {execute,packageProgram,checkedRuntime} from './host.mjs';
 
 const library = 'core,os,access,heap,global,alloc,std';
@@ -116,7 +116,7 @@ export function compile(runtime,resource,source,modules) {
 // front.rt adds versions for all and exported bodies after the two
 // interface versions. Only the interface versions occur in the object.
 export function checkVersions(bodies,object,dependencies) {
-  const a=stageHeader(bodies,'bodies'), b=readObject(object).header;
+  const a=readBodies(bodies).header, b=readObject(object).header;
   if(a.depth!==b.depth) throw Error('stage limits differ');
   if(a.compiler!==b.compiler || a.own.length!==4 || b.own.length!==2 ||
      b.own.some((v,i)=>a.own[i]!==v) || a.used.length!==b.used.length ||

@@ -15,7 +15,8 @@ import time
 HERE = Path(__file__).resolve().parent
 DEFAULTS = {"words": "bench-words.py", "invoice": "invoice_workload.py", "fanout": "fanout_workload.py"}
 
-APPS = {**DEFAULTS, "network": "network_workload.py"}
+APPS = {**DEFAULTS, "network": "network_workload.py",
+        "pipeline": "pipeline_workload.py", "nesting": "nesting_workload.py"}
 
 
 def project(root, kit, lang, mode, app, n, homes, atomic, migration, stale_caller):

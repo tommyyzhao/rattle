@@ -830,6 +830,29 @@ Rattle took 24.84 ms against 23.70 ms (1.048×). In the
 24.97 ms against 23.87 ms (1.046×). These are same-device command
 latencies for three generated projects with retained user caches.
 
+### Atomic saves in deep dependencies and nested input
+
+Run `python3 bench-projects.py "$KIT" --shared-home --atomic --workload pipeline --rounds 7 --gate`
+and repeat with `--workload nesting`. These cases change the seed in
+the first of 24 stages or the weight in the delimiter scanner. Each
+round uses a fresh project and retains the language's user cache.
+Each replacement preserves byte count and mtime. The harness checks
+the original result after rollback, an unbound name diagnostic on
+the broken edit, and the updated result after repair.
+
+The [exclusive Pixel run](bench-atomic-chain-scanner-pixel.jsonl)
+(`rt109-projects`) used bounded compiler `1ba418086` and Blood 0.0.30.
+All 24 paired medians passed the 1.10 threshold. Check mode was
+slower for Rattle on rollback and repair for both projects. The
+largest ratio was 1.042 on the chain repair.
+
+| Edit | Rattle check (ms) | Blood check (ms) | Rattle run (ms) | Blood run (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Chain rollback | 38.65 | 37.13 | 155.37 | 521.04 |
+| Chain repair | 38.66 | 37.12 | 157.82 | 526.40 |
+| Scanner rollback | 35.69 | 35.56 | 155.51 | 509.64 |
+| Scanner repair | 36.04 | 35.20 | 156.92 | 517.60 |
+
 ## Standalone compiler
 
 A guarded `rattle-compiler.elf` runs directly on Linux. The standalone kit

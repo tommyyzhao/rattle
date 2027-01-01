@@ -4,6 +4,7 @@
 from pathlib import Path
 import runpy
 import subprocess
+import tempfile
 from unittest.mock import patch
 
 driver = runpy.run_path(str(Path(__file__).with_name("verify-dbm-witness.py")))
@@ -24,6 +25,28 @@ def failed(code, summary):
 for code in (3, 2, -9, 0, 1):
     failed(code, "")
 print("limit, error, signal, inconsistent success and incomplete refusal excluded")
+
+# Failure to launch or finish must escape the mutation harness intact.
+with tempfile.TemporaryDirectory() as directory:
+    missing = Path(directory).resolve() / "missing-antt"
+    try:
+        driver["controls"](missing)
+    except FileNotFoundError as error:
+        if Path(error.filename) != missing:
+            raise
+    else:
+        raise AssertionError("missing checker credited as a refusal")
+
+timeout = subprocess.TimeoutExpired(["antt", "check"], 240)
+with patch("subprocess.run", side_effect=timeout):
+    try:
+        driver["controls"](missing)
+    except subprocess.TimeoutExpired as error:
+        if error is not timeout:
+            raise
+    else:
+        raise AssertionError("checker timeout credited as a refusal")
+print("missing checker and timeout propagated")
 
 # Simulate an indirect dependency changing without editing the user's tree.
 project = driver["LEAVES"]["PROJECT"]

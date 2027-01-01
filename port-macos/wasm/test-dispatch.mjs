@@ -144,3 +144,26 @@ test('a retry must be explained by the uncommitted base or branch register',()=>
     assert.equal(checkedTraceReturn(path,words,2n,2n,mem,base,base+8),retry,word.toString(16));
   }
 });
+
+test('scheduler declines two concatenated laps reported as one recording',()=>{
+  // Both branches are executable and the full PC matches. The recorder
+  // would have returned on the first backedge before writing slot one.
+  put([0x14000000]);
+  let calls=0;
+  const stop=Error('back in interpreter');
+  const run=(head,_sp,fuel,_hash,mode)=>{
+    if(++calls===3) throw stop;
+    assert.equal(mode,calls===1?4:5);
+    mem.writeBigUInt64LE(fuel-BigInt(calls),ctx+784);
+    if(calls===1) return 3;
+    assert.equal(head,base);
+    mem.writeUInt32LE(head,0x240000);
+    mem.writeUInt32LE(head,0x240004);
+    return 5;
+  };
+  const stats={compiled:0,entries:0,instructions:0};
+  assert.throws(()=>schedule({memory,context_size:()=>792,run},base,base+128,20n,true,stats),
+    error=>error===stop);
+  assert.equal(stats.compiled,0);
+  assert.equal(stats.entries,0);
+});

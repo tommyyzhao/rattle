@@ -91,6 +91,9 @@ def measure(root, kit, mode, rounds, compiler, workload="words", direct=False):
     if workload == "nesting":
         import nesting_workload as nesting
         render, sequence, expected_value = nesting.sources, nesting.edits, nesting.oracle
+    if workload == "pipeline":
+        import pipeline_workload as pipeline
+        render, sequence, expected_value = pipeline.sources, pipeline.edits, pipeline.oracle
     if workload == "invoice":
         import invoice_workload as invoice
         render, sequence, expected_value = invoice.sources, invoice.edits, invoice.oracle
@@ -149,7 +152,7 @@ if __name__ == "__main__":
     check = parser.add_mutually_exclusive_group()
     check.add_argument("--session-compiler", type=Path)
     check.add_argument("--direct-check", action="store_true")
-    parser.add_argument("--workload", choices=("words", "invoice", "fanout", "network", "nesting"), default="words")
+    parser.add_argument("--workload", choices=("words", "invoice", "fanout", "network", "nesting", "pipeline"), default="words")
     parser.add_argument("--rounds", type=int, default=7)
     parser.add_argument("--gate", action="store_true")
     args = parser.parse_args()

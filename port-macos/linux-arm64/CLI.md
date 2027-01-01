@@ -693,6 +693,32 @@ were checks. The [bounded kit](bench-nesting-bounded-pixel.jsonl)
 The run times include writing the edit, compiling and executing the
 program. They do not measure scanner throughput in isolation.
 
+### Editing a chain of 24 modules
+
+Run `python3 bench-words.py "$KIT" --direct-check --workload pipeline --rounds 7 --gate`.
+Each stage depends on its predecessor. Change the seed, rename its
+function, repair the caller, then edit a multiplier halfway through
+the chain. Introduce a type error, restore the last valid contents,
+undo the multiplier edit and change the input. Each edit touches one
+file. The unchanged case writes none. A reverse fold checks the final
+answer independently of the forward calls. Invalid edits require
+the expected diagnostic and exit code in both modes.
+
+The [exclusive Pixel run](bench-pipeline-bounded-pixel.jsonl)
+(`rt107-pipeline`) used the bounded compiler `1ba418086`, Blood
+0.0.30 and Clang 19.1.7. All 18 command medians passed after a warm-up
+and seven rounds with alternating language order. The highest
+Rattle/Blood ratio was 0.847 for checking the type error. Repair
+returns to a previously seen version and can reuse cached results.
+
+| Edit | Rattle check (ms) | Blood check (ms) | Rattle run (ms) | Blood run (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Seed body | 37.68 | 47.24 | 156.61 | 615.13 |
+| Middle multiplier | 38.19 | 55.19 | 155.95 | 617.76 |
+| Type error | 35.55 | 41.96 | 93.87 | 141.55 |
+| Repair | 3.49 | 20.12 | 37.69 | 73.58 |
+| Undo | 37.86 | 51.41 | 154.72 | 551.74 |
+
 ### Peak memory and deeper edit workloads
 
 Run memory measurements separately from the latency gate. On Linux,

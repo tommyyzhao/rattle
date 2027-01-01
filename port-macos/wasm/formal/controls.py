@@ -133,6 +133,13 @@ def check_boundary(checker):
         'unexpected link': 'RegisterLoop.back 0x400000 1 0x97ffffff = true',
         'oversize register loop': 'RegisterLoop.back 0x400000 512 0x17fffe00 = true',
         'unaligned register loop': 'RegisterLoop.back 0x400001 1 0x17ffffff = true',
+        'omitted high zero byte': 'LoadedCalls.check [⟨0,0,4,4,true⟩] [(0,1)] [(0,[1,0,0])] = true',
+        'changed call byte': ('LoadedCalls.check [⟨0,0,4,4,true⟩] [(0,0xd61f0200)] '
+                              '[(0,[0,2,31,215])] = true'),
+        'wrong call address': ('LoadedCalls.check [⟨0,0,8,8,true⟩] [(4,1)] '
+                               '[(0,[1,0,0,0])] = true'),
+        'skipped helper word': ('LoadedCalls.check [⟨0,0,8,8,true⟩] [(0,1),(4,2)] '
+                                '[(0,[1,0,0,0])] = true'),
         'nonexecutable fetch': 'LinkedTrace.permitted [⟨0,0,8,8,false⟩] [0] = true',
         'zero fill fetch': 'LinkedTrace.permitted [⟨0,0,4,8,true⟩] [4] = true',
         'split word fetch': 'LinkedTrace.permitted [⟨0,0,3,3,true⟩,⟨3,3,5,5,true⟩] [0] = true',

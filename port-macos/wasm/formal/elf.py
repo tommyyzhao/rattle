@@ -2,6 +2,7 @@
 """Compare the linked ELF observations in test-symbols.mjs with the Lean reader."""
 import argparse
 from hashlib import sha256
+import re
 import runpy
 from pathlib import Path
 import struct
@@ -85,6 +86,21 @@ end Observation
 """
 
 
+def certificates(elf):
+    # Only offsets come from the certificate. Lean checks the list shape,
+    # order and every decoded word against the actual Calls declarations.
+    model = Path(__file__).with_name('Calls.lean').read_text()
+    for name in ('difference', 'product', 'left', 'right'):
+        body = model.split(f'def {name} : Path := [', 1)[1].split(']', 1)[0]
+        offsets = [int(x) for x in re.findall(r'\((\d+),', body)]
+        rows = [(p, list(elf[p:p+4])) for p in offsets]
+        if not rows or any(len(data) != 4 for _, data in rows):
+            raise ValueError('missing call path bytes')
+        yield (f'set_option maxRecDepth 4096 in\n'
+               f'example : (Elf.directory Observation.raw).map (fun x => '
+               f'LoadedCalls.check x.2 Calls.{name} {rows}) = some true := by decide +kernel\n')
+
+
 def near_example(line, records, elf):
     _, caller, helper = records.split()
     caller, helper = list(bytes.fromhex(caller)), list(bytes.fromhex(helper))
@@ -132,6 +148,7 @@ if __name__ == '__main__':
         path = Path(folder) / 'Linked.lean'
         offsets = symbol_offsets(lines, elf)
         observed = examples(line, [int(x) for x in memory.split()[1:]], offsets, elf)
-        path.write_text(boundary_model()+'\n'+observed+near_example(near, records, elf))
+        path.write_text(boundary_model()+'\n'+observed+near_example(near, records, elf)
+                        +''.join(certificates(elf)))
         subprocess.run([args.lean, '-j1', '-DwarningAsError=true', path], check=True, timeout=90)
-    print('checked linked ELF64 directory, signed startup displacement and product call, executable symbol ranges')
+    print('checked linked ELF64 directory, signed startup displacement and product call, executable symbol ranges and four call paths')

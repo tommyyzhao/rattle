@@ -212,6 +212,22 @@ maximum. `Calls.loaded` reads every certified instruction from the replayed
 package under the ELF word and extent premises. `Calls.retry` accounts
 for retrying a return when its recorded caller changes.
 
+[LoadedCalls.lean](LoadedCalls.lean) checks the same four paths against
+executable ranges and four-byte instruction records. `checked` derives
+the word equality and file backing for each row from a successful
+snapshot check. `calls` uses those facts and the post-growth fetch
+theorem to prove the call result and frame properties above. It assumes
+a matching build, inspected ELF, accepted package and successful
+snapshot checks. The fallback for an absent memory byte is arbitrary.
+The proof cannot depend on its value.
+
+The saved ELF replay below reads 162 instruction occurrences across the
+four paths, including both helpers. Python associates each offset with
+the four bytes taken from the pinned ELF. Lean checks the observed
+offsets, order, widths, little-endian words and executable ranges.
+The extraction step remains trusted. This does not prove the full JIT
+translation of stack operations or indirect calls.
+
 The entry model uses a stack at 64 MiB, a zero stack limit register,
 128 MiB memory, and zeroes for unspecified registers. It projects integer
 comparisons to the predicates used by these paths. Stack cells are aligned
@@ -574,7 +590,7 @@ the predicate proof.
 
 ## Compiler, loader, loop and host composition
 
-The offline archive includes the 178-theorem audit and its 116 controls.
+The offline archive includes the 180-theorem audit and its 120 controls.
 From its root run `python3 formal/controls.py --boundary-only --lean lean`
 with Python 3.10+ and Lean 4.37.1. Run `node --test test-mixed-trace.mjs test-register-loop.mjs test-trace-reader.mjs test-branches.mjs test-dispatch.mjs test-object.mjs test-scheduler.mjs test-layout.mjs test-registers.mjs test-memory.mjs formal/test-boundary.mjs`
 from the same directory. Packaging checks the VM bytes and inlined object reader, host, device, scheduler
@@ -590,8 +606,8 @@ The driver combines Package, Branches, Trace and Flags with
 [Memory.lean](Memory.lean) plus [VectorIO.lean](VectorIO.lean) and
 [Multiply.lean](Multiply.lean) with [VersionBlock.lean](VersionBlock.lean)
 in a temporary translation unit. It
-requires 178 named theorem dependency reports, rejects unexpected axioms
-and treats warnings as errors. The negative run requires 116 separate
+requires 180 named theorem dependency reports, rejects unexpected axioms
+and treats warnings as errors. The negative run requires 120 separate
 false-proposition diagnostics at the added declarations. Crashes,
 timeouts and parse errors fail the controls.
 
@@ -933,9 +949,10 @@ branch equation. The report reader pins the baseline ELF digest and
 replays `LinkedTrace.permitted` in Lean for all 118 reported word
 locations in difference, product and larger. This checks executable
 coverage only. The complete functions include memory and call operations
-outside the mixed-trace checker. Python reads the saved ELF independently and checks the
+outside the mixed-trace checker. Python reads the saved ELF and checks the
 digest, directory, startup bytes, symbol extents and relocated call
-before Lean runs. The source-to-ELF association relies on the recorder. No claim is made about general
+before Lean runs. The source-to-ELF association relies on the recorder.
+No claim is made about general
 ELF support, execution permissions after startup, or the Rust and JS
 implementations obeying the model on all inputs.
 

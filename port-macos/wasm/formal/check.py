@@ -120,6 +120,7 @@ def boundary_model():
     parts.append((HERE / 'FlagWrite.lean').read_text())
     parts.append((HERE / 'MixedTrace.lean').read_text())
     parts.append((HERE / 'LinkedTrace.lean').read_text())
+    parts.append((HERE / 'LoadedCalls.lean').read_text())
     return '\n'.join(parts)
 
 
@@ -178,7 +179,8 @@ def audit_boundary(checker):
               'MixedTrace.replaceFuel', 'MixedTrace.simulate', 'MixedTrace.fetched',
               'MixedTrace.writeback', 'MixedTrace.accepted', 'MixedTrace.loaded',
               'MixedTrace.handoff', 'MixedTrace.accounting', 'MixedTrace.dispatch', 'MixedTrace.unique',
-              'LinkedTrace.permitted_iff', 'LinkedTrace.bytes', 'LinkedTrace.installed')
+              'LinkedTrace.permitted_iff', 'LinkedTrace.bytes', 'LinkedTrace.installed',
+              'LoadedCalls.checked', 'LoadedCalls.calls')
 
 
 def lean(image, checker, source):

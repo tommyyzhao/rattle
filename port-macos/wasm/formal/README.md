@@ -622,7 +622,7 @@ the predicate proof.
 
 ## Compiler, loader, loop and host composition
 
-The offline archive includes the 279-theorem audit and its 186 controls.
+The offline archive includes the 291-theorem audit and its 192 controls.
 From its root run `python3 formal/controls.py --boundary-only --lean lean`
 with Python 3.10+ and Lean 4.37.1. Run `node --test test-mixed-trace.mjs test-register-loop.mjs test-trace-reader.mjs test-branches.mjs test-dispatch.mjs test-object.mjs test-scheduler.mjs test-layout.mjs test-registers.mjs test-memory.mjs formal/test-boundary.mjs`
 from the same directory. Packaging checks the VM bytes and inlined object reader, host, device, scheduler
@@ -638,8 +638,8 @@ The driver combines Package, Branches, Trace and Flags with
 [Memory.lean](Memory.lean) plus [VectorIO.lean](VectorIO.lean) and
 [Multiply.lean](Multiply.lean) with [VersionBlock.lean](VersionBlock.lean)
 in a temporary translation unit. It
-requires 279 named theorem dependency reports, rejects unexpected axioms
-and treats warnings as errors. The negative run requires 186 separate
+requires 291 named theorem dependency reports, rejects unexpected axioms
+and treats warnings as errors. The negative run requires 192 separate
 false-proposition diagnostics at the added declarations. Crashes,
 timeouts and parse errors fail the controls.
 
@@ -944,6 +944,34 @@ node formal/address.mjs > address.log
 python3 formal/address.py address.log --lean lean
 node --test test-memory.mjs
 ```
+
+### Checking the return of a memory loop
+
+[LoopReturn.lean](LoopReturn.lean) proves that the modeled host return
+checker accepts a bounded invocation of a checked memory loop. Given a
+matching cache image, a valid page count and a grant of at most 1,024
+laps, `checked` derives the check from the body execution, spill and
+charged prefix. The returned i64 is nonnegative. The PC comes from the
+same byte reader used by restart. The proof distinguishes a short grant
+from a retry at the head, recovers the retry row after any completed
+laps, and connects the failed access to the spilled base register,
+addressing mode, bounds and code overlap test.
+
+This is a completeness result for the modeled predicate. It inherits
+the frame and body assumptions below. Acceptance alone does not prove
+that an arbitrary return is correct. The theorem does not cover mixed
+traces, a JavaScript implementation proof or V8 internals.
+
+```sh
+node formal/loop-return.mjs > returns.log
+python3 formal/loop-return.py returns.log --lean lean
+```
+
+Nine raw V8 returns are compared with the interpreter for the charged
+prefix. The checker replays X1, flags and PC bytes for these paths,
+including a post-indexed load that retries after three full laps.
+Both checkers reject nine excessive balances, nine altered high PC
+bytes and six substituted retry bases.
 
 ### Register entry and spill
 

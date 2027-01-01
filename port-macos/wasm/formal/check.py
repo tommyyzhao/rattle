@@ -131,6 +131,7 @@ def boundary_model():
     parts.append((HERE / 'Cache.lean').read_text())
     parts.append((HERE / 'MemoryLoop.lean').read_text())
     parts.append((HERE / 'ContextFrame.lean').read_text())
+    parts.append((HERE / 'LoopReturn.lean').read_text())
     return '\n'.join(parts)
 
 
@@ -217,7 +218,10 @@ def audit_boundary(checker):
               'ContextFrame.immediate', 'ContextFrame.address', 'ContextFrame.registers', 'ContextFrame.entered',
               'ContextFrame.prologue', 'ContextFrame.epilogue', 'ContextFrame.framing', 'ContextFrame.locals',
               'ContextFrame.untouched', 'ContextFrame.separate', 'ContextFrame.outside', 'ContextFrame.saved',
-              'ContextFrame.reload', 'ContextFrame.preserved', 'ContextFrame.privateBytes', 'ContextFrame.complete')
+              'ContextFrame.reload', 'ContextFrame.preserved', 'ContextFrame.privateBytes', 'ContextFrame.complete',
+              'LoopReturn.stopped', 'LoopReturn.residue', 'LoopReturn.order', 'LoopReturn.member',
+              'LoopReturn.plain', 'LoopReturn.agree', 'LoopReturn.displacement', 'LoopReturn.reason',
+              'LoopReturn.recorded', 'LoopReturn.acceptedExit', 'LoopReturn.signed', 'LoopReturn.checked')
 
 
 def lean(image, checker, source):

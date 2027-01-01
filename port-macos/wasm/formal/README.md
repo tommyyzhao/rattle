@@ -473,6 +473,38 @@ the supplied path and its words, the Wasm invocation and the JS
 implementation of the checker. A stale recording bypasses the Wasm
 call and consumes no fuel.
 
+[Cache.lean](Cache.lean) models the private recorded words and the
+wrapper that calls Wasm. For byte-valued memory the word comparison
+succeeds exactly when every byte at every recorded site agrees. A
+mismatch returns the entire original state and budget. Unrecorded gaps
+can change. `TraceCache.reload` transports validation of consecutive
+immediate memory operations to the current memory and page count.
+
+`chunks` lends at most 1,024 laps per invocation, checks the returned
+context, and continues only on zero remainder at the recorded head.
+`checked` derives the trace history from a successful wrapper return.
+`turn` connects either a hit or a stale return to scheduler accounting.
+`retained` requires every loan on matching code to write only through
+the modeled guarded stores. It proves the code still matches at the
+end. The model assumes no external writes during a call and treats the
+Wasm invocation itself as a parameter. It does not prove arbitrary JIT
+instructions or the JavaScript implementation of the wrapper.
+
+Run from the extracted archive.
+
+```sh
+node formal/cache.mjs > cache.log
+python3 formal/cache.py cache.log --lean lean
+```
+
+The fixture flips each bit of four noncontiguous instructions before
+and after growth. It also checks gap edits, a store retry that becomes
+valid after growth, and grants up to the unsigned 64-bit maximum.
+Lean checks the wrapper against raw grant, remainder, PC and counter
+observations for a countdown path. It checks both the final balance
+and the number of calls, then rejects altered grants and PCs. The
+interpreter comparison covers the suspended register state separately.
+
 [ContextExit.lean](ContextExit.lean) adds the returned registers and flags.
 The wrapper checks the last charged conditional on both outcomes,
 including a complete turn that stops for insufficient fuel. It checks
@@ -590,7 +622,7 @@ the predicate proof.
 
 ## Compiler, loader, loop and host composition
 
-The offline archive includes the 239-theorem audit and its 168 controls.
+The offline archive includes the 251-theorem audit and its 174 controls.
 From its root run `python3 formal/controls.py --boundary-only --lean lean`
 with Python 3.10+ and Lean 4.37.1. Run `node --test test-mixed-trace.mjs test-register-loop.mjs test-trace-reader.mjs test-branches.mjs test-dispatch.mjs test-object.mjs test-scheduler.mjs test-layout.mjs test-registers.mjs test-memory.mjs formal/test-boundary.mjs`
 from the same directory. Packaging checks the VM bytes and inlined object reader, host, device, scheduler
@@ -606,8 +638,8 @@ The driver combines Package, Branches, Trace and Flags with
 [Memory.lean](Memory.lean) plus [VectorIO.lean](VectorIO.lean) and
 [Multiply.lean](Multiply.lean) with [VersionBlock.lean](VersionBlock.lean)
 in a temporary translation unit. It
-requires 239 named theorem dependency reports, rejects unexpected axioms
-and treats warnings as errors. The negative run requires 168 separate
+requires 251 named theorem dependency reports, rejects unexpected axioms
+and treats warnings as errors. The negative run requires 174 separate
 false-proposition diagnostics at the added declarations. Crashes,
 timeouts and parse errors fail the controls.
 

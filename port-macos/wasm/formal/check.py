@@ -128,6 +128,7 @@ def boundary_model():
     parts.append((HERE / 'Restart.lean').read_text())
     parts.append((HERE / 'Prefix.lean').read_text())
     parts.append((HERE / 'Recording.lean').read_text())
+    parts.append((HERE / 'Cache.lean').read_text())
     return '\n'.join(parts)
 
 
@@ -204,7 +205,10 @@ def audit_boundary(checker):
               'Restart.session', 'PrefixGuard.noInput', 'PrefixGuard.noClock', 'PrefixGuard.readOnly',
               'PrefixGuard.disabled', 'PrefixGuard.scan', 'PrefixGuard.first', 'PrefixGuard.independent', 'PrefixGuard.lookup',
               'Recording.exactRun', 'Recording.handoff', 'Recording.closed', 'Recording.dispatch',
-              'Recording.accepted', 'Recording.turn')
+              'Recording.accepted', 'Recording.turn',
+              'TraceCache.words', 'TraceCache.bytes', 'TraceCache.current', 'TraceCache.stable',
+              'TraceCache.checked', 'TraceCache.stale', 'TraceCache.dispatch', 'TraceCache.slice',
+              'TraceCache.retained', 'TraceCache.revalidate', 'TraceCache.reload', 'TraceCache.turn')
 
 
 def lean(image, checker, source):

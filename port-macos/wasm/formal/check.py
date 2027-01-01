@@ -135,6 +135,7 @@ def boundary_model():
     parts.append((HERE / 'LoopChunks.lean').read_text())
     parts.append((HERE / 'BodySymbol.lean').read_text())
     parts.append((HERE / 'BodyFile.lean').read_text())
+    parts.append((HERE / 'ObjectIndex.lean').read_text())
     return '\n'.join(parts)
 
 
@@ -234,7 +235,10 @@ def audit_boundary(checker):
               'BodySymbol.targetUnique', 'BodySymbol.linked', 'BodySymbol.product',
               'BodyFile.summaryBytes', 'BodyFile.sourceBytes', 'BodyFile.rowBytes', 'BodyFile.coverage',
               'BodyFile.directory', 'BodyFile.framed', 'BodyFile.isolated', 'BodyFile.selected',
-              'BodyFile.envelope', 'BodyFile.located', 'BodyFile.product')
+              'BodyFile.envelope', 'BodyFile.located', 'BodyFile.product',
+              'ObjectIndex.span', 'ObjectIndex.regionsExact', 'ObjectIndex.columns', 'ObjectIndex.partition',
+              'ObjectIndex.suffix', 'ObjectIndex.complete', 'ObjectIndex.member', 'ObjectIndex.inside',
+              'ObjectIndex.located', 'ObjectIndex.product')
 
 
 def lean(image, checker, source):

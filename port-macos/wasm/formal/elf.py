@@ -3,6 +3,7 @@
 import argparse
 import base64
 from hashlib import sha256
+import os
 import re
 import runpy
 from pathlib import Path
@@ -202,9 +203,26 @@ end BodyObservation
 """
 
 
+def object_example(lines, data):
+    if len(data) > 32768:
+        raise ValueError('oversized wordmath object')
+    if [s for s in lines if s.startswith('wordmath-object ')] != ['wordmath-object '+sha256(data).hexdigest()]:
+        raise ValueError('object does not match report')
+    chunks = ',\n'.join(str(list(data[i:i+64])) for i in range(0, len(data), 64))
+    return f"""
+namespace BodyObservation
+set_option maxRecDepth 65536
+set_option maxHeartbeats 3000000
+def obj : List Nat := [{chunks}].flatten
+example : ObjectIndex.select compiler obj ObjectIndex.label = some caller := by decide +kernel
+end BodyObservation
+"""
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('report', type=Path)
+    parser.add_argument('--object', type=Path)
     parser.add_argument('--elf', required=True, type=Path)
     parser.add_argument('--lean', default='lean')
     args = parser.parse_args()
@@ -220,6 +238,13 @@ if __name__ == '__main__':
     records, = (s for s in lines if s.startswith('records '))
     full, = (s for s in lines if s.startswith('bodies '))
     definition, = (s for s in lines if s.startswith('definition '))
+    extra = ''
+    if args.object:
+        if args.object.stat().st_size > 32768:
+            raise ValueError('oversized wordmath object')
+        extra = object_example(lines, args.object.read_bytes())
+    elif any(s.startswith('wordmath-object ') for s in lines):
+        raise ValueError('object required by report')
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / 'Linked.lean'
         offsets = symbol_offsets(lines, elf)
@@ -228,5 +253,14 @@ if __name__ == '__main__':
                         +''.join(mir_examples(definition, near, records, elf))
                         +''.join(file_examples(full, definition, near, records))
                         +''.join(certificates(elf)))
-        subprocess.run([args.lean, '-j1', '-s65536', '-DwarningAsError=true', path], check=True, timeout=90)
+        output = ['--root='+folder, '-o', path.with_suffix('.olean')] if extra else []
+        subprocess.run([args.lean, '-j1', '-s65536', '-DwarningAsError=true', *output, path],
+                       check=True, timeout=90)
+        if extra:
+            # Use a separate Lean process to bound the peak memory of kernel reduction.
+            path = Path(folder) / 'Application.lean'
+            path.write_text('import Linked\n'+extra)
+            subprocess.run([args.lean, '-j1', '-s131072', '-DwarningAsError=true', path],
+                           env=dict(os.environ, LEAN_PATH=folder), check=True, timeout=150)
+            print('checked application object, block checksums and selected function bytes')
     print('checked linked ELF64 directory, signed startup displacement and product call, executable symbol ranges and four call paths, checked MIR identity and rejected eight altered records, resolved full bodies file and tested seven layouts')

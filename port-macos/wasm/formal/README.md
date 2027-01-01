@@ -622,7 +622,7 @@ the predicate proof.
 
 ## Compiler, loader, loop and host composition
 
-The offline archive includes the 326-theorem audit and its 210 controls.
+The offline archive includes the 336-theorem audit and its 218 controls.
 From its root run `python3 formal/controls.py --boundary-only --lean lean`
 with Python 3.10+ and Lean 4.37.1. Run `node --test test-mixed-trace.mjs test-register-loop.mjs test-trace-reader.mjs test-branches.mjs test-dispatch.mjs test-object.mjs test-scheduler.mjs test-layout.mjs test-registers.mjs test-memory.mjs formal/test-boundary.mjs`
 from the same directory. Packaging checks the VM bytes and inlined compiler driver, object reader, host, device, scheduler
@@ -1281,8 +1281,8 @@ output, including its non-load records.
 
 ```sh
 dir=$(mktemp -d)
-RATTLE_DIST=. node formal/test-symbols.mjs --elf-out "$dir/guest.elf" > "$dir/symbols.log"
-python3 formal/elf.py "$dir/symbols.log" --elf "$dir/guest.elf"
+RATTLE_DIST=. node formal/test-symbols.mjs --elf-out "$dir/guest.elf" --object-out "$dir/app.object" > "$dir/symbols.log"
+python3 formal/elf.py "$dir/symbols.log" --elf "$dir/guest.elf" --object "$dir/app.object"
 ```
 
 The recorder compares initialized memory with the ELF before entering
@@ -1388,7 +1388,7 @@ The wordmath fixture matches four retained functions by both name and
 ID and rejects a changed ID with a recomputed checksum. The ELF command
 below checks the original product record and eight mutations covering the
 ID, name, signature and source tags, packet length, target, argument and
-return. The library object, object-side boundaries, checksums, helper contract and
+return. The library object, helper boundary, body checksums, helper contract and
 transcription of the packed format remain trusted inputs. No general
 MIR interpreter, optimization proof or derivation from source is implied.
 
@@ -1448,7 +1448,23 @@ that cell. Fuel and the incoming Wasm operand stack are unchanged across
 this fragment. This assumes the fixed path and a spill of the entry
 registers. The surrounding JIT dispatch and fuel charge remain separate.
 
-The JavaScript traversal still supplies object record boundaries, directory
-and checksum implementation. The proof assumes that the ELF reader has
+[ObjectIndex.lean](ObjectIndex.lean) reads the complete application object.
+It counts back from the listing footer and index length, skips imports,
+pairs sizes with checksums and checks the version, depth, index and block
+checksums using a four-lane model. The proof reconstructs the sequence
+of blocks and each group's definitions. The reader skips initialized
+runs, pointers and variable-width relocations by their encoded sizes.
+It selects exactly one function of the requested name. The resulting
+slice is bounded by the original file. The wordmath check uses the same
+compiler identifier and caller bytes as the bodies proof. The optional
+`--object-out` report requires the corresponding `--object` file.
+Without those flags the ELF command checks the supplied caller alone.
+
+`ObjectIndex.product` derives both application slices under replay.
+The JavaScript reader still checks the listing directory, import copies,
+footer checksums and group declaration consistency. The formal reader
+does not validate those properties or derive the library helper slice.
+The mapping of checksums to the compiler implementation remains an
+assumption. The proof assumes that the ELF reader has
 located the right symbols. Stack-probe linkage, scratch-register liveness
 and return-stack safety for arbitrary calls remain open.

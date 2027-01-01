@@ -239,7 +239,12 @@ for(const [name,expected] of Object.entries(reference)) {
   console.log('linked JIT',name,traces.size,pairs.length);
 }
 if(process.argv.length>2) {
-  assert.equal(process.argv.length,4);
+  assert.ok(process.argv.length===4 || process.argv.length===6);
   assert.equal(process.argv[2],'--elf-out');
+  if(process.argv.length===6) {
+    assert.equal(process.argv[4],'--object-out');
+    writeFileSync(process.argv[5],object,{flag:'wx'});
+    console.log('wordmath-object',createHash('sha256').update(object).digest('hex'));
+  }
   writeFileSync(process.argv[3],elf,{flag:'wx'});
 }

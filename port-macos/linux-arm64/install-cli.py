@@ -68,10 +68,10 @@ def install(stage, library, output, optimize=False, llvm=False, standalone=False
             (kit / f"{name}.rto").symlink_to(f"{name}.object")
             shutil.copy(library / f"mir/{name}.rtb", kit / "mir")
             (kit / f"{name}.rtb").symlink_to(f"mir/{name}.rtb")
-        for name in ("compile-native.sh", "prepare-library.sh", "object-cache.py",
+        for name in ("compile-native.sh", "dev.sh", "prepare-library.sh", "object-cache.py",
                      "test-cli.py", "witness.rt", "wordmath.rt", "chains.rt", "CLI.md", "NATIVE.md"):
             shutil.copy(HERE / name, kit)
-        for name in ("compile-native.sh", "prepare-library.sh"):
+        for name in ("compile-native.sh", "dev.sh", "prepare-library.sh"):
             (kit / name).chmod(0o755)
         root = PORT.parent
         for name in ("LICENSE", "NOTICE", "rattle/NOTICE", "antt/NOTICE.md", "antt/LICENSE"):

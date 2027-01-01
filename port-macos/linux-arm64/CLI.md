@@ -35,6 +35,61 @@ more than one Rattle worker, arbitrary hosted images and the upstream
 machine verdict. For hosted kits the ABI test deliberately creates a mismatched copy of
 the installed image and expects the host to reject it.
 
+## Fast edit loop on Linux ARM64
+
+Use an installed standalone CLI kit. For an older 211-crate kit copy
+`dev.sh` beside `front` and mark the script executable. From the app's
+directory, with `KIT` set to an absolute path:
+
+```bash
+export RATTLE_DEV_CACHE="$(mktemp -d)"
+"$KIT/dev.sh" check main.rt
+"$KIT/dev.sh" run main.rt arg1 arg2
+```
+
+`check` type-checks bodies through MIR. `run` builds a baseline executable
+and passes through arguments, standard streams and exit status. Both are
+developer feedback only. Neither verifies proofs. Keep release and proof
+checks separate. Use a simple crate filename such as `main.rt`.
+
+The optional cache must be a dedicated private directory on an executable
+local filesystem, used only with trusted inputs and an immutable installation.
+It contains source text and native code. Do not share it between users or
+accept a downloaded cache. Unset the variable to bypass reuse. Remove the
+directory after the session. Keep inputs stable during a command. In
+particular, do not switch symlinks or replace a kit during a build.
+
+Only silent successful checks are remembered. The key uses exact source
+bytes and file metadata including inode and change time. The run path
+checks source and executable hashes, tracks the installed compiler and
+library files by metadata, and uses a lock when replacing the executable.
+A hit still runs the binary. There is one entry per mode. Sources containing
+`mod`, `include`, `env!`, `path` or `macro` bypass reuse conservatively,
+even inside comments. An edited source goes back through the compiler.
+
+From this repository directory, with Blood and Clang on PATH, run:
+
+```bash
+python3 test-dev.py "$KIT"
+python3 bench-edits.py "$KIT" --sizes 1 100 500 --rounds 7 --gate
+```
+
+The benchmark uses a fresh project for each size and mode. After one warmup
+cycle it alternates language order each round. Each cycle edits the first
+helper, repeats without writing, introduces a type error and repairs it.
+Every helper contributes to the printed result. Timing includes file writes
+when applicable, process startup and, for run, execution. The gate requires
+each median to be at most 1.10 times Blood's median. It excludes setup,
+model inference, test discovery, proofs and clean toolchain builds.
+
+[Axon timings](bench-edits-axon.json) record one exclusive ARM64 run
+against Blood 0.0.30 with Clang 19.1.7 and the 211-crate Rattle kit
+from 783f76b06. All 24 medians passed on these generated single-file
+programs. For 500 helpers, an edit through execution took 237 ms for
+Rattle and 828 ms for Blood. This is a developer-mode comparison. It
+does not measure optimized program throughput, multi-crate invalidation,
+agent reasoning time or Blood rebuilt from a newer checkout.
+
 ## Standalone compiler
 
 A guarded `rattle-compiler.elf` runs directly on Linux. The standalone kit

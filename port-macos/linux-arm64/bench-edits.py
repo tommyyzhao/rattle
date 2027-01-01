@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Alternate matched Blood and Rattle edits. Times include file write and CLI startup."""
+import argparse
+import json
+import os
+from pathlib import Path
+from statistics import median
+import subprocess
+import tempfile
+import time
+
+
+def source(lang, count, change):
+    blood = lang == "blood"
+    lines = ["namespace sample\n"] if blood else []
+    for i in range(count):
+        value = change if i == 0 else "1"
+        expr = "false" if value is None else f"x + {value}"
+        lines.append(f"fn step{i}(x: u64) -> u64 {{ {expr} }}")
+    if blood:
+        lines.append("pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {")
+        lines.append("let v0: u64 = 0")
+    else:
+        lines.extend(["#[unconfined]", "fn main() {", "let v0: u64 = 0;"])
+    for i in range(count):
+        lines.append(f"let v{i+1} = step{i}(v{i})" + ("" if blood else ";"))
+    lines.append(f'std.sys.Stdio.write_out("$v{count}\\n")?' if blood else f'println!("{{}}", v{count});')
+    return "\n".join(lines) + "\n}\n"
+
+
+def measure(root, dev, mode, count, rounds):
+    sample = root / "sample"
+    subprocess.run(["blood", "new", "sample"], cwd=root, capture_output=True, check=True)
+    commands = {"blood": (sample / "main.blood", ["blood", mode]),
+                "rattle": (root / "main.rt", [dev, mode, "main.rt"])}
+    cache = root / "cache"
+    cache.mkdir(mode=0o700)
+    env = dict(os.environ, RATTLE_DEV_CACHE=str(cache))
+    samples = {}
+    for n in range(rounds + 1):
+        for case, change in [("edit", 11 + n * 2), ("unchanged", 11 + n * 2),
+                             ("reject", None), ("repair", 12 + n * 2)]:
+            for lang in list(commands)[::1 if n % 2 else -1]:
+                path, command = commands[lang]
+                code = source(lang, count, change)
+                start = time.perf_counter_ns()
+                if case != "unchanged":
+                    path.write_text(code)
+                proc = subprocess.run(command, cwd=path.parent, env=env, capture_output=True, timeout=90)
+                ms = (time.perf_counter_ns() - start) / 1e6
+                if change is None:
+                    valid = proc.returncode == 1 and b"u64" in proc.stdout + proc.stderr
+                else:
+                    valid = proc.returncode == 0
+                    if mode == "run":
+                        valid &= proc.stdout == f"{count - 1 + change}\n".encode()
+                if not valid:
+                    raise ValueError((lang, mode, case, proc.returncode, proc.stdout[-500:], proc.stderr[-900:]))
+                if n:
+                    samples.setdefault(case, {}).setdefault(lang, []).append(ms)
+    passed = True
+    for case, pair in samples.items():
+        ratio = median(pair["rattle"]) / median(pair["blood"])
+        passed &= ratio <= 1.10
+        print(json.dumps(dict(mode=mode, functions=count, case=case, ms=pair,
+                              ratio=ratio, within_10_percent=ratio <= 1.1)), flush=True)
+    return passed
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("kit", type=Path)
+    parser.add_argument("--rounds", type=int, default=7)
+    parser.add_argument("--sizes", nargs="+", type=int, default=[1, 100])
+    parser.add_argument("--gate", action="store_true", help="fail if any median exceeds 1.10 times Blood")
+    args = parser.parse_args()
+    if min(args.rounds, *args.sizes) < 1:
+        parser.error("positive sizes and rounds required")
+    passed = True
+    for size in args.sizes:
+        for mode in ("check", "run"):
+            with tempfile.TemporaryDirectory() as directory:
+                passed &= measure(Path(directory), args.kit.resolve() / "dev.sh", mode, size, args.rounds)
+    if args.gate and not passed:
+        raise SystemExit("edit latency target missed; see per-case ratios")

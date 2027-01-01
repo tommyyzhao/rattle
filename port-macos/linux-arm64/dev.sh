@@ -23,10 +23,16 @@ common=(--target aarch64-linux --library-crates core,os,access,heap,global,alloc
 # A private cache may reuse only silent successful checks. Compare the
 # entire source, including trailing newlines. Reject NULs from the cache.
 cache=${RATTLE_DEV_CACHE:-}
+# Hosted front loads its sibling ELF. An upgrade can replace just that
+# image while preserving the launcher. LLVM kits have no sibling image.
+compiler=("$kit/front")
+if [[ -f $kit/rattle-compiler.elf && ! $kit/front -ef $kit/rattle-compiler.elf ]]; then
+    compiler+=("$kit/rattle-compiler.elf")
+fi
 if [[ $mode == check && -n $cache && -d $cache && -f $src && -x $kit/front ]]; then
     export LC_ALL=C
     if ! IFS= read -r -d '' body <"$src" && [[ ! $body =~ mod|include|env!|path|macro ]]; then
-        stamp=$(stat -Lc '%d:%i:%s:%z:%y' -- "$kit/front" "$kit/core.rti" "$kit/std.rti" "$0" "$src")
+        stamp=$(stat -Lc '%d:%i:%s:%z:%y' -- "${compiler[@]}" "$kit/core.rti" "$kit/std.rti" "$0" "$src")
         key="$stamp:${#name}:$name:$body"
         if [[ -f $cache/check ]] && ! IFS= read -r -d '' saved <"$cache/check" && [[ $saved == "$key" ]]; then
             exit 0
@@ -50,7 +56,7 @@ fi
 # Serialize replacement, pin the selected inode before unlocking, and
 # always execute the program again. Never cache stdout or a test result.
 run_key() {
-    stat -Lc '%d:%i:%s:%z:%y' -- "$kit/front" "$kit"/{core,os,access,heap,global,alloc,std}.{rti,rtc,rto,rtb} "$0" "$src" &&
+    stat -Lc '%d:%i:%s:%z:%y' -- "${compiler[@]}" "$kit"/{core,os,access,heap,global,alloc,std}.{rti,rtc,rto,rtb} "$0" "$src" &&
         sha256sum -- "$src"
 }
 run_cache=

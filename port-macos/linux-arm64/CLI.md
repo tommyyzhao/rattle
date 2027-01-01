@@ -60,7 +60,8 @@ directory after the session. Keep inputs stable during a command. In
 particular, do not switch symlinks or replace a kit during a build.
 
 Only silent successful checks are remembered. The key uses exact source
-bytes and file metadata including inode and change time. The run path
+bytes and file metadata including inode and change time. Both modes track
+the launcher and any separate hosted compiler image. The run path
 checks source and executable hashes, tracks the installed compiler and
 library files by metadata, and uses a lock when replacing the executable.
 A hit still runs the binary. There is one entry per mode. Sources containing

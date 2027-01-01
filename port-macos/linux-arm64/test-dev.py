@@ -54,7 +54,22 @@ def test(kit, root):
     kit.mkdir()
     for path in original.iterdir():
         (kit / path.name).symlink_to(path)
+    # A hosted kit can change its compiler without replacing front.
+    # Keep the launcher stable even on standalone and LLVM test kits.
+    image = kit / "rattle-compiler.elf"
+    if not image.exists():
+        image.write_bytes(b"initial")
+    invoke()
     invoke("run")
+    old_check, old_app = record.stat(), app.stat()
+    replacement = kit / "replacement"
+    shutil.copy(image, replacement)
+    replacement.replace(image)
+    invoke()
+    if os.path.samestat(old_check, record.stat()):
+        raise ValueError("compiler image replacement reused a successful check")
+    if invoke("run") != b"54321\n" or os.path.samestat(old_app, app.stat()):
+        raise ValueError("compiler image replacement reused a stale executable")
     library = kit / "core.rti"
     previous = app.stat()
     library.unlink()
@@ -70,7 +85,7 @@ def test(kit, root):
     helper.write_text("pub fn value() -> u64 { false }\n")
     invoke(ok=False)
     invoke("run", ok=False)
-    print("executable reuse, damage, library replacement, warm check, restored timestamp, invalid run, corrupt record, repair and module edit passed")
+    print("executable reuse, damage, compiler image and library replacement, warm check, restored timestamp, invalid run, corrupt record, repair and module edit passed")
 
 
 if __name__ == "__main__":

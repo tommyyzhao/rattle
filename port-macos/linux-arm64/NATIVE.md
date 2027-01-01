@@ -564,7 +564,7 @@ The model overlays those bytes on an arbitrary machine and sets its PC.
 AnTT computes each little-endian fetch from the overlay. Only the
 stack predicates and page-size conditions remain as inputs to these
 theorems. A separate check requires the file-backed RX segment to
-extend through the instruction at entry + 1520. Changing
+extend through the instruction at entry + 1608. Changing
 the last byte of the runtime branch while keeping the instruction
 specification fixed must invalidate `image_4096`.
 
@@ -572,7 +572,7 @@ The [Axon replay](startup-raw-axon.log) (`rt87-imagefull`) checked
 all four image paths and 139 shims on compiler `2c2b49850`. The
 altered branch byte and all earlier negative controls were rejected.
 
-The runtime overlay spans 528 bytes starting at entry + 992. For both
+The runtime overlay spans 616 bytes starting at entry + 992. For both
 supported page sizes, `argv_4096` and `argv_16384` compose the startup
 result with six further fetches. At entry + 1016, X3 holds the initial
 stack address, X7 and X9 point eight bytes beyond it, X2 holds the
@@ -729,10 +729,35 @@ and no memory outside the modeled kernel reply has changed since SVC.
 rebuild `1ba418086`). Moto also rejected a redirected return, shifted
 offsets for each field, and inversion of each conditional select.
 
+Both page-size proofs continue to the second Linux call. From +1520,
+`rlimit_request` follows the linked displacement, BLR and adapter for
+request 97. At the SVC at +852, X8 is 163 (getrlimit), X0 is 3
+(stack), X1 is the address of `_settings`, and X30 points to +1552.
+The instructions leave memory unchanged. The second modeled reply
+advances PC by four, assigns an arbitrary status to X0 and permits
+arbitrary output in the first 16 bytes of `_settings`. The rest of
+the first response is preserved.
+
+`resume_limit` follows the return to +1552 and loads the first
+little-endian word of that output. `stack_choice` uses 8 MiB when
+the 64-bit status has its sign bit set, and the loaded word otherwise.
+At +1608 X12 is the smaller of this soft limit and the prior memory
+target. X6 is X12 rounded down to a multiple of 16,384. The second
+conditional select reuses the comparison flags. X14 holds 8 MiB
+when the soft limit exceeds the target and the soft limit otherwise.
+X27 remains zero and X28 still points to +80. The proof permits
+zero and unbounded limits and does not assume a successful call.
+
+[Workpool replays](startup-rlimit.log) checked both startup paths and
+139 shims on Moto for the standalone and optimized compiler images.
+Axon rejected a changed syscall number and displacement, a shifted
+soft-limit field, inversion of each of the three conditional selects,
+and a different rounding shift. Each failed in the expected theorem.
+
 The model assumes readable, mapped stack and instruction memory. It
 does not establish loader placement, valid stack layout, termination
 on unterminated vectors, kernel behavior, the units or accuracy of the
-returned fields, or execution starting at +1520.
+returned fields, or execution starting at +1608.
 
 The ARM64 `_overflow` reporter replaces the inherited x86 bytes in the
 ordinary Linux runtime. `verify-overflow.py` checks its 27 AnTT declarations

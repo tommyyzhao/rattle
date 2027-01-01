@@ -434,6 +434,22 @@ compiler was much slower than the optimized kit, taking about 631 ms
 to check the one-function edit. It is unsuitable for latency comparisons
 against the optimized baseline.
 
+The [Axon experiment](bench-discard-axon.jsonl) (`rt91-optimized`)
+rebuilt one generation using `--optimize-everything -j 2` from the
+`2c2b49850` standalone compiler. The staged compiler SHA-256 was
+`f8159e9d95fa7b372d9c879e11a6e04604597f36a199634b2663ba19c9044ac0`.
+It passed the expanded 35 comparisons including discarded output,
+plus the direct-driver and cache tests.
+
+The first 94 rows repeat the seven-round direct sweep. All 46 application
+cases and 47 of the 48 generated cases passed. The one-function
+module edit took 56.58 ms versus 49.21 ms with Blood (1.150×), so the
+gate failed. The last eight rows repeat that module with `--rounds 21`.
+All eight passed, including edit at 54.58 ms versus 51.78 ms (1.054×).
+Keep both results. The repeat does not replace the original miss.
+This experiment has no matched Axon run with the unmodified compiler,
+so it cannot establish the effect of skipping serialization alone.
+
 ## Standalone compiler
 
 A guarded `rattle-compiler.elf` runs directly on Linux. The standalone kit

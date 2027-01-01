@@ -133,6 +133,12 @@ def check_boundary(checker):
         'unexpected link': 'RegisterLoop.back 0x400000 1 0x97ffffff = true',
         'oversize register loop': 'RegisterLoop.back 0x400000 512 0x17fffe00 = true',
         'unaligned register loop': 'RegisterLoop.back 0x400001 1 0x17ffffff = true',
+        'checkpoint on write': 'Restart.eligible 1 = true',
+        'runtime page overwritten': 'Restart.restored [] (fun _ => 19) 0x1fffff = 0',
+        'wrong context byte': 'Restart.byte [123] 0x200000 = 17',
+        'renewed budget': '(Restart.enter ⟨fun _ => 5,fun _ => 0,fun _ => 0,0,4194704,11⟩ 27).fuel = 27',
+        'live x31': '(Restart.enter ⟨fun _ => 5,fun _ => 0,fun _ => 0,0,4194704,11⟩ 27).x 31 = 5',
+        'stale link': '(Restart.advance ⟨fun _ => 5,fun _ => 0,fun _ => 0,0,4194704,11⟩ 0).x 30 = 5',
         'missing argv terminator': '(Arguments.scan 1 8 0 (Arguments.word 42)).isSome = true',
         'truncated argv sentinel': '(Arguments.scan 1 8 0 [0,0,0,0,0,0,0]).isSome = true',
         'minimum argument pointer': ('Arguments.scan 3 8 0 (Arguments.word 72 ++ Arguments.word 96 ++ '

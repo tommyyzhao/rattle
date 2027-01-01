@@ -590,7 +590,7 @@ the predicate proof.
 
 ## Compiler, loader, loop and host composition
 
-The offline archive includes the 215-theorem audit and its 150 controls.
+The offline archive includes the 225-theorem audit and its 156 controls.
 From its root run `python3 formal/controls.py --boundary-only --lean lean`
 with Python 3.10+ and Lean 4.37.1. Run `node --test test-mixed-trace.mjs test-register-loop.mjs test-trace-reader.mjs test-branches.mjs test-dispatch.mjs test-object.mjs test-scheduler.mjs test-layout.mjs test-registers.mjs test-memory.mjs formal/test-boundary.mjs`
 from the same directory. Packaging checks the VM bytes and inlined object reader, host, device, scheduler
@@ -606,8 +606,8 @@ The driver combines Package, Branches, Trace and Flags with
 [Memory.lean](Memory.lean) plus [VectorIO.lean](VectorIO.lean) and
 [Multiply.lean](Multiply.lean) with [VersionBlock.lean](VersionBlock.lean)
 in a temporary translation unit. It
-requires 215 named theorem dependency reports, rejects unexpected axioms
-and treats warnings as errors. The negative run requires 150 separate
+requires 225 named theorem dependency reports, rejects unexpected axioms
+and treats warnings as errors. The negative run requires 156 separate
 false-proposition diagnostics at the added declarations. Crashes,
 timeouts and parse errors fail the controls.
 
@@ -690,6 +690,45 @@ with RATTLE_DIST pointing at the CLI directory for a concrete check.
 
 The result preserves the cold compiler's behavior,
 including any compiler errors.
+
+### The pending lookup
+
+[Restart.lean](Restart.lean) models the compiler's single-threaded mode 1
+checkpoint and mode 2 entry. The first 2 MiB come from the new instance.
+Above that boundary, absolute reads of the saved pages agree with the
+original bytes, including the entire register context and the instruction
+at the saved PC. Entry clears X31 and clamps fuel. The pending lookup
+consumes one instruction, writes the return value to X0, and sets X30 and
+PC to the following instruction. The original descriptor counter and
+allocation cursor accompany the six arguments to the current host.
+
+`Restart.session` composes that step with the prefix traversal and exact
+cache. It assumes a clean checkpoint for each requested input, a fixed
+library and argument convention, zero-filled fresh guest pages, sufficient
+fuel and a deterministic host and continuation. In particular, it does
+not prove source independence of arbitrary compiler prefixes, host
+filesystem semantics, preservation of live descriptors, or that every
+instruction of vm.rs implements the model. The theorem compares results
+to the cold compiler, which can itself produce incorrect code.
+
+Run from the extracted offline archive with Lean 4.37.1 on PATH.
+
+```sh
+node formal/restart.mjs > restart.log
+python3 formal/restart.py restart.log --lean lean
+node formal/session-edits.mjs cold > cold.log
+node formal/session-edits.mjs warm > warm.log
+cmp cold.log warm.log
+```
+
+The guest fixture replays openat, newfstatat and statx with edited,
+missing and restored files, checks a one-instruction shortfall and
+rejects saving with a live library descriptor or write flags. Lean reads
+the captured 792-byte contexts to check the argument registers, X12,
+X30, X31, PC and fuel. The compiler fixture edits a second module in place
+from 12345 to a type error and then to 54321. It compares artifact and
+diagnostic hashes and runs both successful programs with acceleration
+enabled and disabled.
 
 ## Scheduling and exclusive access
 

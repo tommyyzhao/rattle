@@ -125,6 +125,7 @@ def boundary_model():
     parts.append((HERE / 'Address.lean').read_text())
     parts.append((HERE / 'Transfer.lean').read_text())
     parts.append((HERE / 'Arguments.lean').read_text())
+    parts.append((HERE / 'Restart.lean').read_text())
     return '\n'.join(parts)
 
 
@@ -195,7 +196,10 @@ def audit_boundary(checker):
               'Arguments.size', 'Arguments.read', 'Arguments.slots', 'Arguments.extent',
               'Arguments.scanStep', 'Arguments.lastSlot', 'Arguments.terminated',
               'Arguments.appendText', 'Arguments.startup', 'Arguments.aux', 'Arguments.placed',
-              'Arguments.splitText', 'Arguments.skip', 'Arguments.argument')
+              'Arguments.splitText', 'Arguments.skip', 'Arguments.argument',
+              'Restart.before', 'Restart.page', 'Restart.readback', 'Restart.bytes',
+              'Restart.context', 'Restart.budget', 'Restart.entry', 'Restart.reissue', 'Restart.history',
+              'Restart.session')
 
 
 def lean(image, checker, source):

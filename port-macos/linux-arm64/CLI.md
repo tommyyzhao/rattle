@@ -481,6 +481,62 @@ single-byte edits. It also rejected truncation and sparse growth to
 1 GiB under the address-space limit above. These checks cover edits
 visible on reread. They do not make filesystem reads atomic.
 
+The [Moto run](bench-snapshots-moto.jsonl) (`rt92-opt`) used the
+earlier whole-file reread at commit `92b684c6c`. Its compiler SHA-256 was
+`9f766ef01ade6e9a0f58b5b9e34f3dffef74013b62032e2198edff28ca873492`.
+It passed the four single-byte controls, 35 diagnostic and MIR
+comparisons and the direct driver tests. The first eight rows use
+compiler `2c2b49850` on the one-function module for 21 rounds. The
+next 94 use the experimental compiler on the complete seven-round
+sweep. The last eight repeat the first workload with the experimental
+compiler for 21 rounds. All three groups passed against Blood 0.0.30.
+
+On the two 21-round passes, median Rattle check times for edit,
+rejection and repair went from 22.95, 16.33 and 22.96 ms to 14.59,
+12.40 and 14.57 ms. The worst ratio in the 94 cases was 0.807×
+Blood for rejection. The original compiler ran first and both staging
+scripts were applied together. The measurements cannot isolate either
+change or establish peak memory, clean build or runtime parity.
+
+The bounded version at `8b05ffd5a` reproduced itself in a
+[two-generation Moto build](snapshot-self-moto.log) (`rt94-self`).
+Run the following from the directory containing the staged tree, seed
+kit and extracted validation kit with the updated proof scripts.
+
+```bash
+python3 rattle-rebuild/port-macos/linux-arm64/cli-build.py \
+    --standalone "$KIT/rattle-compiler.elf" rebuilt --generations 2 --optimize-everything -j 2
+python3 leaf-check/port-macos/linux-arm64/verify-shims.py rebuilt
+```
+
+The two compiler images matched each other and the independent Axon
+build at SHA-256
+`1ba418086130cd1de5ca32d1392eb25084e94ffd46242fb72392a4a0eb625dde`.
+All eight comparison groups matched, including the 211 optimized objects.
+AnTT checked the startup paths and 139 shims against this image. The
+times in the log are for the baseline link before optimization. The
+full job took 723 seconds including validation. The fixed point tests
+reproducibility. It does not prove general compilation correctness.
+
+The [bounded Axon run](bench-snapshots-axon.jsonl) (`rt93-bounded`)
+uses the same row order as Moto and the same Blood release. It passed
+the seven edit controls, 35 MIR and diagnostic comparisons, direct
+driver tests, all 46 application and 48 generated cases, and all eight
+21-round repeats. The largest Rattle/Blood median ratio in the 94-case
+sweep was 0.681 for a 500-function module edit.
+
+| One-function module check, 21 rounds | Original Rattle (ms) | Bounded Rattle (ms) | Blood alongside bounded (ms) |
+| --- | ---: | ---: | ---: |
+| Edit | 57.11 | 34.07 | 53.33 |
+| Unchanged | 2.35 | 2.33 | 18.31 |
+| Reject | 41.33 | 28.73 | 41.04 |
+| Repair | 56.58 | 33.62 | 57.09 |
+
+The original also passed the eight-case baseline on this allocation.
+Compare within each device. The Moto and Axon sweeps use different
+reread implementations. Both use fresh processes with the developer
+driver's existing reuse rules. The shipped compiler is unchanged.
+
 ## Standalone compiler
 
 A guarded `rattle-compiler.elf` runs directly on Linux. The standalone kit

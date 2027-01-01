@@ -106,17 +106,23 @@ def leaf_module(files):
     return checked_leaf(files, name, term, IMAGES["standalone_leaf"])
 
 
+def program_module(files, intro, *, nested=False):
+    import write_image
+    module = "from std.Option use Option, some, none\n" + files["Program.antt"].decode()
+    return module + write_image.host_frame(files["program"], IMAGES["HEADER"], intro, nested=nested), 2
+
+
 def machine_modules(files, *, exact=False, prefix=""):
     program = prefix + "Program"
+    import write_image
+    (name, term), = LEAVES["functions"](prepare(files["function.rt"]).decode()).items()
+    _, intro, _ = write_image.execution(files["program"], IMAGES["HEADER"], IMAGES["ENTRY"], term, True)
     modules = {prefix + "Leaf": leaf_module(files),
-               program: (files["Program.antt"].decode(), 1)}
+               program: program_module(files, intro)}
     if not exact:
         return modules
     # Turn the theorem about stored bytes into a theorem about the number
     # a little-endian consumer reads from the actual write buffer.
-    import write_image
-    (name, term), = LEAVES["functions"](prepare(files["function.rt"]).decode()).items()
-    _, intro, _ = write_image.execution(files["program"], IMAGES["HEADER"], IMAGES["ENTRY"], term, True)
     imports = IMAGES["READ_IMPORTS"] + write_image.IMPORTS
     imports += f"from IntegerFlags.{program} use stdout_{name}\n"
     imports += "from IntegerFlags.Write use decoded\nfrom std.Path use ◌∙◌\n"

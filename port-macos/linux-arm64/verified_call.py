@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 from typing import NamedTuple
 
-from verified import CRATE, FILES, HERE, IMAGES, LEAVES, checked_leaf, compact_image, prepare, publish
+from verified import CRATE, FILES, HERE, IMAGES, LEAVES, checked_leaf, compact_image, prepare, program_module, publish
 from native_elf import overflow_address
 from write_image import WRITE, DONE, words
 
@@ -256,8 +256,9 @@ def leaf_module(files):
 
 
 def machine_modules(files, prefix=""):
+    _, intro, _ = trace_of(files, "s")
     return {prefix + "Leaf": leaf_module(files),
-            prefix + "Program": (files["Program.antt"].decode(), 1)}
+            prefix + "Program": program_module(files, intro, nested=True)}
 
 
 def check(checker, files):

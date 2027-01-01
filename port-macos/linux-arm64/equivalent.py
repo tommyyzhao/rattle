@@ -5,7 +5,7 @@ import argparse
 from hashlib import sha256
 from pathlib import Path
 
-from verified import HERE, IMAGES, LEAVES, leaf_module, prepare, read_bundle, read_compact
+from verified import HERE, IMAGES, LEAVES, machine_modules, prepare, read_bundle, read_compact
 import write_image
 
 
@@ -41,9 +41,11 @@ def compare(checker, left, right, *, left_call=False, right_call=False,
         # Use disjoint names even when both builds have the same symbol.
         local = f"checked_{prefix}"
         imports += f"from IntegerFlags.{prefix}Program use {local}\n"
-        program = files["Program.antt"].decode().replace(theorem, local)
-        modules[prefix + "Leaf"] = verified_call.leaf_module(files) if nested else leaf_module(files)
-        modules[prefix + "Program"] = (program, 1)
+        generate = verified_call.machine_modules if nested else machine_modules
+        pair = generate(files, prefix=prefix)
+        program, count = pair[prefix + "Program"]
+        pair[prefix + "Program"] = (program.replace(theorem, local), count)
+        modules.update(pair)
         writes.append(f"({intro}\n    output frame out 0x{pc:X} result)")
         buffers.append(f"({intro}\n    window u.bytes)")
         # Different declarations can produce identical standalone programs.

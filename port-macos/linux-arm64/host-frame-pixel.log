@@ -1,0 +1,17 @@
+note: this build checks no proof, so no theorem covers it
+note: this build checks no proof, so no theorem covers it
+note: this build checks no proof, so no theorem covers it
+note: this build checks no proof, so no theorem covers it
+checked four program layouts and their leaf proofs
+SingleFull rejected host clobber 0xD2800000 -> 0xD280001B
+CallFull rejected host clobber 0xD2800808 -> 0xD280081C
+CallFull rejected host clobber 0xB5000060, 0xD2800BA8 -> 0xB5000060, 0xD2800BBB
+SingleCompact rejected host clobber 0xD2800FC0 -> 0xD2800FDB
+CallCompact rejected host clobber 0xD2800FA0 -> 0xD2800FBC
+all five X26 controls retained the host frame
+SingleFull rejected changed linked.elf at loaded_0
+SingleFull rejected changed program at delivered_0
+SingleCompact rejected changed program at delivered_0
+CallFull rejected changed linked.elf at loaded_0
+CallFull rejected changed program at delivered_0
+CallCompact rejected changed program at delivered_0

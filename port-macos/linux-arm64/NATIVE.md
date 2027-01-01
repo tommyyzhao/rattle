@@ -294,15 +294,36 @@ selects the symbol and byte interval. Each overlay covers one function.
 The verified build, replay, batch and equivalence paths also check
 `delivered_0` at the leaf address in the final executable. For a nested
 call this covers the inner helper. The wrapper and its call are checked
-in the program theorem. X27 preservation here applies only to the leaf.
+in the program theorem. The leaf theorem stops at return.
 Full bundles additionally check `loaded_0` against the compiler's
 reference PIE. Compact bundles have only the delivered image.
+
+The additional `host_frame` theorem starts with an arbitrary machine
+and payload. At each modeled syscall it requires a successful trace
+and equality with the initial X27, X28, stack pointer and vector
+register file. It checks the read, the write after a 16-byte read,
+exit 0 after an eight-byte write, exit 126 for any other wrapped write
+count and exit 125 for any other wrapped read count. A failed trace
+cannot pass via the fallback state used to compute the next step.
+This includes the wrapper and the nested call on the way to write.
+It allows temporary changes between observations and assumes the
+model's syscall return convention. It does not prove Linux behavior
+or preservation throughout the compiler itself.
 
 Run `python3 test-delivered.py "$KIT"` with the Linux validation kit.
 [The Moto controls](delivered-moto.log) check all four layouts. With
 the original instruction premises fixed, a one-byte change in either
 reference image fails at `loaded_0`. Changing the delivered leaf in any
 of the four layouts fails at `delivered_0`.
+
+[The Pixel run](host-frame-pixel.log) (`rt99-boundaries`) changes a
+MOVZ destination at each of the five boundaries in turn. It updates
+both the file words and the corresponding trace in `host_frame`,
+leaving the functional theorem untouched. Each X27 or X28 overwrite
+fails in `host_frame`. The matching X26 edits pass that same frame
+check. These controls test register preservation in isolation. The
+modified instructions can change syscall arguments and the test
+never executes the altered files.
 
 On Pixel, [the wordmath controls](loaded-wordmath-pixel.log)
 (`rt97-controls`) rejected a byte mismatch with the decoded words
@@ -945,11 +966,12 @@ the postcondition uniquely determines the result.
 The build creates a private driver so the compiler retains the function
 with dynamic inputs. It uses `--strict` for the application. The compiler
 reports that its intermediate link has no proof. The independent check
-then checks four leaf declarations and one complete ELF theorem before
-publishing the directory. Compact builds check three leaf declarations.
+then checks four leaf declarations, the executable behavior and the
+host frame before publishing the directory. Compact builds check three
+leaf declarations.
 The two original declarations remain in `Leaf.antt`. The checker driver
-regenerates that file and adds the byte proofs in memory on each check,
-so existing bundles keep their format. Only `program` is executable.
+regenerates the files and adds the byte and host frame proofs in memory
+on each check, so existing bundles keep their format. Only `program` is executable.
 `linked.elf` records the compiler output for checking the symbol against
 the original instructions. The driver is outside the theorem and absent
 from `program`. Keep the full directory for replay. Pass the original

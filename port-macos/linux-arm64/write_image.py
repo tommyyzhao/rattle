@@ -128,3 +128,43 @@ stdout_{label} s payload =
      rw nz (refl, refl, refl, refl),
    {reason})
 """
+
+
+def host_frame(elf, header, intro, *, nested=False):
+    """Prove the host frame at each syscall, including both failure branches."""
+    code = [w for w, in struct.iter_unpack("<I", elf[header:])]
+    failed_read = words(code[5:7] + code[-3:-1])
+    success = words(code[-10:-7])
+    failed_write = words(code[-10:-8] + code[-6:-4])
+    engine = "invoke Arm64.RicherRuns.load_bytes Arm64.RicherRuns.stored" if nested else "emit"
+    # A failed trace must never satisfy preservation via pending's fallback.
+    return f"""
+pub host_frame : (s : Machine) (payload : Bytes) →
+  {intro}
+  let keeps : Option Machine → Type 0 = λ state. elim state [
+    none ↦ (some s ≡ none)
+    | some final ↦
+      (final.registers.x 27 ≡ s.registers.x 27)
+      × (final.registers.x 28 ≡ s.registers.x 28)
+      × (final.registers.sp ≡ s.registers.sp)
+      × (final.registers.q ≡ s.registers.q)
+  ] in
+  (keeps call)
+  × (keeps out)
+  × (keeps (trace [ {success} ] (written u 8)))
+  × ((n : ℕ) → eqb (wrap n) 8 ≡ false →
+       keeps (trace [ {failed_write} ] (written u n)))
+  × ((n : ℕ) → eqb (wrap n) 16 ≡ false →
+       keeps (trace [ {failed_read} ] (returned t payload n)))
+unfolding load stored extent trace {engine} decode decode_more decode_richer
+host_frame s payload =
+  ((refl, refl, refl, refl),
+   (refl, refl, refl, refl),
+   (refl, refl, refl, refl),
+   λ n bad.
+     let nz : eqb (wrap (wrap (wrap n + (2 ^ 64 - 1 - 8) + 1))) 0 ≡ false = grind_qf only (bad) in
+     rw nz (refl, refl, refl, refl),
+   λ n bad.
+     let nz : eqb (wrap (wrap (wrap n + (2 ^ 64 - 1 - 16) + 1))) 0 ≡ false = grind_qf only (bad) in
+     rw nz (refl, refl, refl, refl))
+"""

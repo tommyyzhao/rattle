@@ -119,7 +119,9 @@ export function schedule({run,memory,context_size},start,stack,budget,fast,stats
     while (left) {
       resume(fast ? 4 : 3);
       if (event !== 3 || !left) break;
-      const head = Buffer.from(memory.buffer).readUInt32LE(context+pcOffset);
+      const address = Buffer.from(memory.buffer).readBigUInt64LE(context+pcOffset);
+      if (address>0xffffffffn) continue;
+      const head = Number(address);
       let compiled = loops.get(head);
       if (!compiled) {
         Buffer.from(memory.buffer).writeUInt32LE(1024,slot(head));
@@ -128,6 +130,10 @@ export function schedule({run,memory,context_size},start,stack,budget,fast,stats
         if (event === 2) break;
         if (event <= 3) continue;
         const path = Array.from(new Uint32Array(memory.buffer,0x240000,event-3));
+        // A completed mode-5 recording starts and resumes at the same
+        // full-width PC. Decline a mismatched recording before caching it.
+        if (path[0]!==head || Buffer.from(memory.buffer).readBigUInt64LE(context+pcOffset)!==address)
+          continue;
         compiled = compileLoop(memory,path);
         if (!compiled) continue;
         if (stats) stats.compiled++;

@@ -29,15 +29,16 @@ for name in ['object.mjs', 'loops.mjs', 'scheduler.mjs', 'devices.mjs', 'host.mj
 files['test-scheduler.mjs'] = root / 'test-scheduler.mjs'
 files['test-layout.mjs'] = root / 'test-layout.mjs'
 files['test-object.mjs'] = root / 'test-object.mjs'
+files['test-dispatch.mjs'] = root / 'test-dispatch.mjs'
 files['test-registers.mjs'] = root / 'test-registers.mjs'
 files['test-memory.mjs'] = root / 'test-memory.mjs'
 for name in ['README.md', 'check.py', 'controls.py', 'Boundary.lean', 'Scheduler.lean',
-             'Dispatch.lean', 'Session.lean', 'Replay.lean', 'Selection.lean', 'Calls.lean', 'Registers.lean', 'Stack.lean', 'Segments.lean', 'Elf.lean', 'Relocation.lean', 'ObjectFile.lean', 'Package.lean', 'Trace.lean', 'Conditions.lean',
+             'Dispatch.lean', 'Session.lean', 'Replay.lean', 'Selection.lean', 'Calls.lean', 'Registers.lean', 'Stack.lean', 'Segments.lean', 'Elf.lean', 'Relocation.lean', 'ObjectFile.lean', 'TraceExit.lean', 'Package.lean', 'Trace.lean', 'Conditions.lean',
              'VersionBlock.lean', 'Multiply.lean', 'VectorIO.lean', 'Memory.lean', 'Flags.lean', 'Branches.lean', 'Wasm.lean', 'Wasm.antt']:
     files['formal/' + name] = root / 'formal' / name
 files['formal/test-boundary.mjs'] = root / 'formal' / 'test-boundary.mjs'
 files['formal/peer.mjs'] = root / 'formal' / 'peer.mjs'
-for name in ['objects.mjs', 'elf.py', 'registers.mjs', 'registers.py', 'vector.mjs', 'vector.py', 'version-records.mjs', 'version-records.py']:
+for name in ['exits.mjs', 'exits.py', 'objects.mjs', 'elf.py', 'registers.mjs', 'registers.py', 'vector.mjs', 'vector.py', 'version-records.mjs', 'version-records.py']:
     files['formal/' + name] = root / 'formal' / name
 files['formal/test-symbols.mjs'] = root / 'formal/test-symbols.mjs'
 for name in ['wordmath.rt', 'native_elf.py', 'invoice_workload.py']:

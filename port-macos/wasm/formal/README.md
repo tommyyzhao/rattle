@@ -237,6 +237,37 @@ equals the original budget. A retry at the first instruction can consume zero.
 The theorem assumes a valid path and exit classification. It does not prove
 the JIT emits that path, restores the right state or always terminates.
 
+The wrapper checks each Wasm return before lending another chunk.
+[TraceExit.lean](TraceExit.lean) defines the legal stopping points by
+forward execution. For a path of length n, the actual charge modulo n
+gives the retry index or the number of instructions through a branch.
+A zero residue can mean a final branch with cost n, a retry at the
+first word, or a guard stop at the head. The check distinguishes them
+using the full resume PC, remaining fuel and recorded instructions.
+
+`sound` and `complete` prove both directions between the arithmetic
+test and those stopping points. `branchPC` connects the alternate address
+to a modeled conditional branch. `dispatch` derives the scheduler slice
+and exact fuel accounting from a history of accepted returns. The
+model permits either outcome of a conditional instruction. It cannot
+determine the actual predicate from a PC and fuel alone. It assumes
+the supplied path and its words, the Wasm invocation and the JS
+implementation of the checker. A stale recording bypasses the Wasm
+call and consumes no fuel.
+
+Run from the extracted archive with the same Lean version as below.
+
+```sh
+node --test test-dispatch.mjs
+node formal/exits.mjs > exits.json
+python3 formal/exits.py exits.json --lean lean
+```
+
+The report compares raw Wasm returns against interpreter prefixes and
+checks 48 observed handoffs and 48 changed PCs in the kernel. The Node
+suite checks two valid Wasm mutations and enumerates forward stopping
+points independently of the remainder calculation.
+
 Run `node --test test-loops.mjs` after building the VM. The side-exit test
 compares registers, flags and PC with interpreted prefixes and checks
 countdown loops on both sides of the chunk boundary.
@@ -326,9 +357,9 @@ the predicate proof.
 
 ## Compiler, loader, loop and host composition
 
-The offline archive includes the 114-theorem audit and its 64 controls.
+The offline archive includes the 123-theorem audit and its 69 controls.
 From its root run `python3 formal/controls.py --boundary-only --lean lean`
-with Python 3.10+ and Lean 4.37.1. Run `node --test test-object.mjs test-scheduler.mjs test-layout.mjs test-registers.mjs test-memory.mjs formal/test-boundary.mjs`
+with Python 3.10+ and Lean 4.37.1. Run `node --test test-dispatch.mjs test-object.mjs test-scheduler.mjs test-layout.mjs test-registers.mjs test-memory.mjs formal/test-boundary.mjs`
 from the same directory. Packaging checks the VM bytes and inlined object reader, host, device, scheduler
 and loop bodies against the CLI. Run the linked symbol check with
 `RATTLE_DIST=. node formal/test-symbols.mjs`. The remaining Node source tests in this
@@ -337,13 +368,13 @@ document refer to the full checkout.
 In the repository, run the Lean and control commands above with the original leaves.wasm.
 The driver combines Package, Branches, Trace and Flags with
 [Boundary.lean](Boundary.lean), [Scheduler.lean](Scheduler.lean),
-[Dispatch.lean](Dispatch.lean), [Session.lean](Session.lean),
+[Dispatch.lean](Dispatch.lean), [TraceExit.lean](TraceExit.lean), [Session.lean](Session.lean),
 [Replay.lean](Replay.lean), [Selection.lean](Selection.lean), [Calls.lean](Calls.lean), [Registers.lean](Registers.lean), [Stack.lean](Stack.lean), [Segments.lean](Segments.lean), [Elf.lean](Elf.lean), [Relocation.lean](Relocation.lean), [ObjectFile.lean](ObjectFile.lean) and
 [Memory.lean](Memory.lean) plus [VectorIO.lean](VectorIO.lean) and
 [Multiply.lean](Multiply.lean) with [VersionBlock.lean](VersionBlock.lean)
 in a temporary translation unit. It
-requires 114 named theorem dependency reports, rejects unexpected axioms
-and treats warnings as errors. The negative run requires 64 separate
+requires 123 named theorem dependency reports, rejects unexpected axioms
+and treats warnings as errors. The negative run requires 69 separate
 false-proposition diagnostics at the added declarations. Crashes,
 timeouts and parse errors fail the controls.
 

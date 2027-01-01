@@ -237,7 +237,37 @@ export function emitLoop(memory,path) {
   return {bytes,head,words};
 }
 
+// Each invocation is bounded to 512*1024 instructions. Recover the
+// possible final instruction from its charge, independently of the Wasm
+// emitter. A retry stops before instruction r. A conditional exit stops
+// after r-1, or after the last instruction when the residue is zero.
+export function traceReturn(path,words,fuel,left,pc) {
+  const n=path.length;
+  if (!n || n>512 || words.length!==n || fuel>BigInt(n*1024) || left<0n || left>fuel)
+    return false;
+  const spent=Number(fuel-left), r=spent%n;
+  if (r===0 && left<BigInt(n) && pc===BigInt(path[0])) return true;
+
+  const word=words[r], op=word>>>24;
+  const indirect=[0xd61f0000,0xd63f0000,0xd65f0000].includes((word&~0x3e0)>>>0)
+    && word!==0xd63f0380;
+  const access=(op&63)===0x39 || ((op&63)===0x38 && !(word&0x200000));
+  if ((indirect || access) && left>=BigInt(n-r) && pc===BigInt(path[r])) return true;
+
+  const charged=r || n;
+  if (spent<charged || left<BigInt(n-charged)) return false;
+  const j=charged-1, branch=words[j], tag=branch>>>24;
+  if (![0x54,0xb4,0xb5,0x34,0x35].includes(tag)) return false;
+  const imm=(branch>>>5)&0x7ffff;
+  const jump=path[j]+4*(imm>=0x40000 ? imm-0x80000 : imm);
+  const fall=path[j]+4, observed=path[r];
+  if (jump===fall || (observed!==jump && observed!==fall)) return false;
+  return pc===BigInt(observed===jump ? fall : jump);
+}
+
 export function compileLoop(memory,path) {
+  // Keep the guarded addresses paired with the words used for compilation.
+  path=Array.from(path);
   const emitted = emitLoop(memory,path);
   if (!emitted) return;
   const {bytes,head,words} = emitted;
@@ -249,13 +279,19 @@ export function compileLoop(memory,path) {
   const compiled = fuel=>{
     const view = Buffer.from(memory.buffer);
     if (path.some((pc,j)=>view.readUInt32LE(pc)!==words[j])) return fuel;
+    const invoke = grant=>{
+      const left=run(grant);
+      const pc=view.readBigUInt64LE(0x200000+776);
+      if (!traceReturn(path,words,grant,left,pc)) throw Error('invalid trace exit');
+      return left;
+    };
     let left = fuel;
     while (left>chunk) {
-      const remainder = run(chunk);
+      const remainder = invoke(chunk);
       left -= chunk-remainder;
       if (remainder || view.readBigUInt64LE(0x200000+776)!==BigInt(head)) return left;
     }
-    left = run(left);
+    left = invoke(left);
     if (process.env.RATTLE_TRACE && fuel-left>100000n)
       console.error('loop instructions',head.toString(16),Number(fuel-left));
     return left;

@@ -110,6 +110,7 @@ def boundary_model():
     parts.append((HERE / 'Elf.lean').read_text())
     parts.append((HERE / 'Relocation.lean').read_text())
     parts.append((HERE / 'ObjectFile.lean').read_text())
+    parts.append((HERE / 'TraceExit.lean').read_text())
     return '\n'.join(parts)
 
 
@@ -149,7 +150,10 @@ def audit_boundary(checker):
               'Relocation.checked', 'ObjectFile.coverage', 'ObjectFile.extent',
               'ObjectFile.sized', 'ObjectFile.exactBody', 'ObjectFile.resolved', 'ObjectFile.loadedCall',
               'ObjectFile.operands', 'ObjectFile.productRun',
-              'ObjectFile.append', 'ObjectFile.mixed')
+              'ObjectFile.append', 'ObjectFile.mixed',
+              'TraceExit.complete', 'TraceExit.sound', 'TraceExit.accounting', 'TraceExit.checked',
+              'TraceExit.chunks', 'TraceExit.dispatch', 'TraceExit.side',
+              'TraceExit.retryPC', 'TraceExit.branchPC')
 
 
 def lean(image, checker, source):

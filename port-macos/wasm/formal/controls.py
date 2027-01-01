@@ -89,6 +89,14 @@ def check_boundary(checker):
         'wrong continuation': '(Calls.product.drop 34).head? = some (192752,0x9b117c00)',
         'wrong restored x0': ('(ObjectFile.resume (Calls.start 512160 2 3 0 0 (fun _ => 0)) '
                               '(fun i => if i = 1 then 6 else 0)).regs 0 = 5'),
+        'overgrant': 'TraceExit.check (TraceExit.path [(4194304,0x14000000)]) 1025 0 4194304 = true',
+        'charged retry': ('TraceExit.check (TraceExit.path [(4194304,0xd61f0000),'
+                          '(4194308,0x17ffffff)]) 2 1 4194304 = true'),
+        'no entry fuel': ('TraceExit.check (TraceExit.path [(4194304,0xb5000040),'
+                          '(4194308,0x17ffffff)]) 1 0 4194312 = true'),
+        'unpaid last branch': 'TraceExit.check (TraceExit.path [(4194304,0x35000000)]) 1 1 4194308 = true',
+        'lost PC high bits': ('TraceExit.check (TraceExit.path [(4194304,0xd61f0000)]) '
+                              '1 1 0x100400000 = true'),
         'unmapped return': 'Calls.executable 0x1fffff',
     }
     with tempfile.TemporaryDirectory() as tmp:

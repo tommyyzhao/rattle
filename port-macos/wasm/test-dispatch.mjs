@@ -1,0 +1,97 @@
+// SPDX-License-Identifier: Apache-2.0
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {compileLoop,emitLoop,traceReturn} from './loops.mjs';
+import {schedule} from './scheduler.mjs';
+
+const base=0x480000, ctx=0x200000, nop=0xd503201f;
+const memory=new WebAssembly.Memory({initial:80});
+const mem=Buffer.from(memory.buffer);
+function put(words) {
+  return words.map((w,i)=>{
+    mem.writeUInt32LE(w,base+4*i);
+    return base+4*i;
+  });
+}
+
+test('trace return agrees with enumeration of all legal stopping points',()=>{
+  // Generate candidate outcomes forwards, never by dividing the charge.
+  let checked=0;
+  for (let n=1;n<=9;n++) {
+    const words=Array.from({length:n},(_,i)=>[0xd61f0000,0xf9400021,0xb5000040,nop][i%4]);
+    words[n-1]=0x54000001+((1-n)&0x7ffff)*32;
+    const path=put(words);
+    for (let grant=0;grant<=n*4+1;grant++) {
+      let available=grant;
+      const legal=new Set();
+      while (available>=n) {
+        for (let j=0;j<n;j++) {
+          if (j===n-1) legal.add([available-n,base+4*n].join());
+          else if (j%4<2) legal.add([available-j,path[j]].join());
+          else if (j%4===2) legal.add([available-j-1,path[j]+8].join());
+        }
+        available-=n;
+      }
+      legal.add([available,base].join());
+      for (let left=-1;left<=grant+1;left++) for (let i=-1;i<=n+1;i++) {
+        const pc=base+4*i;
+        assert.equal(traceReturn(path,words,BigInt(grant),BigInt(left),BigInt(pc)),
+          legal.has([left,pc].join()),JSON.stringify({n,grant,left,pc}));
+        checked++;
+      }
+    }
+  }
+  assert.ok(checked>20000);
+});
+
+test('a valid Wasm side exit with the wrong charge or PC fails the handoff',()=>{
+  const path=put([0xb5000040,0x17ffffff]); // CBNZ X0,+8; B -4
+  const {bytes,words}=emitLoop(memory,path);
+  const sequence=Buffer.from([0x21,37,0x20,0,0x42,1,0x7d,0x21,0,0x0c,2]);
+  const pos=Buffer.from(bytes).indexOf(sequence);
+  assert.ok(pos>0);
+  for (const offset of [null,pos+5,pos-4]) {
+    const image=Buffer.from(bytes);
+    if (offset!==null) image[offset]^=1;
+    assert.ok(WebAssembly.validate(image));
+    const f=new WebAssembly.Instance(new WebAssembly.Module(image),{e:{m:memory}}).exports.f;
+    mem.writeBigUInt64LE(1n,ctx);
+    const left=f(2048n);
+    const pc=mem.readBigUInt64LE(ctx+776);
+    assert.equal(traceReturn(path,words,2048n,left,pc),offset===null);
+  }
+});
+
+test('cached traces keep a private path and recheck instruction bytes',()=>{
+  const path=put([0x91000400,0x17ffffff]); // ADD X0,X0,1; B -4
+  const compiled=compileLoop(memory,path);
+  mem.writeBigUInt64LE(0n,ctx);
+  mem.writeBigUInt64LE(BigInt(base),ctx+776);
+  path.length=0;
+  assert.equal(compiled(4097n),1n);
+  assert.equal(mem.readBigUInt64LE(ctx),2048n);
+  mem.writeUInt32LE(nop,base);
+  assert.equal(compiled(2048n),2048n);
+  assert.equal(mem.readBigUInt64LE(ctx),2048n);
+});
+
+test('scheduler declines a recording at a different entry or full-width resume PC',()=>{
+  for (const [entry,resume] of [[base+4,base],[base,base+4],[base,base+2**32]]) {
+    put([0x14000000,0x14000000]);
+    let calls=0;
+    const stop=Error('back in interpreter');
+    const run=(_head,_sp,fuel,_hash,mode)=>{
+      if (++calls===3) throw stop;
+      assert.equal(mode,calls===1?4:5);
+      mem.writeBigUInt64LE(fuel-1n,ctx+784);
+      if (calls===1) return 3;
+      mem.writeUInt32LE(entry,0x240000);
+      mem.writeBigUInt64LE(BigInt(resume),ctx+776);
+      return 4;
+    };
+    const stats={compiled:0,entries:0,instructions:0};
+    assert.throws(()=>schedule({memory,context_size:()=>792,run},base,base+128,20n,true,stats),
+      error=>error===stop);
+    assert.equal(stats.compiled,0);
+  }
+});

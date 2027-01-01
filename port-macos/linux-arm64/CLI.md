@@ -450,6 +450,37 @@ Keep both results. The repeat does not replace the original miss.
 This experiment has no matched Axon run with the unmodified compiler,
 so it cannot establish the effect of skipping serialization alone.
 
+### Experimental exact interface checks
+
+For a disposable one-shot compiler, stage both changes before the
+optimized build described above.
+
+```bash
+python3 stage-check-snapshots.py rattle-rebuild
+python3 stage-discard-mir.py rattle-rebuild
+# After building and installing the experimental compiler in a copy of the kit
+(ulimit -v 650000 && python3 test-check-edits.py "$KIT")
+python3 test-check-layouts.py "$KIT"
+python3 test-dev.py "$KIT" --direct
+```
+
+Only nonincremental `mir --output /dev/null` enables snapshots. The
+driver keeps the original bytes of up to four eligible .rti or .rtc
+files (64 KiB to 2 MiB each) instead of computing both edit hashes
+on every read. Repeat reads must match. Before reporting success it
+reopens each path and compares 64 KiB chunks through EOF. Other inputs
+keep the existing edit checks. Dependency decoding and the cache key
+are unchanged. The extra retained payload is at most 8 MiB, excluding
+paths and allocator overhead. This trades memory for less hashing.
+
+The test blocks the compiler at source open, changes a dependency
+after it has been read and restores the original modification time.
+The unoptimized Pixel rebuild (`rt93-stream2`) accepted the unchanged
+control and returned exit 4 naming the changed file for each of four
+single-byte edits. It also rejected truncation and sparse growth to
+1 GiB under the address-space limit above. These checks cover edits
+visible on reread. They do not make filesystem reads atomic.
+
 ## Standalone compiler
 
 A guarded `rattle-compiler.elf` runs directly on Linux. The standalone kit

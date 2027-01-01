@@ -23,7 +23,7 @@ def writer(proc, path):
     raise RuntimeError(("compiler did not open source", proc.poll()))
 
 
-def exercise(kit, root, change):
+def exercise(kit, root, change, resize=None):
     files = ("core.rti", "std.rti", "core.rtc", "std.rtc")
     for name in files:
         shutil.copyfile(kit / name, root / name)
@@ -46,10 +46,13 @@ def exercise(kit, root, change):
                 stamp = target.stat()
                 with target.open("r+b") as file:
                     pos = stamp.st_size // 2
-                    file.seek(pos)
-                    altered = file.read(1)[0] ^ 1
-                    file.seek(pos)
-                    file.write(bytes([altered]))
+                    if resize is not None:
+                        file.truncate(resize)
+                    else:
+                        file.seek(pos)
+                        altered = file.read(1)[0] ^ 1
+                        file.seek(pos)
+                        file.write(bytes([altered]))
                 os.utime(target, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
             stream.write(content)
         out, err = proc.communicate(timeout=60)
@@ -67,3 +70,7 @@ if __name__ == "__main__":
         with tempfile.TemporaryDirectory() as tmp:
             exercise(kit, Path(tmp), change)
         print("rejected edit to " + change if change else "accepted unchanged inputs")
+    for length in (1, 1 << 30):
+        with tempfile.TemporaryDirectory() as tmp:
+            exercise(kit, Path(tmp), "std.rti", length)
+        print(f"rejected resize of std.rti to {length} bytes")

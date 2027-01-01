@@ -21,6 +21,27 @@ def stage(tree):
 // 2 MiB inputs and compare the actual bytes again before success.
 static SNAPSHOTS: Mutex<Option<Vec<(String, Vec<u8>)>>> = Mutex::new(None);
 
+// Read a bounded chunk even if the file has grown since its first read.
+#[partial]
+#[unconfined]
+fn unchanged(path: &str, old: &[u8]) -> bool {
+    let Ok(mut file) = fs::File::open(path) else { return false; };
+    let mut buffer = vec![0; 65536];
+    let mut remaining = old;
+    loop {
+        let n = match file.read(&mut buffer) {
+            Ok(0) => return remaining.is_empty(),
+            Ok(n) => n,
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => return false,
+        };
+        let Some(chunk) = buffer.get(..n) else { return false; };
+        if remaining.get(..n) != Some(chunk) { return false; }
+        let Some(rest) = remaining.get(n..) else { return false; };
+        remaining = rest;
+    }
+}
+
 impl Disk {
     #[unconfined]
     pub fn snapshot_interfaces() {
@@ -55,7 +76,7 @@ impl Disk {
     if let Some(saved) = SNAPSHOTS.lock().as_ref() {
         for (name, old) in saved.iter() {
             let path = name.as_str();
-            if is_stream(path) || !matches!(fs::read(path), Ok(bytes) if bytes.as_slice() == old.as_slice()) {
+            if is_stream(path) || !unchanged(path, old.as_slice()) {
                 return Some(String::from(path));
             }
         }

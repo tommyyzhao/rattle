@@ -590,7 +590,7 @@ the predicate proof.
 
 ## Compiler, loader, loop and host composition
 
-The offline archive includes the 180-theorem audit and its 120 controls.
+The offline archive includes the 184-theorem audit and its 126 controls.
 From its root run `python3 formal/controls.py --boundary-only --lean lean`
 with Python 3.10+ and Lean 4.37.1. Run `node --test test-mixed-trace.mjs test-register-loop.mjs test-trace-reader.mjs test-branches.mjs test-dispatch.mjs test-object.mjs test-scheduler.mjs test-layout.mjs test-registers.mjs test-memory.mjs formal/test-boundary.mjs`
 from the same directory. Packaging checks the VM bytes and inlined object reader, host, device, scheduler
@@ -606,8 +606,8 @@ The driver combines Package, Branches, Trace and Flags with
 [Memory.lean](Memory.lean) plus [VectorIO.lean](VectorIO.lean) and
 [Multiply.lean](Multiply.lean) with [VersionBlock.lean](VersionBlock.lean)
 in a temporary translation unit. It
-requires 180 named theorem dependency reports, rejects unexpected axioms
-and treats warnings as errors. The negative run requires 120 separate
+requires 184 named theorem dependency reports, rejects unexpected axioms
+and treats warnings as errors. The negative run requires 126 separate
 false-proposition diagnostics at the added declarations. Crashes,
 timeouts and parse errors fail the controls.
 
@@ -758,6 +758,40 @@ inside that interval under a permitted little-endian store. `writeback`
 models pre-index, post-index and unchanged bases, including a retry with
 the original base. `retry` uses Trace.Run to account for the prefix and
 one interpreter instruction.
+
+[MemoryGuard.lean](MemoryGuard.lean) reads the emitted guard starting
+after the effective address is stored in local 36. It checks the two
+unsigned address comparisons, memory index, zero extension, page shift,
+width subtraction, optional store overlap test and retry block. The
+retry PC and prefix charge are decoded from signed LEB immediates.
+
+* `decision` relates the decoded guard to the range and overlap tests for
+  any 64-bit address and 64 through 65,536 memory pages.
+* `proceed` proves that narrowing loses no bits, the whole access fits,
+  and a modeled store preserves every instruction word in the trace range.
+* `handoff` returns the retry PC and charges the prefix only, leaving
+  enough fuel for the interpreter to execute the pending instruction.
+* `interpreter` classifies retries. In addition to interpreter faults,
+  the JIT retries addresses from 2 MiB up to 4 MiB and stores that overlap
+  the recorded code range. The interpreter can perform valid low accesses.
+
+Run from the offline archive with Lean 4.37.1.
+
+```sh
+node formal/memory-guard.mjs > guards.log
+python3 formal/memory-guard.py guards.log --lean lean
+node --test test-memory.mjs
+```
+
+The recorder uses the separate trace reader to locate 91 slices, covering
+13 load/store forms at seven prefix lengths. The reader rejects 91
+Wasm-valid signed comparison substitutions. Lean checks both sets.
+The test also compares interpreter-only execution with JIT retry and
+interpreter resumption for all 26 pre/post-index forms at 0x3fffff.
+The proof assumes a valid module, correct slice boundaries and supplied
+width, trace range, PC and position. It models the recognized operations
+as a group. It does not prove address generation, the surrounding code,
+or general equivalence of Wasm execution and the model.
 
 Run `node --test test-memory.mjs` to exercise both implementations, compare
 75 emitted load suffixes against the Lean table and check a valid unsigned

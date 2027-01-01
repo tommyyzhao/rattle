@@ -220,3 +220,33 @@ test('invoice UMULH emits the proved bytes and rejects a missing carry',()=>{
   bytes[add]=0x7d;
   assert.throws(check,/carry mismatch/);
 });
+
+test('low guest addresses retry once and resume with the interpreter state',()=>{
+  const {reset,run,memory}=machine();
+  for(let size=0;size<4;size++) for(let kind=0;kind<4;kind++) {
+    if(kind>=2 && size+kind>4) continue;
+    for(const mode of [1,3]) {
+      const words=[0x91000442,word(size,kind,mode,8),0x17fffffe];
+      const address=0x3fffff, initial=mode===1?address:address-8;
+      function prepare() {
+        const m=reset(words,initial);
+        m.fill(0x95,address-1,address+9);
+        return m;
+      }
+      const m=prepare(), loop=compileLoop(memory,[pc,pc+4,pc+8]);
+      assert.equal(run(0,0,2n,0,3),1);
+      const state=Buffer.from(m.subarray(ctx,ctx+772));
+      const data=Buffer.from(m.subarray(address-1,address+9));
+      prepare();
+      assert.equal(loop(3n),2n);
+      assert.equal(m.readBigUInt64LE(ctx+776),BigInt(pc+4));
+      assert.equal(m.readBigUInt64LE(ctx+8),BigInt(initial));
+      assert.equal(m.readBigUInt64LE(ctx+16),1n);
+      assert.equal(m.readBigUInt64LE(address),0x9595959595959595n);
+      assert.equal(run(0,0,1n,0,3),1);
+      assert.equal(m.readBigUInt64LE(ctx+776),BigInt(pc+8));
+      assert.deepEqual(m.subarray(ctx,ctx+772),state);
+      assert.deepEqual(m.subarray(address-1,address+9),data);
+    }
+  }
+});

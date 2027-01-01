@@ -133,6 +133,19 @@ def check_boundary(checker):
         'unexpected link': 'RegisterLoop.back 0x400000 1 0x97ffffff = true',
         'oversize register loop': 'RegisterLoop.back 0x400000 512 0x17fffe00 = true',
         'unaligned register loop': 'RegisterLoop.back 0x400001 1 0x17ffffff = true',
+        'truncated wide address': ('MemoryGuard.evaluate 0x100400000 65536 '
+                                   '(MemoryGuard.expected false 1 4194304 4194312 4194304 0) = none'),
+        'store overlaps first byte': ('MemoryGuard.evaluate 0x47fff9 128 '
+                                      '(MemoryGuard.expected true 8 0x480000 0x480010 0x480004 1) = none'),
+        'store ends before code': ('MemoryGuard.evaluate 0x47fff8 128 '
+                                   '(MemoryGuard.expected true 8 0x480000 0x480010 0x480004 1) ≠ none'),
+        'retry charged current word': ('MemoryGuard.evaluate 0x3fffff 128 '
+                                       '(MemoryGuard.expected false 4 0x480000 0x480010 0x480004 1) '
+                                       '= some (0x480004,2)'),
+        'last byte past memory': ('MemoryGuard.evaluate 0xfffffffd 65536 '
+                                  '(MemoryGuard.expected false 4 0x480000 0x480010 0x480004 1) = none'),
+        'last word at four GiB': ('MemoryGuard.evaluate 0xfffffffc 65536 '
+                                  '(MemoryGuard.expected false 4 0x480000 0x480010 0x480004 1) ≠ none'),
         'omitted high zero byte': 'LoadedCalls.check [⟨0,0,4,4,true⟩] [(0,1)] [(0,[1,0,0])] = true',
         'changed call byte': ('LoadedCalls.check [⟨0,0,4,4,true⟩] [(0,0xd61f0200)] '
                               '[(0,[0,2,31,215])] = true'),

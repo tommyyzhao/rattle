@@ -285,29 +285,39 @@ fn interpret<const SCHEDULE: bool>(
         let shift = (i >> 10) & 63;
         let size = i >> 30;
         let result = match i >> 24 {
-            0x38 | 0x78 | 0xb8 | 0xf8 if i & 0x00a00000 == 0 => {
-                let mode = (i >> 10) & 3;
-                let adjusted = a + signed(i >> 12, 9);
+            op if op & 63 == 0x39 || (op & 63 == 0x38 && i & 0x00200000 == 0) => {
+                // Integer immediate loads and stores. Opc 2 extends to X,
+                // opc 3 extends to W and clears the high register half.
+                let opc = (i >> 22) & 3;
+                if opc >= 2 && size + opc > 4 {
+                    fail(here as u32, i, a);
+                }
+                let (mode, delta) = if op & 1 == 0 {
+                    ((i >> 10) & 3, signed(i >> 12, 9))
+                } else {
+                    (0, (((i >> 10) & 4095) << size) as u64)
+                };
+                let adjusted = a.wrapping_add(delta);
                 let at = if mode == 1 { a } else { adjusted };
-                if at < 0x200000 || at >= wasm32::memory_size(0) as u64 * 65536 {
+                if at < 0x200000 || at > wasm32::memory_size(0) as u64 * 65536 - (1 << size) {
                     fail(here as u32, i, at);
                 }
                 if mode & 1 != 0 {
                     x[n] = adjusted;
                 }
-                if i & (1 << 22) == 0 {
+                if opc == 0 {
                     store(at, size, x[d]);
                     continue;
                 }
-                load(at, size)
-            }
-            0x39 | 0x79 | 0xb9 | 0xf9 if i & 0x00800000 == 0 => {
-                let at = a + (((i >> 10) & 4095) << size) as u64;
-                if i & (1 << 22) == 0 {
-                    store(at, size, x[d]);
-                    continue;
+                let value = load(at, size);
+                match (opc, size) {
+                    (2, 0) => value as i8 as u64,
+                    (2, 1) => value as i16 as u64,
+                    (2, 2) => value as i32 as u64,
+                    (3, 0) => value as i8 as u32 as u64,
+                    (3, 1) => value as i16 as u32 as u64,
+                    _ => value,
                 }
-                load(at, size)
             }
             0x98 => load(here + signed(i >> 5, 19) * 4, 2) as i32 as u64,
             0x10 | 0x30 | 0x50 | 0x70 => here + signed(i >> 5, 19) * 4 + ((i >> 29) & 3) as u64,

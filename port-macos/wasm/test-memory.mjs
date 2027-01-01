@@ -1,0 +1,169 @@
+// SPDX-License-Identifier: Apache-2.0
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {compileLoop,emitLoop} from './loops.mjs';
+
+const vm=new WebAssembly.Module(readFileSync(new URL('.build/vm.wasm',import.meta.url)));
+const ctx=0x200000, pc=0x480000, cell=0x540003;
+const u64=x=>BigInt.asUintN(64,x);
+function machine() {
+  const {memory,run}=new WebAssembly.Instance(vm,{env:{syscall:assert.fail,
+    fault:(at,i,addr)=>{throw Error('fault '+at+' '+(i>>>0)+' '+u64(addr));}}}).exports;
+  function reset(words,ptr,value=0x1122334455667788n) {
+    const m=Buffer.from(memory.buffer);
+    words.forEach((word,i)=>m.writeUInt32LE(word>>>0,pc+4*i));
+    m.fill(0,ctx,ctx+792);
+    m.writeBigUInt64LE(value,ctx);
+    m.writeBigUInt64LE(u64(BigInt(ptr)),ctx+8);
+    m.writeUInt32LE(13,ctx+768);
+    m.writeUInt32LE(pc,ctx+776);
+    return m;
+  }
+  return {memory,run,reset};
+}
+const path=[pc,pc+4], back=0x17ffffff;
+
+test('scaled signed adapter loads preserve negative bytes, halves and words',()=>{
+  const {reset,run}=machine();
+  for(const opcode of [0x39800000,0x79800000,0xb9800000]) {
+    const mem=reset([opcode+32,back],cell);
+    mem.fill(255,cell,cell+8);
+    assert.equal(run(0,0,2n,0,3),1);
+    assert.equal(mem.readBigUInt64LE(ctx),u64(-1n));
+  }
+});
+
+test('signed memory operations compile without admitting reserved sizes',()=>{
+  const {reset,memory}=machine();
+  for(const op of [0x3980,0x7980,0xb980,0x39c0,0x79c0,0x3880,0x7880,0xb880,0x38c0,0x78c0]) {
+    reset([op*65536+32,back],cell);
+    assert.ok(compileLoop(memory,path),op.toString(16));
+  }
+  for(const op of [0xf980,0xf9c0,0xb9c0,0xf880,0xf8c0,0xb8c0,0x38a0]) {
+    reset([op*65536+32,back],cell);
+    assert.equal(emitLoop(memory,path),undefined);
+  }
+});
+
+// Mode 4 denotes scaled imm12. All other modes carry a signed imm9.
+function word(size,opc,mode,imm,d=0) {
+  const fields=mode===4 ? 0x39000000+imm*1024 :
+    0x38000000+(imm&511)*4096+mode*1024;
+  return size*2**30+opc*2**22+fields+32+d;
+}
+
+test('immediate memory forms agree with byte and register semantics',()=>{
+  const {reset,run,memory}=machine();
+  let seed=83405n;
+  const random=()=>seed=u64(seed*6364136223846793005n+1442695040888963407n);
+  let cases=0;
+  for(let size=0;size<=3;size++) for(let opc=0;opc<=3;opc++) {
+    if(opc>=2 && size+opc>4) continue;
+    const width=1<<size, bits=width*8, sign=1n<<BigInt(bits-1);
+    for(let mode=0;mode<=4;mode++) for(const imm of mode===4?[0,1,2048,4095]:[-256,-1,0,1,255]) {
+      const delta=mode===4 ? imm*width : imm;
+      const ptr=cell-(mode===1 ? 0 : delta);
+      const words=[word(size,opc,mode,imm),back];
+      reset(words,ptr);
+      const loop=compileLoop(memory,path);
+      assert.ok(loop,words[0].toString(16));
+      for(const value of [0n,1n,sign-1n,sign,2n*sign-1n,random(),random(),random()]) {
+        const low=BigInt.asUintN(bits,value);
+        const expected=opc===0 ? value : opc===1 ? low :
+          BigInt.asUintN(opc===3?32:64,BigInt.asIntN(bits,low));
+        const bytes=Buffer.alloc(10,0xa5);
+        for(let i=0;i<(opc ? 8 : width);i++) bytes[i+1]=Number(value>>BigInt(i*8)&255n);
+        for(const jit of [false,true]) {
+          const m=reset(words,ptr,opc ? ~value&u64(-1n) : value);
+          m.fill(0xa5,cell-1,cell+9);
+          if(opc) m.writeBigUInt64LE(value,cell);
+          if(jit) assert.equal(loop(2n),0n);
+          else assert.equal(run(0,0,2n,0,3),1);
+          assert.equal(m.readBigUInt64LE(ctx),expected);
+          assert.equal(m.readBigUInt64LE(ctx+8),BigInt(ptr+(mode&1 ? delta : 0)));
+          assert.equal(m.readUInt32LE(ctx+768),13);
+          assert.equal(m.readBigUInt64LE(ctx+776),BigInt(pc));
+          assert.deepEqual(m.subarray(cell-1,cell+9),bytes);
+          cases++;
+        }
+      }
+    }
+  }
+  assert.equal(cases,13*24*8*2);
+});
+
+test('invalid accesses retry at the faulting instruction before writeback',()=>{
+  const {reset,run,memory}=machine();
+  for(let size=0;size<=3;size++) for(const opc of size===3?[0,1]:[0,1,2]) {
+    const op=word(size,opc,1,8), words=[0x91000442,op,0x17fffffe];
+    reset(words,cell);
+    const loop=compileLoop(memory,[pc,pc+4,pc+8]);
+    const end=memory.buffer.byteLength, width=1<<size;
+    for(const addr of [0x1fffffn,BigInt(end-width+1),0x100000000n+BigInt(cell),u64(-1n)]) {
+      const m=reset(words,addr);
+      m.fill(0x55,cell,cell+8);
+      assert.equal(loop(3n),2n);
+      assert.equal(m.readBigUInt64LE(ctx+776),BigInt(pc+4));
+      assert.equal(m.readBigUInt64LE(ctx+16),1n);
+      assert.equal(m.readBigUInt64LE(ctx+8),addr);
+      assert.throws(()=>run(0,0,2n,0,3),{message:'fault '+(pc+4)+' '+op+' '+addr});
+      assert.equal(m.readBigUInt64LE(ctx+8),addr);
+      assert.equal(m.readBigUInt64LE(cell),0x5555555555555555n);
+    }
+    reset(words,end-width);
+    assert.equal(loop(3n),0n);
+    if(!opc) for(const addr of [pc-width,pc-width+1,pc+11,pc+12]) {
+      const m=reset(words,addr);
+      const retry=addr<pc+12 && addr+width>pc;
+      assert.equal(loop(3n),retry?2n:0n);
+      assert.equal(m.readBigUInt64LE(ctx+8),BigInt(retry?addr:addr+8));
+      assert.deepEqual(words.map((_,j)=>m.readUInt32LE(pc+4*j)),words);
+    }
+  }
+  const words=[word(3,1,0,0),back], end=memory.buffer.byteLength;
+  reset(words,end);
+  const loop=compileLoop(memory,path);
+  assert.equal(loop(2n),2n);
+  memory.grow(1);
+  const m=reset(words,end);
+  m.writeBigUInt64LE(42n,end);
+  assert.equal(loop(2n),0n);
+  assert.equal(m.readBigUInt64LE(ctx),42n);
+});
+
+test('valid unsigned replacement fails the signed byte oracle',()=>{
+  const {reset,memory}=machine();
+  const m=reset([word(0,2,4,0),back],cell);
+  m[cell]=128;
+  const bytes=Buffer.from(emitLoop(memory,path).bytes);
+  const offset=bytes.indexOf(Buffer.from([0xa7,0x30,0,0,0x21,1]));
+  assert.ok(offset>=0);
+  const check=()=>{
+    assert.ok(WebAssembly.validate(bytes));
+    const f=new WebAssembly.Instance(new WebAssembly.Module(bytes),{e:{m:memory}}).exports.f;
+    assert.equal(f(2n),0n);
+    assert.equal(m.readBigUInt64LE(ctx),u64(-128n),'signed byte');
+  };
+  check();
+  bytes[offset+1]=0x31;
+  assert.throws(check,/signed byte/);
+  assert.equal(m.readBigUInt64LE(ctx),128n);
+});
+
+test('all signed load suffixes match the checked Lean table',()=>{
+  const model=readFileSync(new URL('formal/Memory.lean',import.meta.url),'utf8');
+  const table=model.split('def emit ')[1].split('| _, _ => []')[0];
+  const rows=[...table.matchAll(/^  \| (\d), (\d) => \[([\da-fx,]+)\]$/gm)];
+  assert.deepEqual(rows.map(([,s,o])=>s+o).sort(),['02','03','12','13','22']);
+  const {reset,memory}=machine();
+  for(const [,s,o,list] of rows) for(const mode of [0,1,2,3,4]) for(const d of [0,30,31]) {
+    const words=[word(+s,+o,mode,1,d),back];
+    reset(words,cell);
+    const bytes=Buffer.from(emitLoop(memory,path).bytes);
+    assert.ok(WebAssembly.validate(bytes));
+    const suffix=Buffer.from([0xa7,...list.split(',').map(Number),...(d===31?[0x1a]:[0x21,d+1])]);
+    assert.ok(bytes.includes(suffix),words[0].toString(16));
+    assert.equal(bytes.indexOf(suffix),bytes.lastIndexOf(suffix));
+  }
+});

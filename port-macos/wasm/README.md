@@ -396,7 +396,7 @@ the modules.
 
 ```sh
 sh build.sh
-node --test test-vm.mjs test-loops.mjs test-scheduler.mjs
+node --test test-vm.mjs test-loops.mjs test-scheduler.mjs test-memory.mjs
 node resources.mjs /path/to/rattle-linux .build/dist
 python3 package.py .build/dist
 RATTLE_DIST=.build/dist node --test --test-concurrency=1 test-verdict.mjs test-signed.mjs test-loader.mjs test-stages.mjs
@@ -594,3 +594,13 @@ also produced by Workpool job `rattle-vm-1035-16` on Moto. Four runs
 matched Python's `math.gcd`, including zero and the largest u64. A source
 assigning `true` to a u64 produced the expected type diagnostic, exited 1
 and created no Wasm file.
+
+## Signed integer loads
+
+The ARM64 interpreter and loop compiler support immediate LDRSB and LDRSH
+to W or X and LDRSW to X, including unscaled and indexed addressing.
+The loop compiler transfers control to the interpreter before an out-of-range
+access or a store overlapping the recorded code interval. See the
+[memory proofs and their limits](formal/README.md#integer-memory-access).
+Rebuild the CLI and regenerate packaged programs when changing the embedded
+VM. The loader checks its exact bytes.

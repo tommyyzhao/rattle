@@ -99,6 +99,7 @@ def boundary_model():
     parts.append((HERE / 'Session.lean').read_text())
     parts.append((HERE / 'Replay.lean').read_text())
     parts.append((HERE / 'Selection.lean').read_text())
+    parts.append((HERE / 'Memory.lean').read_text())
     return '\n'.join(parts)
 
 
@@ -115,7 +116,9 @@ def audit_boundary(checker):
               'Session.restart', 'Session.builds',
               'Replay.complete', 'Replay.minimal', 'Replay.canonical', 'Replay.interfaces', 'Replay.loadedImage',
               'Replay.unique', 'Replay.deterministic', 'Replay.instructions',
-              'Selection.larger', 'Selection.projection', 'Selection.loaded')
+              'Selection.larger', 'Selection.projection', 'Selection.loaded',
+              'Access.signed', 'Access.narrow', 'Access.overlap', 'Access.code',
+              'Access.writeback', 'Access.retry')
 
 
 def lean(image, checker, source):

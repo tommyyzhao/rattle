@@ -29,6 +29,11 @@ def check_boundary(checker):
         'signed maximum': ('Selection.evaluate 0 0xffffffffffffffff '
                            '⟨0,0,fun _ => 0,false,false⟩ = some 0'),
         'wrong exit byte': 'Countdown.finish ⟨[],[]⟩ 1 257 = some (⟨[1],[]⟩,257)',
+        'unsigned byte': 'Access.execute 128 (Access.emit 0 2) = some 128',
+        'wide W': 'Access.execute 65535 (Access.emit 1 3) = some 0xffffffffffffffff',
+        'crossing store': 'Access.store (fun _ => 0) 4095 2 65535 4096 = 0',
+        'early writeback': '(Access.attempt 0 8 3 128 4).2 = 8',
+        'lost address bits': 'Access.guardOK 0x100400000 128 4',
     }
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / 'Wrong.lean'

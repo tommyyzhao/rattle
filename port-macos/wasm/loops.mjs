@@ -105,12 +105,14 @@ export function emitLoop(memory,path) {
       continue;
     }
     if (target!==pc+4) return;
-    if (((op&63)===0x38 && !(i&0xa00000)) || ((op&63)===0x39 && !(i&0x800000))) {
+    if (((op&63)===0x38 && !(i&0x200000)) || (op&63)===0x39) {
+      const opc = i>>>22&3;
+      if (opc>=2 && size+opc>4) return;
       const scaled = op&1;
       const mode = scaled ? 0 : shift&3;
       const delta = scaled ? (i>>>10&4095)<<size : sx(i>>>12,9);
       const adjusted = binary(a,constant(delta),0x7c);
-      const writing = !(i&0x400000);
+      const writing = opc===0;
       if (mode&1 && n===31) return;
       emit(mode===1 ? a : adjusted,set(Addr));
       // Check the original i64 before truncation. A store into the
@@ -123,7 +125,12 @@ export function emitLoop(memory,path) {
       if (mode&1) assign(n,adjusted);
       emit(get(Addr),0xa7);
       if (writing) emit(reg64(d),[0x3c,0x3d,0x3e,0x37][size],0,0);
-      else emit([0x31,0x33,0x35,0x29][size],0,0,d===31 ? [0x1a] : set(d+1));
+      else {
+        // LDRSB/LDRSH to W sign-extend to i32, then zero-extend to X.
+        const load = opc===3 ? [0x2c,0x2e][size] :
+          opc===2 ? [0x30,0x32,0x34][size] : [0x31,0x33,0x35,0x29][size];
+        emit(load,0,0,opc===3 ? [0xad] : [],d===31 ? [0x1a] : set(d+1));
+      }
       continue;
     }
     if ((op&0x9f)===0x10) {

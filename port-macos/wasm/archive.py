@@ -11,7 +11,7 @@ dist, kit, archive = map(Path, sys.argv[1:])
 files = {}
 for name in ['rattle.mjs', 'rattle.d.mts', 'example.mts', *(f'data{i}.mjs' for i in range(5))]:
     files[name] = dist / name
-# Package the standalone scheduler suite only with the same interpreter
+# Package the standalone scheduler and memory suites only with the same interpreter
 # bytes and inlined loop and scheduler bodies it will exercise.
 cli = files['rattle.mjs'].read_text()
 vm = root / '.build/vm.wasm'
@@ -27,9 +27,10 @@ for name in ['loops.mjs', 'scheduler.mjs']:
         sys.exit('rebuild CLI before archiving: source mismatch in ' + name)
     files[name] = source
 files['test-scheduler.mjs'] = root / 'test-scheduler.mjs'
+files['test-memory.mjs'] = root / 'test-memory.mjs'
 for name in ['README.md', 'check.py', 'controls.py', 'Boundary.lean', 'Scheduler.lean',
              'Dispatch.lean', 'Session.lean', 'Replay.lean', 'Selection.lean', 'Package.lean', 'Trace.lean', 'Conditions.lean',
-             'Flags.lean', 'Branches.lean', 'Wasm.lean', 'Wasm.antt']:
+             'Memory.lean', 'Flags.lean', 'Branches.lean', 'Wasm.lean', 'Wasm.antt']:
     files['formal/' + name] = root / 'formal' / name
 files['formal/test-symbols.mjs'] = root / 'formal/test-symbols.mjs'
 for name in ['wordmath.rt', 'native_elf.py']:

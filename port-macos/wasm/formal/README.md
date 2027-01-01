@@ -275,9 +275,9 @@ the predicate proof.
 
 ## Compiler, loader, loop and host composition
 
-The offline archive includes the 35-theorem audit and its thirteen controls.
+The offline archive includes the 41-theorem audit and its eighteen controls.
 From its root run `python3 formal/controls.py --boundary-only --lean lean`
-with Python 3.10+ and Lean 4.37.1. Run `node --test test-scheduler.mjs`
+with Python 3.10+ and Lean 4.37.1. Run `node --test test-scheduler.mjs test-memory.mjs`
 from the same directory. Packaging checks the VM bytes and inlined scheduler
 and loop bodies against the CLI. Run the linked symbol check with
 `RATTLE_DIST=. node formal/test-symbols.mjs`. The remaining Node source tests in this
@@ -287,9 +287,10 @@ In the repository, run the Lean and control commands above with the original lea
 The driver combines Package, Branches, Trace and Flags with
 [Boundary.lean](Boundary.lean), [Scheduler.lean](Scheduler.lean),
 [Dispatch.lean](Dispatch.lean), [Session.lean](Session.lean),
-[Replay.lean](Replay.lean) and [Selection.lean](Selection.lean) in a temporary translation unit. It
-requires 35 named theorem dependency reports, rejects unexpected axioms
-and treats warnings as errors. The negative run requires thirteen separate
+[Replay.lean](Replay.lean), [Selection.lean](Selection.lean) and
+[Memory.lean](Memory.lean) in a temporary translation unit. It
+requires 41 named theorem dependency reports, rejects unexpected axioms
+and treats warnings as errors. The negative run requires eighteen separate
 false-proposition diagnostics at the added declarations. Crashes,
 timeouts and parse errors fail the controls.
 
@@ -411,3 +412,30 @@ of the contracts, proof drivers and proof kernels remain trusted. No
 general source parser, JavaScript emitter implementation, ELF loader,
 ARM64 interpreter, trace compiler, syscall host, or x86 translation is
 proved here. The CLI's source proof receipts do not establish those links.
+
+
+## Integer memory access
+
+[Memory.lean](Memory.lean) models immediate integer accesses in the loop
+compiler. `Access.signed` proves the five signed-load instruction sequences
+implement the corresponding signed integer cast for every 64-bit input.
+A W destination zeroes the upper half after sign extension to 32 bits.
+The proof assumes the same low bytes at the effective address.
+
+For 64 to 65536 memory32 pages and widths 1 to 8, `narrow` shows that
+the unsigned range guard admits exactly the accesses above or at 4 MiB
+whose last byte fits, with no address loss at i32.wrap_i64. The interpreter
+also permits the region from 2 to 4 MiB. A JIT retry need not fault.
+`overlap` characterizes the store guard by a shared byte with the trace's
+bounding interval. `code` preserves each four-byte instruction fetch
+inside that interval under a permitted little-endian store. `writeback`
+models pre-index, post-index and unchanged bases, including a retry with
+the original base. `retry` uses Trace.Run to account for the prefix and
+one interpreter instruction.
+
+Run `node --test test-memory.mjs` to exercise both implementations, compare
+75 emitted load suffixes against the Lean table and check a valid unsigned
+opcode mutation. The suffix check samples registers and immediates. It
+does not prove either decoder, the Rust build, trace formation, V8, or
+equivalence of arbitrary programs. The model excludes register aliasing
+with writeback, SP semantics, concurrent modification and host calls.

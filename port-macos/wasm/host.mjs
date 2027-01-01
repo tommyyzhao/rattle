@@ -161,7 +161,7 @@ export function execute(vm, image, argv, files = new Map(), input = Buffer.alloc
     for (const [i,arg] of argv.entries()) {
       put(sp+8+i*8,text);
       const bytes = Buffer.from(arg+'\0');
-      if (text+bytes.length > next) throw Error('arguments too large');
+      if (text+bytes.length >= next) throw Error('arguments too large');
       bytes.copy(mem,text);
       text += bytes.length;
     }

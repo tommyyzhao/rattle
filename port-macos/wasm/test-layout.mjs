@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {packageProgram,programModule} from './host.mjs';
+import {execute,packageProgram,programModule} from './host.mjs';
 
 const runtime=readFileSync(new URL('.build/vm.wasm',import.meta.url));
 const base=0x400000;
@@ -43,4 +43,10 @@ test('both production paths reject incompatible ELF layouts even in valid Wasm',
     assert.throws(()=>packageProgram(runtime,elf),reject,String(at));
     assert.throws(()=>programModule(runtime,changed),reject,String(at));
   }
+});
+
+test('argument text leaves one mapped byte below the heap',()=>{
+  // Guest startup reads the byte after the last terminator.
+  assert.throws(()=>execute(new WebAssembly.Module(runtime),image(),['x'.repeat((1<<20)-65)]),
+    /arguments too large/);
 });

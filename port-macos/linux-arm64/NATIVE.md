@@ -506,6 +506,20 @@ prepare the exit request. The induction reuses the four-instruction
 step for both cases. The control tests the value field for zero instead
 of the tag and must fail at `scan_missing`.
 
+The four `image_*` theorems instantiate these paths with the 80
+startup bytes copied directly from the ELF at its unrelocated entry.
+The model overlays those bytes on an arbitrary machine and sets its PC.
+AnTT computes each little-endian fetch from the overlay. Only the
+stack predicates and page-size conditions remain as inputs to these
+theorems. A separate check requires the startup bytes and the first
+runtime instruction to be inside the file-backed RX segment. Changing
+the last byte of the runtime branch while keeping the instruction
+specification fixed must invalidate `image_4096`.
+
+The [Axon replay](startup-raw-axon.log) (`rt87-imagefull`) checked
+all four image paths and 139 shims on compiler `2c2b49850`. The
+altered branch byte and all earlier negative controls were rejected.
+
 The model assumes readable, mapped stack and instruction memory. It does
 not establish the loader's placement or stack layout, termination on
 unterminated vectors, syscall behavior or correctness beyond the

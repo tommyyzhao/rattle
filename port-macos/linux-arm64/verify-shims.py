@@ -7,6 +7,7 @@ import struct
 from hashlib import sha256
 from pathlib import Path
 from verified import HERE, LEAVES
+from native_elf import layout
 from standalone import GUARD, START, check_entry, imports
 
 HEADER = """-- SPDX-License-Identifier: Apache-2.0
@@ -18,8 +19,9 @@ from IntegerFlags.Translation use entry
 from IntegerFlags.Fetch use advance
 from IntegerFlags.Linked use extent
 from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌^◌, ◌-◌
-from native.Bool use eqb
-from std.Bool use true, false
+from native.Bool use eqb, leb, ltb
+from native.List use get_or
+from std.Bool use cond, true, false, ◌&&◌
 from std.List use [], ◌∷◌
 from std.Option use Option, none, some
 from std.Path use refl, ◌≡◌
@@ -112,9 +114,20 @@ unfolding decode decode_more decode_richer
     return proof
 
 
-def linked_startup(pc, start):
+def linked_startup(pc, start, raw):
     """Compose live fetches at the compiler's unrelocated ELF entry."""
-    module = """
+    if len(raw) != 4 * len(start):
+        raise ValueError("incomplete startup byte image")
+    module = f"""
+-- These are bytes sliced from the ELF, independent of the word specification.
+abbrev installed : Machine → Machine
+installed initial = record initial {{
+    registers = record initial.registers {{ pc = {pc} }};
+    bytes = λ p. let k = p - {pc} in
+        cond (leb {pc} p && ltb k {len(raw)})
+            (get_or [ {", ".join(map(str, raw))} ] k 0) (initial.bytes p);
+}}
+""" + """
 abbrev recover : Option Machine → Machine → Machine
 recover state s = elim state [ none ↦ s | some u ↦ u ]
 
@@ -233,6 +246,17 @@ boot_{size} {params}xs ys s pos {" ".join(f"w{i}" for i in fetches)} term page_o
     let end = runtime_{size} t {params}tp p.2 {" ".join(f"(rw tm {w})" for w in names)} in
     {conclude}
 """
+        module += f"""
+pub image_{size} : {condition} (xs : Env) (ys : Search) (initial : Machine) →
+    let s = installed initial in
+    terminated xs (initial_env s) s.bytes →
+    has_page ys (aux_address xs (initial_env s)) s.bytes {size} →
+{context}
+{post}
+unfolding load
+image_{size} {params}xs ys initial =
+    boot_{size} {params}xs ys (installed initial) refl {" ".join(["refl"] * len(fetches))}
+"""
     return module + missing_page(pc, start)
 
 
@@ -312,6 +336,15 @@ boot_missing xs ys s pos {names(all_words)} term absent =
     let am : v.bytes ≡ s.bytes = rw (a.5, h.3) refl in
     let done = scan_missing ys v ap {reuse("am")} (rw (a.2, am) absent) in
     rw a.0 (halt_frame v.bytes s.bytes (search_page ys (some v)) am done)
+
+pub image_missing : (xs : Env) (ys : Search) (initial : Machine) →
+    let s = installed initial in
+    terminated xs (initial_env s) s.bytes →
+    no_page ys (aux_address xs (initial_env s)) s.bytes →
+    halted s.bytes (search_page ys (traverse xs (advance (advance (advance (some s))))))
+unfolding load
+image_missing xs ys initial =
+    boot_missing xs ys (installed initial) refl {" ".join(["refl"] * len(all_words))}
 """
 
 
@@ -713,7 +746,7 @@ guarded s index first second transfer_ok fetch =
 GATE = gate(START)
 BASE_COUNT = 4
 GUARDED_COUNT = 39
-LINKED_COUNT = 14
+LINKED_COUNT = 19
 
 
 def adapter(name):
@@ -748,7 +781,10 @@ def generate(elf, table):
     extra = GUARDED_COUNT if guarded else BASE_COUNT
     if guarded:
         entry, = struct.unpack_from("<Q", elf, 24)
-        header += linked_startup(entry, START)
+        text, length, _ = layout(elf)
+        if entry + 4 * len(START) > text + length or entry + 992 + 4 > text + length:
+            raise ValueError("startup or runtime destination outside executable segment")
+        header += linked_startup(entry, START, elf[entry:entry + 4*len(START)])
         extra += LINKED_COUNT
     proof = header + f"\n-- Compiler SHA256 {sha256(elf).hexdigest()}\n"
     for name, (pc, code) in symbols.items():
@@ -814,7 +850,13 @@ def controls(checker, elf, table):
                              "aux_address sentinel p = wrap p")
         LEAVES["expect_rejection"](checker, HEADER + wrong, GUARDED_COUNT, "traverse_env")
         print("rejected an auxiliary pointer at the environment sentinel", flush=True)
-        linked = linked_startup(entry, START)
+        raw = elf[entry:entry + 4*len(START)]
+        linked = linked_startup(entry, START, raw)
+        # Keep the decoded word specification unchanged. Mutate only the
+        # last byte of the installed runtime branch.
+        bad = linked_startup(entry, START, raw[:-1] + bytes([raw[-1] ^ 1]))
+        LEAVES["expect_rejection"](checker, HEADER + GATE + bad, GUARDED_COUNT + LINKED_COUNT, "image_4096")
+        print("rejected changed runtime branch byte in the loaded image", flush=True)
         before, sep, after = linked.partition("pub boot_16384 :")
         if not sep:
             raise ValueError("missing startup theorem")

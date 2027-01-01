@@ -170,26 +170,31 @@ theorem writeback (xs : List Inst) (mem : Bank) (fuel : Word)
       rw [List.foldl_cons, ← ih (step mem i) (fun j hj => valid j (by simp [hj]))]
       simp [step,show ¬(i.d ≠ 31 ∧ off = 8*i.d) by omega]
 
-theorem decoded (ws : List Nat) (xs : List Inst) (mem : Bank) (fuel : Word)
-    (ok : ws.mapM decode = some xs) :
-    (run (xs.map emit) (enter mem fuel)).map (commit mem) = some (xs.foldl step mem) := by
-  apply writeback
-  induction ws generalizing xs with
+def valid (i : Inst) : Prop := i.d < 32 ∧ i.n < 32 ∧ i.m < 32 ∧ i.acc < 32
+
+theorem fields (words : List Nat) (xs : List Inst)
+    (ok : words.mapM decode = some xs) : ∀ i ∈ xs, valid i := by
+  induction words generalizing xs with
   | nil => cases Option.some.inj (show some [] = some xs from ok); simp
   | cons w ws ih =>
     simp only [List.mapM_cons, Option.bind_eq_some_iff,bind,pure] at ok
     obtain ⟨a,ha,ys,hy,r⟩ := ok
-    change some (a::ys) = some xs at r
     cases Option.some.inj r
     intro i hi
     rcases List.mem_cons.mp hi with h | h
     · subst i
-      unfold decode at ha
-      simp only [Option.bind_eq_some_iff,bind,pure] at ha
+      simp only [decode,Option.bind_eq_some_iff,bind,pure] at ha
       obtain ⟨op,_,eq⟩ := ha
       cases Option.some.inj eq
-      exact Nat.mod_lt _ (by decide)
+      simp only [valid]
+      exact ⟨Nat.mod_lt _ (by decide),Nat.mod_lt _ (by decide),
+        Nat.mod_lt _ (by decide),Nat.mod_lt _ (by decide)⟩
     exact ih ys hy i h
+
+theorem decoded (ws : List Nat) (xs : List Inst) (mem : Bank) (fuel : Word)
+    (ok : ws.mapM decode = some xs) :
+    (run (xs.map emit) (enter mem fuel)).map (commit mem) = some (xs.foldl step mem) := by
+  exact writeback xs mem fuel (fun i hi => (fields ws xs ok i hi).1)
 
 theorem remainder (a b : Word) : a - a/b*b = a%b := by
   rw [BitVec.sub_eq_iff_eq_add,BitVec.mul_comm]
@@ -221,6 +226,7 @@ example : (sampleWords.mapM decode).map (fun xs => xs.flatMap (fun i => encode (
 #print axioms one
 #print axioms sequence
 #print axioms writeback
+#print axioms fields
 #print axioms decoded
 #print axioms remainder
 #print axioms quotient

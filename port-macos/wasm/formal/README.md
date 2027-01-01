@@ -326,7 +326,7 @@ the predicate proof.
 
 ## Compiler, loader, loop and host composition
 
-The offline archive includes the 76-theorem audit and its 40 controls.
+The offline archive includes the 81-theorem audit and its 43 controls.
 From its root run `python3 formal/controls.py --boundary-only --lean lean`
 with Python 3.10+ and Lean 4.37.1. Run `node --test test-scheduler.mjs test-registers.mjs test-memory.mjs formal/test-boundary.mjs`
 from the same directory. Packaging checks the VM bytes and inlined host, device, scheduler
@@ -338,12 +338,12 @@ In the repository, run the Lean and control commands above with the original lea
 The driver combines Package, Branches, Trace and Flags with
 [Boundary.lean](Boundary.lean), [Scheduler.lean](Scheduler.lean),
 [Dispatch.lean](Dispatch.lean), [Session.lean](Session.lean),
-[Replay.lean](Replay.lean), [Selection.lean](Selection.lean), [Calls.lean](Calls.lean), [Registers.lean](Registers.lean) and
+[Replay.lean](Replay.lean), [Selection.lean](Selection.lean), [Calls.lean](Calls.lean), [Registers.lean](Registers.lean), [Stack.lean](Stack.lean) and
 [Memory.lean](Memory.lean) plus [VectorIO.lean](VectorIO.lean) and
 [Multiply.lean](Multiply.lean) with [VersionBlock.lean](VersionBlock.lean)
 in a temporary translation unit. It
-requires 76 named theorem dependency reports, rejects unexpected axioms
-and treats warnings as errors. The negative run requires 40 separate
+requires 81 named theorem dependency reports, rejects unexpected axioms
+and treats warnings as errors. The negative run requires 43 separate
 false-proposition diagnostics at the added declarations. Crashes,
 timeouts and parse errors fail the controls.
 
@@ -600,3 +600,30 @@ The byte comparison is a concrete regression test. The general theorem
 assumes the modeled decoder, expression semantics and register layout.
 A general proof of the JavaScript emitter, binary decoding, Rust interpreter,
 engine and host remains open.
+
+### Checking individual emitted bodies
+
+[Stack.lean](Stack.lean) defines a byte-level relation for a restricted
+core Wasm instruction stream. It models operands in stack order, requires
+a well-typed unselected branch, and consumes each result with local.set.
+`RegisterStack.sound` proves that any word list and byte list accepted
+by `RegisterStack.check` have a run preserving the incoming stack and
+fuel and committing the ARM result. The checker compares the entire body
+against a canonical encoding. It rejects unsupported words, other valid
+encodings and extra bytes. This is an existence theorem in the restricted
+semantics. It does not establish uniqueness under a general Wasm parser.
+
+From the extracted archive or checkout with Lean 4.37.1 available, run
+
+```sh
+node formal/registers.mjs > register-bodies.json
+python3 formal/registers.py register-bodies.json
+```
+
+The recorder validates 32 modules in V8 and compares the prologue and
+epilogue of each function to an equal-length NOP trace. The Python tool
+reconstructs all 288 guest words independently. Lean checks the extracted
+bodies and rejects the valid signedness mutation. Every source, destination
+and accumulator position rotates through all registers for each applicable
+operation. The recorder, shell extraction, surrounding loop, memory import,
+PC and fuel accounting outside the body are outside this theorem.

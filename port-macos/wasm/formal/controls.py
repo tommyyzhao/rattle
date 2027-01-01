@@ -59,6 +59,9 @@ def check_boundary(checker):
         'unprotected divide by zero': 'Registers.binary 128 1 0 = some 0',
         'wrong signed quotient': 'Registers.arm .sdiv (-7) 2 0 = -4',
         'wrong remainder': '(Registers.fast.foldl Registers.step (fun k => if k = 0 then 17 else 5)) 16 = 3',
+        'reversed division': 'RegisterStack.check [0x9ac10802] [32,2,80,4,126,66,0,5,32,2,32,1,128,11,33,3] = true',
+        'ignored invalid instruction': 'RegisterStack.check [0x9ac11002] [] = true',
+        'appended stack result': 'RegisterStack.check [0x8b010002] [32,1,32,2,124,33,3,66,0] = true',
         'unmapped return': 'Calls.executable 0x1fffff',
     }
     with tempfile.TemporaryDirectory() as tmp:

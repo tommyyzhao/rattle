@@ -292,6 +292,31 @@ export function execute(vm, image, argv, files = new Map(), input = Buffer.alloc
   throw Error('unexpected return');
 }
 
+// Independently read back the active segment modeled in formal/Package.lean.
+// Only the bundled runtime is supported. Compare raw bytes before execution.
+export function checkSegment(runtime, file, wasm) {
+  let pos = runtime.length;
+  function requireByte(expected) {
+    if (wasm[pos++] !== expected) throw Error('bad active segment tag');
+  }
+  function size() {
+    let n = 0;
+    for (let shift = 0; shift < 28; shift += 7) {
+      const x = wasm[pos++];
+      if (x === undefined || (shift && x === 0)) break;
+      n += (x & 127) * 2**shift;
+      if (x < 128) return n;
+    }
+    throw Error('bad active segment length');
+  }
+  if (!wasm.subarray(0,pos).equals(runtime)) throw Error('runtime bytes changed');
+  requireByte(11);
+  if (size() !== wasm.length - pos) throw Error('bad data section length');
+  for (const x of [1,0,65,128,128,128,2,11]) requireByte(x);
+  if (size() !== file.length || BASE + file.length > 128 << 20 ||
+      !wasm.subarray(pos).equals(file)) throw Error('bad active segment payload');
+}
+
 // The runtime has no data section. Append one active segment containing
 // exactly the mapped file bytes. V8 initializes the guest on instantiation.
 export function packageProgram(runtime, image) {
@@ -302,5 +327,6 @@ export function packageProgram(runtime, image) {
   const bytes = Buffer.concat([runtime,Buffer.from([11,...leb(data.length+fileEnd),...data]),
     image.subarray(0,fileEnd)]);
   if (!WebAssembly.validate(bytes)) throw Error('runtime must have no prior data section');
+  checkSegment(runtime,image.subarray(0,fileEnd),bytes);
   return bytes;
 }

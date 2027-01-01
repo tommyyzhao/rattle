@@ -1,0 +1,88 @@
+# Checking emitted Wasm
+
+Two different paths emit Wasm. The small direct pilot has a theorem for
+every export of one exact module. The CLI has a theorem for its active
+data segment. Neither result proves the whole CLI.
+
+## Reproduce the direct pilot
+
+Run from `port-macos/wasm` with Python 3.10+, Node, Lean 4.37.1 and a
+native AnTT checker compatible with the repository's IntegerFlags project.
+The checker must be able to create a temporary sibling of that project.
+
+```sh
+d=$(mktemp -d)
+python3 formal/emit.py ../linux-arm64 "$d/leaves.wasm"
+python3 formal/check.py "$d/leaves.wasm" --lean lean --antt "$ANTT"
+python3 formal/controls.py "$d/leaves.wasm" --runtime --lean lean --antt "$ANTT"
+```
+
+Each flag can run separately on another machine. Use the same image and
+compare the printed SHA-256 from both checkers. The reviewed 207 bytes have
+SHA-256 `00411fdd1d7132ed1837e001dbb7519d4dd88d0cae7fb14cdcd1f5c38b38ec1f`.
+For a separate Linux kit, pass `--source /path/to/leaf-check/port-macos/linux-arm64`
+to the AnTT commands and use that kit's `antt-linux`. The kit needs the
+matching native extractor, sources, model project and libraries. Use
+`ulimit -s 65536` on Linux. The checker runs without its proof cache.
+
+* [Wasm.lean](Wasm.lean) contains the complete reference image. The driver
+  replaces the literal with the supplied bytes for each check. The kernel
+  reduces the decoder on those bytes, including the type, function and
+  export tables, zero locals, body lengths and end instructions. There
+  are no imports, other sections or trailing bytes. Only the fixed ASCII
+  names, indices, two i64 parameters, one i64 result and one-byte lengths
+  of this profile are supported.
+* `lower_correct` proves by induction that lowering an expression pushes
+  exactly its wrapped 64-bit value while preserving an arbitrary stack
+  and continuation. `executes` connects the decoded function to that
+  lemma. `contracts` proves all ten postconditions for every pair of
+  64-bit inputs, including ties and wraparound. A stuck computation or
+  leftover operand cannot satisfy the result. The comparison flag models
+  the two i32 values produced by i64.lt_u. Select accepts only such flags.
+* [Wasm.antt](Wasm.antt) consumes each body byte through the final end.
+  [check.py](check.py) verifies the envelope independently, regenerates
+  the pinned script from the three source files and constructs eight
+  equalities to the native backend's IntegerFlags.Translation.value.
+  The equalities hold for arbitrary naturals. The Wasm interpretation
+  applies to the input range from zero through 2^64 minus one.
+* [bundle.py](../bundle.py) embeds the reference bytes. The standalone
+  [pilot.js](../pilot.js) compares the newly emitted array with them
+  before instantiation. This is an identity check, not a proof replay.
+  Run both checkers after any change to the emitter, model or fixtures.
+
+[controls.py](controls.py) validates and executes six changed modules.
+Replacing addition, reversing subtraction, reversing select operands,
+switching to signed comparison and redirecting an export change behavior.
+Adding a custom section preserves the sampled behavior but violates exact
+identity. All six must fail the runtime identity guard before execution. Lean must reject each at the decoding equality. AnTT must report
+a type mismatch for each changed body. The Python envelope check must
+reject the other two. Timeouts and unrelated failures fail the suite.
+The Lean driver checks the printed dependencies of both final theorems
+against propext, Classical.choice and Quot.sound and treats warnings as errors.
+
+## CLI packaging
+
+[Package.lean](Package.lean) proves round trips for bounded unsigned LEB
+lengths and the signed offset 0x400000. For any file fitting in the
+128 MiB initial memory, `loaded` proves the modeled active segment places
+every byte at base plus its index and preserves all other addresses.
+The companion theorem `checked` gives the same guarantee for any output
+whose runtime prefix and decoded data match. The file here is the
+mapped prefix selected by the ELF loader. The
+runtime is assumed valid, with memory 0 and no data section or start
+function. The theorem stops before the first guest instruction.
+
+[host.mjs](../host.mjs) checks each actual package against the runtime
+and mapped file, parsing the lengths and offset independently of the
+encoder. After building the VM run `node formal/test-package.mjs` to
+compare instantiated V8 memory at six sizes and exercise 48 controls.
+The Lean check above also checks the packaging theorem.
+
+## Trust boundary
+
+These are hand-written models of a Wasm subset. Their agreement with
+the Wasm standard and V8, the Rattle source extractor, the transcription
+of the contracts, proof drivers and proof kernels remain trusted. No
+general source parser, JavaScript emitter implementation, ELF loader,
+ARM64 interpreter, trace compiler, syscall host, or x86 translation is
+proved here. The CLI's source proof receipts do not establish those links.

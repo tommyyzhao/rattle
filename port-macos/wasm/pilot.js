@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 const sources = {"witness.rt": "ea7a40bbaa6b665de4a770aa15c90265a40d1eee9b8bbbe55702da1d0807075a", "wordmath.rt": "455c07608e99029e65702e8ff3065b74f1822c3d1684add725305a9a64034291", "chains.rt": "46fbf94ad5070e79cfda9fb0904d7535f0472e001f942c5f613d6320ae341a80"};
 const leaves = {"add_words": "(plus first second)", "difference": "(minus first second)", "product": "(times first second)", "larger": "(choose first second second first)", "double_plus": "(plus (plus first first) second)", "undo": "(plus (minus first second) second)", "next_product": "(plus (times first second) first)", "minimum": "(choose first second first second)"};
+const reference = [0, 97, 115, 109, 1, 0, 0, 0, 1, 7, 1, 96, 2, 126, 126, 1, 126, 3, 9, 8, 0, 0, 0, 0, 0, 0, 0, 0, 7, 91, 8, 10, 100, 105, 102, 102, 101, 114, 101, 110, 99, 101, 0, 0, 7, 112, 114, 111, 100, 117, 99, 116, 0, 1, 6, 108, 97, 114, 103, 101, 114, 0, 2, 11, 100, 111, 117, 98, 108, 101, 95, 112, 108, 117, 115, 0, 3, 4, 117, 110, 100, 111, 0, 4, 12, 110, 101, 120, 116, 95, 112, 114, 111, 100, 117, 99, 116, 0, 5, 7, 109, 105, 110, 105, 109, 117, 109, 0, 6, 9, 97, 100, 100, 95, 119, 111, 114, 100, 115, 0, 7, 10, 84, 8, 7, 0, 32, 0, 32, 1, 125, 11, 7, 0, 32, 0, 32, 1, 126, 11, 12, 0, 32, 1, 32, 0, 32, 0, 32, 1, 84, 27, 11, 10, 0, 32, 0, 32, 0, 124, 32, 1, 124, 11, 10, 0, 32, 0, 32, 1, 125, 32, 1, 124, 11, 10, 0, 32, 0, 32, 1, 126, 32, 0, 124, 11, 12, 0, 32, 0, 32, 1, 32, 0, 32, 1, 84, 27, 11, 7, 0, 32, 0, 32, 1, 124, 11];
 // SPDX-License-Identifier: Apache-2.0
-// bundle.py supplies sources and leaves. No host imports or filesystem needed.
+// bundle.py supplies sources, leaves and reference. No host imports or filesystem needed.
 function requireThat(ok, message) {
   if (!ok) throw new Error(message);
 }
@@ -111,6 +112,9 @@ function mismatch(exports) {
 }
 
 const bytes = moduleBytes([...names.slice(1), names[0]].map(name => [name, leaves[name]]));
+// Bind the actual V8 input to the exact image in formal/Wasm.lean.
+requireThat(bytes.length === reference.length && bytes.every((b,i) => b === reference[i]),
+  "emitted module differs from the formal model");
 const failure = mismatch(instantiate(bytes));
 requireThat(!failure, JSON.stringify(failure));
 

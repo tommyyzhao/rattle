@@ -1,0 +1,88 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Exercise proof rejection separately from the runtime identity guard."""
+import argparse
+from pathlib import Path
+import subprocess
+
+from check import antt, bodies, lean
+
+
+def variants(image):
+    def change(offset, before, after):
+        if image[offset:offset + len(before)] != bytes(before):
+            raise ValueError("unexpected mutation site")
+        return image[:offset] + bytes(after) + image[offset + len(before):]
+
+    yield "add_words", change(len(image)-2, [124], [125])
+    yield "difference", change(126, [32,0,32,1], [32,1,32,0])
+    yield "larger", change(142, [32,1,32,0], [32,0,32,1])
+    yield "signed", change(150, [84], [83])
+    yield "exports", change(43, [0], [1])
+    yield "custom", image + bytes([0,2,1,120])
+
+
+def runtime(image, name, changed):
+    # Replace the emitter output without updating the bundled reference.
+    script = (Path(__file__).resolve().parents[1] / 'pilot.js').read_text()
+    start = script.index('const bytes = moduleBytes(')
+    end = script.index('\n', start)
+    injected = script[:start] + f'const bytes = Uint8Array.from({list(changed)});' + script[end:]
+    rejected = subprocess.run(['node', '--input-type=commonjs'], input=injected, text=True,
+                              capture_output=True, timeout=15)
+    if not rejected.returncode or 'Error: emitted module differs' not in rejected.stderr:
+        raise AssertionError(f'identity guard failed for {name}')
+    subprocess.run(['node', '-e', """
+const assert = require('node:assert/strict');
+const load = hex => new WebAssembly.Instance(new WebAssembly.Module(Buffer.from(hex, 'hex'))).exports;
+const original = load(process.argv[1]), changed = load(process.argv[2]);
+const edges = [0n, 1n, 2n, 2n**63n-1n, 2n**63n, 2n**64n-1n];
+const mismatch = Object.keys(original).some(k => edges.some(a => edges.some(b =>
+    original[k](a,b) !== changed[k](a,b))));
+assert.equal(mismatch, process.argv[3] !== 'custom');
+""", image.hex(), changed.hex(), name], check=True)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('image', type=Path)
+    parser.add_argument('--source', type=Path, default=Path(__file__).resolve().parents[2] / 'linux-arm64')
+    parser.add_argument('--lean')
+    parser.add_argument('--antt', type=Path)
+    parser.add_argument('--runtime', action='store_true')
+    args = parser.parse_args()
+    if not (args.lean or args.antt or args.runtime):
+        parser.error("select at least one control suite")
+    image = args.image.read_bytes()
+    if args.lean:
+        lean(image, args.lean)
+    if args.antt:
+        antt(image, args.source.resolve(), args.antt.resolve())
+    for name, changed in variants(image):
+        if args.runtime:
+            runtime(image, name, changed)
+        if args.lean:
+            try:
+                lean(changed, args.lean)
+            except ValueError as error:
+                if ('decide (decode image =' not in str(error) or
+                        '(kernel) application type mismatch' not in str(error)):
+                    raise
+            else:
+                raise AssertionError(name)
+        if args.antt:
+            if name in ('custom', 'exports'):
+                try:
+                    bodies(changed)
+                except ValueError:
+                    pass
+                else:
+                    raise AssertionError(name)
+            else:
+                try:
+                    antt(changed, args.source.resolve(), args.antt.resolve())
+                except ValueError as error:
+                    if 'src/Validated.antt:' not in str(error) or 'TypeMismatch' not in str(error):
+                        raise
+                else:
+                    raise AssertionError(name)
+        print('control passed', name, flush=True)

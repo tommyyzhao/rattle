@@ -1,0 +1,102 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Check the direct pilot image. Select either or both proof systems."""
+import argparse
+from hashlib import sha256
+import json
+import re
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+NAMES = ('difference', 'product', 'larger', 'double_plus', 'undo',
+         'next_product', 'minimum', 'add_words')
+
+
+def sized(data):
+    if len(data) >= 128:
+        raise ValueError("outside single-byte length subset")
+    return bytes([len(data)]) + data
+
+
+def bodies(image):
+    exports = b''.join(sized(name.encode()) + bytes([0, i]) for i, name in enumerate(NAMES))
+    header = (b'\0asm\1\0\0\0' + bytes([1, 7, 1, 96, 2, 126, 126, 1, 126])
+              + bytes([3, 9, 8]) + bytes(8) + b'\7' + sized(b'\x08' + exports) + b'\x0a')
+    rest = image[len(header):]
+    if not rest or image != header + sized(rest[1:]) or rest[1:2] != b'\x08':
+        raise ValueError("unexpected signature, exports or sections")
+    rest = rest[2:]
+    result = {}
+    for name in NAMES:
+        if not rest or not 2 <= rest[0] < 128 or len(rest) <= rest[0] or rest[1] != 0:
+            raise ValueError("invalid size or locals")
+        result[name], rest = rest[2:1 + rest[0]], rest[1 + rest[0]:]
+    if rest:
+        raise ValueError("trailing code")
+    return result
+
+
+def antt(image, source, checker):
+    sys.path.insert(0, str(source))
+    native = runpy.run_path(str(source / 'validate-leaves.py'))
+    script = subprocess.check_output([sys.executable, HERE.parent / 'bundle.py', source])
+    if script != (HERE.parent / 'pilot.js').read_bytes():
+        raise ValueError("unreviewed pilot or source change")
+    # Use the native extractor's exact output from the compared bundle.
+    terms = json.loads(script.splitlines()[2].removeprefix(b'const leaves = ')[:-1])
+    if set(terms) != set(NAMES):
+        raise ValueError("unexpected leaf set")
+    proof = (HERE / 'Wasm.antt').read_text()
+    for name, code in bodies(image).items():
+        proof += f"""
+pub check_{name} : (a b : ℕ) →
+  run a b [ {", ".join(map(str, code))} ] (stack []) ≡ done (value a b {terms[name]})
+unfolding run step finish pick binary value
+check_{name} a b = refl
+"""
+    native['check_module'](checker, proof, 7 + len(NAMES))
+
+
+def audit(checker, path, theorem):
+    result = subprocess.run([checker, '-j1', '-DwarningAsError=true', path], timeout=90,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    match = re.fullmatch(rf"'{re.escape(theorem)}' depends on axioms: \[(.+)\]", result.stdout.strip())
+    if (result.returncode or not match or
+            set(match[1].split(", ")) - {"propext", "Classical.choice", "Quot.sound"}):
+        raise ValueError("Lean proof or axiom audit failed: " + result.stdout[:1500])
+
+
+def lean(image, checker):
+    model = (HERE / 'Wasm.lean').read_text()
+    marker = 'def image : Bytes := '
+    if model.count(marker) != 1:
+        raise ValueError("missing unique image declaration")
+    original = model.split(marker)[1].splitlines()[0]
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / 'Proof.lean'
+        path.write_text(model.replace(marker + original, marker + str(list(image))))
+        audit(checker, path, 'Pilot.contracts')
+        if image != bytes(json.loads(original)):
+            raise ValueError("different reference image")
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('image', type=Path)
+    parser.add_argument('--source', type=Path, default=HERE.parents[1] / 'linux-arm64')
+    parser.add_argument('--lean')
+    parser.add_argument('--antt', type=Path)
+    args = parser.parse_args()
+    if not (args.lean or args.antt):
+        parser.error("select --lean, --antt or both")
+    data = args.image.read_bytes()
+    if args.lean:
+        audit(args.lean, HERE / 'Package.lean', 'Package.loaded')
+        lean(data, args.lean)
+    if args.antt:
+        antt(data, args.source.resolve(), args.antt.resolve())
+    checks = [name for name, enabled in [('Lean', args.lean), ('AnTT', args.antt)] if enabled]
+    print(' + '.join(checks), 'accepted', sha256(data).hexdigest())

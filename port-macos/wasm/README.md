@@ -149,6 +149,8 @@ The packager makes a Wasm module by combining the interpreter with the
 linked program in an active data segment. The host starts a fresh instance,
 constructs argv and implements the two imports `env.syscall` and `env.fault`.
 Neither compilation nor execution launches a native executable.
+The packager checks the runtime prefix, active segment and mapped file
+bytes on each build. See the [memory initialization theorem](formal/README.md#cli-packaging).
 
 ARM64 instructions remain in the program. A hot application loop may
 run as a second core Wasm module sharing the interpreter's linear memory.
@@ -408,6 +410,10 @@ always use their own routine. Workpool runs 12 and 13 of `rattle-vm-1035`
 produced identical sample modules with both settings.
 
 ## Direct Wasm pilot for u64 leaves
+
+The pilot compares emitted bytes against the image in the Lean theorem
+before instantiation. See [checking emitted Wasm](formal/README.md)
+for the eight export proofs, AnTT checks and remaining assumptions.
 
 Run `node port-macos/wasm/pilot.js` or supply that single generated script as
 one Vibe input. No packages, file reads, WASI or network. The first JSON line

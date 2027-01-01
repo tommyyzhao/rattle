@@ -23,4 +23,8 @@ for name in ("witness.rt", "wordmath.rt", "chains.rt"):
 print("// SPDX-License-Identifier: Apache-2.0")
 print("const sources =", json.dumps(sources) + ";")
 print("const leaves =", json.dumps(leaves) + ";")
+# Carry the very same byte literal as the standalone Lean theorem.
+model = (here / "formal/Wasm.lean").read_text()
+literal = model.split("def image : Bytes := ")[1].splitlines()[0]
+print("const reference =", json.dumps(list(bytes(json.loads(literal)))) + ";")
 print((here / "runner.js").read_text().rstrip())

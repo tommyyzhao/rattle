@@ -1,0 +1,45 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Execute an instruction stream after the empty local declaration vector.
+from IntegerFlags.Translation use value, first, second, plus, minus, times, choose
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌*◌, ◌^◌
+from native.Bool use eqb, ltb
+from std.Bool use Bool, cond
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌, refl
+
+pub data Slot : Type 0 where
+  word : ℕ → Slot
+  flag : Bool → Slot
+
+pub data State : Type 0 where
+  stack index : List Slot → State
+  done : ℕ → State
+  bad : State
+
+unfoldable pub finish : List Slot → State
+finish (word x ∷ []) = done x
+finish _ = bad
+
+unfoldable pub binary : ℕ → List Slot → State
+binary op (word y ∷ word x ∷ s) =
+  cond (eqb op 124) (stack (word ((x + y) % 2 ^ 64) ∷ s))
+    (cond (eqb op 125) (stack (word ((x + 2 ^ 64 - y) % 2 ^ 64) ∷ s))
+      (cond (eqb op 126) (stack (word ((x * y) % 2 ^ 64) ∷ s))
+        (cond (eqb op 84) (stack (flag (ltb x y) ∷ s)) bad)))
+binary _ _ = bad
+
+unfoldable pub pick : List Slot → State
+pick (flag test ∷ word y ∷ word x ∷ s) = stack (word (cond test x y) ∷ s)
+pick _ = bad
+
+unfoldable pub step : ℕ → ℕ → ℕ → State → State
+step a b op (index s) =
+  cond (eqb op 0) (stack (word a ∷ s)) (cond (eqb op 1) (stack (word b ∷ s)) bad)
+step a b op (stack s) =
+  cond (eqb op 32) (index s)
+    (cond (eqb op 11) (finish s) (cond (eqb op 27) (pick s) (binary op s)))
+step _ _ _ _ = bad
+
+unfoldable pub run : ℕ → ℕ → List ℕ → State → State
+run a b [] s = s
+run a b (op ∷ ops) s = run a b ops (step a b op s)

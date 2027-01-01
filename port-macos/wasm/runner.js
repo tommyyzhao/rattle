@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// bundle.py supplies sources and leaves. No host imports or filesystem needed.
+// bundle.py supplies sources, leaves and reference. No host imports or filesystem needed.
 function requireThat(ok, message) {
   if (!ok) throw new Error(message);
 }
@@ -108,6 +108,9 @@ function mismatch(exports) {
 }
 
 const bytes = moduleBytes([...names.slice(1), names[0]].map(name => [name, leaves[name]]));
+// Bind the actual V8 input to the exact image in formal/Wasm.lean.
+requireThat(bytes.length === reference.length && bytes.every((b,i) => b === reference[i]),
+  "emitted module differs from the formal model");
 const failure = mismatch(instantiate(bytes));
 requireThat(!failure, JSON.stringify(failure));
 

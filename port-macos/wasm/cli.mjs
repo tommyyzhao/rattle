@@ -7,11 +7,11 @@ import {fileURLToPath} from 'node:url';
 import {isMainThread} from 'node:worker_threads';
 import {once} from 'node:events';
 import {doctor,createCompiler,runProgram} from './api.mjs';
-import {checkProof} from './proof.mjs';
+import {checkProof,admittedCount,proofAssets} from './proof.mjs';
 import {execute} from './host.mjs';
 import {readSources,CompileError} from './compiler.mjs';
 import {selfTest} from './self-test.mjs';
-import {sample} from './.build/embedded.mjs';
+import {sample,manifest} from './.build/embedded.mjs';
 
 const help = `Usage: node rattle.mjs COMMAND
   doctor                              Check the compiler kit and VM
@@ -20,6 +20,7 @@ const help = `Usage: node rattle.mjs COMMAND
   check ROOT.rt|DIR [MODULE.rt...]    Compile without linking
   prove FILE.antt                     Check an AnTT module with the optional checker
   compile [--proof FILE.antt] ROOT.rt|DIR OUTPUT.wasm [MODULE.rt...]
+  replay SHA256 FILE.antt ROOT.rt|DIR OUTPUT.wasm [MODULE.rt...]
   run [--stdin] [--dir PATH] [--tcp NAME=IP:PORT] APP.wasm|ROOT.rt|DIR [args...]
   serve                               Read one JSON request per line
 A directory must contain main.rt. Use only trusted sources and applications.
@@ -115,19 +116,54 @@ async function serve() {
   }
 }
 
+const proofHash = bytes => createHash('sha256').update(bytes).digest('hex');
+
+// A build receipt records two independent observations. Only a caller's
+// separately retained digest pins which inputs and verdict were intended.
+function buildReceipt(root,files,wasm,proof,count) {
+  const record = {
+    format:1,coverage:'standalone-antt',executableProved:false,
+    checker:'5cb23fd4f93b',assets:proofAssets.map(([name,,hash])=>[name,hash]),
+    cli:proofHash(read(new URL(import.meta.url))),kit:manifest.sha256,
+    root,sources:Object.keys(files).sort().map(name=>[name,proofHash(files[name])]),
+    proof:proofHash(proof),admitted:count,wasm:proofHash(wasm),
+  };
+  return Buffer.from(JSON.stringify(record,null,2)+'\n');
+}
+
 async function main([mode,...args]) {
   if (mode === '--help' || mode === 'help' || mode == null) return console.log(help);
   if (mode === 'example') return process.stdout.write(sample);
   if (mode === 'doctor') return console.log(JSON.stringify(doctor()));
   if (mode === 'self-test') return selfTest();
   if (mode === 'serve') return serve();
+  const replay = mode === 'replay';
+  let proof, admitted, expected, artifact;
+  if (replay) {
+    const pin = args.shift();
+    const output = args[2];
+    if (!/^[0-9a-f]{64}$/.test(pin) || !output?.endsWith('.wasm')) throw Error(help);
+    expected = read(output+'.proof.json');
+    if (proofHash(expected)!==pin) throw Error('receipt does not match trusted digest');
+    artifact = read(output);
+    mode = 'compile';
+    args.unshift('--proof');
+  }
   if (mode === 'prove' || (mode === 'compile' && args[0] === '--proof')) {
     if (mode === 'compile') args.shift();
     const file = args.shift();
     if (!file?.endsWith('.antt') || (mode === 'prove' && args.length)) throw Error(help);
-    const result = await checkProof(read(file));
+    proof = read(file);
+    if (replay) {
+      const record = JSON.parse(expected);
+      const [root,files] = readProject(args[0],args.slice(2));
+      if (!buildReceipt(root,files,artifact,proof,record.admitted).equals(expected))
+        throw Error('receipt inputs or artifact changed');
+    }
+    const result = await checkProof(proof);
     process.stderr.write(result.messages);
     if (result.code || mode === 'prove') { process.exitCode=result.code; return; }
+    admitted = admittedCount(result.messages);
   }
   let pipe = false;
   const options = {tcp:Object.create(null)};
@@ -151,12 +187,25 @@ async function main([mode,...args]) {
     const out = mode === 'compile' ? args.shift() : null;
     if (mode === 'compile' && !out?.endsWith('.wasm')) throw Error(help);
     const [root,files] = readProject(file,mode === 'run' ? [] : args);
-    const result = buildProject(file,root,files,mode==='check');
+    // A cache entry and its checksum could have been replaced together.
+    const result = proof ? createCompiler({warm:false})(root,files)
+      : buildProject(file,root,files,mode==='check');
     if (result.stderr) process.stderr.write(result.stderr);
     if (mode === 'check') return;
     wasm = result.wasm;
     if (out) {
+      const receipt = proof && buildReceipt(root,files,wasm,proof,admitted);
+      if (replay) {
+        if (!expected.equals(receipt) || !artifact.equals(wasm))
+          throw Error('replayed verdict or rebuilt Wasm differs');
+        console.log('Replayed standalone AnTT check and byte-identical build');
+        return;
+      }
       publish(out,wasm);
+      if (receipt) {
+        publish(out+'.proof.json',receipt);
+        console.log(proofHash(receipt));
+      }
       console.error('compiled',file,'to',out,wasm.length,'bytes');
       return;
     }

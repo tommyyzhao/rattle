@@ -29,6 +29,8 @@ for source in ['loops.mjs', 'scheduler.mjs', 'devices.mjs', 'proof.mjs', 'host.m
             if module.startswith('node:'):
                 imports.setdefault(module, set()).update(bindings.split(','))
             continue
+        if source == 'proof.mjs' and not line.startswith('export async function checkProof'):
+            line = line.removeprefix('export ')
         if line == 'export {selfTest};':
             continue
         if source in ('loops.mjs', 'scheduler.mjs', 'devices.mjs', 'host.mjs', 'compiler.mjs') and not line.startswith('export class CompileError'):

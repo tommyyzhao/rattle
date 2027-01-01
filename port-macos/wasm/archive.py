@@ -13,7 +13,7 @@ for name in ['rattle.mjs', 'rattle.d.mts', 'example.mts', *(f'data{i}.mjs' for i
 if (dist / 'antt0.mjs').exists():
     for name in ['antt0', 'antt1', 'antt2', 'antt3', 'std0', 'std1']:
         files[name + '.mjs'] = dist / (name + '.mjs')
-    for name in ['sum.antt', 'test-proof.mjs']:
+    for name in ['sum.antt', 'test-proof.mjs', 'test-replay.mjs']:
         files[name] = root / name
     antt = root.parent.parent / 'antt'
     files['notices/antt/NOTICE.md'] = antt / 'NOTICE.md'

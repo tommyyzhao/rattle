@@ -11,6 +11,8 @@ const cli = join(resolve(process.env.RATTLE_DIST ?? '.'),'rattle.mjs');
 const {checkProof}=await import(pathToFileURL(cli));
 const source = readFileSync(new URL('sum.antt',import.meta.url),'utf8');
 test('actual AnTT module, false equality, hole and failed publishing gate',async t=>{
+  await assert.rejects(checkProof(source,{timeout:1}),/timed out/);
+  await assert.rejects(checkProof('-- no declarations\n'),/missing or incomplete/);
   const ok = await checkProof(source);
   assert.equal(ok.code,0,ok.messages);
   assert.match(ok.messages,/1 declaration\(s\) admitted, 0 rejected, 0 with holes/);

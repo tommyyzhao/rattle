@@ -228,29 +228,52 @@ server request. The bundled interpreter still requires trusted code.
 
 ```sh
 node rattle.mjs prove sum.antt
-node rattle.mjs compile --proof sum.antt sample.rt sample.wasm
-node --test test-proof.mjs
+pin=$(node rattle.mjs compile --proof sum.antt sample.rt sample.wasm)
+node rattle.mjs replay "$pin" sum.antt sample.rt sample.wasm
+node --test --test-concurrency=1 test-proof.mjs test-replay.mjs
 ```
 
-The optional `checkProof(source)` API resolves to `{code,messages}`. Only
-status zero passes. The CLI checks the supplied module before any compile
-cache lookup or publication. A false equality, hole, missing data, failed
-worker or trap prevents publication. The check applies to the supplied
+The optional `checkProof(source,{timeout:180000})` API resolves to
+`{code,messages}`. The timeout is in milliseconds. Success requires exit
+status zero and a complete checker summary with at least one declaration,
+zero rejections and zero holes. Missing inputs, traps, termination and
+timeout cannot produce a successful receipt. The CLI checks the module
+before compiling. The check applies to the supplied
 AnTT module, independently of the Rattle source. The example proves
 20 + 22 = 42. It provides no certificate for the executable.
+
+A successful gated compile prints the SHA-256 of `sample.wasm.proof.json`
+on stdout. Save that digest independently in a trusted build record. The
+receipt identifies all source modules by relative path and content hash,
+the root, the standalone proof and declaration count, checker version and
+asset hashes, bundled CLI, compiler kit and Wasm output. Its coverage is
+`standalone-antt` and `executableProved` is false. A digest taken from a
+replacement receipt cannot establish the original inputs.
+
+Use the same source arguments and a separately retained digest for
+`replay`. It checks the receipt and inputs, reruns AnTT, rebuilds from
+source and compares the full Wasm bytes without publishing anything.
+Both commands bypass the build cache. Always check the exit status and
+retain a pin only after success. The Wasm and receipt are each published
+by rename in that order. Interruption between renames can leave a
+mismatched pair, which replay rejects. Use a stable private build folder.
 
 The checker is the project's published Wasm build `5cb23fd4f93b`, using
 Node's experimental WASI preview 1. Each check gets a fresh Node child
 process, temporary directory, the project's standard library and its
-trusted precomputed import cache, so the OS reclaims AnTT's ~1 GiB Wasm
-linear memory after every verdict. WASI imports are wrapped in plain JS
+trusted precomputed import cache. The checker child uses V8's baseline
+Wasm compiler with lazy compilation and one compilation task. The OS
+reclaims the checker memory after every verdict. On Workpool x86-64
+Node 26.15.1, checking sum.antt with the same pinned inputs took 827,352
+KiB peak RSS with the default engine and 704,340 KiB with those flags
+(`rattle-w4-measure`). Both runs admitted one declaration with 149 imported
+kernel items on trust. Larger proofs can require more memory. WASI imports are wrapped in plain JS
 trampolines to avoid a Node 22 (V8 12.4) Fast-API GC crash in `uvwasi`.
 Supply one module up to 1 MiB in the bundled Try project. The main kernel
 runs with native natural numbers enabled. The proved kernel is absent.
 See the [AnTT Wasm notes](../../antt/tools/wasm/README.md). Use Node
-22.22.3 or newer with at least ~1.1 GiB available RAM for nested test
-harnesses (standalone `prove` and direct `checkProof()` pass inside Vibe
-Work's ~1.04 GiB cgroup). From the repository, after assembling the CLI,
+22.22.3 or newer with the checker flags available. Allow headroom for
+the harness and any other processes in the same memory cgroup. From the repository, after assembling the CLI,
 fetch the two pinned compressed artifacts and split them into data files
 with `python3 proof-kit.py .build/dist`. For offline packing, first place
 `antt.wasm.gz` and `std.bin.gz` in that directory. Both packaging and
@@ -308,6 +331,7 @@ sh build.sh
 node --test test-vm.mjs test-loops.mjs
 node resources.mjs /path/to/rattle-linux .build/dist
 python3 package.py .build/dist
+RATTLE_DIST=.build/dist node --test --test-concurrency=1 test-verdict.mjs test-signed.mjs
 python3 check.py .build/dist
 ```
 

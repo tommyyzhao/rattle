@@ -28,7 +28,7 @@ export function doctor(): {
   node: string; v8: string; platform: string; arch: string;
   format: number; kit: string; vm: string; bytes: number; proofs: false; anttData: boolean;
 };
-export function checkProof(source: string | Uint8Array): Promise<{code: number; messages: string}>;
+export function checkProof(source: string | Uint8Array, options?: {timeout?: number}): Promise<{code: number; messages: string}>;
 export interface RunOptions {
   dir?: string;
   tcp?: Record<string, {host: string; port: number}>;

@@ -9,7 +9,7 @@ import {fileURLToPath} from 'node:url';
 import {gunzipSync} from 'node:zlib';
 import {partURL} from './.build/embedded.mjs';
 
-const proofAssets = [
+export const proofAssets = [
   ['antt',4,'0a8612f90975b13c1834c978095ab721275c31f125c7b31caf27132ad260bc9b'],
   ['std',2,'b5a63ced0cf271562588147f3b289b6911ee6cf6d6470bc0ac5a3cdf5bcfd820'],
 ];
@@ -55,35 +55,56 @@ function unpackLibrary(root,pack) {
 
 // Each check gets a fresh Node child process so the OS reclaims AnTT's
 // 1 GiB Wasm linear memory and compiled code immediately after every verdict.
-export async function checkProof(source) {
+export async function checkProof(source,{timeout=180000}={}) {
+  if (!Number.isSafeInteger(timeout) || timeout<1 || timeout>2147483647)
+    throw Error('invalid AnTT timeout');
   if (typeof source !== 'string' && !(source instanceof Uint8Array)) throw Error('expected AnTT source');
   if (!source.length || Buffer.byteLength(source)>1<<20) throw Error('invalid AnTT source size');
   const root = mkdtempSync(join(tmpdir(),'rattle-antt-'));
   let child;
   try {
     writeFileSync(join(root,'source.antt'),source,{flag:'wx'});
-    child = spawn(process.execPath,[fileURLToPath(import.meta.url)],{
+    // Suppress optimizing compilation only in this short-lived checker.
+    child = spawn(process.execPath,['--liftoff-only','--wasm-lazy-compilation',
+      '--wasm-num-compilation-tasks=1',fileURLToPath(import.meta.url)],{
       env:{...process.env,RATTLE_ANTT_CHILD:'1',RATTLE_ANTT_ROOT:root},
       stdio:['ignore','ignore','pipe'],
     });
+    let timedOut = false;
+    const timer = setTimeout(()=>{
+      timedOut = true;
+      child.kill('SIGKILL');
+    },timeout);
     const stderr = [];
     child.stderr.on('data',chunk=>stderr.push(chunk));
     await new Promise((resolve,reject)=>{
       child.once('error',reject);
-      child.once('exit',(code,signal)=>{
+      child.once('close',(code,signal)=>{
+        if (timedOut) return reject(Error('AnTT check timed out'));
         if (code === 0) return resolve();
         const detail = Buffer.concat(stderr).toString('utf8').trim();
         const reason = 'AnTT checker exited without a verdict ('+(signal ?? code)+')';
         reject(Error(detail ? reason+': '+detail : reason));
       });
-    });
-    const code = Number(read(join(root,'status'),'utf8'));
-    if (!Number.isInteger(code)) throw Error('missing AnTT exit status');
-    return {code,messages:read(join(root,'messages'),'utf8')};
+    }).finally(()=>clearTimeout(timer));
+    const status = read(join(root,'status'),'utf8');
+    if (!/^(0|[1-9][0-9]{0,2})$/.test(status) || Number(status)>255)
+      throw Error('missing AnTT exit status');
+    const code = Number(status);
+    const messages = read(join(root,'messages'),'utf8');
+    if (code===0) admittedCount(messages);
+    return {code,messages};
   } finally {
     if (child && child.exitCode === null && child.signalCode === null) child.kill();
     rmSync(root,{recursive:true,force:true});
   }
+}
+
+export function admittedCount(messages) {
+  const summary = messages.trimEnd().split('\n').at(-1);
+  const match = /^try\/src\/Try\.antt: ([1-9][0-9]*) declaration\(s\) admitted, 0 rejected, 0 with holes(?:;|$)/.exec(summary);
+  if (!match) throw Error('missing or incomplete AnTT obligations');
+  return Number(match[1]);
 }
 
 if (process.env.RATTLE_ANTT_CHILD === '1') {

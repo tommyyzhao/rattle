@@ -8,7 +8,7 @@ import sys
 dist, out = map(Path, sys.argv[1:])
 root = Path(__file__).resolve().parent
 out.mkdir(parents=True)
-sources = ['test-runtime.mjs', 'test-proof.mjs', 'benchmark.mjs', 'bench.rt',
+sources = ['test-runtime.mjs', 'test-proof.mjs', 'test-replay.mjs', 'benchmark.mjs', 'bench.rt',
            'threads.rt', 'mutex.rt', 'io.rt', 'sum.antt']
 names = [f'{name}{i}.mjs' for name, count in [('data', 5), ('antt', 4), ('std', 2)]
          for i in range(count)]

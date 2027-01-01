@@ -275,7 +275,7 @@ the predicate proof.
 
 ## Compiler, loader, loop and host composition
 
-The offline archive includes the 49-theorem audit and its 23 controls.
+The offline archive includes the 53-theorem audit and its 25 controls.
 From its root run `python3 formal/controls.py --boundary-only --lean lean`
 with Python 3.10+ and Lean 4.37.1. Run `node --test test-scheduler.mjs test-memory.mjs formal/test-boundary.mjs`
 from the same directory. Packaging checks the VM bytes and inlined host, device, scheduler
@@ -288,9 +288,10 @@ The driver combines Package, Branches, Trace and Flags with
 [Boundary.lean](Boundary.lean), [Scheduler.lean](Scheduler.lean),
 [Dispatch.lean](Dispatch.lean), [Session.lean](Session.lean),
 [Replay.lean](Replay.lean), [Selection.lean](Selection.lean) and
-[Memory.lean](Memory.lean) plus [VectorIO.lean](VectorIO.lean) in a temporary translation unit. It
-requires 49 named theorem dependency reports, rejects unexpected axioms
-and treats warnings as errors. The negative run requires 23 separate
+[Memory.lean](Memory.lean) plus [VectorIO.lean](VectorIO.lean) and
+[Multiply.lean](Multiply.lean) in a temporary translation unit. It
+requires 53 named theorem dependency reports, rejects unexpected axioms
+and treats warnings as errors. The negative run requires 25 separate
 false-proposition diagnostics at the added declarations. Crashes,
 timeouts and parse errors fail the controls.
 
@@ -484,3 +485,30 @@ peer waiting for an echo. A separate seeded comparison checks 4096 callback
 sequences including empty entries, EOF, both short reads and short writes,
 and failures after progress. These examples connect the implementations
 to the model without proving a translation from JavaScript.
+
+
+## Unsigned high product
+
+[Multiply.lean](Multiply.lean) proves the two-carry decomposition of the
+upper 64 bits of a 64 by 64 unsigned product. The implementation uses
+four Wasm i64 multiplies, splitting each input into two 32-bit limbs.
+`Multiply.bounds` bounds both cross-term accumulators. `refinement`
+accounts for wrapping multiplication and addition. `invoice` evaluates
+the concrete Wasm fragment for instruction 0x9bc17c11 for every pair of
+unsigned 64-bit inputs and every initial value of scratch local 35.
+
+Run `node --test test-memory.mjs` to match those bytes in a real trace
+and reject a valid change from addition to subtraction. The differential
+test uses arbitrary-precision multiplication on limb boundaries and seeded
+inputs with seven register layouts. This does not prove the trace decoder,
+all register selections, the guest compiler's decision to emit UMULH,
+or the behavior of a complete invoice program.
+
+The four-module functional test uses the native team's invoice generator
+and integer oracle. From the extracted archive run
+`RATTLE_DIST=. node --test test-invoice.mjs`. Add `RATTLE_COMPARE_COLD=1`
+for an additional uncached compilation of each request. Each successful
+build must execute the expected output in both modes and demonstrate
+positive JIT instruction coverage when enabled. The test also checks the
+location of errors, subsequent repairs, an unchanged input, invalid data
+and edits spanning two rounds. Allow several minutes.

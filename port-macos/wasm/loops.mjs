@@ -176,6 +176,17 @@ export function emitLoop(memory,path) {
       } else assign(d,value);
       continue;
     }
+    if (op===0x9b && (i&0xe0fc00)===0xc07c00) {
+      // UMULH. Split the cross terms so neither carry chain overflows i64.
+      const lo = x=>[...x,0xa7,0xad];
+      const hi = x=>binary(x,constant(32),0x88);
+      const mul = (x,y)=>binary(x,y,0x7e);
+      const add = (x,y)=>binary(x,y,0x7c);
+      emit(add(hi(mul(lo(a),lo(b))),mul(hi(a),lo(b))),set(R));
+      const carry = hi(add(lo(get(R)),mul(lo(a),hi(b))));
+      assign(d,add(add(mul(hi(a),hi(b)),hi(get(R))),carry));
+      continue;
+    }
     if (op===0x9b && !(i&0xe00000)) {
       assign(d,[...reg64(shift&31),...a,...b,0x7e,shift>=32 ? 0x7d : 0x7c]);
       continue;

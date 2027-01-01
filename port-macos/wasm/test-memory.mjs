@@ -167,3 +167,56 @@ test('all signed load suffixes match the checked Lean table',()=>{
     assert.equal(bytes.indexOf(suffix),bytes.lastIndexOf(suffix));
   }
 });
+
+test('UMULH handles both carries and destination aliasing on actual Wasm',()=>{
+  const {reset,run,memory}=machine();
+  const values=[0n,1n,2n,0x7fffffffn,0xffffffffn,0x100000000n,0x100000001n,
+    0xffffffff00000000n,0x8000000000000000n,u64(-2n),u64(-1n)];
+  let seed=83407n;
+  const next=()=>seed=u64(seed*6364136223846793005n+1442695040888963407n);
+  const pairs=values.flatMap(x=>values.map(y=>[x,y]));
+  for(let i=0;i<512;i++) pairs.push([next(),next()]);
+  for(const [n,m,d] of [[0,1,17],[0,1,0],[0,1,1],[1,1,1],[31,0,2],[1,31,30],[1,0,31]]) {
+    const words=[0x9bc07c00+m*65536+n*32+d,back];
+    reset(words,0);
+    const loop=compileLoop(memory,path);
+    assert.ok(loop);
+    for(const [a,b] of pairs) {
+      const registers=[a,b,...Array(30).fill(0n)];
+      const product=registers[n]*registers[m];
+      if(d!==31) registers[d]=product>>64n;
+      for(const jit of [false,true]) {
+        const mem=reset(words,b,a);
+        if(jit) assert.equal(loop(2n),0n);
+        else assert.equal(run(0,0,2n,0,3),1);
+        for(const k of [0,1,d,17,30,31]) assert.equal(mem.readBigUInt64LE(ctx+8*k),registers[k]);
+        assert.equal(mem.readUInt32LE(ctx+768),13);
+        assert.equal(mem.readBigUInt64LE(ctx+776),BigInt(pc));
+      }
+    }
+  }
+});
+
+test('invoice UMULH emits the proved bytes and rejects a missing carry',()=>{
+  const model=readFileSync(new URL('formal/Multiply.lean',import.meta.url),'utf8');
+  const list=model.match(/def fragment : List Nat := (\[[\d,\s]+\])/);
+  assert.ok(list);
+  const fragment=Buffer.from(JSON.parse(list[1]));
+  const {reset,memory}=machine();
+  const m=reset([0x9bc17c11,back],-1n,u64(-1n));
+  const bytes=Buffer.from(emitLoop(memory,path).bytes);
+  const offset=bytes.indexOf(fragment);
+  assert.ok(offset>=0);
+  assert.equal(offset,bytes.lastIndexOf(fragment));
+  const check=()=>{
+    assert.ok(WebAssembly.validate(bytes));
+    const f=new WebAssembly.Instance(new WebAssembly.Module(bytes),{e:{m:memory}}).exports.f;
+    assert.equal(f(2n),0n);
+    assert.equal(m.readBigUInt64LE(ctx+17*8),u64(-2n),'carry mismatch');
+  };
+  check();
+  const add=offset+fragment.length-3;
+  assert.equal(bytes[add],0x7c);
+  bytes[add]=0x7d;
+  assert.throws(check,/carry mismatch/);
+});

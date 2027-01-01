@@ -612,3 +612,12 @@ empty entries, stops on a short transfer and returns progress if a later
 entry fails. Live stdin and named TCP reads stop after the first nonempty
 buffer, so guests must handle short reads. Buffered files can fill multiple
 entries. See the [partial I/O model](formal/README.md#partial-vector-io).
+
+## Four-module invoice workload
+
+The loop compiler supports UMULH for checked unsigned multiplication.
+See the [upper product proof and workload](formal/README.md#unsigned-high-product).
+In the checkout run `RATTLE_DIST=.build/dist node --test test-invoice.mjs`.
+This compares results with the independent native workload oracle and
+checks that the JIT executes guest instructions. These are functional
+checks and are separate from native benchmark timings.

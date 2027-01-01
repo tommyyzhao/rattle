@@ -39,6 +39,8 @@ def check_boundary(checker):
         'extra stream read': 'VectorIO.run true 0 [⟨[1],1⟩,⟨[2],1⟩] = 2',
         'skip short read': 'VectorIO.delivered false [⟨[1,2],1⟩,⟨[3],1⟩] = [1,3]',
         'empty dereference': 'VectorIO.run false 0 [⟨[],-14⟩,⟨[2],1⟩] = -14',
+        'lost product carry': 'Multiply.wasm 0xffffffffffffffff 0xffffffffffffffff = 0xfffffffffffffffd',
+        'wrong destination': 'Multiply.execute 1 1 [32,1,33,17] [] 0 = some 1',
     }
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / 'Wrong.lean'

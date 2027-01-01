@@ -573,7 +573,12 @@ select three paths. Mixed signs return in 13 steps. Matching signs with
 a safe sum take 19 steps, including a backward branch. Overflow takes
 20 steps. Each path establishes the option tag in X0, the payload in X2
 (zero on overflow), the return PC loaded through X4, X4 advanced by eight,
-unchanged architectural SP and unchanged memory.
+unchanged architectural SP and unchanged memory. The proof also preserves
+the vector register file and X3, X5, X12–X15 and X28, matching the frame
+in `IntegerFlags.Translation.outcome`. The guarded step fetches at the
+live PC, decodes, requires `is_predictable` and applies the same
+`permitted` predicate as the straight-line checker. The only allowed
+data access is the virtual-stack return pop (word `0xF840849E`).
 
 Each path also proves a signed arithmetic postcondition. With `bias`
 mapping a signed value to its value plus 2^63, success establishes
@@ -581,7 +586,10 @@ mapping a signed value to its value plus 2^63, success establishes
 64-bit word can satisfy that equation in place of X2. This rules out
 both a wrong payload and a spurious refusal of a representable sum.
 The controls change the equation by one and separately alter each
-branch displacement, the success tag and the overflow payload.
+branch displacement, the success tag and the overflow payload. Two more
+controls replace a redundant X0 clear with either an X3 clear or a load
+from X4 into X0. The next instruction overwrites X0, so testing only the
+returned arithmetic value would miss both changes.
 
 This is a machine-level theorem about that symbol in the ARM64 model.
 It assumes readable memory, including the virtual stack. It does not

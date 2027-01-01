@@ -10,8 +10,33 @@ from native_elf import symbols
 
 DBM = runpy.run_path(str(Path(__file__).with_name("verify-dbm-witness.py")))
 ROUTES = ("mixed", "safe", "overflow")
-COUNT = DBM["DECLS"] + 9 + len(ROUTES)
+COUNT = DBM["DECLS"] + 11 + len(ROUTES)
 HEADER = """
+-- Decode at the live PC. Only the ABI return pop may touch data.
+abbrev guarded : Option Machine → Option Machine
+guarded state = elim state [
+  none ↦ none
+  | some s ↦
+    let word = load 4 s.registers.pc s.bytes in
+    elim (decode word) [
+      none ↦ none
+      | some i ↦ cond (is_predictable i && permitted word (access_of i s.registers))
+          (some (execute i s)) none
+    ]
+]
+
+-- The same preserved register set as IntegerFlags.Translation.outcome.
+abbrev preserved : Machine → Machine → Type 0
+preserved s t =
+    (t.registers.q ≡ s.registers.q)
+    × (t.registers.x 3 ≡ s.registers.x 3)
+    × (t.registers.x 5 ≡ s.registers.x 5)
+    × (t.registers.x 12 ≡ s.registers.x 12)
+    × (t.registers.x 13 ≡ s.registers.x 13)
+    × (t.registers.x 14 ≡ s.registers.x 14)
+    × (t.registers.x 15 ≡ s.registers.x 15)
+    × (t.registers.x 28 ≡ s.registers.x 28)
+
 abbrev signed_result : ℕ → ℕ → Bool → ℕ → Type 0
 signed_result a b failed payload = elim failed [
     false ↦ bias payload + H64 ≡ bias a + bias b
@@ -37,7 +62,7 @@ def block_lemma(words, start, end):
         names.append(f"w{index}")
         premises.append(f"    load 4 {pc} s.bytes ≡ {words[index]:#x} →")
         pc = f"(wrap64 ({pc} + 4))"
-        state = f"(advance {state})"
+        state = f"(guarded {state})"
     if start == 0:
         inputs = ""
         let = """    let a = reg s.registers 7 in
@@ -69,15 +94,16 @@ pub emitted_block_{start} : (s : Machine) →{inputs}
         × (reg t.registers 4 ≡ reg s.registers 4)
         × (t.registers.sp ≡ s.registers.sp)
         × (t.bytes ≡ s.bytes)
+        × preserved s t
 unfolding decode decode_more decode_richer
 emitted_block_{start} s {arguments}{" ".join(names)} =
   rw ({", ".join(names)})
-    (refl, grind_qf only ({facts}), {preserve}, refl, refl, refl)
+    (refl, grind_qf only ({facts}), {preserve}, refl, refl, refl, (refl, refl, refl, refl, refl, refl, refl, refl))
 """
 
 
 def steps(count, state):
-    return "(advance " * count + f"(some {state})" + ")" * count
+    return "(guarded " * count + f"(some {state})" + ")" * count
 
 
 def path_lemma(words, route):
@@ -134,10 +160,12 @@ def path_lemma(words, route):
     law = "checked_add_bias_exact" if success else "no_signed_sum"
     proof.append(f"  let exact = {law} {a} {b} (omega) (omega) ov in")
     signed = f"rw ({value}) exact" if success else "exact"
+    frame = "h.7" if direct else "(" + ", ".join(
+        f"rw (k.7.{i}, h.7.{i}) refl" for i in range(8)) + ")"
     proof.append(f"  rw ({first})")
     proof.append(f"    (rw ({args.replace(' ', ', ')})")
     payload = f"rw ({value}) refl" if success else "refl"
-    proof.append(f"      (refl, {payload}, rw ({stack}, {memory}) refl, omega ({stack}), {sp}, {memory}, {signed}))")
+    proof.append(f"      (refl, {payload}, rw ({stack}, {memory}) refl, omega ({stack}), {sp}, {memory}, {signed}, {frame}))")
     return f"""
 pub path_{route} : (s : Machine) →
 {chr(10).join(loads)}
@@ -151,6 +179,7 @@ pub path_{route} : (s : Machine) →
         × (t.registers.sp ≡ s.registers.sp)
         × (t.bytes ≡ s.bytes)
         × signed_result {a} {b} {failed} (reg t.registers 2)
+        × preserved s t
     ]
 unfolding decode decode_more decode_richer
 path_{route} s {" ".join(names)} =
@@ -191,6 +220,7 @@ outcome s same stable =
         × (t.registers.sp ≡ s.registers.sp)
         × (t.bytes ≡ s.bytes)
         × signed_result {a} {b} overflowed (reg t.registers 2)
+        × preserved s t
     ]
 
 by_signs : (s : Machine) (x y : Bool) →
@@ -220,8 +250,8 @@ def proof(words, pc):
     # unwrap is only used with a proof that the entire block returned some.
     module = DBM["MODULE"].replace("use none, some", "use Option, none, some")
     module = module.replace("from IntegerFlags.Fetch use advance",
-                            "from IntegerFlags.Fetch use advance\nfrom IntegerFlags.Linked use extent\n"
-                            "from IntegerFlags.Translation use entry\nfrom std.List use [], ◌∷◌")
+                            "from IntegerFlags.Linked use extent\n"
+                            "from Arm64.Execute use is_predictable, access_of\nfrom IntegerFlags.Translation use entry, permitted\nfrom std.List use [], ◌∷◌")
     blocks = block_lemma(words, 0, 10) + block_lemma(words, 13, 19)
     paths = "".join(path_lemma(words, route) for route in ROUTES)
     return module + HEADER + blocks + paths + all_paths(words, pc)
@@ -256,10 +286,19 @@ def verify(checker, elf, test):
         off_by_one = module.replace("bias payload + H64 ≡", "bias payload + H64 + 1 ≡")
         leaves["expect_rejection"](checker, off_by_one, COUNT, "path_mixed")
         print("rejected off-by-one signed result in path_mixed", flush=True)
-        for index, bit, name in ((9, 5, "emitted_block_0"), (18, 5, "emitted_block_13"),
-                                 (10, 5, "path_mixed"), (19, 5, "path_overflow")):
+        # A redundant LDR X0, [X4] would leave the returned value and
+        # preserved registers intact, but it is an extra data access.
+        extra_read = list(words)
+        extra_read[2] = 0xF9400080
+        leaves["expect_rejection"](checker, proof(extra_read, pc), COUNT, "emitted_block_0")
+        print("rejected redundant data load", flush=True)
+        # Redirect the redundant MOV X0, #0 to X3. The following CSET
+        # overwrites X0, so this only violates register preservation.
+        for index, mask, name in ((2, 3, "emitted_block_0"), (9, 32, "emitted_block_0"),
+                                  (18, 32, "emitted_block_13"), (10, 32, "path_mixed"),
+                                  (19, 32, "path_overflow")):
             changed = bytearray(elf)
-            changed[pc + 4 * index + bit // 8] ^= 1 << (bit % 8)
+            changed[pc + 4 * index] ^= mask
             _, bad = symbols(bytes(changed), {DBM["SYMBOL"]: None})[DBM["SYMBOL"]]
             leaves["expect_rejection"](checker, proof(bad, pc), COUNT, name)
             print(f"rejected mutation at word {index} in {name}", flush=True)

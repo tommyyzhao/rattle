@@ -43,7 +43,7 @@ entry s pc code = record s {
 
 -- The only permitted data access is the ABI return pop. Require the
 -- current PC and fetched word at every step, including the final RET.
-abbrev permitted : ℕ → Option Access → Bool
+abbrev pub permitted : ℕ → Option Access → Bool
 permitted _ none = true
 permitted word _ = eqb word 0xF840849E
 

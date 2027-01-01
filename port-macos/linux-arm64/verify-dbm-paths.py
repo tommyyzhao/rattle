@@ -7,6 +7,7 @@ from pathlib import Path
 import runpy
 
 import dbm_callers
+import dbm_handoff
 from native_elf import symbols
 
 DBM = runpy.run_path(str(Path(__file__).with_name("verify-dbm-witness.py")))
@@ -334,7 +335,7 @@ def proof(words, pc):
     # unwrap is only used with a proof that the entire block returned some.
     module = DBM["MODULE"].replace("use none, some", "use Option, none, some").replace("use refl, ◌≡◌", "use refl, sym, ◌≡◌")
     module = module.replace("from IntegerFlags.Fetch use advance",
-                            "from IntegerFlags.Linked use extent\n"
+                            "from IntegerFlags.Fetch use advance\nfrom IntegerFlags.Linked use extent\n"
                             "from Arm64.Execute use is_predictable, access_of\nfrom IntegerFlags.Translation use entry, permitted\nfrom std.List use [], ◌∷◌")
     blocks = block_lemma(words, 0, 10) + block_lemma(words, 13, 19)
     paths = "".join(path_lemma(words, route) for route in ROUTES)
@@ -359,9 +360,24 @@ def verify(checker, elf, test):
               + proof(words, pc))
     leaves = DBM["LEAVES"]
     callers, sites = dbm_callers.generate(elf, pc)
-    leaves["check_modules"](checker, {"Validated": (module, COUNT), "Callers": (callers, dbm_callers.COUNT)})
+    combined = dbm_handoff.compose(module, elf, pc, words)
+    leaves["check_modules"](checker, {"Validated": (combined, COUNT + dbm_handoff.COUNT), "Callers": (callers, dbm_callers.COUNT)})
     print(f"checked mixed, safe and overflow paths at {pc:#x}, ELF SHA256 {elf_digest}", flush=True)
+    print(f"checked both live caller paths, {COUNT + dbm_handoff.COUNT} + {dbm_callers.COUNT} declarations", flush=True)
     if test:
+        # Only change the claim, keeping the linked code and its proof intact.
+        for lemma, before, after in (
+            ("isolate", "p + 4 ≤ slot", "p + 3 ≤ slot"),
+            ("handoff_replay_diff_witness", "(u.registers.pc ≡ ", "(u.registers.pc + 4 ≡ "),
+            ("through_replay_neg_cycle", "cond failed ", "cond (not failed) "),
+        ):
+            prefix, sep, rest = combined.partition(f"pub {lemma} :")
+            claim, end, tail = rest.partition("\nunfolding ")
+            if not sep or not end or claim.count(before) != 1:
+                raise ValueError(f"missing control site for {lemma}")
+            bad = prefix + sep + claim.replace(before, after) + end + tail
+            leaves["expect_rejection"](checker, bad, COUNT + dbm_handoff.COUNT, lemma)
+            print(f"rejected altered claim in {lemma}", flush=True)
         try:
             source_digest(source.replace(b"Some(s)", b"Some(a)", 1))
         except ValueError:
@@ -403,7 +419,7 @@ def verify(checker, elf, test):
             _, bad = symbols(bytes(changed), {DBM["SYMBOL"]: None})[DBM["SYMBOL"]]
             leaves["expect_rejection"](checker, proof(bad, pc), COUNT, name)
             print(f"rejected mutation at word {index} in {name}", flush=True)
-    return module, callers
+    return combined, callers
 
 
 if __name__ == "__main__":

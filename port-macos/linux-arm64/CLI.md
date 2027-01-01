@@ -197,6 +197,29 @@ matched fresh checks on all 11 edits and recoveries, including a restart
 after request eight. This fixed point covers the baseline session build.
 The optimized session benchmark used only one generation.
 
+### Optimized session compiler fixed point
+
+Use the same staged source as above, changing the build to
+`--generations 2 --optimize-everything -j 3` with a fresh destination.
+The [Moto comparison log](check-session-fixedpoint.log) from Workpool
+`rt82-optfixed` uses shortened temporary paths. The first generation,
+built with the `2c2b49850` standalone seed, and its self-rebuild both
+produced SHA-256
+`608f02b58bc9687e28d6da511d32ff120b7704708cf2135b1f2081cb74d118b4`.
+This also matches the earlier single-generation Axon image.
+
+The byte comparisons covered the baseline and optimized images, 210
+interfaces, 210 codegen interfaces, 212 baseline objects, seven library
+MIR files, 204 compiler MIR files and 211 optimized objects. The logged
+23.2 and 30.1 seconds cover only the baseline build and link within
+each generation. Both full optimization passes, session tests and
+compression ran in 714.4 seconds combined. The sampled peak for the job
+was 2,453,639,168 bytes. The transport checks and 11 comparisons with
+fresh diagnostics passed before artifact collection. Workpool reported
+exit 125 when collecting the 21,488,671-byte gzip, so this run provides
+comparison evidence without a downloadable compiler. Reproducibility
+does not prove the semantic correctness of the compiler.
+
 ### Cross-module application edits
 
 `bench-words.py` exercises a small word statistics application in each

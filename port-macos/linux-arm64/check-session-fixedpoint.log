@@ -1,0 +1,28 @@
+built 212 objects in 21.4s
+linked 211 objects in 23.2s total
+608f02b58bc9687e28d6da511d32ff120b7704708cf2135b1f2081cb74d118b4  stage1/rattle-compiler.elf
+built 212 objects in 28.1s
+linked 211 objects in 30.1s total
+608f02b58bc9687e28d6da511d32ff120b7704708cf2135b1f2081cb74d118b4  stage2/rattle-compiler.elf
+matched 210 *.rti
+matched 210 *.rtc
+matched 212 *.object
+matched 1 rattle-compiler.elf
+matched 7 mir/*.rtb
+matched 204 support/*.rtb
+matched 211 support/*.object
+matched 1 baseline.elf
+session timeout, EOF, malformed reply and restart passed
+0 True 18.34
+1 True 0.28
+2 False 0.76
+3 True 0.69
+4 True 0.65
+5 False 1.3
+6 True 1.57
+7 False 1.48
+8 True 21.39
+9 False 1.24
+10 True 1.21
+11 session results matched fresh MIR checks
+-rw------- 1 moto moto 21488671 Dec 31 23:49 session.gz

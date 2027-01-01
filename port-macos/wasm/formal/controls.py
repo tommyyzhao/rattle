@@ -85,6 +85,10 @@ def check_boundary(checker):
         'wrong checksum column': 'ObjectFile.blocks List.length [(9,2)] [4,2,0,0,0,0,0,0,0] ≠ none',
         'truncated code': ('ObjectFile.functionBody [0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,2,0,0,0,7] '
                            '≠ none'),
+        'wrong splice': 'Calls.product[33]? = some (192756,0x9b117c00)',
+        'wrong continuation': '(Calls.product.drop 34).head? = some (192752,0x9b117c00)',
+        'wrong restored x0': ('(ObjectFile.resume (Calls.start 512160 2 3 0 0 (fun _ => 0)) '
+                              '(fun i => if i = 1 then 6 else 0)).regs 0 = 5'),
         'unmapped return': 'Calls.executable 0x1fffff',
     }
     with tempfile.TemporaryDirectory() as tmp:

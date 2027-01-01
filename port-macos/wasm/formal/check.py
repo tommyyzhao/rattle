@@ -147,7 +147,9 @@ def audit_boundary(checker):
               'Elf.readyPrefix', 'Elf.word', 'Elf.startup', 'Elf.above', 'Elf.room', 'Elf.growth',
               'Relocation.encode', 'Relocation.literal', 'Relocation.directCall',
               'Relocation.checked', 'ObjectFile.coverage', 'ObjectFile.extent',
-              'ObjectFile.sized', 'ObjectFile.exactBody', 'ObjectFile.resolved', 'ObjectFile.loadedCall')
+              'ObjectFile.sized', 'ObjectFile.exactBody', 'ObjectFile.resolved', 'ObjectFile.loadedCall',
+              'ObjectFile.operands', 'ObjectFile.productRun',
+              'ObjectFile.append', 'ObjectFile.mixed')
 
 
 def lean(image, checker, source):

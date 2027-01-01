@@ -206,3 +206,89 @@ theorem loadedCall {record : Record} {root runtime : Bytes}
 
 #print axioms loadedCall
 end ObjectFile
+
+namespace ObjectFile
+open Flags Calls
+
+-- This prefix ends immediately before the multiply, after the caller
+-- has pushed its return address and the helper has reloaded both inputs.
+def toMultiply := product.take 33
+
+theorem operands (a b fp ret : W) (cells : Cells) :
+    ∃ s, run toMultiply (start 512160 a b fp ret cells) = some s ∧
+      s.pc = base + 192752 ∧ s.regs 0 = a ∧ s.regs 17 = b ∧
+      s.mem (stack-112) = base + 512264 := by
+  simp [toMultiply, product, start, step, run, put, store, base, stack, Branches.displacement]
+
+def spill (s : State) : Frame.Bank := fun p => s.regs (p/8)
+
+theorem productRun (a b fp ret : W) (cells : Cells) (fuel : Frame.Word)
+    (values : RegisterStack.Stack) :
+    ∃ s next final, run toMultiply (start 512160 a b fp ret cells) = some s ∧
+      s.pc = base + 192752 ∧ step 0x9b117c00 s = some next ∧
+      RegisterStack.Runs Segments.productBytes (Frame.enter (spill s) fuel) values final values ∧
+      final 0 = fuel ∧ next.pc = base + 192756 ∧ next.mem = s.mem ∧
+      Frame.commit (spill s) final 0 = a*b ∧
+      (∀ r, r < 31 → Frame.commit (spill s) final (8*r) = next.regs r) := by
+  obtain ⟨s,ran,pc,leftArg,rightArg,_⟩ := operands a b fp ret cells
+  have agree : ∀ r, r < 31 → spill s (8*r) = s.regs r := by
+    intro r _
+    unfold spill
+    rw [show 8*r/8 = r by omega]
+  obtain ⟨next,final,mul,body,gas,advance,frame,_,_,regs⟩ :=
+    Segments.productStep s _ fuel values agree
+  refine ⟨s,next,final,ran,pc,mul,body,gas,by rw [advance,pc]; rfl,frame,?_,regs⟩
+  rw [show 0 = 8*(0:Nat) by decide,regs 0 (by decide)]
+  simp [step] at mul
+  subst next
+  simp [put,leftArg,rightArg]
+
+#print axioms operands
+#print axioms productRun
+end ObjectFile
+
+namespace ObjectFile
+open Flags Calls
+
+theorem append (p q : Path) (s : State) :
+    run (p ++ q) s = (run p s).bind (run q) := by
+  induction p generalizing s with
+  | nil => rfl
+  | cons row p ih =>
+    obtain ⟨addr,w⟩ := row
+    simp only [List.cons_append,run]
+    split
+    · cases step w s <;> simp [ih]
+    · rfl
+
+-- Restore only the register written by this fragment and advance the PC.
+def resume (s : State) (locals : Frame.Bank) : State :=
+  put {s with pc := s.pc+4} 0 (Frame.commit (spill s) locals 0)
+
+theorem mixed (a b fp ret : W) (cells : Cells) (q : W) (fuel : Frame.Word)
+    (values : RegisterStack.Stack) (safe : executable ret) (out : outside q) :
+    ∃ s final, run toMultiply (start 512160 a b fp ret cells) = some s ∧
+      s.pc = base + 192752 ∧
+      RegisterStack.Runs Segments.productBytes (Frame.enter (spill s) fuel) values final values ∧
+      final 0 = fuel ∧
+      (run (product.drop 34) (resume s final)).map (observe q) =
+        some (a*b,ret,stack+8,fp,ret,cells q) := by
+  obtain ⟨s,next,final,ran,pc,mul,body,gas,_,_,_,agree⟩ := productRun a b fp ret cells fuel values
+  have restores : resume s final = next := by
+    have x0 := agree 0 (by decide)
+    simp [step] at mul
+    subst next
+    simp [put] at x0
+    simp [resume,x0]
+  refine ⟨s,final,ran,pc,body,gas,?_⟩
+  rw [restores]
+  have result := multiply a b fp ret cells q safe out
+  unfold Calls.call at result
+  have splitPath : product = toMultiply ++ (192752,0x9b117c00)::product.drop 34 := by decide +kernel
+  rw [splitPath,append,ran] at result
+  simpa only [Option.bind_some,run,pc,show (192752 : W) = BitVec.ofNat 64 192752 by rfl,
+    ite_true,mul] using result
+
+#print axioms append
+#print axioms mixed
+end ObjectFile

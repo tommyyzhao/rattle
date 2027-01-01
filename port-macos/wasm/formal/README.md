@@ -326,7 +326,7 @@ the predicate proof.
 
 ## Compiler, loader, loop and host composition
 
-The offline archive includes the 110-theorem audit and its 61 controls.
+The offline archive includes the 114-theorem audit and its 64 controls.
 From its root run `python3 formal/controls.py --boundary-only --lean lean`
 with Python 3.10+ and Lean 4.37.1. Run `node --test test-object.mjs test-scheduler.mjs test-layout.mjs test-registers.mjs test-memory.mjs formal/test-boundary.mjs`
 from the same directory. Packaging checks the VM bytes and inlined object reader, host, device, scheduler
@@ -342,8 +342,8 @@ The driver combines Package, Branches, Trace and Flags with
 [Memory.lean](Memory.lean) plus [VectorIO.lean](VectorIO.lean) and
 [Multiply.lean](Multiply.lean) with [VersionBlock.lean](VersionBlock.lean)
 in a temporary translation unit. It
-requires 110 named theorem dependency reports, rejects unexpected axioms
-and treats warnings as errors. The negative run requires 61 separate
+requires 114 named theorem dependency reports, rejects unexpected axioms
+and treats warnings as errors. The negative run requires 64 separate
 false-proposition diagnostics at the added declarations. Crashes,
 timeouts and parse errors fail the controls.
 
@@ -738,8 +738,19 @@ the target ID. Given a matching cold build, accepted ELF and package,
 executable ranges, the checked call and a linked multiply at offset 80,
 `loadedCall` proves that the same initialized memory supplies the branch
 to the helper and the multiply. The modeled interpreter and Wasm register
-step agree at that multiply assuming matching input registers. This
-leaves the intervening instructions as a separate obligation.
+step agree at that multiply assuming matching input registers.
+
+For the fixed wordmath path, `operands` runs the first 33 modeled ARM64
+instructions through the call and prologue. For all input words it proves
+the two multiply operands, PC and saved return address. `mixed` runs
+the ten Wasm bytes in place of instruction 34, restores X0, advances the
+PC and runs the remaining ARM64 steps. With an executable return address
+and an observed cell outside the scratch area, it proves the wrapped
+product, return PC, stack adjustment, frame pointer and preservation of
+that cell. Fuel and the incoming Wasm operand stack are unchanged across
+this fragment. This assumes the fixed path and a spill of the entry
+registers. The surrounding JIT dispatch and fuel charge remain separate.
+
 The JavaScript traversal still supplies the record boundaries, directory
 and checksum implementation. The proof assumes that the ELF reader has
 located the right symbols. Stack-probe linkage, scratch-register liveness

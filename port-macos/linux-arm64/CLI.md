@@ -175,6 +175,28 @@ compiler `f16c1d37e` (Workpool `rt80-warmbase`, Blood 0.0.30, Clang 19.1.7,
 seven rounds). 41 of 48 case medians passed. All seven misses were
 500-function cases. The worst ratio was 1.283 times Blood.
 
+[Axon session timings](bench-edits-session-axon.jsonl) used the optimized
+session compiler `608f02b58` on an exclusive Linux ARM64 worker
+(Workpool `rt80-optimized3`, Blood 0.0.30 at `a0f93d20`, Clang 19.1.7).
+The run cases used the original `2c2b49850` compiler and shell driver.
+All 48 medians passed in seven measured rounds. The largest Rattle/Blood
+ratio was 0.591 for rejecting a one-function module in run mode. Editing
+a 500-function sibling took 6.50 ms to check and 233.77 ms to run, versus
+124.72 and 914.88 ms with Blood. This run preceded the Python client's
+timeout recovery and 128-check recycle limit. Each series used 32 checks
+with no transport failure. The Pixel and Axon runs used different hardware,
+so they do not isolate the effect of compiler optimization.
+
+The baseline checker also rebuilt itself on Moto (Workpool
+`rt80-fixedpoint`, two generations, three build jobs). Both images had
+SHA-256 `f16c1d37e46ea658701899496a793e4e571420bf81062577950a8125199dcd47`.
+All 210 interfaces, 210 crate files and 212 objects matched byte for byte.
+The optimized seed built generation one in 25.6 seconds. The baseline
+compiler took 775.2 seconds for generation two. The resulting compiler
+matched fresh checks on all 11 edits and recoveries, including a restart
+after request eight. This fixed point covers the baseline session build.
+The optimized session benchmark used only one generation.
+
 ## Standalone compiler
 
 A guarded `rattle-compiler.elf` runs directly on Linux. The standalone kit

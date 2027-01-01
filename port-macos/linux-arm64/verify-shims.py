@@ -130,7 +130,7 @@ SCAN = (0xF84000E0, 0xD2800111, 0xAB1100E7, 0xD53B4210, 0xD2630210,
 STRING = (0xAA0603E8, 0x384000C0, 0xD2800031, 0xAB1100C6, 0xD53B4210,
           0xD2630210, 0xD51B4210, 0xD2800011, 0xEB11001F, 0x540000C0, 0x17FFFFF7)
 ENTRY_BYTES = 888  # through the adapter RET
-RUNTIME_BYTES = 1928 - 992
+RUNTIME_BYTES = 2024 - 992
 
 
 def string_model():
@@ -800,6 +800,180 @@ pub accept_stack : (s initial : Machine) (arg last extra origin env aux : ℕ) (
 unfolding load stored decode decode_more decode_richer
 accept_stack s initial arg last extra origin env aux buf out pos memory =
     rw (pos, memory) refl
+"""
+
+
+def relocation_model(pc):
+    # Per-iteration instruction specification. The linked entry proof
+    # supplies these fetches from the image, including the branch back.
+    words = {
+        1916: 0xAA0703F1, 1920: 0xEB1100DF, 1924: 0x540000C1, 1928: 0x1400001C,
+        1948: 0xF84000C0, 1952: 0xF84100C1, 1956: 0xAA0303F1, 1960: 0xAB110000,
+        1964: 0xD53B4210, 1968: 0xD2630210, 1972: 0xD51B4210, 1976: 0xAA0303F1,
+        1980: 0xAB110021, 1984: 0xD53B4210, 1988: 0xD2630210, 1992: 0xD51B4210,
+        1996: 0xF8000001, 2000: 0xD2800311, 2004: 0xAB1100C6, 2008: 0xD53B4210,
+        2012: 0xD2630210, 2016: 0xD51B4210, 2020: 0x17FFFFE6,
+    }
+    code = "\n    × ".join(f"(load 4 {pc+k} mem ≡ {w:#x})" for k, w in words.items())
+    preserve = ",\n     ".join(
+        f"rw (before_word {pc+k} dst value mem (grind_qf only (safe))) h.{i}"
+        for i, k in enumerate(words))
+    put = "advance (" * 13 + "state" + ")" * 13
+    bump = "advance (" * 9 + "state" + ")" * 9
+
+    def fetch(offsets):
+        return ", ".join(f"h.{list(words).index(i)}" for i in offsets)
+
+    return f"""
+pub before_byte : (a dst value : ℕ) (mem : Bytes) →
+    ltb a dst ≡ true → stored 8 dst value mem a ≡ mem a
+unfolding stored
+before_byte a dst value mem safe = grind_qf only (safe)
+
+pub before_word : (a dst value : ℕ) (mem : Bytes) →
+    ltb (a + 3) dst ≡ true → load 4 a (stored 8 dst value mem) ≡ load 4 a mem
+unfolding load
+before_word a dst value mem safe =
+    rw (before_byte a dst value mem (grind_qf only (safe)), before_byte (a + 1) dst value mem (grind_qf only (safe)),
+        before_byte (a + 1 + 1) dst value mem (grind_qf only (safe)), before_byte (a + 1 + 1 + 1) dst value mem (grind_qf only (safe))) refl
+
+abbrev rela_code : Bytes → Type 0
+rela_code mem =
+    {code}
+
+pub keep_code : (dst value : ℕ) (mem : Bytes) →
+    ltb {pc+2023} dst ≡ true → rela_code mem → rela_code (stored 8 dst value mem)
+keep_code dst value mem safe h =
+    ({preserve})
+
+abbrev rela_put : Option Machine → Option Machine
+rela_put state = {put}
+
+abbrev rela_bump : Option Machine → Option Machine
+rela_bump state = {bump}
+
+abbrev rela_dest : ℕ → Bytes → ℕ
+rela_dest p mem = wrap (load 8 p mem)
+
+abbrev rela_value : ℕ → Bytes → ℕ
+rela_value p mem = wrap (load 8 (wrap (p + 16)) mem)
+
+abbrev rela_store : ℕ → Bytes → Bytes
+rela_store p mem = stored 8 (rela_dest p mem) (rela_value p mem) mem
+
+pub put_pointer : (s : Machine) (p : ℕ) (mem : Bytes) →
+    s.registers.pc ≡ {pc+1948} → reg s.registers 3 ≡ 0 →
+    reg s.registers 6 ≡ p → s.bytes ≡ mem → rela_code mem →
+    let result = rela_put (some s) in
+    let v = recover result s in
+    (result ≡ some v) × (v.registers.pc ≡ {pc+2000})
+    × (v.bytes ≡ rela_store p mem)
+    × (reg v.registers 3 ≡ 0) × (reg v.registers 6 ≡ p)
+    × (reg v.registers 7 ≡ reg s.registers 7)
+    × (reg v.registers 12 ≡ reg s.registers 12) × (reg v.registers 13 ≡ reg s.registers 13)
+    × (reg v.registers 27 ≡ reg s.registers 27) × (reg v.registers 28 ≡ reg s.registers 28)
+unfolding decode decode_more decode_richer
+put_pointer s p mem pos base cursor memory h =
+    let a : wrap (p + 0) ≡ p = omega (cursor) in
+    let d : wrap (wrap (wrap (wrap (load 8 p mem) + 0 + 0)) + 0) ≡ rela_dest p mem = omega in
+    let x : wrap (wrap (wrap (load 8 (wrap (p + 16)) mem) + 0 + 0)) ≡ rela_value p mem = omega in
+    rw (pos, memory, {fetch(range(1948, 2000, 4))}, base, cursor)
+        (refl, refl, rw (a, d, x) refl, refl, refl, refl, refl, refl, refl, refl)
+
+pub bump_pointer : (s : Machine) (p stop : ℕ) (mem : Bytes) →
+    s.registers.pc ≡ {pc+2000} → reg s.registers 6 ≡ p →
+    reg s.registers 7 ≡ stop → s.bytes ≡ mem → rela_code mem →
+    let result = rela_bump (some s) in
+    let v = recover result s in
+    (result ≡ some v) × (v.registers.pc ≡ cond (eqb (wrap (p + 24)) stop) {pc+1928} {pc+1948})
+    × (v.bytes ≡ mem) × (reg v.registers 3 ≡ reg s.registers 3)
+    × (reg v.registers 6 ≡ wrap (p + 24)) × (reg v.registers 7 ≡ stop)
+    × (reg v.registers 12 ≡ reg s.registers 12) × (reg v.registers 13 ≡ reg s.registers 13)
+    × (reg v.registers 27 ≡ reg s.registers 27) × (reg v.registers 28 ≡ reg s.registers 28)
+unfolding decode decode_more decode_richer
+bump_pointer s p stop mem pos cursor end memory h =
+    rw (pos, memory, {fetch([*range(2000, 2024, 4), 1916, 1920, 1924])},
+        zero-bit_or (reg s.registers 7))
+        (refl, grind_qf only (cursor, end), refl, refl, omega (cursor), end, refl, refl, refl, refl)
+"""
+
+
+def relocation_loop(pc):
+    return f"""
+abbrev same_text : Bytes → Bytes → Type 0
+same_text src mem = (a : ℕ) → ltb a {pc+2024} ≡ true → mem a ≡ src a
+
+pub stable_load : (a : ℕ) (src mem : Bytes) →
+    ltb (a + 7) {pc+2024} ≡ true → same_text src mem → load 8 a mem ≡ load 8 a src
+unfolding load
+stable_load a src mem safe h =
+    rw (h a (grind_qf only (safe)), h (a + 1) (grind_qf only (safe)),
+        h (a + 1 + 1) (grind_qf only (safe)), h (a + 1 + 1 + 1) (grind_qf only (safe)),
+        h (a + 1 + 1 + 1 + 1) (grind_qf only (safe)), h (a + 1 + 1 + 1 + 1 + 1) (grind_qf only (safe)),
+        h (a + 1 + 1 + 1 + 1 + 1 + 1) (grind_qf only (safe)), h (a + 1 + 1 + 1 + 1 + 1 + 1 + 1) (grind_qf only (safe))) refl
+
+abbrev rela_rows : Env → ℕ → ℕ → Bytes → Type 0
+rela_rows sentinel p stop src = eqb p stop ≡ true
+rela_rows (pointer xs) p stop src =
+    (eqb p stop ≡ false) × (ltb (p + 23) {pc+2024} ≡ true)
+    × (ltb {pc+2023} (rela_dest p src) ≡ true)
+    × rela_rows xs (wrap (p + 24)) stop src
+
+abbrev relocated : Env → ℕ → Bytes → Bytes → Bytes
+relocated sentinel p src mem = mem
+relocated (pointer xs) p src mem =
+    relocated xs (wrap (p + 24)) src (stored 8 (rela_dest p src) (rela_value p src) mem)
+
+abbrev rela_walk : Env → Option Machine → Option Machine
+rela_walk sentinel state = advance state
+rela_walk (pointer xs) state = rela_walk xs (rela_bump (rela_put state))
+
+abbrev rela_frame : ℕ → ℕ → ℕ → ℕ → Bytes → Option Machine → Type 0
+rela_frame p stop low size mem state = elim state [
+    none ↦ ⊥
+    | some v ↦ (v.registers.pc ≡ cond (eqb p stop) {pc+1928} {pc+1948})
+      × (reg v.registers 3 ≡ 0) × (reg v.registers 6 ≡ p) × (reg v.registers 7 ≡ stop)
+      × (v.bytes ≡ mem) × (reg v.registers 13 ≡ low)
+      × (reg v.registers 12 ≡ size) × (reg v.registers 27 ≡ 0) × (reg v.registers 28 ≡ {pc+80})
+]
+
+abbrev rela_done : ℕ → ℕ → ℕ → Bytes → Option Machine → Type 0
+rela_done stop low size mem state = elim state [
+    none ↦ ⊥
+    | some v ↦ (v.registers.pc ≡ {pc+2040})
+      × (reg v.registers 3 ≡ 0) × (reg v.registers 6 ≡ stop) × (reg v.registers 7 ≡ stop)
+      × (v.bytes ≡ mem) × (reg v.registers 13 ≡ low)
+      × (reg v.registers 12 ≡ size) × (reg v.registers 27 ≡ 0) × (reg v.registers 28 ≡ {pc+80})
+]
+
+pub relocate : (xs : Env) (s : Machine) (p stop low size : ℕ) (src mem : Bytes) →
+    rela_frame p stop low size mem (some s) → rela_rows xs p stop src →
+    rela_code mem → same_text src mem →
+    rela_done stop low size (relocated xs p src mem) (rela_walk xs (some s))
+unfolding decode decode_more decode_richer
+relocate sentinel s p stop low size src mem h done code same =
+    let pos : s.registers.pc ≡ {pc+1928} = rw (h.0, done) refl in
+    rw (pos, h.4, code.3) (refl, h.1, grind_qf only (h.2, done), h.3, refl, h.5, h.6, h.7, h.8)
+relocate (pointer xs) s p stop low size src mem h rows code same =
+    let r = put_pointer s p mem (rw (h.0, rows.0) refl) h.1 h.2 h.4 code in
+    let v = recover (rela_put (some s)) s in
+    let dst = rela_dest p src in
+    let value = rela_value p src in
+    let changed = stored 8 dst value mem in
+    let dest : rela_dest p mem ≡ dst =
+        rw (stable_load p src mem (grind_qf only (rows.1)) same) refl in
+    let field : rela_value p mem ≡ value =
+        rw (stable_load (wrap (p + 16)) src mem (grind_qf only (rows.1)) same) refl in
+    let bytes : v.bytes ≡ changed = rw (r.2, dest, field) refl in
+    let live = keep_code dst value mem rows.2 code in
+    let stable : same_text src changed = λ a below.
+        rw (before_byte a dst value mem (grind_qf only (below, rows.2))) (same a below) in
+    let q = bump_pointer v p stop changed r.1 r.4 (rw r.5 h.3) bytes live in
+    let w = recover (rela_bump (some v)) v in
+    let step : rela_frame (wrap (p + 24)) stop low size changed (some w) =
+        (q.1, rw q.3 r.3, q.4, q.5, q.2, rw (q.7, r.7) h.5,
+         rw (q.6, r.6) h.6, rw (q.8, r.8) h.7, rw (q.9, r.9) h.8) in
+    rw (r.0, q.0) (relocate xs w (wrap (p + 24)) stop low size src changed step rows.3 live stable)
 """
 
 

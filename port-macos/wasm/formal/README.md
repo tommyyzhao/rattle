@@ -13,6 +13,7 @@ The checker must be able to create a temporary sibling of that project.
 ```sh
 d=$(mktemp -d)
 python3 formal/emit.py ../linux-arm64 "$d/leaves.wasm"
+node formal/test-oracle.mjs "$d/leaves.wasm"
 python3 formal/check.py "$d/leaves.wasm" --lean lean --antt "$ANTT"
 python3 formal/controls.py "$d/leaves.wasm" --runtime --lean lean --antt "$ANTT"
 ```
@@ -66,6 +67,18 @@ reject the expression equality. Timeouts and unrelated failures fail the suite.
 The Lean driver checks the printed dependencies of the final theorems
 against propext, Classical.choice and Quot.sound and treats warnings as errors.
 
+[test-oracle.mjs](test-oracle.mjs) independently changes 56 export
+indices, flips 23 local operands, substitutes 18 arithmetic operators
+and changes two unsigned comparisons to signed ones. It requires all 99
+modules to instantiate and disagree with the contract formulas. Two
+calls per export suffice for these mutations, using 3 and 2^63 + 7 in
+both orders. A second set from Duet uses (0, 1) and (2^64 − 1, 2).
+
+Lean proves the first set distinguishes the eight named functions and
+that one call per export cannot detect all index changes. For any one
+input pair, either minimum or larger returns the same value as undo.
+Coverage for the other mutation families is an executable test.
+
 ## CLI packaging
 
 [Package.lean](Package.lean) proves round trips for bounded unsigned LEB
@@ -79,15 +92,18 @@ mapped prefix selected by the ELF loader.
 Before compiler instantiation and packaging, `checkedRuntime` asks V8
 to validate the module and checks that it defines one exported, unshared
 wasm32 memory with 2048 initial pages and no maximum. The canonical
-memory declaration, function-only imports and absence of a start function,
+memory declaration, the fault and syscall signatures from vm.rs,
+and absence of a start function,
 data section or data count are required. The runtime code and ABI are
-still trusted. The theorem stops before the first guest instruction.
+still trusted. This profile accepts fewer than 128 numeric function types,
+with one-byte arities and import indices. The theorem stops before the first guest instruction.
 
 [host.mjs](../host.mjs) checks each actual package against the runtime
 and mapped file, parsing the lengths and offset independently of the
 encoder. After building the VM run `node formal/test-package.mjs` to
 compare instantiated V8 memory at six sizes and exercise 48 controls.
-Six further fixtures are valid Wasm but have incompatible runtime profiles.
+Seven further fixtures are valid Wasm but have incompatible runtime
+profiles, including exchanged import signatures.
 The Lean check above also checks the packaging and trace theorems.
 
 ## Trace accounting

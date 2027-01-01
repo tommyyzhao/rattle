@@ -68,13 +68,16 @@ check_{name} a b = refl
     native['check_module'](checker, proof, 7 + len(NAMES))
 
 
-def audit(checker, path, theorem):
+def audit(checker, path, *theorems):
     result = subprocess.run([checker, '-j1', '-DwarningAsError=true', path], timeout=90,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    match = re.fullmatch(rf"'{re.escape(theorem)}' depends on axioms: \[(.+)\]", result.stdout.strip())
-    if (result.returncode or not match or
-            set(match[1].split(", ")) - {"propext", "Classical.choice", "Quot.sound"}):
+    lines = result.stdout.strip().splitlines()
+    if result.returncode or len(lines) != len(theorems):
         raise ValueError("Lean proof or axiom audit failed: " + result.stdout[:1500])
+    for theorem, line in zip(theorems, lines):
+        match = re.fullmatch(rf"'{re.escape(theorem)}' depends on axioms: \[(.+)\]", line)
+        if not match or set(match[1].split(", ")) - {"propext", "Classical.choice", "Quot.sound"}:
+            raise ValueError("unexpected Lean dependencies: " + line)
 
 
 def lean(image, checker, source):
@@ -91,7 +94,7 @@ example : Pilot.names.zip (Pilot.terms.map Pilot.render) = [{pairs}] := by decid
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / 'Proof.lean'
         path.write_text(model.replace(marker + original, marker + str(list(image))) + link)
-        audit(checker, path, 'Pilot.contracts')
+        audit(checker, path, 'Pilot.contracts', 'Pilot.distinguish', 'Pilot.one_insufficient')
         if image != bytes(json.loads(original)):
             raise ValueError("different reference image")
 

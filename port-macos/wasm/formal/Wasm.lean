@@ -142,5 +142,24 @@ theorem contracts (a b : Word) :
     have ge : ¬ a.toNat < b.toNat := fun lt => h (decide_eq_true lt)
     simp <;> omega
 
+-- The 56 possible single-index redirects all have distinct observations
+-- on this pair of calls. One call can never distinguish every redirect.
+def probe (name : String) :=
+  (result name 3 9223372036854775815, result name 9223372036854775815 3)
+
+theorem distinguish : (names.map probe).Nodup := by
+  simp only [names, List.map_cons, List.map_nil, probe, result, invoke, decoded]
+  decide +kernel
+
+theorem one_insufficient (a b : Word) :
+    result "undo" a b = result "larger" a b ∨
+    result "undo" a b = result "minimum" a b := by
+  obtain ⟨_, _, larger, _, _, undo, _, minimum, _, _⟩ := contracts a b
+  rcases Nat.le_total b.toNat a.toNat with h | h
+  · exact Or.inl (undo.trans (larger h).symm)
+  · exact Or.inr (undo.trans (minimum h).symm)
+
 #print axioms contracts
+#print axioms distinguish
+#print axioms one_insufficient
 end Pilot

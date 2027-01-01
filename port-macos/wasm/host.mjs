@@ -302,9 +302,16 @@ export function checkedRuntime(runtime) {
     throw Error('unexpected runtime imports');
   if (!WebAssembly.Module.exports(module).some(e => e.kind === 'memory' && e.name === 'memory'))
     throw Error('missing runtime memory export');
-  // V8 has already checked section boundaries and uniqueness. Decode only
-  // section lengths, never search for tags inside custom sections or code.
+  // V8 has already checked section boundaries and uniqueness. Walk
+  // sections by length so bytes inside code cannot be mistaken for tags.
   let memory = false;
+  const types = [];
+  // This compiler emits core numeric function types and small type indices.
+  // Validate the imported signatures from vm.rs, independent of their order.
+  const signatures = {
+    fault:[96,3,127,127,126,0],
+    syscall:[96,7,126,126,126,126,126,126,126,1,126],
+  };
   for (let pos = 8; pos < runtime.length;) {
     const id = runtime[pos++];
     let size = 0, shift = 0, x;
@@ -314,6 +321,38 @@ export function checkedRuntime(runtime) {
       shift += 7;
     } while (x & 128);
     if (id === 8 || id === 11 || id === 12) throw Error('unexpected runtime start or data');
+    if (id === 1) {
+      let at = pos;
+      const count = runtime[at++];
+      if (count >= 128) throw Error('unsupported runtime type count');
+      for (let i=0; i<count; i++) {
+        const start = at;
+        if (runtime[at++] !== 96) throw Error('unexpected runtime type');
+        for (let k=0; k<2; k++) {
+          const arity = runtime[at++];
+          if (arity >= 128 || at+arity > pos+size) throw Error('bad runtime signature');
+          for (let j=0; j<arity; j++) {
+            const type = runtime[at++];
+            if (type < 123 || type > 127) throw Error('unsupported runtime value type');
+          }
+        }
+        types.push(runtime.subarray(start,at));
+      }
+      if (at !== pos+size) throw Error('bad runtime types');
+    }
+    if (id === 2) {
+      let at = pos;
+      if (runtime[at++] !== 2) throw Error('bad runtime import count');
+      for (const {name} of imports) {
+        const entry = Buffer.from([3,...Buffer.from('env'),name.length,...Buffer.from(name),0]);
+        if (!entry.equals(runtime.subarray(at,at+entry.length))) throw Error('bad runtime import encoding');
+        at += entry.length;
+        const type = types[runtime[at++]];
+        if (!type || !Buffer.from(signatures[name]).equals(type))
+          throw Error('wrong runtime signature for '+name);
+      }
+      if (at !== pos+size) throw Error('bad runtime import size');
+    }
     if (id === 5) {
       // One local unshared wasm32 memory, no maximum, 2048 initial pages.
       memory = size === 4 && runtime[pos] === 1 && runtime[pos+1] === 0 &&

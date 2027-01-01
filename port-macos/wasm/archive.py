@@ -1,13 +1,21 @@
 # SPDX-License-Identifier: Apache-2.0
 """Create a reproducible offline ZIP with the compiler kit's notices."""
+import argparse
 import base64
+from io import BytesIO
 import hashlib
 from pathlib import Path
 import sys
 from zipfile import ZipFile, ZipInfo
 
 root = Path(__file__).resolve().parent
-dist, kit, archive = map(Path, sys.argv[1:])
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--require-proof', action='store_true',
+                    help='verify the full compiler and AnTT kit before writing the ZIP')
+for argument in ('dist', 'kit', 'archive'):
+    parser.add_argument(argument, type=Path)
+args = parser.parse_args()
+dist, kit, archive = args.dist, args.kit, args.archive
 files = {}
 for name in ['rattle.mjs', 'rattle.d.mts', 'example.mts', *(f'data{i}.mjs' for i in range(5))]:
     files[name] = dist / name
@@ -38,7 +46,7 @@ files['test-registers.mjs'] = root / 'test-registers.mjs'
 files['test-memory.mjs'] = root / 'test-memory.mjs'
 for name in ['README.md', 'check.py', 'controls.py', 'Boundary.lean', 'Scheduler.lean',
              'Dispatch.lean', 'Session.lean', 'Replay.lean', 'Selection.lean', 'Calls.lean', 'Registers.lean', 'Stack.lean', 'Segments.lean', 'Elf.lean', 'Relocation.lean', 'ObjectFile.lean', 'TraceExit.lean', 'ContextExit.lean', 'BranchBytes.lean', 'TraceModule.lean', 'RegisterLoop.lean', 'MixedTrace.lean', 'LinkedTrace.lean', 'LoadedCalls.lean', 'FlagWrite.lean', 'Package.lean', 'Trace.lean', 'Conditions.lean',
-             'VersionBlock.lean', 'Multiply.lean', 'VectorIO.lean', 'Memory.lean', 'MemoryGuard.lean', 'Address.lean', 'Transfer.lean', 'Arguments.lean', 'Restart.lean', 'Flags.lean', 'Branches.lean', 'Wasm.lean', 'Wasm.antt']:
+             'VersionBlock.lean', 'Multiply.lean', 'VectorIO.lean', 'Memory.lean', 'MemoryGuard.lean', 'Address.lean', 'Transfer.lean', 'Arguments.lean', 'Restart.lean', 'Prefix.lean', 'Flags.lean', 'Branches.lean', 'Wasm.lean', 'Wasm.antt']:
     files['formal/' + name] = root / 'formal' / name
 files['formal/test-boundary.mjs'] = root / 'formal' / 'test-boundary.mjs'
 files['formal/peer.mjs'] = root / 'formal' / 'peer.mjs'
@@ -76,10 +84,19 @@ for file in (kit / 'notices').rglob('*'):
 if not any(name.startswith('notices/') for name in files):
     sys.exit('missing compiler kit notices')
 sums = []
-with ZipFile(archive, 'x') as output:
+# Keep the checked bytes private until all release checks pass. Compiler-only
+# packaging remains available without the optional AnTT or direct pilot kit.
+target = BytesIO() if args.require_proof else archive
+with ZipFile(target, 'x') as output:
     for name, file in sorted(files.items()):
         data = file.read_bytes()
         sums.append(f'{hashlib.sha256(data).hexdigest()}  {name}\n')
         output.writestr(ZipInfo(name), data)
     output.writestr(ZipInfo('SHA256SUMS'), ''.join(sums))
+if args.require_proof:
+    from verify_release import verify
+    with ZipFile(target) as staged:
+        verify(staged)
+    with archive.open('xb') as dest:
+        dest.write(target.getbuffer())
 print(hashlib.sha256(archive.read_bytes()).hexdigest(), archive)

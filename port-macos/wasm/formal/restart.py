@@ -11,8 +11,22 @@ from check import boundary_model
 
 
 def statements(rows):
-    if len(rows) != 3:
-        raise ValueError('expected three pending syscalls')
+    if len(rows) != 4:
+        raise ValueError('expected three pending syscalls and guard table')
+    tables = json.loads(rows[-1])
+    if not isinstance(tables, list) or len(tables) != 3:
+        raise ValueError('expected three allow lists')
+    for table, bound, predicate in zip(tables, (512, 512, 1024), (
+            'fun n => PrefixGuard.allows n 0 0', 'fun n => PrefixGuard.allows n 3 0',
+            'fun c => PrefixGuard.allows 257 3 c')):
+        if not isinstance(table, list) or not all(type(n) is int and 0 <= n < bound for n in table):
+            raise ValueError('invalid allow list')
+        if table != sorted(set(table)):
+            raise ValueError('noncanonical allow list')
+        for start in range(0, bound, 32):
+            inputs = list(range(start, start+32))
+            results = [n for n in table if n in inputs]
+            yield f'example : {inputs}.filter ({predicate}) = {results} := by decide +kernel'
     for op, row in zip((257, 262, 332), rows):
         data = json.loads(row)
         budget = 32 if op == 257 else 27
@@ -52,4 +66,4 @@ if __name__ == '__main__':
         path = Path(folder) / 'Observed.lean'
         path.write_text(boundary_model()+'\n'+'\n'.join(statements(args.report.read_text().splitlines()))+'\n')
         subprocess.run([args.lean, '-j1', '-DwarningAsError=true', path], check=True, timeout=90)
-    print('checked three pending syscall contexts and their remaining budgets')
+    print('checked three pending syscall contexts and budgets plus 2048 host policy decisions')

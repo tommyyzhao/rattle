@@ -604,3 +604,11 @@ access or a store overlapping the recorded code interval. See the
 [memory proofs and their limits](formal/README.md#integer-memory-access).
 Rebuild the CLI and regenerate packaged programs when changing the embedded
 VM. The loader checks its exact bytes.
+
+## Vectored guest I/O
+
+The host snapshots up to 1024 iovec entries before copying data. It skips
+empty entries, stops on a short transfer and returns progress if a later
+entry fails. Live stdin and named TCP reads stop after the first nonempty
+buffer, so guests must handle short reads. Buffered files can fill multiple
+entries. See the [partial I/O model](formal/README.md#partial-vector-io).

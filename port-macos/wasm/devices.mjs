@@ -71,7 +71,7 @@ function connectDevice(endpoint) {
   }
   const code = request('connect',Buffer.alloc(0));
   if (code<0) { close(); return code; }
-  return {close,io(bytes,write,offset) {
+  return {close,stream:true,io(bytes,write,offset) {
     if (offset != null) return -29;
     return bytes.length ? request(write?'write':'read',bytes.subarray(0,65536)) : 0;
   }};
@@ -157,6 +157,7 @@ export function devices({dir,tcp={}}) {
         if (typeof device === 'number') return device;
         active.add(device);
         return {
+          stream:device.stream,
           length:()=>fileOp(()=>device.length ? device.length() : -29),
           io:(...args)=>fileOp(()=>device.io(...args)),
           close:()=>fileOp(()=>{ active.delete(device); device.close(); return 0; }),

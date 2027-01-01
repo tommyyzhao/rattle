@@ -3,7 +3,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {compileLoop,emitLoop} from '../loops.mjs';
-import {packageProgram,execute,snapshot,restorePages} from '../host.mjs';
+import {Worker} from 'node:worker_threads';
+import {once} from 'node:events';
+import {packageProgram,execute,snapshot,restorePages,transferVector} from '../host.mjs';
 
 const runtime=readFileSync(new URL('../.build/vm.wasm',import.meta.url));
 const base=0x400000, ctx=0x200000;
@@ -206,4 +208,112 @@ test('signed loads survive readv, JIT handoff, STR, writev and process exit',()=
       assert.equal(stats.instructions>0,fast);
     }
   }
+});
+
+// Write the full syscall result to stdout, including negative errno. The
+// guest also sends back the eight bytes at offset 448 for readv inspection.
+function vector({vectors,input='',write=false,count=vectors.length,table=352,readInput,fast=true}) {
+  const elf=image(1), mov=(r,x)=>0xd2800000+x*32+r, call=0xd63f0380;
+  const adr=(r,target,at)=>0x10000000+(target-at)*8+r;
+  const code=[mov(0,write?20:19),mov(7,write?2:0),adr(6,table,136),mov(2,count),call,
+    adr(6,440,148),0xf90000c0,mov(0,1),mov(7,1),mov(2,16),call,mov(7,0),mov(0,231),call];
+  code.forEach((x,i)=>elf.writeUInt32LE(x,128+4*i));
+  vectors.forEach(([p,len],i)=>{
+    elf.writeBigUInt64LE(BigInt(p),352+i*16);
+    elf.writeBigUInt64LE(BigInt(len),360+i*16);
+  });
+  elf.write('abcdefgh',448);
+  const output=[[],[],[]];
+  const vm=new WebAssembly.Module(packageProgram(runtime,elf));
+  const status=execute(vm,null,['main'],new Map(),Buffer.from(input),{
+    fast,readInput,writeOutput:(fd,b)=>output[fd].push(b),
+  });
+  assert.equal(status,0);
+  const reply=Buffer.concat(output[1]);
+  assert.equal(reply.length,16);
+  return [Number(reply.readBigInt64LE()),reply.subarray(8).toString(),Buffer.concat(output[2]).toString()];
+}
+
+test('readv snapshots the entire table before a destination overwrites a later descriptor',()=>{
+  for(const fast of [true,false]) {
+    const vectors=[[base+368,8],[base+448,4]];
+    assert.deepEqual(vector({vectors,input:'12345678WXYZ',fast}),[12,'WXYZefgh','']);
+  }
+});
+
+test('vector I/O preserves partial counts, empty entries, EOF and first error',()=>{
+  const a=base+448, bad=1n<<40n;
+  for(const fast of [true,false]) {
+    const run=(vectors,write=false,input='')=>vector({vectors,write,input,fast});
+    assert.deepEqual(run([[a,3],[a+3,5]],false,'HELLO'),[5,'HELLOfgh','']);
+    assert.deepEqual(run([[a,3],[a+3,5]],false,''),[0,'abcdefgh','']);
+    assert.deepEqual(run([[a,3],[bad,1],[a,1]],true),[3,'abcdefgh','abc']);
+    assert.deepEqual(run([[bad,1],[a,1]],true),[-14,'abcdefgh','']);
+    assert.deepEqual(run([[a,3],[bad,1]],false,'HELLO'),[3,'HELdefgh','']);
+    assert.deepEqual(run([[bad,0],[a,2],[a+5,3]],true),[5,'abcdefgh','abfgh']);
+    assert.deepEqual(vector({vectors:[],count:1025,fast}),[-22,'abcdefgh','']);
+    assert.deepEqual(vector({vectors:[],count:0,fast}),[0,'abcdefgh','']);
+  }
+});
+
+test('a live input readv stops immediately after progress',()=>{
+  let calls=0;
+  const readInput=bytes=>{calls++;bytes.fill(90);return bytes.length;};
+  assert.deepEqual(vector({vectors:[[0,0],[base+448,3],[base+451,5]],readInput}),[3,'ZZZdefgh','']);
+  assert.equal(calls,1);
+});
+
+test('a full first TCP slice returns in time to echo before the next read', {timeout:15000},async t=>{
+  const peer=new Worker(new URL('peer.mjs',import.meta.url));
+  t.after(()=>peer.terminate());
+  const [port]=await once(peer,'message');
+  const echo=once(peer,'message');
+  const elf=image(1), mov=(r,x)=>0xd2800000+x*32+r, call=0xd63f0380;
+  const adr=(r,target,at)=>0x10000000+(target-at)*8+r;
+  const code=[
+    mov(0,257),adr(6,400,132),mov(2,2),call,0x91000007, // openat, save fd in X7
+    mov(0,19),adr(6,352,152),mov(2,2),call, // readv
+    0x91000002,mov(0,1),adr(6,448,172),call, // write the returned length
+    0x91000007,mov(0,231),call,
+  ];
+  code.forEach((x,i)=>elf.writeUInt32LE(x,128+4*i));
+  elf.write('/net/echo\0',400);
+  [base+448,1,base+449,1].forEach((x,i)=>elf.writeBigUInt64LE(BigInt(x),352+8*i));
+  const vm=new WebAssembly.Module(packageProgram(runtime,elf));
+  const status=execute(vm,null,['main'],new Map(),Buffer.alloc(0),{tcp:{echo:{host:'127.0.0.1',port}}});
+  assert.equal(status,1);
+  assert.deepEqual(await echo,['Z']);
+});
+
+test('vector bounds, short transfers and errors match a prefix oracle',()=>{
+  const mem=Buffer.alloc(16*1024);
+  assert.equal(transferVector(mem,1,1024,false,assert.fail),-14);
+  assert.equal(transferVector(mem,0,-1,false,assert.fail),-22);
+  assert.equal(transferVector(mem,0,1024,false,assert.fail),0);
+  let seed=83406;
+  const next=()=>seed=(Math.imul(1664525,seed)+1013904223)>>>0;
+  for(let round=0;round<4096;round++) {
+    const live=Boolean(next()>>>31);
+    const entries=Array.from({length:next()>>>27},(_,i)=>{
+      const size=next()>>>28;
+      const kind=next()>>>29;
+      const result=kind===0?-9:kind===1?size>>>1:size;
+      mem.writeBigUInt64LE(BigInt(1024+i),i*16);
+      mem.writeBigUInt64LE(BigInt(size),i*16+8);
+      return {p:1024+i,size,result};
+    });
+    const active=entries.filter(e=>e.size);
+    const stop=active.findIndex(e=>live || e.result!==e.size);
+    const prefix=stop<0?active:active.slice(0,stop+1);
+    const expected=prefix.reduce((sum,e)=>sum+Math.max(0,e.result),0) || prefix[0]?.result || 0;
+    const calls=[];
+    const actual=transferVector(mem,0,entries.length,live,(p,len)=>{
+      calls.push([p,len]);
+      return entries[p-1024].result;
+    });
+    assert.equal(actual,expected);
+    assert.deepEqual(calls,prefix.map(e=>[e.p,e.size]));
+  }
+  mem.writeBigUInt64LE(1n,8);
+  for(const result of [2,NaN,1.5]) assert.throws(()=>transferVector(mem,0,1,false,()=>result),/invalid I\/O count/);
 });

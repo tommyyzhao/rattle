@@ -275,7 +275,7 @@ the predicate proof.
 
 ## Compiler, loader, loop and host composition
 
-The offline archive includes the 43-theorem audit and its nineteen controls.
+The offline archive includes the 49-theorem audit and its 23 controls.
 From its root run `python3 formal/controls.py --boundary-only --lean lean`
 with Python 3.10+ and Lean 4.37.1. Run `node --test test-scheduler.mjs test-memory.mjs formal/test-boundary.mjs`
 from the same directory. Packaging checks the VM bytes and inlined host, device, scheduler
@@ -288,9 +288,9 @@ The driver combines Package, Branches, Trace and Flags with
 [Boundary.lean](Boundary.lean), [Scheduler.lean](Scheduler.lean),
 [Dispatch.lean](Dispatch.lean), [Session.lean](Session.lean),
 [Replay.lean](Replay.lean), [Selection.lean](Selection.lean) and
-[Memory.lean](Memory.lean) in a temporary translation unit. It
-requires 43 named theorem dependency reports, rejects unexpected axioms
-and treats warnings as errors. The negative run requires nineteen separate
+[Memory.lean](Memory.lean) plus [VectorIO.lean](VectorIO.lean) in a temporary translation unit. It
+requires 49 named theorem dependency reports, rejects unexpected axioms
+and treats warnings as errors. The negative run requires 23 separate
 false-proposition diagnostics at the added declarations. Crashes,
 timeouts and parse errors fail the controls.
 
@@ -449,3 +449,38 @@ The linked guest in `formal/test-boundary.mjs` also exercises readv from
 buffered stdin, 8193 loop iterations, writev split after three bytes and
 exit. It checks all eight output bytes and the exit byte on both engines.
 Short reads, device errors and syscall decoding remain outside the theorem.
+
+
+## Partial vector I/O
+
+[VectorIO.lean](VectorIO.lean) describes a snapshot of a guest request.
+Each segment specifies the requested bytes and the result the device
+would return if called. Successful transfers must copy the leading bytes
+and report no more than requested. Under those assumptions,
+`VectorIO.accounting` and `exactBytes` prove that the reported count selects
+exactly the bytes transferred, in order, across arbitrary finite vectors.
+An error before progress returns errno. A later error returns the completed
+count. Empty entries do not call the device. A live input operation stops
+after its first nonempty entry. The descriptor lemma covers every byte of
+each 16-byte entry in a snapshot that fits in linear memory.
+
+The model assumes correct decoding of each descriptor, the same entry
+memory, and a device that honors its count. It does not model timeouts,
+kernel buffering, concurrent changes to file contents or host exceptions.
+An output limit exception still aborts the run.
+
+Run these from the archive root or the source directory.
+
+```sh
+node formal/vector.mjs >observed.json
+python3 formal/vector.py observed.json --lean lean
+node --test formal/test-boundary.mjs
+```
+
+The first two commands check 72 actual counts and byte sequences against
+the Lean definitions by kernel reduction. The linked tests exercise guest
+readv and writev, descriptor overlap, short input, errors and a local TCP
+peer waiting for an echo. A separate seeded comparison checks 4096 callback
+sequences including empty entries, EOF, both short reads and short writes,
+and failures after progress. These examples connect the implementations
+to the model without proving a translation from JavaScript.

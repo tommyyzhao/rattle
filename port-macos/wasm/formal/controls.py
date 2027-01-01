@@ -35,6 +35,10 @@ def check_boundary(checker):
         'early writeback': '(Access.attempt 0 8 3 128 4).2 = 8',
         'lost address bits': 'Access.guardOK 0x100400000 128 4',
         'duplicated slice': 'Access.bytes 256 = [0,1,1,0,0,0,0,0]',
+        'lost progress': 'VectorIO.run false 0 [⟨[1,2],2⟩,⟨[3],-14⟩] = -14',
+        'extra stream read': 'VectorIO.run true 0 [⟨[1],1⟩,⟨[2],1⟩] = 2',
+        'skip short read': 'VectorIO.delivered false [⟨[1,2],1⟩,⟨[3],1⟩] = [1,3]',
+        'empty dereference': 'VectorIO.run false 0 [⟨[],-14⟩,⟨[2],1⟩] = -14',
     }
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / 'Wrong.lean'

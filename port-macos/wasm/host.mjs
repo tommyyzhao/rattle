@@ -60,6 +60,31 @@ export function restorePages(mem, pages) {
   for (const [at, bytes] of pages) bytes.copy(mem, at);
 }
 
+// Linux iovec entries are pairs of 64-bit pointer and length. A read
+// destination may overlap the table, so take a private copy before I/O.
+export function transferVector(mem, table, count, singleRead, transfer) {
+  if (count < 0 || count > 1024) return -22;
+  if (!count) return 0;
+  const end = table + 16*count;
+  if (table < 0 || end > mem.length) return -14;
+  const entries = Buffer.from(mem.subarray(table,end));
+  let total = 0;
+  for (let i=0; i<entries.length; i+=16) {
+    const length = Number(entries.readBigUInt64LE(i+8));
+    if (!length) continue;
+    const p = Number(entries.readBigUInt64LE(i));
+    if (p+length > mem.length) return total || -14;
+    const result = transfer(p,length);
+    if (!Number.isSafeInteger(result) || result > length) throw Error('invalid I/O count');
+    if (result < 0) return total || result;
+    total += result;
+    // A full first slice on a live pipe or socket can exhaust the
+    // available bytes. Do not block on the next slice after progress.
+    if (singleRead || result < length) break;
+  }
+  return total;
+}
+
 export function execute(vm, image, argv, files = new Map(), input = Buffer.alloc(0), options = {}) {
   const {checkpoint, readInput, writeOutput, maxMemory = 1024 ** 3, maxOutput = 16 << 20,
     instructions = 100_000_000_000n} = options;
@@ -101,7 +126,6 @@ export function execute(vm, image, argv, files = new Map(), input = Buffer.alloc
   const sp = align(end, PAGE) + (64 << 20);
   let next = sp + (1 << 20);
   const put = (p,n) => mem.writeBigUInt64LE(BigInt(n), p);
-  const get = p => Number(mem.readBigUInt64LE(p));
   if (saved) next = saved.next;
   grow(next);
   if (saved) {
@@ -222,18 +246,8 @@ export function execute(vm, image, argv, files = new Map(), input = Buffer.alloc
         // pwritev2 to stderr at the current cursor, without flags.
         if (n === 328 && (a !== 2 || c !== 1 || d !== -1 || e !== 0 || f !== 0))
           return -22;
-        let total = 0;
-        for (let j=0; j<c; j++) {
-          const count = get(b+j*16+8);
-          const result = io(a,get(b+j*16),count,n!==19);
-          if (result < 0) return total || result;
-          total += result;
-          // A second blocking read could wait for more input after a full
-          // first buffer. A short readv is valid once we have made progress.
-          if (n === 19 && !a && readInput && total) break;
-          if (result < count) break;
-        }
-        return total;
+        const singleRead = n === 19 && ((!a && readInput) || fds.get(a)?.device?.stream);
+        return transferVector(mem,b,c,singleRead,(p,len)=>io(a,p,len,n!==19));
       }
       case 25: return -12; // allocator can copy to a fresh mapping
       case 13: return 0; // no asynchronous signals

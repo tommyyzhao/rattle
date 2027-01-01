@@ -350,6 +350,21 @@ checks (`rt82-direct88`) passed 16 of 16. The largest ratio was 0.824
 for a type error. Different devices preclude treating these two trials
 as a measure of the change in driver cost.
 
+The [Axon comparison](bench-fanout-axon.jsonl) (`rt87-session`) ran
+the same migration with the static helper through `dev.sh` and then
+with the persistent checker. The first 16 rows are the fresh-process
+pass, followed by 16 for the session pass. Both met every gate. The
+largest check ratios were 1.0263 and 0.0672 respectively. A body edit
+took 76.18 ms with a fresh Rattle process and 2.78 ms in the session.
+Blood took 74.23 ms and 70.13 ms in the corresponding passes.
+
+The worker rebuilt the optimized checker, reproduced `608f02b58` and
+matched all 11 differential checks. Each pass had one warm-up and seven
+measured rounds. Only the second pass kept the checker warm. Both
+used the regular standalone compiler for run cases. The worker also
+ran one regression round each for words and invoices. The two-pass
+harness predates the optional direct driver field.
+
 ### Full fresh-process comparison
 
 The [exclusive Moto sweep](bench-direct-sweep-moto.jsonl)

@@ -292,6 +292,39 @@ export function execute(vm, image, argv, files = new Map(), input = Buffer.alloc
   throw Error('unexpected return');
 }
 
+// Validate without instantiating. A start function could otherwise change
+// initialized bytes before the host gets control. See formal/Package.lean.
+export function checkedRuntime(runtime) {
+  const module = new WebAssembly.Module(runtime);
+  const imports = WebAssembly.Module.imports(module);
+  if (imports.length !== 2 || imports.some(i => i.module !== 'env' || i.kind !== 'function') ||
+      !['fault','syscall'].every(name => imports.some(i => i.name === name)))
+    throw Error('unexpected runtime imports');
+  if (!WebAssembly.Module.exports(module).some(e => e.kind === 'memory' && e.name === 'memory'))
+    throw Error('missing runtime memory export');
+  // V8 has already checked section boundaries and uniqueness. Decode only
+  // section lengths, never search for tags inside custom sections or code.
+  let memory = false;
+  for (let pos = 8; pos < runtime.length;) {
+    const id = runtime[pos++];
+    let size = 0, shift = 0, x;
+    do {
+      x = runtime[pos++];
+      size += (x & 127) * 2**shift;
+      shift += 7;
+    } while (x & 128);
+    if (id === 8 || id === 11 || id === 12) throw Error('unexpected runtime start or data');
+    if (id === 5) {
+      // One local unshared wasm32 memory, no maximum, 2048 initial pages.
+      memory = size === 4 && runtime[pos] === 1 && runtime[pos+1] === 0 &&
+        runtime[pos+2] === 128 && runtime[pos+3] === 16;
+    }
+    pos += size;
+  }
+  if (!memory) throw Error('unexpected runtime memory layout');
+  return module;
+}
+
 // Independently read back the active segment modeled in formal/Package.lean.
 // Only the bundled runtime is supported. Compare raw bytes before execution.
 export function checkSegment(runtime, file, wasm) {
@@ -320,6 +353,7 @@ export function checkSegment(runtime, file, wasm) {
 // The runtime has no data section. Append one active segment containing
 // exactly the mapped file bytes. V8 initializes the guest on instantiation.
 export function packageProgram(runtime, image) {
+  checkedRuntime(runtime);
   const {fileEnd} = layout(image);
   if (BASE + fileEnd > 128 << 20) throw Error('image exceeds initial memory');
   const leb = n => n < 128 ? [n] : [(n&127)|128, ...leb(n>>>7)];

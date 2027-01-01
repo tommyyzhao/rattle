@@ -57,7 +57,7 @@ Adding a custom section preserves the sampled behavior but violates exact
 identity. All six must fail the runtime identity guard before execution. Lean must reject each at the decoding equality. AnTT must report
 a type mismatch for each changed body. The Python envelope check must
 reject the other two. Timeouts and unrelated failures fail the suite.
-The Lean driver checks the printed dependencies of both final theorems
+The Lean driver checks the printed dependencies of the final theorems
 against propext, Classical.choice and Quot.sound and treats warnings as errors.
 
 ## CLI packaging
@@ -68,15 +68,36 @@ lengths and the signed offset 0x400000. For any file fitting in the
 every byte at base plus its index and preserves all other addresses.
 The companion theorem `checked` gives the same guarantee for any output
 whose runtime prefix and decoded data match. The file here is the
-mapped prefix selected by the ELF loader. The
-runtime is assumed valid, with memory 0 and no data section or start
-function. The theorem stops before the first guest instruction.
+mapped prefix selected by the ELF loader.
+
+Before compiler instantiation and packaging, `checkedRuntime` asks V8
+to validate the module and checks that it defines one exported, unshared
+wasm32 memory with 2048 initial pages and no maximum. The canonical
+memory declaration, function-only imports and absence of a start function,
+data section or data count are required. The runtime code and ABI are
+still trusted. The theorem stops before the first guest instruction.
 
 [host.mjs](../host.mjs) checks each actual package against the runtime
 and mapped file, parsing the lengths and offset independently of the
 encoder. After building the VM run `node formal/test-package.mjs` to
 compare instantiated V8 memory at six sizes and exercise 48 controls.
-The Lean check above also checks the packaging theorem.
+Six further fixtures are valid Wasm but have incompatible runtime profiles.
+The Lean check above also checks the packaging and trace theorems.
+
+## Trace accounting
+
+[Trace.lean](Trace.lean) models the instruction budget in [loops.mjs](../loops.mjs).
+For nonempty paths, a branch at index j charges j + 1 instructions. A retry
+charges j, leaving that instruction for the interpreter. Under the full-path
+entry guard, i64 subtraction is exact. For any finite sequence of modeled
+1024-turn chunks and a final exit, remaining fuel plus instructions charged
+equals the original budget. A retry at the first instruction can consume zero.
+The theorem assumes a valid path and exit classification. It does not prove
+the JIT emits that path, restores the right state or always terminates.
+
+Run `node --test test-loops.mjs` after building the VM. The side-exit test
+compares registers, flags and PC with interpreted prefixes and checks
+countdown loops on both sides of the chunk boundary.
 
 ## Trust boundary
 

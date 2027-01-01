@@ -88,3 +88,38 @@ test('preemption, deadlock and a shared instruction limit',()=>{
   install(cpu.memory,[0xd2801940,0xaa0403e7,0xd2801006,0xd63f0380]);
   assert.throws(()=>schedule(cpu,base,data,100n,false),/deadlock/);
 });
+
+test('trace side exits conserve fuel across chunks, including a zero-cost retry',()=>{
+  const {memory,run}=machine();
+  const nop=0xd503201f;
+  // BR X0 retries itself on an unexpected target. CBNZ X0 exits after
+  // executing the branch. The observed path falls through to B head.
+  for (const j of [0,1,7]) {
+    for (const indirect of [true,false]) {
+      const path=install(memory,[...Array(j).fill(nop),indirect ? 0xd61f0000 : 0xb5000040,
+        0x14000000|(-(j+1)&0x3ffffff)]);
+      const loop=compileLoop(memory,path);
+      const n=BigInt(path.length);
+      for (const fuel of [0n,n-1n,n,n+1n,1024n*n-1n,1024n*n,1024n*n+1n,2048n*n]) {
+        const spent=fuel<n ? 0n : BigInt(j+Number(!indirect));
+        const initial=[base+4*(j+2)];
+        const mem=context(memory,initial);
+        if (spent) assert.equal(run(0,0,spent,0,3),1);
+        const expected=Buffer.from(mem.subarray(ctx,ctx+784));
+        context(memory,initial);
+        assert.equal(loop(fuel),fuel-spent);
+        assert.deepEqual(mem.subarray(ctx,ctx+784),expected);
+      }
+    }
+  }
+  const loop=compileLoop(memory,install(memory,[0xf1000400,0x54ffffe1]));
+  for (const turns of [1023n,1024n,1025n,2048n]) {
+    for (const fuel of [2047n,2048n,2049n,4096n,4097n]) {
+      const done=turns<fuel/2n ? turns : fuel/2n;
+      const mem=context(memory,[turns]);
+      assert.equal(loop(fuel),fuel-2n*done);
+      assert.equal(mem.readBigUInt64LE(ctx),turns-done);
+      assert.equal(mem.readBigUInt64LE(ctx+776),BigInt(done===turns ? base+8 : base));
+    }
+  }
+});

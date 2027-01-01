@@ -2,7 +2,7 @@
 // Mirror linux-arm64/compile-native.sh, with both steps inside Wasm.
 import {readFileSync as read} from 'node:fs';
 import {basename,dirname,relative} from 'node:path';
-import {execute,packageProgram} from './host.mjs';
+import {execute,packageProgram,checkedRuntime} from './host.mjs';
 
 const library = 'core,os,access,heap,global,alloc,std';
 const objects = library.split(',').map(s=>s+'.object');
@@ -24,7 +24,7 @@ export class CompileError extends Error {
 // A session owns an immutable compiler and library kit. Only the frontend
 // prefix before any access to user files may be reused across edits.
 export function session(runtime, resource, {warm = true} = {}) {
-  const vm = new WebAssembly.Module(runtime);
+  const vm = checkedRuntime(runtime);
   const front = resource('front');
   const kit = [...objects,...headers].map(s=>['/'+s,resource(s)]);
   let last, checkpoint;

@@ -95,6 +95,7 @@ if __name__ == '__main__':
     data = args.image.read_bytes()
     if args.lean:
         audit(args.lean, HERE / 'Package.lean', 'Package.loaded')
+        audit(args.lean, HERE / 'Trace.lean', 'Trace.accounting')
         lean(data, args.lean)
     if args.antt:
         antt(data, args.source.resolve(), args.antt.resolve())

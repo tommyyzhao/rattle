@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Alternate matched Blood and Rattle edits. Times include file write and CLI startup."""
 import argparse
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
@@ -37,7 +38,7 @@ def source(lang, count, change, split=False):
     return "\n".join(lines) + "\n}\n", helper
 
 
-def measure(root, dev, mode, count, rounds, split):
+def measure(root, dev, mode, count, rounds, split, session=None):
     sample = root / "sample"
     subprocess.run(["blood", "new", "sample"], cwd=root, capture_output=True, check=True)
     commands = {"blood": (sample / "main.blood", ["blood", mode]),
@@ -61,7 +62,10 @@ def measure(root, dev, mode, count, rounds, split):
                 start = time.perf_counter_ns()
                 if case != "unchanged":
                     path.write_text(code)
-                proc = subprocess.run(command, cwd=path.parent, env=env, capture_output=True, timeout=90)
+                if lang == "rattle" and session is not None:
+                    proc = session.check()
+                else:
+                    proc = subprocess.run(command, cwd=path.parent, env=env, capture_output=True, timeout=90)
                 ms = (time.perf_counter_ns() - start) / 1e6
                 if change is None:
                     valid = proc.returncode == 1 and b"u64" in proc.stdout + proc.stderr
@@ -77,7 +81,7 @@ def measure(root, dev, mode, count, rounds, split):
     for case, pair in samples.items():
         ratio = median(pair["rattle"]) / median(pair["blood"])
         passed &= ratio <= 1.10
-        print(json.dumps(dict(mode=mode, layout="module" if split else "single", functions=count, case=case, ms=pair,
+        print(json.dumps(dict(mode=mode, session=session is not None, layout="module" if split else "single", functions=count, case=case, ms=pair,
                               ratio=ratio, within_10_percent=ratio <= 1.1)), flush=True)
     return passed
 
@@ -88,6 +92,7 @@ if __name__ == "__main__":
     parser.add_argument("--rounds", type=int, default=7)
     parser.add_argument("--sizes", nargs="+", type=int, default=[1, 100])
     parser.add_argument("--layout", choices=("single", "module", "both"), default="single")
+    parser.add_argument("--session-compiler", type=Path, help="keep a staged MIR checker open for check cases")
     parser.add_argument("--gate", action="store_true", help="fail if any median exceeds 1.10 times Blood")
     args = parser.parse_args()
     if min(args.rounds, *args.sizes) < 1:
@@ -97,7 +102,13 @@ if __name__ == "__main__":
         for mode in ("check", "run"):
             for layout in (("single", "module") if args.layout == "both" else (args.layout,)):
                 with tempfile.TemporaryDirectory() as directory:
-                    passed &= measure(Path(directory), args.kit.resolve() / "dev.sh", mode, size,
-                                      args.rounds, layout == "module")
+                    root, kit = Path(directory), args.kit.resolve()
+                    context = nullcontext()
+                    if mode == "check" and args.session_compiler:
+                        from check_session import CheckSession
+                        context = CheckSession(args.session_compiler, kit, root)
+                    with context as session:
+                        passed &= measure(root, kit / "dev.sh", mode, size, args.rounds,
+                                          layout == "module", session)
     if args.gate and not passed:
         raise SystemExit("edit latency target missed; see per-case ratios")

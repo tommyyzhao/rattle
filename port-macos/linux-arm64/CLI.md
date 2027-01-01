@@ -116,6 +116,65 @@ one-function module checks for edit (1.37× Blood), reject (1.51×) and
 repair (1.39×). The worker and tool versions matter. These timings alone
 cannot establish parity for the whole development loop.
 
+## Persistent developer checks
+
+The optional Linux staging step adds `mir --incremental` to a separate
+compiler. It checks the entire crate with an incremental driver session,
+reads its root and dependencies on each request, and keeps library
+interfaces in memory. It emits neither a MIR file nor a proof. Use a
+fresh, disposable rebuild tree. Keep the normal compiler for releases.
+
+From the directory containing the extracted rebuild tree and a matching
+standalone kit, set `L` to this checkout's Linux ARM64 directory and `KIT`
+to the absolute kit directory. Use a staged archive that supports `--optimize-everything`. The staged
+`bootstrap.py` contains extra frontend dependencies. Keep them when
+updating build profiles in an older archive.
+
+```sh
+ulimit -s 65536
+python3 "$L/stage-check-session.py" rattle-rebuild
+python3 rattle-rebuild/port-macos/linux-arm64/cli-build.py \
+  --standalone "$KIT/rattle-compiler.elf" session-build \
+  --generations 1 --optimize-everything -j 2
+CHECKER="$PWD/session-build/rattle-compiler.elf"
+python3 "$L/test-check-session.py" "$CHECKER" "$KIT"
+python3 "$L/bench-edits.py" "$KIT" --layout both --sizes 1 100 500 \
+  --rounds 7 --session-compiler "$CHECKER" --gate
+```
+
+For an agent that edits a crate rooted at `main.rt`, import
+`CheckSession` from `check_session.py` in this directory. Use one context
+per workspace. Only edit files between replies and keep the compiler and
+libraries immutable until the session closes.
+
+```python
+with CheckSession(compiler, kit, workspace) as session:
+    result = session.check()
+    # Apply an edit to the workspace, then request the next check.
+    result = session.check()
+```
+
+A result has return code 0 or 1 and diagnostic bytes in `stderr`.
+The Python client restarts the process after 128 requests by default
+to bound retained edit history. Use `max_checks` to change the interval.
+Each new process incurs a fresh startup cost.
+A timeout, broken stream or failed reload invalidates the session. Close
+it on an exception. The client discards the failed process before rethrowing. The compiler answers once at startup and once per
+newline on stdin. It writes diagnostics before the corresponding `ok` or
+`failed` line on stdout. EOF closes the process. Use each reply to decide
+whether a check passed. A clean shutdown alone has no such meaning.
+
+The benchmark labels persistent checks with `session: true`. Startup
+occurs in the discarded warm-up. Blood still runs its normal CLI for
+each edit. The run cases use the original kit for compilation and launch
+a fresh application every time. These are warm workflow measurements,
+separate from cold, single-invocation and release performance.
+
+[Pixel timings](bench-edits-session-pixel.jsonl) used the baseline session
+compiler `f16c1d37e` (Workpool `rt80-warmbase`, Blood 0.0.30, Clang 19.1.7,
+seven rounds). 41 of 48 case medians passed. All seven misses were
+500-function cases. The worst ratio was 1.283 times Blood.
+
 ## Standalone compiler
 
 A guarded `rattle-compiler.elf` runs directly on Linux. The standalone kit

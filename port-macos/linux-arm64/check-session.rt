@@ -1,0 +1,34 @@
+
+// SPDX-License-Identifier: Apache-2.0
+// Appended to the staged CLI's steps module. No MIR is published by this mode.
+#[unconfined]
+fn check_session(arguments: &Arguments<'_>, pool: &Pool, mut session: Session) -> Result<(), String> {
+    use std::io::{self, Read, Write};
+    let [root] = arguments.inputs.as_slice() else {
+        return Err(String::from("error: expected one source file"));
+    };
+    loop {
+        let outcome = session.check(pool);
+        check_layouts(arguments, &session)?;
+        let answer = match outcome {
+            Ok(_) => "ok\n",
+            Err(errors) => {
+                let report = render::errors(&session, &errors);
+                io::stderr().write_all(format!("{report}\n").as_bytes())
+                    .map_err(|_| String::from("error: writing diagnostics"))?;
+                "failed\n"
+            }
+        };
+        io::stdout().write_all(answer.as_bytes()).map_err(|_| String::from("error: writing check result"))?;
+        let mut byte = [0u8];
+        if io::stdin().read(&mut byte).map_err(|_| String::from("error: reading request"))? == 0 {
+            return Ok(());
+        }
+        if byte[0] != b'\n' {
+            return Err(String::from("error: expected newline"));
+        }
+        session.load(&Disk, root, pool)
+            .and_then(|()| session.load_asked(&Disk, root, pool))
+            .map_err(|(path, error)| format!("error: {}", messages::load_error(&path, &error)))?;
+    }
+}

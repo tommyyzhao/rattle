@@ -3,11 +3,11 @@
 // descriptor, a mapping and a source operation which must run exactly once.
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {execute} from '../host.mjs';
+import {execute,replayableCall} from '../host.mjs';
 
 const vm=new WebAssembly.Module(readFileSync(new URL('../.build/vm.wasm',import.meta.url)));
 const base=0x400000, ctx=0x200000, sp=base+65536+(64<<20), target=sp+(1<<20);
-function fixture(op,flags=0,keepOpen=false) {
+function fixture(op,flags=0,keepOpen=false,prefix=[]) {
   const image=Buffer.alloc(1024);
   for(const [offset,value] of [[0,0x464c457f],[4,0x010102],[16,0xb70003],[20,1],[24,256],
     [32,64],[52,64+56*65536],[56,1],[64,1],[68,5],[96,1024],[104,1024],
@@ -22,7 +22,11 @@ function fixture(op,flags=0,keepOpen=false) {
   path(768); mov(0,257); call(); // open immutable library as fd 3
   if(!keepOpen) { copy(7,0); mov(0,3); call(); }
   mov(6,4096); mov(10,32); mov(0,9); call(); // anonymous mmap
-  copy(12,0); mov(7,0); path(800);
+  copy(12,0);
+  for(const n of prefix) {
+    mov(7,0); copy(6,12); mov(2,1); mov(10,0); mov(0,n); call();
+  }
+  mov(7,0); path(800);
   if(op===262) copy(2,12); else mov(2,flags);
   copy(8,12); mov(0,op);
   const index=code.length, here=base+pc();
@@ -87,3 +91,22 @@ for(const flags of [0,1,2,64,512]) {
   assert.equal(status,flags===0?4:243);
   assert.equal(checkpoint.saved,undefined);
 }
+
+// A clock read and a positional stdin read both leave the descriptor
+// cursor at zero. Neither observation can be recovered from saved pages.
+for(const n of [228,17,0]) {
+  const {image,budget}=fixture(257,0,false,[n]);
+  const checkpoint={};
+  const files=new Map([['/core.rti',Buffer.from('kit')],['/src/main.rt',Buffer.from('original')]]);
+  const status=execute(vm,image,['front'],files,Buffer.from('x'),
+    {checkpoint,instructions:budget,writeOutput:()=>{}});
+  assert.equal(status,4);
+  assert.ok(!checkpoint.saved,'checkpoint taken after syscall '+n);
+}
+
+// Pass the actual allow lists to Lean, including unspecialized syscall
+// numbers, standard descriptors, library descriptors and open flags.
+const range=n=>Array.from({length:n},(_,i)=>i);
+const calls=[0,3].map(fd=>range(512).filter(n=>replayableCall(n,fd,0)));
+const flags=range(1024).filter(c=>replayableCall(257,3,c));
+console.log(JSON.stringify([...calls,flags]));

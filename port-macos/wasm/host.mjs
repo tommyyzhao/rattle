@@ -95,6 +95,20 @@ export function transferVector(mem, table, count, singleRead, transfer) {
   return total;
 }
 
+// Compiler mode has a fixed read-only kit and no mounted devices.
+// Reject unknown effects before dispatch. A clock read or pread on
+// stdin can change memory without advancing a descriptor cursor.
+export function replayableCall(n,a,c) {
+  switch(n) {
+    case 0: case 3: case 5: case 17: case 19: return a >= 3;
+    case 257: return !(c & (3|64|512));
+    case 9: case 11: case 13: case 14: case 24: case 25: case 28:
+    case 39: case 79: case 97: case 99: case 186: case 202:
+    case 262: case 332: return true;
+    default: return false;
+  }
+}
+
 export function execute(vm, image, argv, files = new Map(), input = Buffer.alloc(0), options = {}) {
   const {checkpoint, readInput, writeOutput, maxMemory = 1024 ** 3, maxOutput = 16 << 20,
     instructions = 100_000_000_000n} = options;
@@ -232,7 +246,7 @@ export function execute(vm, image, argv, files = new Map(), input = Buffer.alloc
     return 0;
   }
   function call(n,a,b,c,d,e,f) {
-    if (n === 257 && (c & (3|64|512))) canSave = false;
+    if (canSave && !replayableCall(n,a,c)) canSave = false;
     if (process.env.RATTLE_TRACE === 'all') trace('sys',n,a,b,c,d,e,f);
     switch (n) {
       case 0: case 1: case 17: case 18:

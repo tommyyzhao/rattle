@@ -590,7 +590,7 @@ the predicate proof.
 
 ## Compiler, loader, loop and host composition
 
-The offline archive includes the 225-theorem audit and its 156 controls.
+The offline archive includes the 233-theorem audit and its 162 controls.
 From its root run `python3 formal/controls.py --boundary-only --lean lean`
 with Python 3.10+ and Lean 4.37.1. Run `node --test test-mixed-trace.mjs test-register-loop.mjs test-trace-reader.mjs test-branches.mjs test-dispatch.mjs test-object.mjs test-scheduler.mjs test-layout.mjs test-registers.mjs test-memory.mjs formal/test-boundary.mjs`
 from the same directory. Packaging checks the VM bytes and inlined object reader, host, device, scheduler
@@ -606,8 +606,8 @@ The driver combines Package, Branches, Trace and Flags with
 [Memory.lean](Memory.lean) plus [VectorIO.lean](VectorIO.lean) and
 [Multiply.lean](Multiply.lean) with [VersionBlock.lean](VersionBlock.lean)
 in a temporary translation unit. It
-requires 225 named theorem dependency reports, rejects unexpected axioms
-and treats warnings as errors. The negative run requires 156 separate
+requires 233 named theorem dependency reports, rejects unexpected axioms
+and treats warnings as errors. The negative run requires 162 separate
 false-proposition diagnostics at the added declarations. Crashes,
 timeouts and parse errors fail the controls.
 
@@ -690,6 +690,31 @@ with RATTLE_DIST pointing at the CLI directory for a concrete check.
 
 The result preserves the cold compiler's behavior,
 including any compiler errors.
+
+### When the compiler can save
+
+[Prefix.lean](Prefix.lean) models the compiler host with an immutable
+library and no mounted devices. The host considers only explicitly listed
+syscalls before the first source lookup. It refuses to save after a clock
+read, access to standard streams, a writable open, mutation, or an
+unclassified operation. A positional stdin read can change guest memory
+even if the input cursor stays zero. A clock read can leave every
+descriptor untouched.
+
+`PrefixGuard.disabled` and `scan` prove that the observer can keep
+running after disqualification without ever saving a later prefix.
+`first` and `independent` show that an observed save has only stable
+earlier steps and that a cold walk reaches the same snapshot with new
+inputs. `lookup` connects that walk to the restored syscall. These proofs
+assume that the listed local steps depend only on guest state and the
+fixed kit, and that the host reports source lookups and its clean state
+accurately. They do not verify the JavaScript implementation, numeric
+conversion or host path resolution.
+
+The replay below checks 2,048 decisions against Lean using the actual
+host function for syscall numbers 0 through 511 on two descriptor classes
+and the low ten bits of open flags. The guest also exercises the clock,
+positional stdin and ordinary stdin before its first source lookup.
 
 ### The pending lookup
 

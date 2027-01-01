@@ -2,6 +2,7 @@
 // Translate one observed ARM64 path to a core Wasm loop. No host calls,
 // code evaluation, result memoization or dependence on guest symbol names.
 // An unsupported instruction discards the whole trace before it can run.
+import {readTrace} from './trace-reader.mjs';
 const uleb = n => n<128 ? [n] : [128|(n&127),...uleb(n>>>7)];
 function constant(value) {
   let n = BigInt.asIntN(64,BigInt(value));
@@ -53,79 +54,11 @@ export function compareBranch(word) {
   return test;
 }
 
-// Canonical B.cond predicates from formal/Conditions.lean. Keep the
-// checker independent of the emitter's condition and immediate helpers.
-const checkedNZCV = [
-  [32,32,66,4,131,80,69],
-  [32,32,66,4,131,80,69,69],
-  [32,32,66,2,131,80,69],
-  [32,32,66,2,131,80,69,69],
-  [32,32,66,8,131,80,69],
-  [32,32,66,8,131,80,69,69],
-  [32,32,66,1,131,80,69],
-  [32,32,66,1,131,80,69,69],
-  [32,32,66,2,131,80,69,32,32,66,4,131,80,69,69,113],
-  [32,32,66,2,131,80,69,32,32,66,4,131,80,69,69,113,69],
-  [32,32,66,8,131,80,69,32,32,66,1,131,80,69,70],
-  [32,32,66,8,131,80,69,32,32,66,1,131,80,69,70,69],
-  [32,32,66,4,131,80,69,69,32,32,66,8,131,80,69,32,32,66,1,131,80,69,70,113],
-  [32,32,66,4,131,80,69,69,32,32,66,8,131,80,69,32,32,66,1,131,80,69,70,113,69],
-  [65,1],
-  [65,1],
-];
-
-// All control-flow immediates are nonnegative and fit in 33 bits. Use
-// exact Number arithmetic so that addresses above 2^31 stay positive.
-function traceImmediate(n) {
-  const out=[];
-  while (n>=64) {
-    out.push(128+n%128);
-    n=Math.floor(n/128);
-  }
-  out.push(n);
-  return out;
-}
-
-function expectedBranch(w,pc,next,j) {
-  const op=w>>>24;
-  if ((op&0x7c)===0x14) {
-    const field=w%0x4000000;
-    if (next!==pc+4*(field>=0x2000000 ? field-0x4000000 : field)) return false;
-    return op<128 ? [] : [66,...traceImmediate(pc+4),33,31];
-  }
-  if (op!==0x54 && ![0x34,0x35,0xb4,0xb5].includes(op)) return;
-  const imm=Math.floor(w/32)%524288;
-  const jump=pc+4*(imm>=262144 ? imm-524288 : imm);
-  if (next!==pc+4 && next!==jump) return false;
-  if (jump===pc+4) return [];
-  const r=w%32;
-  const predicate=op===0x54 ? checkedNZCV[w%16] :
-    [...(r===31 ? [66,0] : [32,r+1]),...(op<128 ? [167,69] : [80]),...(op%2 ? [69] : [])];
-  const alternate=next===jump ? pc+4 : jump;
-  return [...predicate,...(next===jump ? [69] : []),4,64,
-    66,...traceImmediate(alternate),33,37,
-    32,0,66,...traceImmediate(j+1),125,33,0,12,2,11];
-}
-
-// offsets[j] and offsets[j+1] locate the actual serialized fragment.
-// Empty fragments are legal for a direct B or coincident successors.
+// Reconstruct every boundary from the module and recorded ARM words.
+// Emitter offsets are diagnostic metadata only.
 export function checkTraceBranches(path,{bytes,words,offsets}) {
-  const n=path.length;
-  if (!n || n>512 || words.length!==n || offsets.length!==n+1) return false;
-  const same=(at,expected)=>at>=0 && at+expected.length<=bytes.length &&
-    expected.every((b,i)=>bytes[at+i]===b);
-  const size=traceImmediate(n);
-  const entry=[2,64,3,64,32,0,66,...size,84,13,1];
-  if (!same(offsets[0]-entry.length,entry) ||
-      !same(offsets[n],[32,0,66,...size,125,33,0,12,0,11,11])) return false;
-  for (let j=0;j<n;j++) {
-    const start=offsets[j], end=offsets[j+1];
-    if (!Number.isInteger(start) || !Number.isInteger(end) || start>end) return false;
-    const expected=expectedBranch(words[j],path[j],path[(j+1)%n],j);
-    if (expected===false || (expected!==undefined &&
-        (expected.length!==end-start || !same(start,expected)))) return false;
-  }
-  return true;
+  const spans=readTrace(path,words,bytes);
+  return !!spans && spans.length===offsets.length && spans.every((at,i)=>at===offsets[i]);
 }
 
 export function emitLoop(memory,path) {
@@ -413,8 +346,10 @@ export function compileLoop(memory,path) {
   path=Array.from(path);
   const emitted = emitLoop(memory,path);
   if (!emitted) return;
-  if (!checkTraceBranches(path,emitted)) throw Error('invalid trace branch fragment');
-  const {bytes,head,words} = emitted;
+  const {bytes} = emitted;
+  const head=path[0], snapshot=Buffer.from(memory.buffer);
+  const words=path.map(pc=>snapshot.readUInt32LE(pc));
+  if (!readTrace(path,words,bytes,snapshot.length)) throw Error('invalid trace module');
   const run = new WebAssembly.Instance(new WebAssembly.Module(bytes),{e:{m:memory}}).exports.f;
   if (process.env.RATTLE_TRACE) console.error('compiled loop',head.toString(16),path.length);
   // Return to V8 between chunks so a long first run can pick up optimized

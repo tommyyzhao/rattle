@@ -259,10 +259,43 @@ compare predicate, multibyte charges through 512 and four direct jumps.
 The Node tests also invert an earlier branch while retaining a valid
 module whose final PC and fuel are plausible.
 
-The model assumes correct instruction boundaries and the enclosing
-block structure. The generator supplies the offsets. The checker
-does not certify the other guest fragments, the values entering each
-predicate, V8 execution or the full module decoder.
+## Whole trace module layout
+
+Before instantiation, [trace-reader.mjs](../trace-reader.mjs) reads from
+byte zero to the final end opcode. It checks the fixed type, import,
+function and export sections, canonical code and body sizes, locals,
+context loads and stores, loop guard, all guest templates and fuel
+accounting. It derives each position from the preceding bytes and
+guest words reread from memory. Emitter offsets are diagnostic only.
+The reader accepts only this emitter's canonical format, so even a
+valid extra custom section or padded length is refused.
+
+[TraceModule.lean](TraceModule.lean) checks the two nested lengths
+and fixed module envelope. For any supplied prologue, list of chunks
+and epilogue, acceptance implies exact reserialization. The bytes at
+each offset computed from preceding chunk lengths equal the specified
+chunk, including when neighboring instructions emit nothing. The
+`branch` theorem applies the conditional semantics at that position
+with the charge derived from the number of preceding instructions.
+
+Run from the offline archive.
+
+```sh
+node --test test-trace-reader.mjs
+node formal/trace-module.mjs > module.log
+python3 formal/trace-module.py module.log --lean lean
+```
+
+The two complete mixed modules use CBNZ and B.ne. The kernel checks
+the observed bytes against independently specified loads, stores, ADD
+instructions, conditional code, guard and lap, and refuses a changed
+ADD template in each case. No offsets are sent in this report.
+
+The general theorem takes expected chunks as inputs. It does not
+prove their construction from arbitrary guest instructions, that the
+JavaScript reader implements the Lean definitions, the state reaching
+each predicate, or execution by V8. A common mistake in both sets of
+instruction templates can survive the runtime check.
 
 ## Trace accounting
 
@@ -410,9 +443,9 @@ the predicate proof.
 
 ## Compiler, loader, loop and host composition
 
-The offline archive includes the 140-theorem audit and its 82 controls.
+The offline archive includes the 146-theorem audit and its 89 controls.
 From its root run `python3 formal/controls.py --boundary-only --lean lean`
-with Python 3.10+ and Lean 4.37.1. Run `node --test test-branches.mjs test-dispatch.mjs test-object.mjs test-scheduler.mjs test-layout.mjs test-registers.mjs test-memory.mjs formal/test-boundary.mjs`
+with Python 3.10+ and Lean 4.37.1. Run `node --test test-trace-reader.mjs test-branches.mjs test-dispatch.mjs test-object.mjs test-scheduler.mjs test-layout.mjs test-registers.mjs test-memory.mjs formal/test-boundary.mjs`
 from the same directory. Packaging checks the VM bytes and inlined object reader, host, device, scheduler
 and loop bodies against the CLI. Run the linked symbol check with
 `RATTLE_DIST=. node formal/test-symbols.mjs`. The remaining Node source tests in this
@@ -426,8 +459,8 @@ The driver combines Package, Branches, Trace and Flags with
 [Memory.lean](Memory.lean) plus [VectorIO.lean](VectorIO.lean) and
 [Multiply.lean](Multiply.lean) with [VersionBlock.lean](VersionBlock.lean)
 in a temporary translation unit. It
-requires 140 named theorem dependency reports, rejects unexpected axioms
-and treats warnings as errors. The negative run requires 82 separate
+requires 146 named theorem dependency reports, rejects unexpected axioms
+and treats warnings as errors. The negative run requires 89 separate
 false-proposition diagnostics at the added declarations. Crashes,
 timeouts and parse errors fail the controls.
 

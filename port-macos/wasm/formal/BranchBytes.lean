@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: Apache-2.0
--- The per-instruction byte ranges are supplied by the generator.
+-- TraceModule.lean locates these fragments in a complete accepted image.
 -- Model the predicate and the exit from the enclosing loop and block.
 namespace BranchBytes
 open ContextExit

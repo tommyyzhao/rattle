@@ -115,6 +115,7 @@ def boundary_model():
                  if line != 'import Std' and not line.startswith('#print axioms '))
     parts.append((HERE / 'ContextExit.lean').read_text())
     parts.append((HERE / 'BranchBytes.lean').read_text())
+    parts.append((HERE / 'TraceModule.lean').read_text())
     return '\n'.join(parts)
 
 
@@ -163,7 +164,8 @@ def audit_boundary(checker):
               'ContextExit.position', 'ContextExit.required',
               'BranchBytes.predicate', 'BranchBytes.readback', 'BranchBytes.suffixRun',
               'BranchBytes.sound', 'BranchBytes.transfer', 'BranchBytes.covered', 'BranchBytes.link',
-              'BranchBytes.guardAndLap')
+              'BranchBytes.guardAndLap', 'TraceModule.exactFrame', 'TraceModule.segments',
+              'TraceModule.canonical', 'TraceModule.layout', 'TraceModule.located', 'TraceModule.branch')
 
 
 def lean(image, checker, source):

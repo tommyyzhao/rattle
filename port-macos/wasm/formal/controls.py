@@ -117,6 +117,15 @@ def check_boundary(checker):
                                          '(BranchBytes.code 0x480000 0x480004 0x54000040 0) = true'),
         'missing link write': 'BranchBytes.direct 0x480000 0x480000 0x94000000 [] = true',
         'entry shortage': 'BranchBytes.readGuard 63 (BranchBytes.guardBytes 64) = some false',
+        'overlong section size': 'TraceModule.unframe [129,0,11] = some [11]',
+        'short body size': 'TraceModule.unframe [1,11,11] = some [11]',
+        'truncated function': 'TraceModule.unframe [2,11] = some [11]',
+        'wrong code count': ('TraceModule.moduleBody (TraceModule.header ++ '
+                             'TraceModule.frame [2,3,1,37,126]) = some []'),
+        'changed local count': ('TraceModule.moduleBody (TraceModule.header ++ '
+                                'TraceModule.frame [1,3,1,36,126]) = some []'),
+        'inserted byte': 'TraceModule.validate (TraceModule.envelope [1,2,3]) [1] [[]] [3] = true',
+        'swapped clauses': 'TraceModule.validate (TraceModule.envelope [1,2]) [] [[2],[1]] [] = true',
         'wrong lap charge': 'BranchBytes.readLap 512 (BranchBytes.lapBytes 512) = some 1',
         'unmapped return': 'Calls.executable 0x1fffff',
     }

@@ -375,6 +375,10 @@ paths stay interpreted. Traces are local to one execution. Set
 `fast:false` on the run API or `RATTLE_SLOW=1` to disable them.
 Compiler object generation and linking still use the ordinary decoder.
 
+Before instantiation, an independent reader checks the complete emitted
+module against guest memory. A mismatched byte stops compilation with
+`invalid trace module`. See the [layout proof and its limits](formal/README.md#whole-trace-module-layout).
+
 ```sh
 node benchmark.mjs
 node benchmark.mjs bench.wasm previous-bench.wasm

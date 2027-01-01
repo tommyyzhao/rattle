@@ -465,6 +465,13 @@ closest to the limit at 1.092×. This is a narrow margin on one device.
 | Repair caller | 4.44 | 19.95 | 36.71 | 76.87 |
 | Repeat | 4.07 | 18.97 | 36.92 | 75.69 |
 
+[Exclusive Moto repeat rt104-repeat](bench-stale-stream-moto.jsonl)
+used eleven measured rounds after warm-up. All 18 medians passed.
+The highest ratio was again the stale caller during run, 39.14 ms
+for Rattle against 42.27 ms for Blood (0.926×). Repair took 1.69 ms
+to check and 13.76 ms to run, against 7.75 and 34.71 ms respectively.
+These results are specific to the generated 74-file project.
+
 ### Full fresh-process comparison
 
 The [exclusive Moto sweep](bench-direct-sweep-moto.jsonl)

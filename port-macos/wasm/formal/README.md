@@ -364,6 +364,16 @@ is the head.
   result. For a grant bounded by 1024 turns, `handoff` combines the
   charge with any modeled scheduler tail.
 
+[LinkedTrace.lean](LinkedTrace.lean) connects this result to the ELF
+loader. `permitted_iff` requires every word to lie wholly inside one
+executable file range. `bytes` proves that all four bytes survive the
+prefix copy and modeled growth. `installed` gives the startup branch
+destination and mixed-trace agreement for the same initialized memory,
+independently of the fallback used for missing bytes. It assumes a
+matching build, ready ELF, accepted package, executable offsets and
+accepted trace. It does not establish compiler correctness, reachability
+from startup, or code stability after guest stores.
+
 Run from the offline archive.
 
 ```sh
@@ -564,7 +574,7 @@ the predicate proof.
 
 ## Compiler, loader, loop and host composition
 
-The offline archive includes the 175-theorem audit and its 112 controls.
+The offline archive includes the 178-theorem audit and its 116 controls.
 From its root run `python3 formal/controls.py --boundary-only --lean lean`
 with Python 3.10+ and Lean 4.37.1. Run `node --test test-mixed-trace.mjs test-register-loop.mjs test-trace-reader.mjs test-branches.mjs test-dispatch.mjs test-object.mjs test-scheduler.mjs test-layout.mjs test-registers.mjs test-memory.mjs formal/test-boundary.mjs`
 from the same directory. Packaging checks the VM bytes and inlined object reader, host, device, scheduler
@@ -580,8 +590,8 @@ The driver combines Package, Branches, Trace and Flags with
 [Memory.lean](Memory.lean) plus [VectorIO.lean](VectorIO.lean) and
 [Multiply.lean](Multiply.lean) with [VersionBlock.lean](VersionBlock.lean)
 in a temporary translation unit. It
-requires 175 named theorem dependency reports, rejects unexpected axioms
-and treats warnings as errors. The negative run requires 112 separate
+requires 178 named theorem dependency reports, rejects unexpected axioms
+and treats warnings as errors. The negative run requires 116 separate
 false-proposition diagnostics at the added declarations. Crashes,
 timeouts and parse errors fail the controls.
 
@@ -910,16 +920,22 @@ Run the following in the offline archive to check an actual compiler
 output, including its non-load records.
 
 ```sh
-RATTLE_DIST=. node formal/test-symbols.mjs > symbols.log
-python3 formal/elf.py symbols.log
+dir=$(mktemp -d)
+RATTLE_DIST=. node formal/test-symbols.mjs --elf-out "$dir/guest.elf" > "$dir/symbols.log"
+python3 formal/elf.py "$dir/symbols.log" --elf "$dir/guest.elf"
 ```
 
 The recorder compares initialized memory with the ELF before entering
 the guest, checks padding and zero-fill and exports the header and
 eight bytes of startup code. Python independently decodes the fields
 and checks executable ranges. Lean checks the observed directory and
-branch equation. The receipt relies on the recorder to associate the
-startup bytes with the stated offset. No claim is made about general
+branch equation. The report reader pins the baseline ELF digest and
+replays `LinkedTrace.permitted` in Lean for all 118 reported word
+locations in difference, product and larger. This checks executable
+coverage only. The complete functions include memory and call operations
+outside the mixed-trace checker. Python reads the saved ELF independently and checks the
+digest, directory, startup bytes, symbol extents and relocated call
+before Lean runs. The source-to-ELF association relies on the recorder. No claim is made about general
 ELF support, execution permissions after startup, or the Rust and JS
 implementations obeying the model on all inputs.
 

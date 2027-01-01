@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Compare the linked ELF observations in test-symbols.mjs with the Lean reader."""
 import argparse
+from hashlib import sha256
+import runpy
 from pathlib import Path
 import struct
 import subprocess
@@ -9,11 +11,37 @@ import tempfile
 from check import boundary_model
 
 
-def examples(line, memory):
+def symbol_offsets(lines, elf):
+    native = Path(__file__).resolve().parents[1] / 'linux-arm64'
+    if not native.exists():
+        native = native.parent.parent / 'linux-arm64'
+    symbols = runpy.run_path(str(native / 'native_elf.py'))['symbols']
+    digest, = (s for s in lines if s.startswith('wordmath-elf '))
+    if digest != 'wordmath-elf '+sha256(elf).hexdigest():
+        raise ValueError('ELF does not match report')
+    if digest != 'wordmath-elf 708b187ba68185f694080f4f3b676a50fafaf4782520697af450c9b6ffe7afba':
+        raise ValueError('unexpected baseline wordmath ELF')
+    offsets = []
+    names = {b'wordmath::'+n.encode(): n for n in ('difference', 'product', 'larger')}
+    found = symbols(elf, names, max_bytes=8192)
+    for key, name in names.items():
+        row, = (s for s in lines if s.startswith(name+' '))
+        pc, count, cases = map(int, row.split()[1:])
+        if (pc, count, cases) != (found[key][0], len(found[key][1]), 320):
+            raise ValueError('unexpected symbol extent')
+        offsets.extend(range(pc, pc+4*count, 4))
+    if len(set(offsets)) != len(offsets):
+        raise ValueError('overlapping symbols')
+    return offsets
+
+
+def examples(line, memory, offsets, elf):
     _, raw, pair, length = line.split()
     header = bytes.fromhex(raw)
     stub = bytes.fromhex(pair)
     start, table = struct.unpack_from('<QQ', header, 24)
+    if not elf.startswith(header) or elf[start+72:start+80] != stub:
+        raise ValueError('ELF directory or startup mismatch')
     size, count = struct.unpack_from('<HH', header, 54)
     if table != 64 or size != 56 or not count or len(header) != table + count*size:
         raise ValueError('unexpected program headers')
@@ -48,13 +76,16 @@ example : (Elf.directory raw).map (fun x => (x.1, x.2.map fields)) =
     some ({start},{rows}) := by decide +kernel
 example : (Elf.directory raw).map (fun x => (Package.base + Elf.high x.2,
     max Package.capacity (Elf.request x.2))) = some ({memory[1]}, {memory[2]}) := by decide +kernel
+set_option maxRecDepth 4096 in
+example : (Elf.directory raw).map (fun x => LinkedTrace.permitted x.2 {offsets}) =
+    some true := by decide +kernel
 example : Elf.little pair 0 4 = 0x1000005c ∧ Elf.little pair 4 4 / 2^26 = 5 ∧
     ({target} : Int) = {start}+76 + Branches.sx (Elf.little pair 4 4) 26 * 4 := by decide +kernel
 end Observation
 """
 
 
-def near_example(line, records):
+def near_example(line, records, elf):
     _, caller, helper = records.split()
     caller, helper = list(bytes.fromhex(caller)), list(bytes.fromhex(helper))
     _, pc, target, symbol, reference, before, after = line.split()
@@ -64,6 +95,8 @@ def near_example(line, records):
             or not 0 <= symbol < 2**64 or not 0 <= reference < 2**64
             or pc != 512240 or target != 192672):
         raise ValueError('unexpected call witness')
+    if tuple(dst) != struct.unpack_from('<6I', elf, pc):
+        raise ValueError('linked call mismatch')
     wrong = caller.copy()
     wrong[-1] ^= 1
     return (f'example : Relocation.accepts {pc} {target} {symbol} {reference} '
@@ -82,10 +115,14 @@ def near_example(line, records):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('report', type=Path)
+    parser.add_argument('--elf', required=True, type=Path)
     parser.add_argument('--lean', default='lean')
     args = parser.parse_args()
     if args.report.stat().st_size > 16384:
         raise ValueError('oversized report')
+    if args.elf.stat().st_size > 1024*1024:
+        raise ValueError('oversized ELF')
+    elf = args.elf.read_bytes()
     lines = args.report.read_text().splitlines()
     line, = (s for s in lines if s.startswith('elf64 '))
     memory, = (s for s in lines if s.startswith('memory '))
@@ -93,7 +130,8 @@ if __name__ == '__main__':
     records, = (s for s in lines if s.startswith('records '))
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / 'Linked.lean'
-        path.write_text(boundary_model()+'\n'+examples(line, [int(x) for x in memory.split()[1:]])
-                        +near_example(near, records))
+        offsets = symbol_offsets(lines, elf)
+        observed = examples(line, [int(x) for x in memory.split()[1:]], offsets, elf)
+        path.write_text(boundary_model()+'\n'+observed+near_example(near, records, elf))
         subprocess.run([args.lean, '-j1', '-DwarningAsError=true', path], check=True, timeout=90)
-    print('checked linked ELF64 directory, signed startup displacement and product call')
+    print('checked linked ELF64 directory, signed startup displacement and product call, executable symbol ranges')

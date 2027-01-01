@@ -6,7 +6,7 @@ import {checkObjects} from './objects.mjs';
 import {compileLoop,emitLoop} from '../loops.mjs';
 import {createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
-import {existsSync,readFileSync} from 'node:fs';
+import {existsSync,readFileSync,writeFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 
@@ -17,6 +17,7 @@ const source=readFileSync(resolve(native,'wordmath.rt'));
 assert.equal(createHash('sha256').update(source).digest('hex'),
   '455c07608e99029e65702e8ff3065b74f1822c3d1684add725305a9a64034291');
 const {elf,wasm,object}=buildStages('wordmath.rt',{'wordmath.rt':source});
+console.log('wordmath-elf',createHash('sha256').update(elf).digest('hex'));
 const symbols=JSON.parse(execFileSync('python3',['-c',`
 from native_elf import symbols
 import json,sys
@@ -236,4 +237,9 @@ for(const [name,expected] of Object.entries(reference)) {
   }
   assert.equal(traces.size,name==='larger'?2:1);
   console.log('linked JIT',name,traces.size,pairs.length);
+}
+if(process.argv.length>2) {
+  assert.equal(process.argv.length,4);
+  assert.equal(process.argv[2],'--elf-out');
+  writeFileSync(process.argv[3],elf,{flag:'wx'});
 }

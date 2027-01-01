@@ -590,7 +590,7 @@ the predicate proof.
 
 ## Compiler, loader, loop and host composition
 
-The offline archive includes the 184-theorem audit and its 126 controls.
+The offline archive includes the 193-theorem audit and its 134 controls.
 From its root run `python3 formal/controls.py --boundary-only --lean lean`
 with Python 3.10+ and Lean 4.37.1. Run `node --test test-mixed-trace.mjs test-register-loop.mjs test-trace-reader.mjs test-branches.mjs test-dispatch.mjs test-object.mjs test-scheduler.mjs test-layout.mjs test-registers.mjs test-memory.mjs formal/test-boundary.mjs`
 from the same directory. Packaging checks the VM bytes and inlined object reader, host, device, scheduler
@@ -606,8 +606,8 @@ The driver combines Package, Branches, Trace and Flags with
 [Memory.lean](Memory.lean) plus [VectorIO.lean](VectorIO.lean) and
 [Multiply.lean](Multiply.lean) with [VersionBlock.lean](VersionBlock.lean)
 in a temporary translation unit. It
-requires 184 named theorem dependency reports, rejects unexpected axioms
-and treats warnings as errors. The negative run requires 126 separate
+requires 193 named theorem dependency reports, rejects unexpected axioms
+and treats warnings as errors. The negative run requires 134 separate
 false-proposition diagnostics at the added declarations. Crashes,
 timeouts and parse errors fail the controls.
 
@@ -792,6 +792,43 @@ The proof assumes a valid module, correct slice boundaries and supplied
 width, trace range, PC and position. It models the recognized operations
 as a group. It does not prove address generation, the surrounding code,
 or general equivalence of Wasm execution and the model.
+
+### Effective addresses and trace reuse
+
+[Address.lean](Address.lean) starts from a raw guest word and three
+consecutive Wasm slices for the address, guard and base update through
+`i32.wrap_i64`. It extracts the operation, width, register, indexing
+mode and displacement. `displacement` relates the signed imm9 field to
+the interpreter's shift computation and the scaled imm12 to a byte
+offset. `execute` gives the effective address and complete updated
+register bank on success, or the original bank and retry PC and charge.
+`resume` connects the retry to the shared fuel model.
+
+The model follows this interpreter's convention for register 31 and
+rejects indexed writeback to it. `storeValue` handles an aliased store
+source using the updated base. These conventions describe the software
+interpreter and make no claim about hardware behavior for constrained
+encodings. `stable` applies the store model to this address and value.
+`history` preserves recorded fetches across any finite sequence of
+admitted stores sharing the protected range. `reuse` transports an
+existing mixed-trace agreement through such a sequence. Other writers,
+including host calls and interpreter retries, require separate handling.
+
+```sh
+node formal/address.mjs > address.log
+python3 formal/address.py address.log --lean lean
+node --test test-memory.mjs
+```
+
+The recorder checks 364 instruction slices and 364 Wasm-valid changed
+base operands. The runtime tests include aliased loads and stores,
+wrapping retries and 4,097 data stores followed by a crossing store
+that changes the cached code. The report relies on the recorder and
+trace reader for slice boundaries and on a valid module. The proof stops
+at the wrapped address. The final load/store opcode, spilled context
+and actual cached callback are outside this theorem.
+
+### Memory execution tests
 
 Run `node --test test-memory.mjs` to exercise both implementations, compare
 75 emitted load suffixes against the Lean table and check a valid unsigned

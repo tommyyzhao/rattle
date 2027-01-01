@@ -122,6 +122,7 @@ def boundary_model():
     parts.append((HERE / 'LinkedTrace.lean').read_text())
     parts.append((HERE / 'LoadedCalls.lean').read_text())
     parts.append((HERE / 'MemoryGuard.lean').read_text())
+    parts.append((HERE / 'Address.lean').read_text())
     return '\n'.join(parts)
 
 
@@ -183,7 +184,9 @@ def audit_boundary(checker):
               'LinkedTrace.permitted_iff', 'LinkedTrace.bytes', 'LinkedTrace.installed',
               'LoadedCalls.checked', 'LoadedCalls.calls',
               'MemoryGuard.decision', 'MemoryGuard.proceed', 'MemoryGuard.handoff',
-              'MemoryGuard.interpreter')
+              'MemoryGuard.interpreter', 'Address.displacement', 'Address.address',
+              'Address.updated', 'Address.execute', 'Address.storeValue', 'Address.resume',
+              'Address.stable', 'Address.history', 'Address.reuse')
 
 
 def lean(image, checker, source):

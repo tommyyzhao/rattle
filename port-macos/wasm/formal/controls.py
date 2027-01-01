@@ -133,6 +133,14 @@ def check_boundary(checker):
         'unexpected link': 'RegisterLoop.back 0x400000 1 0x97ffffff = true',
         'oversize register loop': 'RegisterLoop.back 0x400000 512 0x17fffe00 = true',
         'unaligned register loop': 'RegisterLoop.back 0x400001 1 0x17ffffff = true',
+        'unsigned imm9': 'Address.delta 0xf81ff021 = 511',
+        'unscaled imm12': 'Address.delta 0xf9000421 = 1',
+        'register offset as immediate': 'Address.valid 0xf8200021 = true',
+        'writeback to zero register': 'Address.valid 0xf80087e1 = true',
+        'post-index uses new base': '(Address.guest (fun _ => 32) 0xf8008421).1 = 40',
+        'pre-index uses old base': '(Address.guest (fun _ => 32) 0xf8008c21).1 = 32',
+        'alias store uses old base': ('Address.get (Address.next (fun _ => 32) 0xf8008421) 1 = 32'),
+        'missing address wrap': '(Address.after [32,36]).isSome = true',
         'truncated wide address': ('MemoryGuard.evaluate 0x100400000 65536 '
                                    '(MemoryGuard.expected false 1 4194304 4194312 4194304 0) = none'),
         'store overlaps first byte': ('MemoryGuard.evaluate 0x47fff9 128 '

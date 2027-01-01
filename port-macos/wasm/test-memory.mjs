@@ -250,3 +250,70 @@ test('low guest addresses retry once and resume with the interpreter state',()=>
     }
   }
 });
+
+test('indexed aliases read updated store data and loads replace writeback',()=>{
+  const {reset,run,memory}=machine();
+  for(let size=0;size<4;size++) for(let kind=0;kind<4;kind++) {
+    if(kind>=2 && kind+size>4) continue;
+    for(const mode of [1,3]) for(const imm of [-256,-1,0,255]) {
+      const words=[word(size,kind,mode,imm,1),back];
+      const ptr=BigInt(cell-(mode===1?0:imm)), bits=8<<size;
+      const source=0xfedcba98765432ffn;
+      reset(words,ptr);
+      const loop=compileLoop(memory,path);
+      assert.ok(loop);
+      for(const jit of [false,true]) {
+        const m=reset(words,ptr);
+        m.writeBigUInt64LE(source,cell);
+        if(jit) assert.equal(loop(2n),0n);
+        else assert.equal(run(0,0,2n,0,3),1);
+        const adjusted=ptr+BigInt(imm);
+        const target=kind===0?adjusted:kind===1?BigInt.asUintN(bits,source):
+          BigInt.asUintN(kind===3?32:64,BigInt.asIntN(bits,source));
+        assert.equal(m.readBigUInt64LE(ctx+8),target);
+        const mask=(1n<<BigInt(bits))-1n;
+        assert.equal(m.readBigUInt64LE(cell),kind?source:(source&~mask)|(adjusted&mask));
+      }
+    }
+  }
+});
+
+test('wrapping pre-index retries with the original base and exact fault address',()=>{
+  const {reset,run,memory}=machine();
+  for(const [ptr,delta] of [[-1n,1],[1n,-256],[-16n,255]]) {
+    for(const kind of [0,1]) {
+      const op=word(3,kind,3,delta);
+      const m=reset([op,back],ptr);
+      assert.equal(compileLoop(memory,path)(2n),2n);
+      assert.equal(m.readBigUInt64LE(ctx+8),u64(ptr));
+      assert.equal(m.readBigUInt64LE(ctx+776),BigInt(pc));
+      const at=u64(ptr+BigInt(delta));
+      assert.throws(()=>run(0,0,1n,0,3),{message:'fault '+pc+' '+op+' '+at});
+      assert.equal(m.readBigUInt64LE(ctx+8),u64(ptr));
+    }
+  }
+});
+
+test('repeated stores preserve trace fetches until a crossing store retries',()=>{
+  const {reset,run,memory}=machine();
+  const words=[word(3,0,1,8),back], count=4097, start=pc-1-8*count;
+  const value=0x1122334455667788n;
+  const m=reset(words,start,value), loop=compileLoop(memory,path);
+  const code=Buffer.from(m.subarray(pc,pc+8));
+  m.fill(0,start,pc);
+  assert.equal(loop(BigInt(count*2+2)),2n);
+  assert.equal(m.readBigUInt64LE(ctx+776),BigInt(pc));
+  assert.equal(m.readBigUInt64LE(ctx+8),BigInt(pc-1));
+  assert.equal(m[pc-1],0);
+  assert.deepEqual(m.subarray(pc,pc+8),code);
+  for(let p=start;p<pc-1;p+=8) assert.equal(m.readBigUInt64LE(p),value);
+  assert.equal(run(0,0,1n,0,3),1);
+  assert.equal(m.readBigUInt64LE(pc-1),value);
+  assert.equal(m.readBigUInt64LE(ctx+8),BigInt(pc+7));
+  // A cached callback must see changed instructions before reentry.
+  m.writeBigUInt64LE(BigInt(pc),ctx+776);
+  m.writeBigUInt64LE(BigInt(start),ctx+8);
+  const snapshot=Buffer.from(m.subarray(ctx,ctx+784));
+  assert.equal(loop(2n),2n);
+  assert.deepEqual(m.subarray(ctx,ctx+784),snapshot);
+});

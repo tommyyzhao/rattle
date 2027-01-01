@@ -93,6 +93,10 @@ def boundary_model():
         parts.extend(line for line in (HERE / (name + '.lean')).read_text().splitlines()
                      if line != 'import Std' and not line.startswith('#print axioms '))
     parts.append((HERE / 'Boundary.lean').read_text())
+    parts.extend(line for line in (HERE / 'Scheduler.lean').read_text().splitlines()
+                 if line != 'import Std')
+    parts.append((HERE / 'Dispatch.lean').read_text())
+    parts.append((HERE / 'Session.lean').read_text())
     return '\n'.join(parts)
 
 
@@ -102,7 +106,11 @@ def audit_boundary(checker):
         path.write_text(boundary_model())
         audit(checker, path, 'Boundary.literal', 'Boundary.entry', 'Boundary.output',
               'Frame.arithmetic', 'Frame.sequence', 'Frame.writeback', 'Linked.block',
-              'Countdown.iterations', 'Countdown.observable', 'Checkpoint.restore', 'Checkpoint.edits', 'Streams.delivery')
+              'Countdown.iterations', 'Countdown.observable', 'Checkpoint.restore', 'Checkpoint.edits', 'Streams.delivery',
+              'Scheduler.fifo', 'Scheduler.move', 'Scheduler.reachable', 'Scheduler.handoff',
+              'Scheduler.shared', 'Scheduler.preemption', 'Scheduler.narrow',
+              'Monitor.singleUse', 'Monitor.linear', 'Dispatch.turn',
+              'Session.restart', 'Session.builds')
 
 
 def lean(image, checker, source):

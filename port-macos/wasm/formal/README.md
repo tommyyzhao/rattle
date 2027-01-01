@@ -219,16 +219,19 @@ the predicate proof.
 
 ## Compiler, loader, loop and host composition
 
-The offline archive includes the 12-theorem audit and its six controls.
+The offline archive includes the 24-theorem audit and its ten controls.
 From its root run `python3 formal/controls.py --boundary-only --lean lean`
-with Python 3.10+ and Lean 4.37.1. The other sections and Node source tests
-refer to the full repository checkout.
+with Python 3.10+ and Lean 4.37.1. Run `node --test test-scheduler.mjs`
+from the same directory. Packaging checks the VM bytes and inlined scheduler
+and loop bodies against the CLI. The remaining Node source tests in this
+document refer to the full checkout.
 
 In the repository, run the Lean and control commands above with the original leaves.wasm.
 The driver combines Package, Branches and Trace with
-[Boundary.lean](Boundary.lean) in a temporary translation unit. It
-requires 12 named theorem dependency reports, rejects unexpected axioms
-and treats warnings as errors. The negative run requires six separate
+[Boundary.lean](Boundary.lean), [Scheduler.lean](Scheduler.lean),
+[Dispatch.lean](Dispatch.lean) and [Session.lean](Session.lean) in a temporary translation unit. It
+requires 24 named theorem dependency reports, rejects unexpected axioms
+and treats warnings as errors. The negative run requires ten separate
 false-proposition diagnostics at the added declarations. Crashes,
 timeouts and parse errors fail the controls.
 
@@ -284,6 +287,63 @@ against vm.rs, and mutates saved memory between restores. These are
 implementation checks. The Lean arithmetic proof reads each fragment
 separately and models register transfers, without decoding the complete
 Wasm module or proving the JS implementation.
+
+## Compiler session
+
+`Session.restart` models an adaptive sequence of library reads followed by
+a suspension before observing the source tree. It ties sparse replay to
+the same cold computation for any deterministic continuation, including
+diagnostics. `Session.builds` extends this to a list of object-and-link
+requests with a single cached result. A rejected build may leave the
+previous entry intact. The control with two requests mapped to one key
+shows why the theorem needs distinct inputs to have distinct keys.
+
+This assumes a fixed library, an immutable result, source-independent
+prefix selection for identical arguments and a key that separates the
+requests. It does not prove that every compiler prefix has this shape,
+that JS snapshots include every observable host effect, or that a fixed
+size digest distinguishes all inputs. Check-only and disk cache operations
+are outside this theorem. The result preserves the cold compiler's behavior,
+including any compiler errors.
+
+## Scheduling and exclusive access
+
+`Scheduler.fifo` and `move` select the first n eligible sleepers in
+insertion order. The remaining queue is a subsequence, and both queues
+together preserve all thread IDs. `reachable` proves uniqueness, the live
+count and the 64-thread bound for histories from the initial thread.
+Eligibility is a predicate fixed for a batch, such as a matching address
+or an expired deadline at one clock reading.
+
+`handoff` proves equivalence of the numerical event guard and the possible
+index and fuel equations at each vm.rs suspension site. It assumes a
+positive initial quantum. A closed trace needs one through 512 recorded
+instructions and fuel left to observe the return to its head. Recording
+can also abort without spending fuel. `shared` and `preemption` account
+for charges across nested returns and dispatches, assuming a strictly
+progressing first return and nonincreasing fuel thereafter. `narrow`
+specifies the low byte and word used before JS number conversion.
+`Dispatch.turn` derives the progress condition for a normal interpreter
+entry and composes the index equations and `Trace.Chunks` with the shared
+budget recurrence. It allows any finite sequence of interpreter segments
+and compiled chunks within a dispatch. This proves accounting conditional
+on the modeled returns, without proving the emitted instruction sequence.
+
+`Monitor.singleUse` covers address and width matching and clearing.
+`Monitor.linear` proves that one shared 64-bit cell equals its initial
+value plus the count of successful increments modulo 2^64. It assumes
+load/add, store and clear steps on that cell with a single reservation.
+The model excludes unrelated writes, native parallelism and weak memory.
+It makes no fairness or wall-clock progress claim. The Lean definitions
+do not extract the Rust interpreter or the JavaScript queues.
+
+Run `node --test test-scheduler.mjs` with the built VM. The suite compares
+scripted calls to a separate wake oracle, rejects malformed handoffs and
+runs actual guest instructions across preemption. From the checkout,
+`RATTLE_DIST=.build/dist node --test test-edits.mjs` uses the native
+word benchmark to compare diagnostics, cold and warm packages and both
+guest execution paths. It requires Python and the sibling linux-arm64
+directory. This comparison cannot establish general compiler correctness.
 
 ## Trust boundary
 

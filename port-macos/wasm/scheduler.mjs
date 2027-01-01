@@ -9,7 +9,12 @@ const reg = (buf,index) => Number(buf.readBigUInt64LE(8*index));
 const result = (buf,value) => buf.writeBigInt64LE(BigInt(value),0);
 function threadCall(state,thread,mem) {
   const buf = thread.buf;
-  const [n,a,b,c,d] = [0,7,6,2,10].map(i=>reg(buf,i));
+  // Narrow ABI integers before converting to Number. Full-width pointer
+  // arguments remain subject to the memory bounds below.
+  const n=reg(buf,0);
+  const a=n===60 ? buf.readUInt8(7*8) : reg(buf,7);
+  const b=n===202 ? buf.readUInt32LE(6*8) : reg(buf,6);
+  const c=buf.readUInt32LE(2*8), d=reg(buf,10);
   if (process.env.RATTLE_TRACE === 'all') console.error('thread',thread.id,n,a,b,c,d);
   switch (n) {
     case 24: return 0;
@@ -27,7 +32,7 @@ function threadCall(state,thread,mem) {
     case 60:
       thread.done = true;
       state.live--;
-      state.code = a & 255;
+      state.code = a;
       return 0;
     case 202: {
       if (a%4 || a<0x400000 || a+4>mem.length) return -14;
@@ -43,7 +48,7 @@ function threadCall(state,thread,mem) {
         return count;
       }
       if (b !== 0 && b !== 128) return -38;
-      if (mem.readUInt32LE(a) !== (c>>>0)) return -11;
+      if (mem.readUInt32LE(a) !== c) return -11;
       thread.address = a;
       thread.until = undefined;
       if (d) {
@@ -84,17 +89,32 @@ export function schedule({run,memory,context_size},start,stack,budget,fast,stats
   const state = {ready:[{id:1,buf}],waiting:new Set(),live:1,last:1};
   const loops = new Map();
   while (state.live) {
+    if (state.ready.length+state.waiting.size !== state.live)
+      throw Error('guest scheduler lost a thread');
+    if (!budget) throw Error('guest instruction budget exceeded');
     if (state.waiting.size) timeouts(state);
     const thread = state.ready.shift();
     if (!thread) continue;
-    if (!budget) throw Error('guest instruction budget exceeded');
     const quantum = state.live>1 && budget>65536n ? 65536n : budget;
     thread.buf.copy(Buffer.from(memory.buffer),context);
     let left = quantum;
     let event;
     const resume = (mode,head=0) => {
       event = run(head,0,left,0,mode);
-      left = Buffer.from(memory.buffer).readBigUInt64LE(context+fuelOffset);
+      const remaining = Buffer.from(memory.buffer).readBigUInt64LE(context+fuelOffset);
+      // Recording may stop before consuming an instruction. An ordinary
+      // interpreter handoff must always charge at least one instruction.
+      if (remaining>left || (remaining===left && !(mode===5 && event===1)))
+        throw Error('invalid interpreter fuel handoff');
+      // vm.rs checks for a closed path before the next instruction.
+      // A complete recording therefore has positive remaining fuel.
+      const spent = left-remaining;
+      const stop = event===1 && (mode===5 || remaining===0n);
+      const hot = mode===4 && event===3;
+      const path = mode===5 && remaining>0n && event===Number(spent)+3 && event>=4;
+      if ((mode===5 && spent>512n) || !(stop || hot || path || event===2))
+        throw Error('invalid interpreter event handoff');
+      left = remaining;
     };
     while (left) {
       resume(fast ? 4 : 3);
@@ -116,6 +136,7 @@ export function schedule({run,memory,context_size},start,stack,budget,fast,stats
       }
       const before = left;
       left = compiled(left);
+      if (left<0n || left>before) throw Error('invalid trace fuel handoff');
       if (stats && before>left) {
         stats.entries++;
         stats.instructions+=Number(before-left);

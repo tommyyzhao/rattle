@@ -199,6 +199,9 @@ threads and the memory cap can bind sooner. Deadlock is reported when all
 threads wait indefinitely. A single idle futex sleep is limited to 30 s.
 Blocking host I/O pauses all guests. The scheduler provides concurrency on
 one core. It does not simulate weak-memory interleavings.
+The host rejects inconsistent event codes, trace lengths and fuel returns.
+See the [scheduler model and tests](formal/README.md#scheduling-and-exclusive-access)
+for the exact assumptions about queues, fuel and exclusive access.
 
 ```sh
 node rattle.mjs run threads.rt
@@ -358,7 +361,7 @@ the modules.
 
 ```sh
 sh build.sh
-node --test test-vm.mjs test-loops.mjs
+node --test test-vm.mjs test-loops.mjs test-scheduler.mjs
 node resources.mjs /path/to/rattle-linux .build/dist
 python3 package.py .build/dist
 RATTLE_DIST=.build/dist node --test --test-concurrency=1 test-verdict.mjs test-signed.mjs
@@ -372,7 +375,7 @@ publisher. Distribute trusted copies of the CLI and the ZIP.
 
 ```sh
 node .build/dist/rattle.mjs compile sample.rt .build/dist/sample.wasm
-node --test --test-concurrency=1 test-session.mjs test-worker.mjs test-cache.mjs
+node --test --test-concurrency=1 test-session.mjs test-worker.mjs test-cache.mjs test-edits.mjs
 node .build/dist/example.mts
 cp test-collatz.mts .build/dist/
 node --test .build/dist/test-collatz.mts

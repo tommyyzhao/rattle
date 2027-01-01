@@ -19,6 +19,11 @@ def check_boundary(checker):
         'backward entry': 'Branches.sx 0x17ffffcd 26 * 4 = 268435252',
         'zero output budget': 'Countdown.finish ⟨[],[]⟩ 0 1 = some (⟨[1],[]⟩,1)',
         'crossed stream': 'Streams.replay 1 ⟨[],[]⟩ [⟨true,[42]⟩] = some ⟨[42],[]⟩',
+        'wrong wake order': '(Scheduler.wake (fun _ => true) 1 [7,3]).1 = [3]',
+        'oversized quantum': 'Scheduler.quantum 2 90000 = 90000',
+        'stale reservation': '(Monitor.attempt none (4096,3)).2 = 0',
+        'aliased cache key': ('Session.run (fun _ : Nat => 0) (fun _ => true) '
+                              '(fun x => x) none [5,8] = [5,8]'),
         'wrong exit byte': 'Countdown.finish ⟨[],[]⟩ 1 257 = some (⟨[1],[]⟩,257)',
     }
     with tempfile.TemporaryDirectory() as tmp:

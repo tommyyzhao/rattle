@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Create a reproducible offline ZIP with the compiler kit's notices."""
+import base64
 import hashlib
 from pathlib import Path
 import sys
@@ -10,7 +11,24 @@ dist, kit, archive = map(Path, sys.argv[1:])
 files = {}
 for name in ['rattle.mjs', 'rattle.d.mts', 'example.mts', *(f'data{i}.mjs' for i in range(5))]:
     files[name] = dist / name
-for name in ['README.md', 'check.py', 'controls.py', 'Boundary.lean', 'Package.lean', 'Trace.lean', 'Conditions.lean',
+# Package the standalone scheduler suite only with the same interpreter
+# bytes and inlined loop and scheduler bodies it will exercise.
+cli = files['rattle.mjs'].read_text()
+vm = root / '.build/vm.wasm'
+encoded = base64.b64encode(vm.read_bytes()).decode()
+if f"const runtime = Buffer.from('{encoded}','base64');" not in cli.splitlines():
+    sys.exit('rebuild CLI before archiving: interpreter mismatch')
+files['.build/vm.wasm'] = vm
+for name in ['loops.mjs', 'scheduler.mjs']:
+    source = root / name
+    body = '\n'.join(line.removeprefix('export ') for line in source.read_text().splitlines()
+                     if not line.startswith('import ')) + '\n'
+    if cli.count(body) != 1:
+        sys.exit('rebuild CLI before archiving: source mismatch in ' + name)
+    files[name] = source
+files['test-scheduler.mjs'] = root / 'test-scheduler.mjs'
+for name in ['README.md', 'check.py', 'controls.py', 'Boundary.lean', 'Scheduler.lean',
+             'Dispatch.lean', 'Session.lean', 'Package.lean', 'Trace.lean', 'Conditions.lean',
              'Flags.lean', 'Branches.lean', 'Wasm.lean', 'Wasm.antt']:
     files['formal/' + name] = root / 'formal' / name
 for name in ['direct.mjs', 'lab.mjs', 'corpus.mjs', 'test.mjs', 'README.md']:

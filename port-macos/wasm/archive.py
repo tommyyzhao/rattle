@@ -30,11 +30,11 @@ files['test-scheduler.mjs'] = root / 'test-scheduler.mjs'
 files['test-memory.mjs'] = root / 'test-memory.mjs'
 for name in ['README.md', 'check.py', 'controls.py', 'Boundary.lean', 'Scheduler.lean',
              'Dispatch.lean', 'Session.lean', 'Replay.lean', 'Selection.lean', 'Package.lean', 'Trace.lean', 'Conditions.lean',
-             'Multiply.lean', 'VectorIO.lean', 'Memory.lean', 'Flags.lean', 'Branches.lean', 'Wasm.lean', 'Wasm.antt']:
+             'VersionBlock.lean', 'Multiply.lean', 'VectorIO.lean', 'Memory.lean', 'Flags.lean', 'Branches.lean', 'Wasm.lean', 'Wasm.antt']:
     files['formal/' + name] = root / 'formal' / name
 files['formal/test-boundary.mjs'] = root / 'formal' / 'test-boundary.mjs'
 files['formal/peer.mjs'] = root / 'formal' / 'peer.mjs'
-for name in ['vector.mjs', 'vector.py']:
+for name in ['vector.mjs', 'vector.py', 'version-records.mjs', 'version-records.py']:
     files['formal/' + name] = root / 'formal' / name
 files['formal/test-symbols.mjs'] = root / 'formal/test-symbols.mjs'
 for name in ['wordmath.rt', 'native_elf.py', 'invoice_workload.py']:

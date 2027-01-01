@@ -45,6 +45,10 @@ def check_boundary(checker):
         'skip short read': 'VectorIO.delivered false [⟨[1,2],1⟩,⟨[3],1⟩] = [1,3]',
         'empty dereference': 'VectorIO.run false 0 [⟨[],-14⟩,⟨[2],1⟩] = -14',
         'lost product carry': 'Multiply.wasm 0xffffffffffffffff 0xffffffffffffffff = 0xfffffffffffffffd',
+        'nonminimal count': 'VersionBlock.readLength [255,254,0,0,0] = some (254,[])',
+        'wrong endian': 'VersionBlock.word 2 [1,2] = some (258,[])',
+        'trailing version': 'VersionBlock.parse [0,0,1] = some ([],[])',
+        'truncated version': 'VersionBlock.parseOne [0,1,2,3] = some (([],197121),[])',
         'wrong destination': 'Multiply.execute 1 1 [32,1,33,17] [] 0 = some 1',
     }
     with tempfile.TemporaryDirectory() as tmp:

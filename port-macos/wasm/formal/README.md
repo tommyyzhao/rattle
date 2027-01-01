@@ -138,7 +138,13 @@ are assumptions.
 
 `interfaces` shows that the two extra body versions follow the same two
 interface records as the object and that each used version has a library
-provider with the same compiler ID. The model starts at decoded headers.
+provider with the same compiler ID. [VersionBlock.lean](VersionBlock.lean)
+starts at the two lists of raw records inside each checked envelope.
+Successful parsing determines the exact bytes of both lists, including
+the canonical short or extended name length and little-endian 64-bit ID.
+`linkedBytes` combines this result with the interface and provider theorem.
+The compiler ID and the association of the raw block with its file are
+assumptions. The theorem does not establish checksum validity.
 The JS reader uses the format from compiler/cli/header and the compact
 lengths from compiler/encoding. It checks the version block checksum.
 It leaves the body payload and machine code opaque. Version IDs are labels,
@@ -148,6 +154,19 @@ In the checkout, run `RATTLE_DIST=.build/dist node --test test-loader.mjs
 test-stages.mjs`. The tests cover extra Wasm sections, an incorrect ELF
 extent, file and pipe runners, a worker, two-module stage replay, changed
 records, V8 memory and both guest modes. The linker still uses `--unproved`.
+
+To check real emitted records from the archive, run
+
+```sh
+RATTLE_DIST=. node formal/version-records.mjs >versions.json
+python3 formal/version-records.py versions.json --lean lean
+```
+
+This runs the two-module compiler and checks the captured body and object
+blocks by kernel reduction. The Python wrapper compares the compiler IDs.
+Lean checks both record counts, the shared interface prefix and equality
+of dependency lists, then rejects an appended byte and exchanged stages.
+Library availability is checked separately by the JS stage reader.
 
 ## A linked unsigned comparison
 
@@ -275,7 +294,7 @@ the predicate proof.
 
 ## Compiler, loader, loop and host composition
 
-The offline archive includes the 56-theorem audit and its 28 controls.
+The offline archive includes the 63-theorem audit and its 32 controls.
 From its root run `python3 formal/controls.py --boundary-only --lean lean`
 with Python 3.10+ and Lean 4.37.1. Run `node --test test-scheduler.mjs test-memory.mjs formal/test-boundary.mjs`
 from the same directory. Packaging checks the VM bytes and inlined host, device, scheduler
@@ -289,9 +308,10 @@ The driver combines Package, Branches, Trace and Flags with
 [Dispatch.lean](Dispatch.lean), [Session.lean](Session.lean),
 [Replay.lean](Replay.lean), [Selection.lean](Selection.lean) and
 [Memory.lean](Memory.lean) plus [VectorIO.lean](VectorIO.lean) and
-[Multiply.lean](Multiply.lean) in a temporary translation unit. It
-requires 56 named theorem dependency reports, rejects unexpected axioms
-and treats warnings as errors. The negative run requires 28 separate
+[Multiply.lean](Multiply.lean) with [VersionBlock.lean](VersionBlock.lean)
+in a temporary translation unit. It
+requires 63 named theorem dependency reports, rejects unexpected axioms
+and treats warnings as errors. The negative run requires 32 separate
 false-proposition diagnostics at the added declarations. Crashes,
 timeouts and parse errors fail the controls.
 

@@ -511,8 +511,8 @@ startup bytes copied directly from the ELF at its unrelocated entry.
 The model overlays those bytes on an arbitrary machine and sets its PC.
 AnTT computes each little-endian fetch from the overlay. Only the
 stack predicates and page-size conditions remain as inputs to these
-theorems. A separate check requires the startup bytes and the first
-runtime instruction to be inside the file-backed RX segment. Changing
+theorems. A separate check requires the startup bytes and the first six
+runtime instructions to be inside the file-backed RX segment. Changing
 the last byte of the runtime branch while keeping the instruction
 specification fixed must invalidate `image_4096`.
 
@@ -520,10 +520,22 @@ The [Axon replay](startup-raw-axon.log) (`rt87-imagefull`) checked
 all four image paths and 139 shims on compiler `2c2b49850`. The
 altered branch byte and all earlier negative controls were rejected.
 
+The overlay also contains the 24 bytes at entry + 992. For both
+supported page sizes, `argv_4096` and `argv_16384` compose the startup
+result with six further fetches. At entry + 1016, X3 holds the initial
+stack address, X7 and X9 point eight bytes beyond it, X2 holds the
+64-bit word read there and X6 is zero. X27 is still zero and X28 still
+points to entry + 80. Addresses wrap at 64 bits. Memory is unchanged.
+This establishes the first argument slot read even when the word is
+zero. It does not establish that the word points to a valid string.
+The [extended replay](startup-argv-axon.log) (`rt95-argvfull`) checked
+compiler `2c2b49850` on Axon and rejected an ELF overlay that loaded
+X0 instead of X2 while keeping the instruction specification fixed.
+
 The model assumes readable, mapped stack and instruction memory. It does
 not establish the loader's placement or stack layout, termination on
-unterminated vectors, syscall behavior or correctness beyond the
-runtime branch.
+unterminated vectors, syscall behavior or correctness of the subsequent
+argument scan.
 
 The ARM64 `_overflow` reporter replaces the inherited x86 bytes in the
 ordinary Linux runtime. `verify-overflow.py` checks its 27 AnTT declarations

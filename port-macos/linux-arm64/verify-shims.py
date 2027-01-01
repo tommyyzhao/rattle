@@ -21,6 +21,7 @@ from IntegerFlags.Linked use extent
 from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌^◌, ◌-◌
 from native.Bool use eqb, leb, ltb
 from native.List use get_or
+from native.Bits use zero-bit_or
 from std.Bool use cond, true, false, ◌&&◌
 from std.List use [], ◌∷◌
 from std.Option use Option, none, some
@@ -114,9 +115,13 @@ unfolding decode decode_more decode_richer
     return proof
 
 
-def linked_startup(pc, start, raw):
+# MOV X3,X4 / MOV X16,#8 / ADD X7,X3,X16 / MOV X9,X7 / LDUR X2,[X7] / MOV X6,#0
+ARGV = (0xAA0403E3, 0xD2800110, 0x8B100067, 0xAA0703E9, 0xF84000E2, 0xD2800006)
+
+
+def linked_startup(pc, start, raw, runtime):
     """Compose live fetches at the compiler's unrelocated ELF entry."""
-    if len(raw) != 4 * len(start):
+    if len(raw) != 4 * len(start) or len(runtime) != 4 * len(ARGV):
         raise ValueError("incomplete startup byte image")
     module = f"""
 -- These are bytes sliced from the ELF, independent of the word specification.
@@ -125,7 +130,9 @@ installed initial = record initial {{
     registers = record initial.registers {{ pc = {pc} }};
     bytes = λ p. let k = p - {pc} in
         cond (leb {pc} p && ltb k {len(raw)})
-            (get_or [ {", ".join(map(str, raw))} ] k 0) (initial.bytes p);
+            (get_or [ {", ".join(map(str, raw))} ] k 0)
+            (cond (leb {pc+992} p && ltb (p - {pc+992}) {len(runtime)})
+                (get_or [ {", ".join(map(str, runtime))} ] (p - {pc+992}) 0) (initial.bytes p));
 }}
 """ + """
 abbrev recover : Option Machine → Machine → Machine
@@ -148,6 +155,31 @@ page_live : (s : Machine) (size : ℕ) (state : Option Machine) →
     × (u.registers.sp ≡ s.registers.sp) × (u.bytes ≡ s.bytes)
 page_live s size none h = absurd h
 page_live s size (some u) h = (refl, h.0, h.1, h.2, h.3, h.4)
+"""
+    argv_loads = "\n".join(f"    load 4 {pc+992+4*i} s.bytes ≡ {word:#x} →" for i, word in enumerate(ARGV))
+    argv_post = f"""    let v2 = recover ready u in
+    (ready ≡ some v2) × (v2.registers.pc ≡ {pc+1016})
+    × (reg v2.registers 3 ≡ wrap stack)
+    × (reg v2.registers 7 ≡ wrap (stack + 8))
+    × (reg v2.registers 9 ≡ wrap (stack + 8))
+    × (reg v2.registers 2 ≡ wrap (load 8 (wrap (stack + 8)) mem))
+    × (reg v2.registers 6 ≡ 0)
+    × (reg v2.registers 27 ≡ 0)
+    × (reg v2.registers 28 ≡ {pc+80})
+    × (v2.bytes ≡ mem)"""
+    argv_run = "advance (" * len(ARGV) + "some u" + ")" * len(ARGV)
+    module += f"""
+pub argv_prefix : (u : Machine) (stack : ℕ) (mem : Bytes) →
+    u.registers.pc ≡ {pc+992} → reg u.registers 4 ≡ wrap stack →
+    reg u.registers 28 ≡ {pc+80} → reg u.registers 27 ≡ 0 → u.bytes ≡ mem →
+{argv_loads.replace("s.bytes", "mem")}
+    let ready = {argv_run} in
+{argv_post}
+unfolding decode decode_more decode_richer
+argv_prefix u stack mem pos base table host memory w0 w1 w2 w3 w4 w5 =
+    rw (pos, memory, w0, w1, w2, w3, w4, w5, base, zero-bit_or (wrap stack), table, host)
+        (refl, refl, omega, omega, omega (zero-bit_or (wrap (wrap (wrap (wrap stack) + 8 + 0)))),
+         grind_qf only, refl, refl, refl, refl)
 """
     for size, steps in ((4096, 5), (16384, 7), ("unsupported", 6)):
         reject = size == "unsupported"
@@ -256,6 +288,24 @@ pub image_{size} : {condition} (xs : Env) (ys : Search) (initial : Machine) →
 unfolding load
 image_{size} {params}xs ys initial =
     boot_{size} {params}xs ys (installed initial) refl {" ".join(["refl"] * len(fetches))}
+"""
+        if not reject:
+            module += f"""
+pub argv_{size} : (xs : Env) (ys : Search) (initial : Machine) →
+    let s = installed initial in
+    terminated xs (initial_env s) s.bytes →
+    has_page ys (aux_address xs (initial_env s)) s.bytes {size} →
+{context}
+    let stack = s.registers.sp in
+    let mem = s.bytes in
+    let ready = {argv_run.replace("some u", "result")} in
+{argv_post}
+unfolding load
+argv_{size} xs ys initial term page_ok =
+    let s = installed initial in
+{context}
+    let r = image_{size} xs ys initial term page_ok in
+    rw r.0 (argv_prefix u s.registers.sp s.bytes r.1 r.2 r.3 r.4 r.5 refl refl refl refl refl refl)
 """
     return module + missing_page(pc, start)
 
@@ -746,7 +796,7 @@ guarded s index first second transfer_ok fetch =
 GATE = gate(START)
 BASE_COUNT = 4
 GUARDED_COUNT = 39
-LINKED_COUNT = 19
+LINKED_COUNT = 22
 
 
 def adapter(name):
@@ -782,9 +832,10 @@ def generate(elf, table):
     if guarded:
         entry, = struct.unpack_from("<Q", elf, 24)
         text, length, _ = layout(elf)
-        if entry + 4 * len(START) > text + length or entry + 992 + 4 > text + length:
+        if entry + 4 * len(START) > text + length or entry + 992 + 4 * len(ARGV) > text + length:
             raise ValueError("startup or runtime destination outside executable segment")
-        header += linked_startup(entry, START, elf[entry:entry + 4*len(START)])
+        header += linked_startup(entry, START, elf[entry:entry + 4*len(START)],
+                                 elf[entry+992:entry+992 + 4*len(ARGV)])
         extra += LINKED_COUNT
     proof = header + f"\n-- Compiler SHA256 {sha256(elf).hexdigest()}\n"
     for name, (pc, code) in symbols.items():
@@ -851,12 +902,19 @@ def controls(checker, elf, table):
         LEAVES["expect_rejection"](checker, HEADER + wrong, GUARDED_COUNT, "traverse_env")
         print("rejected an auxiliary pointer at the environment sentinel", flush=True)
         raw = elf[entry:entry + 4*len(START)]
-        linked = linked_startup(entry, START, raw)
+        runtime = elf[entry+992:entry+992 + 4*len(ARGV)]
+        linked = linked_startup(entry, START, raw, runtime)
         # Keep the decoded word specification unchanged. Mutate only the
         # last byte of the installed runtime branch.
-        bad = linked_startup(entry, START, raw[:-1] + bytes([raw[-1] ^ 1]))
+        bad = linked_startup(entry, START, raw[:-1] + bytes([raw[-1] ^ 1]), runtime)
         LEAVES["expect_rejection"](checker, HEADER + GATE + bad, GUARDED_COUNT + LINKED_COUNT, "image_4096")
         print("rejected changed runtime branch byte in the loaded image", flush=True)
+        # Change only the destination of LDUR X2,[X7] to X0 in the ELF overlay.
+        altered = bytearray(runtime)
+        altered[16] ^= 2
+        bad = linked_startup(entry, START, raw, altered)
+        LEAVES["expect_rejection"](checker, HEADER + GATE + bad, GUARDED_COUNT + LINKED_COUNT, "argv_4096")
+        print("rejected changed argv load destination in the runtime image", flush=True)
         before, sep, after = linked.partition("pub boot_16384 :")
         if not sep:
             raise ValueError("missing startup theorem")

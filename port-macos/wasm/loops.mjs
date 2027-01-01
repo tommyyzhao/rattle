@@ -42,6 +42,11 @@ export function conditionCode(cond) {
 
 export function compileLoop(memory,path) {
   const mem = Buffer.from(memory.buffer);
+  // Mode 5 records up to 512 guest instructions. Decline bad recordings
+  // before reading any word. An unobserved side exit still goes through
+  // the interpreter's fetch check when it resumes.
+  if (!path.length || path.length>512 || path.some(pc=>!Number.isInteger(pc) ||
+      pc<0x400000 || pc>mem.length-4 || (pc&3))) return;
   const head = path[0], min = Math.min(...path), end = Math.max(...path)+4;
   const words = path.map(pc=>mem.readUInt32LE(pc));
   const code = [];
@@ -78,6 +83,7 @@ export function compileLoop(memory,path) {
         if (op&1) test.push(0x45);
       }
       if (target!==jump && target!==pc+4) return;
+      if (jump===pc+4) continue; // Both outcomes follow the same path.
       if (target===jump) test.push(0x45);
       leaveIf(test,constant(target===jump ? pc+4 : jump),j+1);
       continue;

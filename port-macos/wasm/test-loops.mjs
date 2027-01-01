@@ -187,3 +187,107 @@ test('all B.cond and CSEL predicates agree with the checked fragments',()=>{
     }
   }
 });
+
+test('branch targets, equal successors, and invalid recorded destinations',()=>{
+  const {memory,run}=machine();
+  const mem=Buffer.from(memory.buffer);
+  const end=mem.length;
+  for (const path of [[],[base-4],[base+1],[end-2],[end],[NaN],[base+0.5],
+                      [base,2**32+base],Array(513).fill(base)])
+    assert.equal(compileLoop(memory,path),undefined);
+
+  // Both outcomes land at PC+4. There must be no early exit on either.
+  for (const first of [0x54000020,0xb4000020,0x35000020]) {
+    const loop=compileLoop(memory,install(memory,[first,0x17ffffff]));
+    for (const bit of [0,1]) {
+      context(memory,[bit]);
+      mem.writeUInt32LE(bit*4,ctx+768);
+      assert.equal(loop(6n),0n);
+      assert.equal(mem.readBigUInt64LE(ctx+776),BigInt(base));
+    }
+  }
+
+  // Force a side exit at the first word; fallthrough is the observed path.
+  // The expected destination uses signed offsets specified before encoding.
+  for (const [pc,delta] of [[base,-1048576],[base,1048572],[base,0],
+                            [end-1048572,1048568],[end-1048572,1048572]]) {
+    for (const [op,x] of [[0x54000000,0n],[0x34000000,1n<<32n],
+                          [0xb4000000,0n],[0x35000000,1n],[0xb5000000,1n<<32n]]) {
+      mem.writeUInt32LE(op+((delta/4 & 0x7ffff)<<5),pc);
+      mem.writeUInt32LE(0x17ffffff,pc+4);
+      const loop=compileLoop(memory,[pc,pc+4]);
+      for (const fast of [false,true]) {
+        context(memory,[x]);
+        mem.writeUInt32LE(4,ctx+768);
+        mem.writeBigUInt64LE(BigInt(pc),ctx+776);
+        if (fast) assert.equal(loop(2n),1n);
+        else assert.equal(run(0,0,1n,0,3),1);
+        assert.equal(mem.readBigUInt64LE(ctx+776),BigInt(pc+delta));
+        if (pc+delta===end) assert.throws(()=>run(0,0,1n,0,3),/fault/);
+      }
+    }
+  }
+});
+
+test('B and BL sign boundaries, return address and wrap before fetch',()=>{
+  const {memory,run}=machine();
+  for (const link of [false,true]) {
+    for (const delta of [-134217728,-4,0,4,134217724]) {
+      const word=(link ? 0x94000000 : 0x14000000)+(delta/4 & 0x3ffffff);
+      const path=install(memory,[word]);
+      const mem=context(memory,[]);
+      assert.equal(run(0,0,1n,0,3),1);
+      assert.equal(mem.readBigUInt64LE(ctx+776),BigInt.asUintN(64,BigInt(base+delta)));
+      assert.equal(mem.readBigUInt64LE(ctx+240),link ? BigInt(base+4) : 0n);
+      if (base+delta<ctx || base+delta>=mem.length)
+        assert.throws(()=>run(0,0,1n,0,3),/fault/);
+      if (delta!==0) assert.equal(compileLoop(memory,path),undefined);
+    }
+    const op=link ? 0x94000002 : 0x14000002;
+    install(memory,[op,0xd503201f,0x17fffffe]);
+    const loop=compileLoop(memory,[base,base+8]);
+    const mem=context(memory,[]);
+    assert.equal(loop(2n),0n);
+    assert.equal(mem.readBigUInt64LE(ctx+776),BigInt(base));
+    assert.equal(mem.readBigUInt64LE(ctx+240),link ? BigInt(base+4) : 0n);
+  }
+});
+
+test('resume checks the full PC at fetch time and uses the current memory size',()=>{
+  const faults=[];
+  const {memory,run}=new WebAssembly.Instance(vm,{env:{
+    syscall:assert.fail,
+    fault:(_lr,_word,pc)=>{ faults.push(BigInt.asUintN(64,pc)); throw Error('fetch fault'); },
+  }}).exports;
+  function fetch(pc) {
+    const mem=context(memory,[0xd503201f]); // NOP at the context floor
+    mem.writeBigUInt64LE(pc,ctx+776);
+    return run(0,0,1n,0,3);
+  }
+  const end=BigInt(memory.buffer.byteLength);
+  install(memory,[0xd503201f]);
+  for (const pc of [0x1ffffcn,(1n<<32n)+BigInt(base),(1n<<64n)-4n,end]) {
+    assert.throws(()=>fetch(pc),/fetch fault/);
+    assert.equal(faults.pop(),pc);
+  }
+  assert.equal(fetch(0x200000n),1);
+  memory.grow(1);
+  Buffer.from(memory.buffer).writeUInt32LE(0xd503201f,Number(end));
+  assert.equal(fetch(end),1);
+  assert.equal(faults.length,0);
+});
+
+test('an untaken invalid target does not fault, impossible successors decline',()=>{
+  const {memory,run}=machine();
+  const pc=memory.buffer.byteLength-8;
+  const mem=context(memory,[]);
+  mem.writeUInt32LE(0x54000040,pc); // EQ targets first word past end
+  mem.writeUInt32LE(0x17ffffff,pc+4);
+  const loop=compileLoop(memory,[pc,pc+4]);
+  assert.equal(compileLoop(memory,[pc,base]),undefined);
+  mem.writeBigUInt64LE(BigInt(pc),ctx+776);
+  assert.equal(loop(2n),0n);
+  assert.equal(mem.readBigUInt64LE(ctx+776),BigInt(pc));
+  assert.equal(run(0,0,2n,0,3),1);
+  assert.equal(mem.readBigUInt64LE(ctx+776),BigInt(pc));
+});

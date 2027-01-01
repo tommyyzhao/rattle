@@ -153,6 +153,31 @@ Independent masks check the decision, register state, fuel and next PC.
 The theorem ends at the predicate result. The surrounding ARM64 decode,
 branch target, trace side exit and select are covered by execution tests.
 
+## Branch targets and side exits
+
+[Branches.lean](Branches.lean) starts with the instruction field shifted
+to bit zero. For any wasm32 PC, it proves the 19-bit and 26-bit signed
+offset calculations agree with architectural sign extension. It also
+checks the integer range for exact JavaScript arithmetic and the guest's
+64-bit wrapping result. The direct-branch model refuses a wrong successor
+and sets the link register to PC + 4 for BL. The conditional model takes
+the predicate as an input. For either recorded successor it computes the
+correct next PC and charges the executed prefix on divergence. When both
+successors coincide it continues without an early exit.
+
+The signed LEB theorem covers the modeled conditional exit immediate
+and preserves the following bytes. The resume theorem checks the full
+four-byte fetch interval against the memory size at resume, prior to
+narrowing. A branch can set a PC that faults on the next fetch. Trace
+recording is narrower than interpreter execution and accepts aligned
+addresses from 0x400000, while the interpreter's address floor is 0x200000.
+
+These theorems assume the opcode, operands and predicate have been
+decoded correctly. They do not verify the JS or Rust implementations
+or decode the complete trace. Run `node --test test-loops.mjs` for
+execution checks including wraparound, memory growth, stale destinations,
+equal successors, direct calls and 32-bit versus 64-bit zero tests.
+
 ## Trust boundary
 
 These are hand-written models of a Wasm subset. Their agreement with

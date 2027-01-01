@@ -114,6 +114,8 @@ if __name__ == '__main__':
         audit(args.lean, HERE / 'Trace.lean', 'Trace.accounting')
         audit(args.lean, HERE / 'Flags.lean', 'Flags.refinement')
         audit(args.lean, HERE / 'Conditions.lean', 'Conditions.predicate')
+        audit(args.lean, HERE / 'Branches.lean', 'Branches.target', 'Branches.direct_step',
+              'Branches.conditional', 'Branches.resume', 'Branches.immediate')
         lean(data, args.lean, args.source.resolve())
     if args.antt:
         antt(data, args.source.resolve(), args.antt.resolve())

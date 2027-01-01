@@ -197,6 +197,38 @@ matched fresh checks on all 11 edits and recoveries, including a restart
 after request eight. This fixed point covers the baseline session build.
 The optimized session benchmark used only one generation.
 
+### Cross-module application edits
+
+`bench-words.py` exercises a small word statistics application in each
+language. The scanner uses byte slices, short-circuit bounds checks,
+loops and conditional accumulation. A separate caller prints the sum
+of squared word lengths plus a per-word bonus. An independent Python
+calculation checks every successful run. Each round changes the bonus,
+checks again without writing, renames the public function without changing
+the caller, repairs the caller, introduces a type error, repairs it and
+changes the input. Each measured edit touches exactly one file. Both
+rejections require exit status 1 and a diagnostic identifying the missing
+name or expected integer type. The two languages alternate order between rounds.
+
+```sh
+python3 bench-words.py "$KIT" --rounds 7 --gate
+python3 bench-words.py "$KIT" --session-compiler "$CHECKER" --rounds 7 --gate
+```
+
+The first invocation uses fresh CLI processes for both languages. The
+second keeps Rattle checks warm. Both discard one complete warm-up cycle
+and require each of the 14 paired medians to meet the 1.10 threshold.
+The timed run includes recompilation and process execution. The source
+contains the input, so this does not measure filesystem or network I/O.
+
+[Fresh-process measurements](bench-words-axon.jsonl) on exclusive ARM64
+Axon (Workpool `rt82-words`, Blood 0.0.30 at `a0f93d20`, Clang 19.1.7,
+standalone `2c2b49850` with the shell driver) passed all 14 cases in
+seven rounds. The closest case was checking the type repair, at 95.56 ms
+for Rattle and 97.95 ms for Blood. The body edit through execution took
+168.80 ms and 751.93 ms respectively. These figures describe this small
+two-module application with warm filesystem caches.
+
 ## Standalone compiler
 
 A guarded `rattle-compiler.elf` runs directly on Linux. The standalone kit

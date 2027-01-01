@@ -109,6 +109,15 @@ def check_boundary(checker):
                             '0xf9400001 4194304 = true'),
         'store crosses code': ('ContextExit.retry ⟨fun _ => 0x47ffff,0,128⟩ 0x480000 0x480008 '
                                '0xf9000001 0x480004 = false'),
+        'inverted internal condition': ('BranchBytes.check 0x480000 0x480004 0xb5000040 0 '
+                                        '(BranchBytes.code 0x480000 0x480004 0xb4000040 0) = true'),
+        'wrong prefix charge': ('BranchBytes.check 0x480000 0x480004 0xb5000040 0 '
+                                '(BranchBytes.code 0x480000 0x480004 0xb5000040 1) = true'),
+        'incorrect branch orientation': ('BranchBytes.check 0x480000 0x480008 0x54000040 0 '
+                                         '(BranchBytes.code 0x480000 0x480004 0x54000040 0) = true'),
+        'missing link write': 'BranchBytes.direct 0x480000 0x480000 0x94000000 [] = true',
+        'entry shortage': 'BranchBytes.readGuard 63 (BranchBytes.guardBytes 64) = some false',
+        'wrong lap charge': 'BranchBytes.readLap 512 (BranchBytes.lapBytes 512) = some 1',
         'unmapped return': 'Calls.executable 0x1fffff',
     }
     with tempfile.TemporaryDirectory() as tmp:

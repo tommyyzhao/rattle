@@ -226,6 +226,44 @@ compares all integer and SIMD register storage, flags and a stack window,
 then changes the return address and checks the interpreter retry. This is a
 runtime comparison of the JIT. The call proofs use the modeled instructions.
 
+## Internal branch bytes
+
+A trace can take a wrong continuation and still return a plausible PC
+and fuel. Before creating a Wasm instance, `compileLoop` checks serialized
+B.cond, CBZ, CBNZ, B and BL fragments at every recorded position. It also
+checks the loop entry guard and the full-turn fuel subtraction. The
+checker reconstructs canonical bytes independently of the emitter helpers.
+A mismatch stops compilation. Coincident conditional successors and plain
+B instructions may have zero bytes.
+
+[BranchBytes.lean](BranchBytes.lean) evaluates the condition and register
+test fragments with their typed stack models. It decodes both signed
+immediates in the exit sequence and checks local assignments and branch
+depth. For an accepted conditional fragment, `transfer` proves agreement
+with the modeled ARM decision and exact i64 fuel subtraction when the
+turn fits. Continuing defers the charge. `covered` applies the result
+of the fragment semantics at supplied byte intervals. `link` checks the
+return-address write, and `guardAndLap` checks the two fuel operations.
+
+Run from the offline archive.
+
+```sh
+node --test test-branches.mjs
+node formal/branch-bytes.mjs > branches.log
+python3 formal/branch-bytes.py branches.log --lean lean
+```
+
+The kernel reads 300 emitted slices and rejects 300 substituted source
+instructions. The corpus covers both orientations of each flag and
+compare predicate, multibyte charges through 512 and four direct jumps.
+The Node tests also invert an earlier branch while retaining a valid
+module whose final PC and fuel are plausible.
+
+The model assumes correct instruction boundaries and the enclosing
+block structure. The generator supplies the offsets. The checker
+does not certify the other guest fragments, the values entering each
+predicate, V8 execution or the full module decoder.
+
 ## Trace accounting
 
 [Trace.lean](Trace.lean) models the instruction budget in [loops.mjs](../loops.mjs).
@@ -372,9 +410,9 @@ the predicate proof.
 
 ## Compiler, loader, loop and host composition
 
-The offline archive includes the 132-theorem audit and its 76 controls.
+The offline archive includes the 140-theorem audit and its 82 controls.
 From its root run `python3 formal/controls.py --boundary-only --lean lean`
-with Python 3.10+ and Lean 4.37.1. Run `node --test test-dispatch.mjs test-object.mjs test-scheduler.mjs test-layout.mjs test-registers.mjs test-memory.mjs formal/test-boundary.mjs`
+with Python 3.10+ and Lean 4.37.1. Run `node --test test-branches.mjs test-dispatch.mjs test-object.mjs test-scheduler.mjs test-layout.mjs test-registers.mjs test-memory.mjs formal/test-boundary.mjs`
 from the same directory. Packaging checks the VM bytes and inlined object reader, host, device, scheduler
 and loop bodies against the CLI. Run the linked symbol check with
 `RATTLE_DIST=. node formal/test-symbols.mjs`. The remaining Node source tests in this
@@ -383,13 +421,13 @@ document refer to the full checkout.
 In the repository, run the Lean and control commands above with the original leaves.wasm.
 The driver combines Package, Branches, Trace and Flags with
 [Boundary.lean](Boundary.lean), [Scheduler.lean](Scheduler.lean),
-[Dispatch.lean](Dispatch.lean), [TraceExit.lean](TraceExit.lean), [ContextExit.lean](ContextExit.lean), [Session.lean](Session.lean),
+[Dispatch.lean](Dispatch.lean), [TraceExit.lean](TraceExit.lean), [ContextExit.lean](ContextExit.lean), [BranchBytes.lean](BranchBytes.lean), [Session.lean](Session.lean),
 [Replay.lean](Replay.lean), [Selection.lean](Selection.lean), [Calls.lean](Calls.lean), [Registers.lean](Registers.lean), [Stack.lean](Stack.lean), [Segments.lean](Segments.lean), [Elf.lean](Elf.lean), [Relocation.lean](Relocation.lean), [ObjectFile.lean](ObjectFile.lean) and
 [Memory.lean](Memory.lean) plus [VectorIO.lean](VectorIO.lean) and
 [Multiply.lean](Multiply.lean) with [VersionBlock.lean](VersionBlock.lean)
 in a temporary translation unit. It
-requires 132 named theorem dependency reports, rejects unexpected axioms
-and treats warnings as errors. The negative run requires 76 separate
+requires 140 named theorem dependency reports, rejects unexpected axioms
+and treats warnings as errors. The negative run requires 82 separate
 false-proposition diagnostics at the added declarations. Crashes,
 timeouts and parse errors fail the controls.
 

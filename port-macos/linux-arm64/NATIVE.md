@@ -548,10 +548,37 @@ Run `python3 test-dbm-receipt.py --checker "$CHECKER"` here to exercise
 the report parser and project binding with injected faults, check Z for
 arbitrary register values and exclude WSP and shifted UXTB encodings.
 These checks do not establish which axioms or native operations a theorem
-uses. Each fragment starts with its own machine state. The template
-still connects these states. There is no composed proof of all paths
-through the function, the DBM loop or the relationship of the entire ELF
-to the source. The illustrative ADDS/CSET theorem is separate.
+uses. The receipt above covers fragments that start in separate machine
+states. The illustrative ADDS/CSET theorem is separate from the emitted ADD.
+
+### Composed checked addition
+
+Run the separate path checker on the same ELF and model. It does not
+consume a receipt as evidence.
+
+```sh
+python3 verify-dbm-paths.py dbm --checker "$CHECKER" --test --emit CheckedImage.antt
+```
+
+The generated `checked_image` theorem puts the 23 words extracted from
+`dbm_witness::checked_add_i64` at the symbol's address in the model and
+starts with arbitrary registers and surrounding memory. It discharges
+the word-load premises of `checked_add`. The checker follows actual PC
+fetches through the first ten instructions and, for matching input
+signs, a second six-instruction block. The four Boolean combinations
+select three paths. Mixed signs return in 13 steps. Matching signs with
+a safe sum take 19 steps, including a backward branch. Overflow takes
+20 steps. Each path establishes the option tag in X0, the payload in X2
+(zero on overflow), the return PC loaded through X4, X4 advanced by eight,
+unchanged architectural SP and unchanged memory. The four controls alter
+each branch displacement, the success tag and the overflow payload.
+
+This is a machine-level theorem about that symbol in the ARM64 model.
+It assumes readable memory, including the virtual stack. It does not
+prove instruction permissions, every ABI preservation obligation, the
+source parser, the DBM loops, the rest of the ELF or compiler correctness.
+The mapping from the source's signed overflow test to the sign predicates
+is still a specification choice.
 
 `python3 test-native-workflow.py "$KIT"` runs in a source checkout with
 a newly staged compiler. It compares strict builds of three programs from

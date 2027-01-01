@@ -853,6 +853,29 @@ largest ratio was 1.042 on the chain repair.
 | Scanner rollback | 35.69 | 35.56 | 155.51 | 509.64 |
 | Scanner repair | 36.04 | 35.20 | 156.92 | 517.60 |
 
+### Deleting and restoring a dependency
+
+Run the two commands above without `--atomic`. The harness deletes the
+seed or weight module and requires a missing dependency diagnostic.
+It then recreates that module with an unbound name, checks the new
+diagnostic and repairs the source while retaining the original mtime.
+Run mode must print the updated answer after repair and on repeat.
+
+The [exclusive Axon run](bench-delete-chain-scanner-axon.jsonl)
+(`rt110-restore`) used bounded compiler `1ba418086` and Blood 0.0.30.
+All 24 medians passed in seven measured rounds. The closest case
+was reporting the invalid replacement in chain run mode at 98.37 ms
+for Rattle and 112.32 ms for Blood (0.876×). Missing dependency
+latency measures a failing command. It does not measure compiler
+throughput or the speed of a successful application.
+
+| Case | Rattle check (ms) | Blood check (ms) | Rattle run (ms) | Blood run (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Chain missing | 38.84 | 1193.80 | 67.59 | 1184.53 |
+| Chain repaired | 37.58 | 54.96 | 175.49 | 713.44 |
+| Scanner missing | 37.64 | 1180.71 | 72.75 | 1175.15 |
+| Scanner repaired | 36.66 | 47.37 | 171.56 | 728.74 |
+
 ## Standalone compiler
 
 A guarded `rattle-compiler.elf` runs directly on Linux. The standalone kit

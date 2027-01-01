@@ -559,11 +559,12 @@ of the tag and must fail at `scan_missing`.
 
 The four `image_*` theorems instantiate these paths with the 80
 startup bytes copied directly from the ELF at its unrelocated entry.
+The entry overlay now includes the following adapter through +855.
 The model overlays those bytes on an arbitrary machine and sets its PC.
 AnTT computes each little-endian fetch from the overlay. Only the
 stack predicates and page-size conditions remain as inputs to these
 theorems. A separate check requires the file-backed RX segment to
-extend through the instruction at entry + 1424. Changing
+extend through the instruction at entry + 1452. Changing
 the last byte of the runtime branch while keeping the instruction
 specification fixed must invalidate `image_4096`.
 
@@ -571,7 +572,7 @@ The [Axon replay](startup-raw-axon.log) (`rt87-imagefull`) checked
 all four image paths and 139 shims on compiler `2c2b49850`. The
 altered branch byte and all earlier negative controls were rejected.
 
-The runtime overlay spans 432 bytes starting at entry + 992. For both
+The runtime overlay spans 460 bytes starting at entry + 992. For both
 supported page sizes, `argv_4096` and `argv_16384` compose the startup
 result with six further fetches. At entry + 1016, X3 holds the initial
 stack address, X7 and X9 point eight bytes beyond it, X2 holds the
@@ -688,10 +689,28 @@ shims on Moto for standalone compiler `2c2b49850` and optimized rebuild
 +1360, the displacement at +1396 and the source of the store at +1400.
 Each failed in `bounds_address`.
 
+Both `bounds_*` theorems also trace the first Linux request from the
+post-store machine. The checker requires a separate `_settings` object
+of size 0x10000080 in writable BSS. Starting at +1424 the runtime reads
+a signed displacement at +1440, puts the settings address in X7 and
+calls X28 with request 99. The proof executes six instructions to
+reach the adapter, thirteen to marshal its arguments, 29 unequal
+compare/branch pairs and four instructions to select the syscall.
+Immediately before the SVC at +852, X0 is the settings address,
+X8 is 179, and X30 points to +1452. X27 remains zero, X28 still
+points to +80 and the six stores are the only memory changes.
+The theorem checks the actual SVC word without executing it.
+
+[Workpool replays](startup-sysinfo.log) checked the composed startup
+and all 139 shims against `2c2b49850` on Axon and the optimized
+rebuild `1ba418086` on Moto. Pixel rejected changes to the displacement,
+BLR register, syscall number and SVC word in `sysinfo_request`. The
+ELF checks also rejected a shortened settings object and overlap with
+the input bounds. All three earlier bounds mutations were rerun.
+
 The model assumes readable, mapped stack and instruction memory. It
 does not establish loader placement, valid stack layout, termination
-on unterminated vectors, syscall behavior or execution of the
-instruction at entry + 1424 and beyond.
+on unterminated vectors, kernel behavior, or execution after the request.
 
 The ARM64 `_overflow` reporter replaces the inherited x86 bytes in the
 ordinary Linux runtime. `verify-overflow.py` checks its 27 AnTT declarations

@@ -537,6 +537,57 @@ Compare within each device. The Moto and Axon sweeps use different
 reread implementations. Both use fresh processes with the developer
 driver's existing reuse rules. The shipped compiler is unchanged.
 
+### Peak memory and deeper edit workloads
+
+Run memory measurements separately from the latency gate. On Linux,
+`--rss` uses wait4 to record the child's peak resident set in KiB,
+including the maximum among descendants it waited for. This is a
+single-process high-water mark. It cannot measure simultaneous total
+memory across processes. Output is captured in temporary files and
+polling time is excluded from performance claims.
+
+```bash
+python3 bench-edits.py "$KIT" --direct-check --layout module --sizes 1 500 --rounds 3 --rss
+```
+
+The [Moto memory samples](bench-rss-moto.jsonl) (`rt95-scale`) contain
+the 16 completed cases for the original compiler followed by the same
+16 for the bounded build. The first edit check went from 20,832 to
+21,604 KiB at one function and from 24,312 to 26,940 KiB at 500
+functions (medians of three). Blood alongside the bounded build used
+30,756 and 33,864 KiB. These measurements show a memory cost to the
+faster checks.
+
+The overall job failed. Blood 0.0.30 rejected the ungrouped 1,500-step
+module and the 1,000- and 1,500-step single-file programs with
+`nesting exceeds maximum resolve depth` at the binding of v509. No
+ratio is available for these programs. The default generator still
+reproduces them. With `--group-size 100` both languages instead call a
+sequence of helpers in the entry file. Each helper passes its result
+to the next, so the final output still depends on every step. A
+201-step smoke run exercised a partial final group in both layouts.
+
+The [grouped Moto samples](bench-groups-moto.jsonl) (`rt95-groups`)
+contain 16 three-round memory cases each for original `2c2b49850`
+and bounded `1ba418086`, then 32 seven-round latency cases for the
+bounded compiler. Use a separate kit for each compiler and the same
+direct driver. The latency run uses only the bounded kit.
+
+```bash
+python3 bench-edits.py "$KIT" --direct-check --layout module --sizes 1000 1500 --group-size 100 --rounds 3 --rss
+python3 bench-edits.py "$KIT" --direct-check --layout both --sizes 1000 1500 --group-size 100 --rounds 7 --gate
+```
+
+All 32 latency medians passed against Blood 0.0.30. The largest ratio
+was 0.508 for an unchanged 1,500-step module run. Editing that module
+took 48.21 ms to check and 118.54 ms to run, versus 106.27 and 471.45 ms
+for Blood. The corresponding edit check used 30,732 KiB originally,
+33,332 KiB with snapshots and 36,368 KiB for Blood alongside snapshots.
+Small sample counts and fixed compiler order limit memory comparisons.
+For example, Blood's 1,500-step module run edit used 118,132 KiB in
+the first pass and 74,360 KiB in the second. These are developer
+workflows with reuse, not clean builds or isolated binary runtimes.
+
 ## Standalone compiler
 
 A guarded `rattle-compiler.elf` runs directly on Linux. The standalone kit

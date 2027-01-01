@@ -119,9 +119,110 @@ unfolding decode decode_more decode_richer
 ARGV = (0xAA0403E3, 0xD2800110, 0x8B100067, 0xAA0703E9, 0xF84000E2, 0xD2800006)
 
 
+# LDUR, pointer increment, portable carry flip, unsigned maximum,
+# null check and the backwards branch. The exit skips the veneer.
+SCAN = (0xF84000E0, 0xD2800111, 0xAB1100E7, 0xD53B4210, 0xD2630210,
+        0xD51B4210, 0xAA0603F1, 0xEB11001F, 0x9A868006, 0xD2800011,
+        0xEB11001F, 0x540000C0, 0x17FFFFF4)
+
+
+RUNTIME_BYTES = 4 * (len(ARGV) + len(SCAN))
+
+
+def scan_argv(pc):
+    loads = "\n".join(f"    load 4 {pc+1016+i*4} mem ≡ {word:#x} →" for i, word in enumerate(SCAN))
+    args = " ".join(f"w{i}" for i in range(len(SCAN)))
+    run = "advance (" * 12 + "state" + ")" * 12
+    return f"""
+abbrev argv_test : Option Machine → Option Machine
+argv_test state = {run}
+
+abbrev larger_pointer : ℕ → ℕ → ℕ
+larger_pointer value best = cond (ltb best value) value best
+
+pub argv_round : (s : Machine) (mem : Bytes) →
+    s.registers.pc ≡ {pc+1016} → s.bytes ≡ mem →
+{loads}
+    let result = argv_test (some s) in
+    let v = recover result s in
+    let p = reg s.registers 7 in
+    let x = wrap (load 8 p mem) in
+    (result ≡ some v) × (v.registers.pc ≡ cond (eqb x 0) {pc+1084} {pc+1064})
+    × (reg v.registers 7 ≡ wrap (p + 8))
+    × (reg v.registers 6 ≡ larger_pointer x (reg s.registers 6))
+    × (v.bytes ≡ mem) × (reg v.registers 2 ≡ reg s.registers 2)
+    × (reg v.registers 9 ≡ reg s.registers 9)
+    × (reg v.registers 27 ≡ reg s.registers 27)
+    × (reg v.registers 28 ≡ reg s.registers 28)
+unfolding decode decode_more decode_richer
+argv_round s mem pos bytes w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 =
+    rw (pos, bytes, w0, w1, w2, w3, w4, w5, w6, w7, w8, w9, w10, w11, zero-bit_or (reg s.registers 6))
+        (refl, grind_qf only, omega, grind_qf only, refl, refl, refl, refl, refl)
+
+abbrev highest : Env → ℕ → ℕ → Bytes → ℕ
+highest sentinel p best mem = best
+highest (pointer rest) p best mem =
+    highest rest (wrap (p + 8)) (larger_pointer (wrap (load 8 p mem)) best) mem
+
+abbrev pointer_count : Env → ℕ
+pointer_count sentinel = 0
+pointer_count (pointer rest) = pointer_count rest + 1
+
+pub cursor_distance : (args : Env) (p : ℕ) →
+    aux_address args p ≡ wrap (p + 8 * pointer_count args + 8)
+cursor_distance sentinel p = omega
+cursor_distance (pointer rest) p = omega (cursor_distance rest (wrap (p + 8)))
+
+pub argv_to_env : (s : Machine) (args : Env) →
+    let p = wrap (wrap s.registers.sp + 0) in
+    load 8 p s.bytes ≡ pointer_count args →
+    aux_address args (wrap (s.registers.sp + 8)) ≡ initial_env s
+argv_to_env s args count = omega (cursor_distance args (wrap (s.registers.sp + 8)), count)
+
+abbrev argv_walk : Env → Option Machine → Option Machine
+argv_walk sentinel state = argv_test state
+argv_walk (pointer rest) state = argv_walk rest (advance (argv_test state))
+
+abbrev argv_at : ℕ → ℕ → ℕ → ℕ → Bytes → Option Machine → Type 0
+argv_at address origin p best mem state = elim state [
+    none ↦ ⊥
+    | some s ↦ (s.registers.pc ≡ address) × (reg s.registers 7 ≡ p)
+      × (reg s.registers 6 ≡ best) × (s.bytes ≡ mem)
+      × (reg s.registers 2 ≡ wrap (load 8 origin mem))
+      × (reg s.registers 9 ≡ origin) × (reg s.registers 27 ≡ 0)
+      × (reg s.registers 28 ≡ {pc+80})
+]
+
+pub argv_loop : (xs : Env) (s : Machine) (origin p best : ℕ) (mem : Bytes) →
+{loads}
+    argv_at {pc+1016} origin p best mem (some s) →
+    terminated xs p mem →
+    argv_at {pc+1084} origin (aux_address xs p) (highest xs p best mem) mem (argv_walk xs (some s))
+unfolding decode decode_more decode_richer
+argv_loop sentinel s origin p best mem {args} h done =
+    let r = argv_round s mem h.0 h.3 {args} in
+    rw r.0 (rw (r.1, h.1, done) refl, rw (r.2, h.1) refl,
+        rw (r.3, h.1, done, h.2) (grind_qf only), r.4, rw r.5 h.4,
+        rw r.6 h.5, rw r.7 h.6, rw r.8 h.7)
+argv_loop (pointer xs) s origin p best mem {args} h done =
+    let r = argv_round s mem h.0 h.3 {args} in
+    let t = recover (argv_test (some s)) s in
+    let here : t.registers.pc ≡ {pc+1064} = rw (r.1, h.1, done.0) refl in
+    let next = advance (some t) in
+    let u = recover next t in
+    let live : next ≡ some u = rw (here, r.4, w12) refl in
+    let step : argv_at {pc+1016} origin (wrap (p + 8))
+        (larger_pointer (wrap (load 8 p mem)) best) mem (some u) =
+        rw (here, r.4, w12) (refl, rw (r.2, h.1) refl, rw (r.3, h.1, h.2) refl,
+            refl, rw r.5 h.4, rw r.6 h.5, rw r.7 h.6, rw r.8 h.7) in
+    rw (r.0, live) (argv_loop xs u origin (wrap (p + 8))
+        (larger_pointer (wrap (load 8 p mem)) best) mem {args} step done.1)
+"""
+
+
 def linked_startup(pc, start, raw, runtime):
     """Compose live fetches at the compiler's unrelocated ELF entry."""
-    if len(raw) != 4 * len(start) or len(runtime) != 4 * len(ARGV):
+    if len(raw) != 4 * len(start) or len(runtime) != RUNTIME_BYTES:
         raise ValueError("incomplete startup byte image")
     module = f"""
 -- These are bytes sliced from the ELF, independent of the word specification.
@@ -181,6 +282,7 @@ argv_prefix u stack mem pos base table host memory w0 w1 w2 w3 w4 w5 =
         (refl, refl, omega, omega, omega (zero-bit_or (wrap (wrap (wrap (wrap stack) + 8 + 0)))),
          grind_qf only, refl, refl, refl, refl)
 """
+    module += scan_argv(pc)
     for size, steps in ((4096, 5), (16384, 7), ("unsupported", 6)):
         reject = size == "unsupported"
         indices = [9, 10] + ([11, 12] if size == 16384 else []) + [17, 18, 19]
@@ -306,6 +408,27 @@ argv_{size} xs ys initial term page_ok =
 {context}
     let r = image_{size} xs ys initial term page_ok in
     rw r.0 (argv_prefix u s.registers.sp s.bytes r.1 r.2 r.3 r.4 r.5 refl refl refl refl refl refl)
+
+pub scan_{size} : (xs : Env) (ys : Search) (args : Env) (initial : Machine) →
+    let s = installed initial in
+    let origin = wrap (s.registers.sp + 8) in
+    terminated xs (initial_env s) s.bytes →
+    has_page ys (aux_address xs (initial_env s)) s.bytes {size} →
+    terminated args origin s.bytes →
+{context}
+    let ready = {argv_run.replace("some u", "result")} in
+    argv_at {pc+1084} origin (aux_address args origin) (highest args origin 0 s.bytes)
+        s.bytes (argv_walk args ready)
+unfolding load
+scan_{size} xs ys args initial term page_ok arg_ok =
+    let s = installed initial in
+    let origin = wrap (s.registers.sp + 8) in
+{context}
+    let ready = {argv_run.replace("some u", "result")} in
+    let v2 = recover ready u in
+    let r = argv_{size} xs ys initial term page_ok in
+    rw r.0 (argv_loop args v2 origin origin 0 s.bytes {" ".join(["refl"] * len(SCAN))}
+        (r.1, r.3, r.6, r.9, r.5, r.4, r.7, r.8) arg_ok)
 """
     return module + missing_page(pc, start)
 
@@ -796,7 +919,7 @@ guarded s index first second transfer_ok fetch =
 GATE = gate(START)
 BASE_COUNT = 4
 GUARDED_COUNT = 39
-LINKED_COUNT = 22
+LINKED_COUNT = 34
 
 
 def adapter(name):
@@ -832,10 +955,10 @@ def generate(elf, table):
     if guarded:
         entry, = struct.unpack_from("<Q", elf, 24)
         text, length, _ = layout(elf)
-        if entry + 4 * len(START) > text + length or entry + 992 + 4 * len(ARGV) > text + length:
+        if entry + 4 * len(START) > text + length or entry + 1084 + 4 > text + length:
             raise ValueError("startup or runtime destination outside executable segment")
         header += linked_startup(entry, START, elf[entry:entry + 4*len(START)],
-                                 elf[entry+992:entry+992 + 4*len(ARGV)])
+                                 elf[entry+992:entry+992 + RUNTIME_BYTES])
         extra += LINKED_COUNT
     proof = header + f"\n-- Compiler SHA256 {sha256(elf).hexdigest()}\n"
     for name, (pc, code) in symbols.items():
@@ -902,7 +1025,7 @@ def controls(checker, elf, table):
         LEAVES["expect_rejection"](checker, HEADER + wrong, GUARDED_COUNT, "traverse_env")
         print("rejected an auxiliary pointer at the environment sentinel", flush=True)
         raw = elf[entry:entry + 4*len(START)]
-        runtime = elf[entry+992:entry+992 + 4*len(ARGV)]
+        runtime = elf[entry+992:entry+992 + RUNTIME_BYTES]
         linked = linked_startup(entry, START, raw, runtime)
         # Keep the decoded word specification unchanged. Mutate only the
         # last byte of the installed runtime branch.
@@ -915,6 +1038,16 @@ def controls(checker, elf, table):
         bad = linked_startup(entry, START, raw, altered)
         LEAVES["expect_rejection"](checker, HEADER + GATE + bad, GUARDED_COUNT + LINKED_COUNT, "argv_4096")
         print("rejected changed argv load destination in the runtime image", flush=True)
+        # CSEL HI -> LS in the actual bytes, leaving the expected words intact.
+        altered = bytearray(runtime)
+        altered[4 * (len(ARGV) + 8) + 1] ^= 0x10
+        bad = linked_startup(entry, START, raw, altered)
+        LEAVES["expect_rejection"](checker, HEADER + GATE + bad, GUARDED_COUNT + LINKED_COUNT, "scan_4096")
+        print("rejected reversed pointer selection in the runtime image", flush=True)
+        # Independently require the instruction semantics to refute a minimum.
+        wrong = linked.replace("cond (ltb best value) value best", "cond (ltb value best) value best")
+        LEAVES["expect_rejection"](checker, HEADER + GATE + wrong, GUARDED_COUNT + LINKED_COUNT, "argv_round")
+        print("rejected minimum in place of the largest argument pointer", flush=True)
         before, sep, after = linked.partition("pub boot_16384 :")
         if not sep:
             raise ValueError("missing startup theorem")

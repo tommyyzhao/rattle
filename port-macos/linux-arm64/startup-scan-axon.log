@@ -1,0 +1,12 @@
+built 212 objects in 48.0s
+linked 211 objects in 51.7s total
+1ba418086130cd1de5ca32d1392eb25084e94ffd46242fb72392a4a0eb625dde  stage1/rattle-compiler.elf
+rebuilt/rattle-compiler.elf: OK
+accepted unchanged inputs
+rejected edit to core.rti
+rejected edit to std.rti
+rejected edit to core.rtc
+rejected edit to std.rtc
+rejected resize of std.rti to 1 bytes
+rejected resize of std.rti to 1073741824 bytes
+checked 139 compiler shims, image SHA256 1ba418086130cd1de5ca32d1392eb25084e94ffd46242fb72392a4a0eb625dde

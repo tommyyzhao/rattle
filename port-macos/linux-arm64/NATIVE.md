@@ -511,8 +511,8 @@ startup bytes copied directly from the ELF at its unrelocated entry.
 The model overlays those bytes on an arbitrary machine and sets its PC.
 AnTT computes each little-endian fetch from the overlay. Only the
 stack predicates and page-size conditions remain as inputs to these
-theorems. A separate check requires the startup bytes and the first six
-runtime instructions to be inside the file-backed RX segment. Changing
+theorems. A separate check requires the file-backed RX segment to
+extend through the instruction at entry + 1084. Changing
 the last byte of the runtime branch while keeping the instruction
 specification fixed must invalidate `image_4096`.
 
@@ -520,7 +520,7 @@ The [Axon replay](startup-raw-axon.log) (`rt87-imagefull`) checked
 all four image paths and 139 shims on compiler `2c2b49850`. The
 altered branch byte and all earlier negative controls were rejected.
 
-The overlay also contains the 24 bytes at entry + 992. For both
+The runtime overlay spans 76 bytes starting at entry + 992. For both
 supported page sizes, `argv_4096` and `argv_16384` compose the startup
 result with six further fetches. At entry + 1016, X3 holds the initial
 stack address, X7 and X9 point eight bytes beyond it, X2 holds the
@@ -532,10 +532,37 @@ The [extended replay](startup-argv-axon.log) (`rt95-argvfull`) checked
 compiler `2c2b49850` on Axon and rejected an ELF overlay that loaded
 X0 instead of X2 while keeping the instruction specification fixed.
 
-The model assumes readable, mapped stack and instruction memory. It does
-not establish the loader's placement or stack layout, termination on
-unterminated vectors, syscall behavior or correctness of the subsequent
-argument scan.
+The `scan_4096` and `scan_16384` theorems continue from that state
+to entry + 1084. `argv_round` executes twelve instructions starting
+at entry + 1016. These include the portable three-instruction carry
+flip, a compare and unsigned conditional select, and the null test.
+`argv_loop` uses induction on an arbitrary finite list of nonzero
+argument pointers followed by a zero. Each nonzero slot takes one
+more instruction to branch back. At the exit, X6 holds the largest
+unsigned pointer (zero for no arguments), X7 points past the null
+slot, X9 still identifies the first slot and X2 holds its original
+value. Memory, X27 and X28 retain their values from the loop entry.
+The exit skips the four words at entry + 1068 through + 1080.
+
+`argv_to_env` separately proves that when the stack's argument count
+equals the number of nonzero slots, the final X7 address coincides
+with the initial environment address. The loop proof itself does
+not require a correct count. Pointer arithmetic wraps at 64 bits.
+
+The [Pixel replay](startup-scan-pixel.log) (`rt96-full`) checked the
+scan on standalone compiler `2c2b49850` and all 139 shims. Changing
+CSEL HI to LS in the runtime bytes failed at `scan_4096`. Replacing
+the maximum with the minimum in the specification failed independently
+at `argv_round`. The [Axon rebuild](startup-scan-axon.log)
+(`rt96-rebuilt`) verified the optimized snapshot compiler's expected
+digest `1ba418086`, edit controls, scan and 139 shims. The separate
+count lemma was added after those jobs started. The [Moto replay](startup-count-moto.log)
+(`rt96-distance2`) checked the combined declarations on `2c2b49850`.
+
+The model assumes readable, mapped stack and instruction memory. It
+does not establish loader placement, valid stack layout, termination
+on unterminated vectors, syscall behavior or execution of the
+instruction at entry + 1084 and beyond.
 
 The ARM64 `_overflow` reporter replaces the inherited x86 bytes in the
 ordinary Linux runtime. `verify-overflow.py` checks its 27 AnTT declarations

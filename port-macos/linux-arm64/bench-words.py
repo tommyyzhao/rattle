@@ -84,6 +84,10 @@ def measure(root, kit, mode, rounds, compiler, workload="words", direct=False):
         import fanout_workload as fanout
         render, sequence, expected_value = fanout.sources, fanout.edits, fanout.oracle
         changes = fanout.CHANGES
+    if workload == "network":
+        import network_workload as network
+        render, sequence, expected_value = network.sources, network.edits, network.oracle
+        changes = network.CHANGES
     if workload == "invoice":
         import invoice_workload as invoice
         render, sequence, expected_value = invoice.sources, invoice.edits, invoice.oracle
@@ -142,7 +146,7 @@ if __name__ == "__main__":
     check = parser.add_mutually_exclusive_group()
     check.add_argument("--session-compiler", type=Path)
     check.add_argument("--direct-check", action="store_true")
-    parser.add_argument("--workload", choices=("words", "invoice", "fanout"), default="words")
+    parser.add_argument("--workload", choices=("words", "invoice", "fanout", "network"), default="words")
     parser.add_argument("--rounds", type=int, default=7)
     parser.add_argument("--gate", action="store_true")
     args = parser.parse_args()

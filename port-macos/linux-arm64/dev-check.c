@@ -22,12 +22,16 @@ static char *join(const char *dir, const char *name) {
     return path;
 }
 
-static void stamp(FILE *key, const char *path, int source) {
-    struct stat s;
-    if (stat(path, &s)) fail(path);
+static void metadata(FILE *key, const char *path, struct stat s) {
     fprintf(key, "%zu:%s:%lu:%lu:%ld:%ld:%ld:%ld:%ld\n", strlen(path), path,
             (unsigned long)s.st_dev, (unsigned long)s.st_ino, (long)s.st_size,
             s.st_ctim.tv_sec, s.st_ctim.tv_nsec, s.st_mtim.tv_sec, s.st_mtim.tv_nsec);
+}
+
+static void stamp(FILE *key, const char *path, int source) {
+    struct stat s;
+    if (stat(path, &s)) fail(path);
+    metadata(key, path, s);
     if (source) {
         FILE *file = fopen(path, "rb");
         if (!file) fail(path);
@@ -57,7 +61,7 @@ static int matches(const char *path, const char *key, size_t len) {
 
 // Accept the same conservative flat-module subset as dev.sh. For all
 // other projects delegate to the ordinary driver without guessing inputs.
-static char *read_source(const char *path) {
+static char *read_source(FILE *key, const char *path) {
     struct stat s;
     if (lstat(path, &s) || !S_ISREG(s.st_mode) || s.st_size < 0 ||
         s.st_size > 1024 * 1024) return NULL;
@@ -69,6 +73,9 @@ static char *read_source(const char *path) {
     int valid = fread(buf, 1, n, f) == n && fgetc(f) == EOF &&
                 !ferror(f) && !memchr(buf, 0, n);
     if (fclose(f) || !valid) { free(buf); return NULL; }
+    // Use the exact bytes scanned for dependencies as the cache key.
+    metadata(key, path, s);
+    if (fwrite(buf, 1, n, key) != n) fail("cache key");
     buf[n] = 0;
     return buf;
 }
@@ -78,30 +85,34 @@ static int flat(const char *s) {
            !strstr(s, "env!") && !strstr(s, "path") && !strstr(s, "macro");
 }
 
-static int collect(char **args, int capacity) {
-    char *s = read_source("main.rt");
+static int collect(FILE *key) {
+    char *root = read_source(key, "main.rt"), *s = root;
     if (!s) return 0;
-    int count = 6;
+    int count = 0;
     const char *letters = "_abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
     while (!strncmp(s, "mod ", 4)) {
         s += 4;
-        if (!*s || !strchr(letters, *s) || count >= capacity) return 0;
+        if (!*s || !strchr(letters, *s) || count++ >= 128) return 0;
         size_t len = strspn(s, "_abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789");
         if (len > 250 || strncmp(s + len, ";\n", 2)) return 0;
         char *name = strndup(s, len);
         struct stat st;
         if (!name || !lstat(name, &st) || errno != ENOENT) return 0;
-        if (asprintf(&args[count], "./%s.rt", name) < 0) fail("module");
+        char *path;
+        if (asprintf(&path, "./%s.rt", name) < 0) fail("module");
         free(name);
-        char *body = read_source(args[count++]);
+        char *body = read_source(key, path);
+        free(path);
         if (!flat(body)) return 0;
         free(body);
         s += len + 2;
     }
-    return flat(s) ? count : 0;
+    int valid = flat(s);
+    free(root);
+    return valid;
 }
 
-static int direct(char **args, int capacity, char **argv) {
+static int direct(char **args, FILE *key, char **argv) {
     char *kit = strdup(argv[0]);
     if (!kit) fail("driver");
     char *slash = strrchr(kit, '/');
@@ -118,8 +129,7 @@ static int direct(char **args, int capacity, char **argv) {
             if (!setrlimit(RLIMIT_STACK, &limit)) {
                 args[0] = argv[0]; args[1] = cache; args[2] = kit;
                 args[3] = "main"; args[4] = script; args[5] = argv[2];
-                int count = collect(args, capacity);
-                if (count) return count;
+                if (collect(key)) return 1;
             }
         }
     }
@@ -129,25 +139,28 @@ static int direct(char **args, int capacity, char **argv) {
 }
 
 int main(int argc, char **argv) {
-    char *args[134];
-    if (argc == 3) {
-        argc = direct(args, 134, argv);
-        argv = args;
-    }
     if (argc == 2 && !strcmp(argv[1], "--probe")) {
         puts("rattle-dev-check-v1");
         return 0;
     }
-    if (argc < 6) return 2;
+    if (argc != 3 && argc < 6) return 2;
+    char *args[6], *key = NULL;
+    size_t len = 0;
+    FILE *stream = open_memstream(&key, &len);
+    if (!stream) fail("open_memstream");
+    fputs("native-check-v3\n", stream);
+    if (argc == 3) {
+        if (!direct(args, stream, argv)) return 2;
+        argv = args;
+    } else {
+        for (int i = 5; i < argc; ++i) stamp(stream, argv[i], 1);
+    }
     char *cache = argv[1], *kit = argv[2], *name = argv[3];
     char *front = join(kit, "front"), *image = join(kit, "rattle-compiler.elf");
     char *core = join(kit, "core.rti"), *std = join(kit, "std.rti");
     char *core_layout = join(kit, "core.rtc"), *std_layout = join(kit, "std.rtc");
-    char *record = join(cache, "check"), *key = NULL;
-    size_t len = 0;
-    FILE *stream = open_memstream(&key, &len);
-    if (!stream) fail("open_memstream");
-    fprintf(stream, "native-check-v2:%zu:%s\n", strlen(name), name);
+    char *record = join(cache, "check");
+    fprintf(stream, "crate:%zu:%s\n", strlen(name), name);
     stamp(stream, argv[0], 0);
     stamp(stream, argv[4], 0);
     stamp(stream, front, 0);
@@ -157,7 +170,6 @@ int main(int argc, char **argv) {
     stamp(stream, std, 0);
     stamp(stream, core_layout, 0);
     stamp(stream, std_layout, 0);
-    for (int i = 5; i < argc; ++i) stamp(stream, argv[i], 1);
     if (ferror(stream) || fclose(stream)) fail("cache key");
     if (matches(record, key, len)) return 0;
 

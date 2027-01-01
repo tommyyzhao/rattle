@@ -1,0 +1,8 @@
+layout replacement, corruption and recovery passed
+direct and script keys matched, three byte-only changes invalidated
+direct check and conservative delegation controls passed
+second sibling edit and conservative bypass passed
+executable reuse, damage, compiler image and library replacement, warm check, restored timestamp, invalid run, corrupt record, repair and module edit passed
+layout replacement, corruption and recovery passed
+second sibling edit and conservative bypass passed
+executable reuse, damage, compiler image and library replacement, warm check, restored timestamp, invalid run, corrupt record, repair and module edit passed

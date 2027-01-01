@@ -365,6 +365,43 @@ used the regular standalone compiler for run cases. The worker also
 ran one regression round each for words and invoices. The two-pass
 harness predates the optional direct driver field.
 
+### Multi-level edits across 74 files
+
+Run `BLOOD_OFFLINE=1 python3 bench-words.py "$KIT" --workload network --direct-check --rounds 7 --gate`
+with Blood 0.0.30 and Clang 19 on PATH. The root totals eight regions,
+each calling eight branches that share one tariff. A rename breaks 64
+callers. The first 32 fixes must leave an error, and the next 32 must
+restore the sum. Another edit updates eight regional surcharges together.
+The harness checks edit counts, error status and diagnostic text, and
+compares successful program output with an independent calculation.
+One warm-up precedes seven measured rounds with alternating language
+order. Project setup is excluded. These runs time fresh developer
+commands with warm caches and unproved application builds.
+
+Both exclusive Moto runs used compiler `2c2b49850`. All 18 ratios of
+median command times passed the 1.10 upper bound in each run.
+
+| Direct checker | Largest check ratio | Largest run ratio |
+| --- | ---: | ---: |
+| [Original, rt100-network](bench-network-before-moto.jsonl) | 0.951 | 0.654 |
+| [Single pass, rt100-single](bench-network-moto.jsonl) | 0.957 | 0.652 |
+
+The C driver now records bytes while scanning each source for module
+dependencies. It avoids reopening every source to build the cache key.
+The version change invalidates old records. [Pixel, rt100-cache](network-dev-pixel.log)
+checked that direct and script invocations share records and that
+changing only cached bytes for the root or either sibling forces repair.
+
+To isolate driver cost in a disposable kit, build `dev-check.c` from
+`2a92507a9` as `$KIT/before` and the current version as `$KIT/dev-check`
+with `cc -O2 -static -s`. Run `python3 bench-driver.py "$KIT"`.
+[Pixel, rt100-pair](bench-network-pair-pixel.jsonl) alternated the two
+drivers over the same files with separate private caches. Each edit
+had to replace the record and each repeat had to retain it. Over 41
+rounds after warm-up, unchanged median time fell from 5.409 to 4.535 ms
+(16.1%). Edited medians were 74.027 and 73.228 ms. This small difference
+does not establish a reliable speedup on edits.
+
 ### Full fresh-process comparison
 
 The [exclusive Moto sweep](bench-direct-sweep-moto.jsonl)

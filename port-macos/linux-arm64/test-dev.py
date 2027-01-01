@@ -145,6 +145,28 @@ def test(kit, root, direct=False):
                                             zip(previous, (record.stat(), app.stat()))):
         raise ValueError("ambiguous dependency was cached")
     if direct:
+        # The direct scan and the script's explicit list must serialize
+        # identical keys, even when the final sibling changes.
+        for value in (3, 4):
+            other.write_text(f"pub fn value() -> u64 {{ {value} }}\n")
+            invoke()
+            prior = record.stat()
+            subprocess.run([kit / "dev.sh", "check", "main.rt"], cwd=root,
+                           env=dict(os.environ, RATTLE_DEV_CACHE=str(cache)), check=True, timeout=60)
+            if not os.path.samestat(prior, record.stat()):
+                raise ValueError("script and direct check disagree on the same inputs")
+        # Hold every stat field constant. Alter just the cached bytes
+        # for each input, including the last sibling, one at a time.
+        baseline = record.read_bytes()
+        for path in (source, helper, other):
+            raw = path.read_bytes()
+            if baseline.count(raw) != 1:
+                raise ValueError(f"missing or duplicate cache input {path}")
+            record.write_bytes(baseline.replace(raw, raw[:-1] + b" "))
+            invoke()
+            if record.read_bytes() != baseline:
+                raise ValueError(f"ignored changed cache bytes for {path}")
+        print("direct and script keys matched, three byte-only changes invalidated")
         # Replace only this test kit's symlink with a delegation marker.
         driver = kit / "dev.sh"
         driver.unlink()

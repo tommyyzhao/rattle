@@ -123,3 +123,30 @@ test('trace side exits conserve fuel across chunks, including a zero-cost retry'
     }
   }
 });
+
+test('ADDS and SUBS match unbounded integer results and signed overflow',()=>{
+  const {memory,run}=machine();
+  const sign=1n<<63n, modulus=2n*sign;
+  const edges=[0n,1n,5n,sign-1n,sign,sign+1n,modulus-1n];
+  for (const sub of [false,true]) {
+    // ADDS/SUBS X2,X0,X1; MRS X3,NZCV; B head
+    const path=install(memory,[sub ? 0xeb010002 : 0xab010002,0xd53b4203,0x17fffffe]);
+    const loop=compileLoop(memory,path);
+    for (const a of edges) for (const b of edges) {
+      const wide=sub ? a-b : a+b;
+      const signed=BigInt.asIntN(64,a)+(sub ? -1n : 1n)*BigInt.asIntN(64,b);
+      const result=BigInt.asUintN(64,wide);
+      const carry=sub ? wide>=0n : wide>=modulus;
+      const flags=(result>=sign ? 8 : 0)|(result===0n ? 4 : 0)|
+        (carry ? 2 : 0)|(signed < -sign || signed>=sign ? 1 : 0);
+      for (const fast of [true,false]) {
+        const mem=context(memory,[a,b]);
+        if (fast) assert.equal(loop(3n),0n);
+        else assert.equal(run(0,0,3n,0,3),1);
+        assert.equal(mem.readBigUInt64LE(ctx+16),result);
+        assert.equal(mem.readBigUInt64LE(ctx+24),BigInt(flags)<<28n);
+        assert.equal(mem.readUInt32LE(ctx+768),flags);
+      }
+    }
+  }
+});

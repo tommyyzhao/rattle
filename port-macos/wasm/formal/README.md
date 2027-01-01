@@ -121,6 +121,22 @@ Run `node --test test-loops.mjs` after building the VM. The side-exit test
 compares registers, flags and PC with interpreted prefixes and checks
 countdown loops on both sides of the chunk boundary.
 
+## ARM64 integer flags
+
+[Flags.lean](Flags.lean) compares the 64-bit ADDS and SUBS arithmetic in
+[vm.rs](../vm.rs) and [loops.mjs](../loops.mjs). For any two input words
+the modeled interpreter returns the same wrapped result and packed NZCV
+flags as the modeled trace. Both agree with sign, zero, carry or no borrow
+and the signed overflow rule. The subtraction proof covers the interpreter's
+complemented second operand and carry-in. The proof uses Lean's kernel
+without native evaluation.
+
+This assumes the operands have already been decoded. The theorem does
+not cover ADC, SBC, 32-bit operations, register selection, instruction
+fetch or the correctness of the generated trace bytes. The loop tests
+exercise actual interpreter and generated trace code on 98 boundary
+cases against unbounded integer arithmetic, including MRS readback.
+
 ## Trust boundary
 
 These are hand-written models of a Wasm subset. Their agreement with

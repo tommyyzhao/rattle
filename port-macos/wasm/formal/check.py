@@ -112,6 +112,7 @@ if __name__ == '__main__':
     if args.lean:
         audit(args.lean, HERE / 'Package.lean', 'Package.loaded')
         audit(args.lean, HERE / 'Trace.lean', 'Trace.accounting')
+        audit(args.lean, HERE / 'Flags.lean', 'Flags.refinement')
         lean(data, args.lean, args.source.resolve())
     if args.antt:
         antt(data, args.source.resolve(), args.antt.resolve())

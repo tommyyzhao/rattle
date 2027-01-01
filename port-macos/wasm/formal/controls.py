@@ -6,7 +6,39 @@ import subprocess
 import tempfile
 from unittest.mock import patch
 
-from check import HERE, antt, audit_branches, bodies, extracted, lean
+from check import audit_boundary, boundary_model, HERE, antt, audit_branches, bodies, extracted, lean
+
+
+def check_boundary(checker):
+    audit_boundary(checker)
+    # Closed false conclusions. Require a kernel refusal at the added
+    # declaration itself, never a timeout, earlier error or missing import.
+    controls = {
+        'unsigned address': 'Boundary.readAddress [128,128,128,64] = some (134217728, [])',
+        'wrong ADD opcode': 'Frame.emit 0x91000421 = [32,2,66,1,125,33,2]',
+        'backward entry': 'Branches.sx 0x17ffffcd 26 * 4 = 268435252',
+        'zero output budget': 'Countdown.finish ⟨[],[]⟩ 0 1 = some (⟨[1],[]⟩,1)',
+        'crossed stream': 'Streams.replay 1 ⟨[],[]⟩ [⟨true,[42]⟩] = some ⟨[42],[]⟩',
+        'wrong exit byte': 'Countdown.finish ⟨[],[]⟩ 1 257 = some (⟨[1],[]⟩,257)',
+    }
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / 'Wrong.lean'
+        source = boundary_model() + '\n'
+        lines = {}
+        for label, statement in controls.items():
+            lines[source.count('\n') + 1] = label
+            source += f'example : {statement} := by decide +kernel\n'
+        path.write_text(source)
+        result = subprocess.run([checker, '-j1', '-DwarningAsError=true', path], timeout=90,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        errors = [line for line in result.stdout.splitlines() if ': error:' in line]
+        if (result.returncode != 1 or len(errors) != len(lines)
+                or result.stdout.splitlines().count('is false') != len(lines)):
+            raise ValueError(result.stdout[-2000:])
+        for line, (number, label) in zip(errors, lines.items()):
+            if f'Wrong.lean:{number}:' not in line or not line.endswith('Tactic `decide` proved that the proposition'):
+                raise ValueError(result.stdout[-2000:])
+            print('control passed', label, flush=True)
 
 
 def check_wrong_width(checker):
@@ -67,18 +99,28 @@ assert.equal(mismatch, process.argv[3] !== 'custom');
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('image', type=Path)
+    parser.add_argument('image', type=Path, nargs='?')
+    parser.add_argument('--boundary-only', action='store_true',
+                        help='run the linked boundary audit and its negative controls alone')
     parser.add_argument('--source', type=Path, default=Path(__file__).resolve().parents[2] / 'linux-arm64')
     parser.add_argument('--lean')
     parser.add_argument('--antt', type=Path)
     parser.add_argument('--runtime', action='store_true')
     args = parser.parse_args()
+    if args.boundary_only:
+        if args.image or args.antt or args.runtime or not args.lean:
+            parser.error('--boundary-only requires just --lean CHECKER')
+        check_boundary(args.lean)
+        raise SystemExit(0)
+    if not args.image:
+        parser.error('image is required for the pilot controls')
     if not (args.lean or args.antt or args.runtime):
         parser.error("select at least one control suite")
     image = args.image.read_bytes()
     if args.lean:
         lean(image, args.lean, args.source.resolve())
         check_wrong_width(args.lean)
+        check_boundary(args.lean)
         # Keep the image and all byte checks intact. Only the extracted
         # source witness changes, so the new expression equality must fail.
         terms = extracted(args.source.resolve())

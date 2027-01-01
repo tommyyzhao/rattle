@@ -13,27 +13,40 @@ const trace = (...xs) => { if (process.env.RATTLE_TRACE) console.error(...xs); }
 function layout(image) {
   if (image.readUInt32LE() !== 0x464c457f || image.readUInt32LE(16) !== 0xb70003)
     throw Error('expected a Rattle ARM64 Linux PIE');
-  const word = offset => Number(image.readBigUInt64LE(offset));
+  const word = offset => {
+    const n = Number(image.readBigUInt64LE(offset));
+    if (!Number.isSafeInteger(n)) throw Error('bad segment layout');
+    return n;
+  };
+  const segments = [];
+  const backed = (at, length) => segments.some(([lo, hi]) => lo <= at && at + length <= hi);
   let end = 0, fileEnd = 0;
   for (let i = 0, p = word(32); i < image.readUInt16LE(56); i++, p += 56) {
     if (image.readUInt32LE(p) !== 1) continue;
-    if (word(p+8) !== word(p+16) || word(p+8)+word(p+32) > image.length)
-      throw Error('bad segment layout');
-    fileEnd = Math.max(fileEnd,word(p+8)+word(p+32));
-    end = Math.max(end, word(p+16) + word(p+40));
+    const offset = word(p+8), bytes = word(p+32), extent = word(p+40);
+    if (offset !== word(p+16) || bytes > extent || offset+bytes > image.length ||
+        offset+extent > 2**32-BASE) throw Error('bad segment layout');
+    segments.push([offset, offset+bytes]);
+    fileEnd = Math.max(fileEnd,offset+bytes);
+    end = Math.max(end,offset+extent);
   }
   // See linux-arm64/entry.S. Set up the virtual stack and bypass only the
   // host-specific auxv check and native syscall adapter.
   const branch = word(24) + 19 * 4;
+  if (branch%4 || !backed(branch-4,8) || word(32)+56*image.readUInt16LE(56)>fileEnd)
+    throw Error('entry or headers outside loaded image');
   const jump = image.readUInt32LE(branch);
   if (image.readUInt32LE(branch-4) !== 0x1000005c || jump >>> 26 !== 5)
     throw Error('unexpected entry stub');
-  return {start: BASE + branch + (jump & 0x3ffffff)*4, end: BASE + end, fileEnd};
+  // Sign-extend imm26 before scaling, as in the guest branch decoder.
+  const target = branch + ((jump<<6)>>6)*4;
+  if (!backed(target,4)) throw Error('entry target outside loaded image');
+  return {start: BASE + target, end: BASE + end, fileEnd};
 }
 
 // Keep nonzero guest pages only. A fresh memory (including a fresh Rust
 // stack) is allocated on every invocation, even on a cache hit.
-function snapshot(mem) {
+export function snapshot(mem) {
   const pages = [];
   const zero = Buffer.alloc(PAGE);
   for (let p = 0x200000; p < mem.length; p += PAGE) {
@@ -41,6 +54,10 @@ function snapshot(mem) {
     if (!page.equals(zero)) pages.push([p, Buffer.from(page)]);
   }
   return pages;
+}
+
+export function restorePages(mem, pages) {
+  for (const [at, bytes] of pages) bytes.copy(mem, at);
 }
 
 export function execute(vm, image, argv, files = new Map(), input = Buffer.alloc(0), options = {}) {
@@ -88,7 +105,7 @@ export function execute(vm, image, argv, files = new Map(), input = Buffer.alloc
   if (saved) next = saved.next;
   grow(next);
   if (saved) {
-    for (const [at, bytes] of saved.pages) bytes.copy(mem, at);
+    restorePages(mem,saved.pages);
   } else {
     image?.copy(mem, BASE, 0, fileEnd); // symbol tables must not overwrite zero-filled BSS
     put(sp, argv.length);

@@ -85,6 +85,26 @@ def audit_branches(checker, path=HERE / 'Branches.lean'):
           'Branches.resume', 'Branches.immediate', 'Compare.refinement', 'Compare.branch')
 
 
+def boundary_model():
+    # Build one translation unit so the model imports the exact definitions
+    # already audited above without needing a writable Lean package cache.
+    parts = ['import Std']
+    for name in ('Package', 'Branches', 'Trace'):
+        parts.extend(line for line in (HERE / (name + '.lean')).read_text().splitlines()
+                     if line != 'import Std' and not line.startswith('#print axioms '))
+    parts.append((HERE / 'Boundary.lean').read_text())
+    return '\n'.join(parts)
+
+
+def audit_boundary(checker):
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / 'Boundary.lean'
+        path.write_text(boundary_model())
+        audit(checker, path, 'Boundary.literal', 'Boundary.entry', 'Boundary.output',
+              'Frame.arithmetic', 'Frame.sequence', 'Frame.writeback', 'Linked.block',
+              'Countdown.iterations', 'Countdown.observable', 'Checkpoint.restore', 'Checkpoint.edits', 'Streams.delivery')
+
+
 def lean(image, checker, source):
     terms = extracted(source)
     pairs = ', '.join(f'("{name}", "{terms[name]}")' for name in NAMES)
@@ -120,6 +140,7 @@ if __name__ == '__main__':
         audit(args.lean, HERE / 'Flags.lean', 'Flags.refinement')
         audit(args.lean, HERE / 'Conditions.lean', 'Conditions.predicate')
         audit_branches(args.lean)
+        audit_boundary(args.lean)
         lean(data, args.lean, args.source.resolve())
     if args.antt:
         antt(data, args.source.resolve(), args.antt.resolve())

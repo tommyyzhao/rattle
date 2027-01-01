@@ -1,5 +1,9 @@
 # Rattle programs under WebAssembly
 
+The [proof coverage and remaining assumptions](formal/README.md#compiler-loader-loop-and-host-composition)
+describe which compiler, interpreter, JIT and host operations have checked
+models. The general compiler still links with `--unproved`.
+
 For import-free two-word libraries, see the [direct Wasm compiler](direct/README.md).
 Its optional AnTT check covers canonical source declarations, all-input
 body semantics and module bytes in a restricted model. Include Model.antt

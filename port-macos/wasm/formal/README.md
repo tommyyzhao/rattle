@@ -217,6 +217,74 @@ fragment and require the byte equality to fail.
 The surrounding trace prologue, exit encoding and epilogue are outside
 the predicate proof.
 
+## Compiler, loader, loop and host composition
+
+The offline archive includes the 12-theorem audit and its six controls.
+From its root run `python3 formal/controls.py --boundary-only --lean lean`
+with Python 3.10+ and Lean 4.37.1. The other sections and Node source tests
+refer to the full repository checkout.
+
+In the repository, run the Lean and control commands above with the original leaves.wasm.
+The driver combines Package, Branches and Trace with
+[Boundary.lean](Boundary.lean) in a temporary translation unit. It
+requires 12 named theorem dependency reports, rejects unexpected axioms
+and treats warnings as errors. The negative run requires six separate
+false-proposition diagnostics at the added declarations. Crashes,
+timeouts and parse errors fail the controls.
+
+* `Checkpoint.restore` and `edits` show that saving only nonzero pages
+  and restoring into fresh zero-filled memory preserves the page list
+  for every edit, descriptor counter and allocation cursor. This assumes
+  the same suspended compiler state before observing sources. It leaves
+  the safety of choosing that checkpoint and compiler determinism open.
+* `Boundary.entry` uses the package initialization proof and the signed
+  imm26 proof. Given the accepted file bounds, it relates every byte of
+  the first instruction to the linked file. `literal` shows that signed
+  i32.const encoding recovers every unsigned 32-bit address and keeps
+  the following instruction bytes. The previous unsigned encoding
+  decoded 0x08000000 as a negative address.
+* `Frame.arithmetic`, `sequence` and `writeback` interpret the emitted
+  local.get, i64.const, add/sub and local.set fragments for non-flag-setting
+  64-bit ADD/SUB immediates. They include shifted immediates, zero register
+  semantics, wraparound and aliases. A bank maps aligned byte offsets to
+  words. Its fuel local and all offsets outside X0 through X30 are
+  preserved. This is the Rattle VM register convention, including X31.
+* `Linked.block` combines segment initialization, instruction fetch,
+  arithmetic lowering, register writeback, branch target and exact fuel
+  subtraction for a nonempty block of up to 511 such instructions with a
+  final B to the head. It establishes one complete turn. It assumes the
+  selected file region has those instruction classes and enough fuel.
+* `Countdown.iterations` and `observable` let each turn independently
+  select the arithmetic interpreter or trace model. The CBNZ predicate
+  uses Compare.step on the raw word. Starting with X1 zero and X3 positive,
+  the result is unique, consumes three instructions per turn and yields
+  the low byte of the initial count on stdout and exit. The model starts
+  at the loop head. The six setup instructions, STRB, call adapter and
+  exit sequence are exercised by V8 and abstracted by the input state
+  and finish function. The control-flow relation covers complete turns.
+* `Boundary.output` and `Streams.delivery` establish the shared output
+  limit and ordering on each stream for arbitrary interleavings of
+  bounds-checked writes. Failure models no successful return. Previously
+  published bytes from a pipe cannot be rolled back.
+
+From port-macos/wasm with the Rust interpreter in .build/vm.wasm run
+
+```sh
+node --test formal/test-boundary.mjs
+node formal/test-package.mjs
+node --test --test-concurrency=1 test-loops.mjs test-vm.mjs
+RATTLE_DIST=.build/dist node --test --test-concurrency=1 test-session.mjs test-runtime.mjs
+```
+
+The boundary suite runs a linked ABI fixture with backward entry, exact
+and insufficient fuel, output limits and a hot loop. It tests LDRSW on
+both sides of 128 MiB, compares complete emitted Wasm against a separate
+encoder for 4,096 register/shift/opcode combinations, compares V8 state
+against vm.rs, and mutates saved memory between restores. These are
+implementation checks. The Lean arithmetic proof reads each fragment
+separately and models register transfers, without decoding the complete
+Wasm module or proving the JS implementation.
+
 ## Trust boundary
 
 These are hand-written models of a Wasm subset. Their agreement with

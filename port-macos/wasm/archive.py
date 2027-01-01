@@ -10,6 +10,9 @@ dist, kit, archive = map(Path, sys.argv[1:])
 files = {}
 for name in ['rattle.mjs', 'rattle.d.mts', 'example.mts', *(f'data{i}.mjs' for i in range(5))]:
     files[name] = dist / name
+for name in ['README.md', 'check.py', 'controls.py', 'Boundary.lean', 'Package.lean', 'Trace.lean', 'Conditions.lean',
+             'Flags.lean', 'Branches.lean', 'Wasm.lean', 'Wasm.antt']:
+    files['formal/' + name] = root / 'formal' / name
 for name in ['direct.mjs', 'lab.mjs', 'corpus.mjs', 'test.mjs', 'README.md']:
     files['direct/' + name] = root / 'direct' / name
 if (dist / 'antt0.mjs').exists():

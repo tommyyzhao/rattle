@@ -13,6 +13,9 @@ function constant(value) {
   bytes.push(Number(n & 127n));
   return bytes;
 }
+// i32.const uses signed LEB, even for an address. Narrow to the signed
+// representative before encoding so a terminal 0x40 never changes bit 27.
+const address32 = at => [0x41,...constant(at|0).slice(1)];
 const section = (tag,data) => [tag,...uleb(data.length),...data];
 const sx = (n,len) => (n<<(32-len))>>(32-len);
 const lowBits = n => (1n<<BigInt(n))-1n;
@@ -50,7 +53,7 @@ export function compareBranch(word) {
   return test;
 }
 
-export function compileLoop(memory,path) {
+export function emitLoop(memory,path) {
   const mem = Buffer.from(memory.buffer);
   // Mode 5 records up to 512 guest instructions. Decline bad recordings
   // before reading any word. An unobserved side exit still goes through
@@ -70,7 +73,7 @@ export function compileLoop(memory,path) {
     charge(count);
     emit(0x0c,2,0x0b);
   }
-  const contextAt = off=>[0x41,...uleb(0x200000+off)];
+  const contextAt = off=>address32(0x200000+off);
   for (let k=1;k<=31;k++) emit(contextAt((k-1)*8),0x29,3,0,set(k));
   emit(contextAt(768),0x35,2,0,set(F),constant(head),set(Next));
   emit(0x02,0x40,0x03,0x40,get(0),constant(path.length),0x54,0x0d,1);
@@ -130,7 +133,7 @@ export function compileLoop(memory,path) {
     if (op===0x98) {
       const at=pc+sx(i>>>5,19)*4;
       if (at<0x400000 || at+4>mem.length) return;
-      assign(d,[0x41,...uleb(at),0x34,0,0]);
+      assign(d,[...address32(at),0x34,0,0]);
       continue;
     }
     if ([0xd2,0xf2,0x92].includes(op) && (i&0x800000)) {
@@ -205,6 +208,13 @@ export function compileLoop(memory,path) {
     ...section(3,[1,0]),...section(7,[1,1,102,0,0]),
     ...section(10,[1,...uleb(body.length),...body]),
   ]);
+  return {bytes,head,words};
+}
+
+export function compileLoop(memory,path) {
+  const emitted = emitLoop(memory,path);
+  if (!emitted) return;
+  const {bytes,head,words} = emitted;
   const run = new WebAssembly.Instance(new WebAssembly.Module(bytes),{e:{m:memory}}).exports.f;
   if (process.env.RATTLE_TRACE) console.error('compiled loop',head.toString(16),path.length);
   // Return to V8 between chunks so a long first run can pick up optimized

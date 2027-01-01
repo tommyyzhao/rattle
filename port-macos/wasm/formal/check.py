@@ -130,6 +130,7 @@ def boundary_model():
     parts.append((HERE / 'Recording.lean').read_text())
     parts.append((HERE / 'Cache.lean').read_text())
     parts.append((HERE / 'MemoryLoop.lean').read_text())
+    parts.append((HERE / 'ContextFrame.lean').read_text())
     return '\n'.join(parts)
 
 
@@ -212,7 +213,11 @@ def audit_boundary(checker):
               'TraceCache.retained', 'TraceCache.revalidate', 'TraceCache.reload', 'TraceCache.turn',
               'MemoryLoop.layout', 'MemoryLoop.join', 'MemoryLoop.effects', 'MemoryLoop.simulate',
               'MemoryLoop.cover', 'MemoryLoop.loan', 'MemoryLoop.cached', 'MemoryLoop.retry',
-              'MemoryLoop.charge', 'MemoryLoop.accounting', 'MemoryLoop.execution', 'MemoryLoop.verified')
+              'MemoryLoop.charge', 'MemoryLoop.accounting', 'MemoryLoop.execution', 'MemoryLoop.verified',
+              'ContextFrame.immediate', 'ContextFrame.address', 'ContextFrame.registers', 'ContextFrame.entered',
+              'ContextFrame.prologue', 'ContextFrame.epilogue', 'ContextFrame.framing', 'ContextFrame.locals',
+              'ContextFrame.untouched', 'ContextFrame.separate', 'ContextFrame.outside', 'ContextFrame.saved',
+              'ContextFrame.reload', 'ContextFrame.preserved', 'ContextFrame.privateBytes', 'ContextFrame.complete')
 
 
 def lean(image, checker, source):

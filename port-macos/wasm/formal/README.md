@@ -622,7 +622,7 @@ the predicate proof.
 
 ## Compiler, loader, loop and host composition
 
-The offline archive includes the 263-theorem audit and its 180 controls.
+The offline archive includes the 279-theorem audit and its 186 controls.
 From its root run `python3 formal/controls.py --boundary-only --lean lean`
 with Python 3.10+ and Lean 4.37.1. Run `node --test test-mixed-trace.mjs test-register-loop.mjs test-trace-reader.mjs test-branches.mjs test-dispatch.mjs test-object.mjs test-scheduler.mjs test-layout.mjs test-registers.mjs test-memory.mjs formal/test-boundary.mjs`
 from the same directory. Packaging checks the VM bytes and inlined object reader, host, device, scheduler
@@ -638,8 +638,8 @@ The driver combines Package, Branches, Trace and Flags with
 [Memory.lean](Memory.lean) plus [VectorIO.lean](VectorIO.lean) and
 [Multiply.lean](Multiply.lean) with [VersionBlock.lean](VersionBlock.lean)
 in a temporary translation unit. It
-requires 263 named theorem dependency reports, rejects unexpected axioms
-and treats warnings as errors. The negative run requires 180 separate
+requires 279 named theorem dependency reports, rejects unexpected axioms
+and treats warnings as errors. The negative run requires 186 separate
 false-proposition diagnostics at the added declarations. Crashes,
 timeouts and parse errors fail the controls.
 
@@ -944,6 +944,35 @@ node formal/address.mjs > address.log
 python3 formal/address.py address.log --lean lean
 node --test test-memory.mjs
 ```
+
+### Register entry and spill
+
+[ContextFrame.lean](ContextFrame.lean) connects the repeated memory
+loop model below to little-endian byte memory. `complete` splits the
+canonical module at the guard and lap, proves entry reads X0–X30,
+and proves the spill writes the result registers, the full 32-bit
+flags field and the low 64 bits of the next PC. The remaining fuel
+is returned in local 0. Body stores preserve all bytes below 4 MiB.
+The spill leaves X31, vector slots, padding and the saved fuel slot
+untouched and preserves the body's guest memory.
+
+This uses empty-stack instruction groups with the private context
+mapped, and an explicit convention for passing the body's result
+to the suffix. The proof does not derive that convention from a
+general Wasm small-step semantics or cover concurrent host writes.
+
+```sh
+node formal/context-frame.mjs > frame.log
+python3 formal/context-frame.py frame.log --lean lean
+```
+
+The fixture stores all 31 registers and replaces them from memory.
+It compares raw V8 and the cache wrapper with independent byte edits
+for short fuel, two complete grants, a retry after 15 stores and a
+high address that would alias after truncation. Both changed operands
+pass Wasm validation, produce wrong register results and fail the trace
+reader. Lean checks the observed entry and exit blocks and rejects the
+two changes. The 62 body operations in this fixture are tested in V8.
 
 ### Repeated memory loops
 

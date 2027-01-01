@@ -391,6 +391,28 @@ done
 python3 bench-edits.py "$KIT" --layout both --sizes 1 100 500 --rounds 7 --direct-check --gate
 ```
 
+### Stored layouts in fresh checks
+
+The native helper now supplies `core.rtc` and `std.rtc` alongside the
+matching interfaces. This lets the driver reuse dependency layouts.
+Both files participate in the cache key. The helper still requests MIR
+but discards the bytes via `/dev/null` and creates a temporary record
+only for silent successes. Run `python3 test-check-layouts.py "$KIT"`
+with the benchmark scripts in this directory to compare actual MIR
+files, diagnostics and exit codes with and without layouts. Axon
+(`rt91-compare`) passed 35 comparisons. `rt91-cache` passed replacement,
+damage and repair controls for both layouts.
+
+The [Moto layout sweep](bench-layouts-moto.jsonl) (`rt91-layouts`)
+used the same versions and seven-round procedure as the preceding
+sweep. The first eight rows are the previous direct driver on the
+one-function sibling module. The next 94 are the updated driver and
+ordinary run mode. 93 passed. The remaining miss was that module's
+edit at 23.57 ms versus Blood at 19.68 ms. Rattle's rejection median
+fell from 20.33 to 16.53 ms, and repair from 25.43 to 23.48 ms.
+Blood's repair median varied from 20.26 to 54.36 ms across the two
+passes, so the passing repair ratio needs replication.
+
 ## Standalone compiler
 
 A guarded `rattle-compiler.elf` runs directly on Linux. The standalone kit

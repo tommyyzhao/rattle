@@ -142,11 +142,12 @@ int main(int argc, char **argv) {
     char *cache = argv[1], *kit = argv[2], *name = argv[3];
     char *front = join(kit, "front"), *image = join(kit, "rattle-compiler.elf");
     char *core = join(kit, "core.rti"), *std = join(kit, "std.rti");
+    char *core_layout = join(kit, "core.rtc"), *std_layout = join(kit, "std.rtc");
     char *record = join(cache, "check"), *key = NULL;
     size_t len = 0;
     FILE *stream = open_memstream(&key, &len);
     if (!stream) fail("open_memstream");
-    fprintf(stream, "native-check-v1:%zu:%s\n", strlen(name), name);
+    fprintf(stream, "native-check-v2:%zu:%s\n", strlen(name), name);
     stamp(stream, argv[0], 0);
     stamp(stream, argv[4], 0);
     stamp(stream, front, 0);
@@ -154,13 +155,12 @@ int main(int argc, char **argv) {
     else if (errno != ENOENT) fail(image);
     stamp(stream, core, 0);
     stamp(stream, std, 0);
+    stamp(stream, core_layout, 0);
+    stamp(stream, std_layout, 0);
     for (int i = 5; i < argc; ++i) stamp(stream, argv[i], 1);
     if (ferror(stream) || fclose(stream)) fail("cache key");
     if (matches(record, key, len)) return 0;
 
-    char *dir = join(cache, "check.XXXXXX");
-    if (!mkdtemp(dir)) fail(dir);
-    char *mir = join(dir, "out.mir"), *tmp = join(dir, "key");
     FILE *log = tmpfile();
     if (!log) fail("tmpfile");
     pid_t child = fork();
@@ -169,7 +169,9 @@ int main(int argc, char **argv) {
         if (dup2(fileno(log), 1) < 0 || dup2(fileno(log), 2) < 0) _exit(2);
         execl(front, front, "mir", "--target", "aarch64-linux", "--library-crates",
               "core,os,access,heap,global,alloc,std", "--crate-name", name,
-              "--interface", core, "--interface", std, "--output", mir, argv[5], (char *)NULL);
+              "--interface", core, "--interface", std,
+              "--codegen-interface", core_layout, "--codegen-interface", std_layout,
+              "--output", "/dev/null", argv[5], (char *)NULL);
         perror(front);
         _exit(2);
     }
@@ -186,11 +188,16 @@ int main(int argc, char **argv) {
     }
     if (ferror(log)) fail("diagnostics");
     if (!code && silent) {
-        FILE *out = fopen(tmp, "wb");
-        if (!out || fwrite(key, 1, len, out) != len || fclose(out) || rename(tmp, record))
+        char *tmp = join(cache, "check.XXXXXX");
+        int fd = mkstemp(tmp);
+        if (fd < 0) fail(tmp);
+        FILE *out = fdopen(fd, "wb");
+        if (!out || fwrite(key, 1, len, out) != len || fclose(out) || rename(tmp, record)) {
+            int saved = errno;
+            unlink(tmp);
+            errno = saved;
             fail(record);
+        }
     }
-    unlink(mir);
-    rmdir(dir);
     return code;
 }

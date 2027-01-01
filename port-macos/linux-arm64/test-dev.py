@@ -82,6 +82,25 @@ def test(kit, root, direct=False):
         raise ValueError("compiler image replacement reused a successful check")
     if invoke("run") != b"54321\n" or os.path.samestat(old_app, app.stat()):
         raise ValueError("compiler image replacement reused a stale executable")
+    if (kit / "dev-check").exists():
+        for name in ("core.rtc", "std.rtc"):
+            layout = kit / name
+            before = record.stat()
+            shutil.copyfile(layout, replacement)
+            replacement.replace(layout)
+            invoke()
+            if os.path.samestat(before, record.stat()):
+                raise ValueError(f"{name} replacement reused a prior check")
+            valid = layout.read_bytes()
+            layout.write_bytes(b"broken")
+            failed = subprocess.run([kit / ("dev-check" if direct else "dev.sh"), "check", "main.rt"],
+                                    cwd=root, env=dict(os.environ, RATTLE_DEV_CACHE=str(cache)),
+                                    capture_output=True, timeout=60)
+            if failed.returncode != 1 or name.encode() not in failed.stderr:
+                raise ValueError((name, failed.returncode, failed.stderr[-500:]))
+            layout.write_bytes(valid)
+            invoke()
+        print("layout replacement, corruption and recovery passed")
     library = kit / "core.rti"
     previous = app.stat()
     library.unlink()

@@ -54,6 +54,18 @@ end Observation
 """
 
 
+def near_example(line):
+    _, pc, target, symbol, reference, before, after = line.split()
+    pc, target, symbol, reference = map(int, (pc, target, symbol, reference))
+    src, dst = ([int(x) for x in words.split(',')] for words in (before, after))
+    if (len(src) != 6 or len(dst) != 6 or any(not 0 <= x < 2**32 for x in src+dst)
+            or not 0 <= symbol < 2**64 or not 0 <= reference < 2**64
+            or pc != 512240 or target != 192672):
+        raise ValueError('unexpected call witness')
+    return (f'example : Relocation.accepts {pc} {target} {symbol} {reference} '
+            f'{src} {dst} = true := by decide +kernel\n')
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('report', type=Path)
@@ -64,8 +76,10 @@ if __name__ == '__main__':
     lines = args.report.read_text().splitlines()
     line, = (s for s in lines if s.startswith('elf64 '))
     memory, = (s for s in lines if s.startswith('memory '))
+    near, = (s for s in lines if s.startswith('near '))
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / 'Linked.lean'
-        path.write_text(boundary_model()+'\n'+examples(line, [int(x) for x in memory.split()[1:]]))
+        path.write_text(boundary_model()+'\n'+examples(line, [int(x) for x in memory.split()[1:]])
+                        +near_example(near))
         subprocess.run([args.lean, '-j1', '-DwarningAsError=true', path], check=True, timeout=90)
-    print('checked linked ELF64 directory and signed startup displacement')
+    print('checked linked ELF64 directory, signed startup displacement and product call')

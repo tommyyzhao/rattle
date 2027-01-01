@@ -71,6 +71,14 @@ def check_boundary(checker):
         'read-only as executable': '(Elf.row [1,0,0,0,4] 0).map Segments.Load.executable = some true',
         'new page inherits bytes': 'Elf.grown (fun _ => 7) [⟨0,0,1,134217728,false⟩] 134217728 = some 7',
         'beyond grown memory': 'Elf.grown (fun _ => 0) [] 134217728 = some 0',
+        'wrong callee ID': ('Relocation.accepts 512240 192672 3 4 Relocation.original '
+                            '(Relocation.relaxed 512240 192672) = true'),
+        'wrong call displacement': ('Relocation.accepts 512240 192672 3 3 Relocation.original '
+                                    '(Relocation.relaxed 512240 192676) = true'),
+        'out of range direct call': ('Relocation.accepts 0 134217736 3 3 Relocation.original '
+                                     '(Relocation.relaxed 0 134217736) = true'),
+        'unaligned call': ('Relocation.accepts 0 10 3 3 Relocation.original '
+                           '(Relocation.relaxed 0 10) = true'),
         'unmapped return': 'Calls.executable 0x1fffff',
     }
     with tempfile.TemporaryDirectory() as tmp:

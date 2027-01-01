@@ -108,6 +108,7 @@ def boundary_model():
     parts.append((HERE / 'Stack.lean').read_text())
     parts.append((HERE / 'Segments.lean').read_text())
     parts.append((HERE / 'Elf.lean').read_text())
+    parts.append((HERE / 'Relocation.lean').read_text())
     return '\n'.join(parts)
 
 
@@ -142,7 +143,9 @@ def audit_boundary(checker):
               'Segments.productStep',
               'Elf.field', 'Elf.entry', 'Elf.prefixRows', 'Elf.directoryRead',
               'Elf.rescan', 'Elf.parts', 'Elf.readback', 'Elf.range',
-              'Elf.readyPrefix', 'Elf.word', 'Elf.startup', 'Elf.above', 'Elf.room', 'Elf.growth')
+              'Elf.readyPrefix', 'Elf.word', 'Elf.startup', 'Elf.above', 'Elf.room', 'Elf.growth',
+              'Relocation.encode', 'Relocation.literal', 'Relocation.directCall',
+              'Relocation.checked')
 
 
 def lean(image, checker, source):

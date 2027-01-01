@@ -2,6 +2,7 @@
 // Inspect the staged ELF with the independent native reader. Invoke actual
 // baseline symbols through the guest ABI, without the command-line parser.
 import assert from 'node:assert/strict';
+import {checkObjects} from './objects.mjs';
 import {compileLoop,emitLoop} from '../loops.mjs';
 import {createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
@@ -15,15 +16,17 @@ const native=fileURLToPath(existsSync(local)?local:new URL('../../linux-arm64/',
 const source=readFileSync(resolve(native,'wordmath.rt'));
 assert.equal(createHash('sha256').update(source).digest('hex'),
   '455c07608e99029e65702e8ff3065b74f1822c3d1684add725305a9a64034291');
-const {elf,wasm}=buildStages('wordmath.rt',{'wordmath.rt':source});
+const {elf,wasm,object}=buildStages('wordmath.rt',{'wordmath.rt':source});
 const symbols=JSON.parse(execFileSync('python3',['-c',`
 from native_elf import symbols
 import json,sys
 wanted={b'wordmath::'+x:x.decode() for x in (b'difference',b'product',b'larger')}
+wanted[b'core::num::unsigned::arithmetic::impl-u64::wrapping_mul']='helper'
 result=symbols(sys.stdin.buffer.read(),wanted,max_bytes=8192)
 print(json.dumps({wanted[k]:v for k,v in result.items()}))
 `],{input:elf,cwd:native,encoding:'utf8'}));
 
+checkObjects(process.env.RATTLE_DIST??'.build/dist',object,symbols);
 const base=0x400000, ctx=0x200000, stack=0x4000000, stop=0x5000000;
 const {memory,run}=new WebAssembly.Instance(new WebAssembly.Module(wasm),{
   env:{fault:assert.fail,syscall:assert.fail}

@@ -326,7 +326,7 @@ the predicate proof.
 
 ## Compiler, loader, loop and host composition
 
-The offline archive includes the 100-theorem audit and its 52 controls.
+The offline archive includes the 104-theorem audit and its 56 controls.
 From its root run `python3 formal/controls.py --boundary-only --lean lean`
 with Python 3.10+ and Lean 4.37.1. Run `node --test test-scheduler.mjs test-layout.mjs test-registers.mjs test-memory.mjs formal/test-boundary.mjs`
 from the same directory. Packaging checks the VM bytes and inlined host, device, scheduler
@@ -338,12 +338,12 @@ In the repository, run the Lean and control commands above with the original lea
 The driver combines Package, Branches, Trace and Flags with
 [Boundary.lean](Boundary.lean), [Scheduler.lean](Scheduler.lean),
 [Dispatch.lean](Dispatch.lean), [Session.lean](Session.lean),
-[Replay.lean](Replay.lean), [Selection.lean](Selection.lean), [Calls.lean](Calls.lean), [Registers.lean](Registers.lean), [Stack.lean](Stack.lean), [Segments.lean](Segments.lean), [Elf.lean](Elf.lean) and
+[Replay.lean](Replay.lean), [Selection.lean](Selection.lean), [Calls.lean](Calls.lean), [Registers.lean](Registers.lean), [Stack.lean](Stack.lean), [Segments.lean](Segments.lean), [Elf.lean](Elf.lean), [Relocation.lean](Relocation.lean) and
 [Memory.lean](Memory.lean) plus [VectorIO.lean](VectorIO.lean) and
 [Multiply.lean](Multiply.lean) with [VersionBlock.lean](VersionBlock.lean)
 in a temporary translation unit. It
-requires 100 named theorem dependency reports, rejects unexpected axioms
-and treats warnings as errors. The negative run requires 52 separate
+requires 104 named theorem dependency reports, rejects unexpected axioms
+and treats warnings as errors. The negative run requires 56 separate
 false-proposition diagnostics at the added declarations. Crashes,
 timeouts and parse errors fail the controls.
 
@@ -694,3 +694,31 @@ the complete zero-fill ranges. The checker compares the observed byte
 length to the model's page rounding, stack allowance and argv space.
 This assumes successful memory growth. Saved checkpoint restoration and
 subsequent writes to the stack, argv and guest memory are separate.
+
+## Near calls
+
+The wordmath caller invokes a library function. Eight definitions in
+this kit's core object share the multiply and return sequence, including
+signed and unsigned variants. [objects.mjs](objects.mjs) locates a
+unique matching function record for each of the two exact names, checks
+the code lengths and Near relocation lists and compares the caller's
+target ID to the declared ID of the unsigned u64 wrapping helper.
+It compares both complete symbol bodies to the recorded code after
+applying the two stack-probe patches and the call patch. Run the ELF
+readback commands above to check the call witness as well.
+
+[Relocation.lean](Relocation.lean) checks the six words before and after
+direct-call relaxation, including the return push and the retained signed
+literal. For any accepted aligned in-range target, `checked` proves
+agreement between the target ID fields, the destination computed from
+the PC-relative literal and the branch destination accepted by the JIT.
+The PC supplied to the checker is the ADR address. The direct B sits
+eight bytes later and the return address is 24 bytes after the ADR.
+
+The object reader recognizes the specific short-name declaration layout
+by scanning for candidate names in trusted compiler artifacts. It does
+not parse the entire object directory or establish general symbol
+resolution. The stack-probe destinations must agree, but their linkage
+is a separate obligation. The theorem concerns the target and encoding.
+It does not prove scratch-register liveness or return-stack safety for
+arbitrary calls.

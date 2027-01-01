@@ -18,7 +18,7 @@ def pack(checker, archive, source=False):
     files.extend(MODEL / p for p in ("antt-project.json", "src"))
     files.extend(FLAGS / p for p in ("antt-project.json", "src", "README.md", "test-flags.py",
                                      "test-linked.py", "optimizer-flags.txt"))
-    files.extend(PORT / p for p in ("NATIVE.md", "verified.py", "verified_call.py", "nested.rt", "scaled.rt", "test-call.py", "test-native-call.py", "equivalent.py", "test-verified.py", "affine.rt", "offset.rt", "xor.rt",
+    files.extend(PORT / p for p in ("NATIVE.md", "verified.py", "verified_call.py", "nested.rt", "scaled.rt", "test-call.py", "test-native-call.py", "test-delivered.py", "equivalent.py", "test-verified.py", "affine.rt", "offset.rt", "xor.rt",
                                     "replay.py", "test-replay.py", "validate-leaves.py", "verify-shims.py", "verify-overflow.py", "standalone.py", "compile-leaves.sh", "test-leaves.py",
                                     "exit-image.py", "write_image.py", "test-exit-image.py", "native_elf.py", "test-overflow.py",
                                     "verify-dbm-witness.py", "verify-dbm-paths.py", "dbm_callers.py", "dbm_handoff.py", "test-dbm-receipt.py", "dbm_witness.rt", "test-dbm-witness.py",

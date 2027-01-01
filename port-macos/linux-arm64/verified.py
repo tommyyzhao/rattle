@@ -78,9 +78,37 @@ def read_bundle(source, directory, *, exact=False):
     return expected
 
 
+def checked_leaf(files, name, term, compact_location):
+    """Keep saved certificates stable. Check extra claims on each build and replay."""
+    program = files["program"]
+    module = LEAVES["LOAD_IMPORTS"] + files["Leaf.antt"].decode()
+    count = 2
+    if "linked.elf" in files:
+        linked = files["linked.elf"]
+        key = f"{CRATE}::{name}".encode()
+        pc, code = LEAVES["symbols"](linked, {key: None})[key]
+        module += LEAVES["loaded_proof"](0, term, pc, code, linked)
+        count += 1
+        # Both complete program templates place the leaf immediately
+        # before BRK, the write adapter, completion and short-read exit.
+        import write_image
+        tail = 1 + len(write_image.WRITE) + len(write_image.DONE) + len(IMAGES["FAIL"])
+        pc = IMAGES["BASE"] + len(program) - 4 * (tail + len(code))
+    else:
+        pc, code = compact_location(program)
+    module += LEAVES["loaded_proof"](0, term, pc, code, program,
+                                    base=IMAGES["BASE"], label="delivered")
+    return module, count + 1
+
+
+def leaf_module(files):
+    (name, term), = LEAVES["functions"](prepare(files["function.rt"]).decode()).items()
+    return checked_leaf(files, name, term, IMAGES["standalone_leaf"])
+
+
 def machine_modules(files, *, exact=False, prefix=""):
     program = prefix + "Program"
-    modules = {prefix + "Leaf": (files["Leaf.antt"].decode(), 2),
+    modules = {prefix + "Leaf": leaf_module(files),
                program: (files["Program.antt"].decode(), 1)}
     if not exact:
         return modules

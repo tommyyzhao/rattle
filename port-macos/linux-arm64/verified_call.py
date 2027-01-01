@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 from typing import NamedTuple
 
-from verified import CRATE, FILES, HERE, IMAGES, LEAVES, compact_image, prepare, publish
+from verified import CRATE, FILES, HERE, IMAGES, LEAVES, checked_leaf, compact_image, prepare, publish
 from native_elf import overflow_address
 from write_image import WRITE, DONE, words
 
@@ -250,8 +250,13 @@ nested s payload =
 """
 
 
+def leaf_module(files):
+    helper, _, term, *_ = parse(files["function.rt"])
+    return checked_leaf(files, helper, term, lambda program: compact_parts(program)[0])
+
+
 def machine_modules(files, prefix=""):
-    return {prefix + "Leaf": (files["Leaf.antt"].decode(), 2),
+    return {prefix + "Leaf": leaf_module(files),
             prefix + "Program": (files["Program.antt"].decode(), 1)}
 
 

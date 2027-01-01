@@ -1,0 +1,11 @@
+note: this build checks no proof, so no theorem covers it
+note: this build checks no proof, so no theorem covers it
+note: this build checks no proof, so no theorem covers it
+note: this build checks no proof, so no theorem covers it
+checked four program layouts and their leaf proofs
+SingleFull rejected changed linked.elf at loaded_0
+SingleFull rejected changed program at delivered_0
+SingleCompact rejected changed program at delivered_0
+CallFull rejected changed linked.elf at loaded_0
+CallFull rejected changed program at delivered_0
+CallCompact rejected changed program at delivered_0

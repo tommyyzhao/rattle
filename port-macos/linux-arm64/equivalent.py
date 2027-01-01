@@ -5,7 +5,7 @@ import argparse
 from hashlib import sha256
 from pathlib import Path
 
-from verified import HERE, IMAGES, LEAVES, prepare, read_bundle, read_compact
+from verified import HERE, IMAGES, LEAVES, leaf_module, prepare, read_bundle, read_compact
 import write_image
 
 
@@ -42,7 +42,7 @@ def compare(checker, left, right, *, left_call=False, right_call=False,
         local = f"checked_{prefix}"
         imports += f"from IntegerFlags.{prefix}Program use {local}\n"
         program = files["Program.antt"].decode().replace(theorem, local)
-        modules[prefix + "Leaf"] = (files["Leaf.antt"].decode(), 2)
+        modules[prefix + "Leaf"] = verified_call.leaf_module(files) if nested else leaf_module(files)
         modules[prefix + "Program"] = (program, 1)
         writes.append(f"({intro}\n    output frame out 0x{pc:X} result)")
         buffers.append(f"({intro}\n    window u.bytes)")

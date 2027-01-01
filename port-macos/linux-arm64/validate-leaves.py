@@ -105,6 +105,42 @@ from std.Path use refl, ◌≡◌
 """
 
 
+LOAD_IMPORTS = """from Prim.Native.Nat use ◌-◌
+from native.Bool use leb, ltb
+from native.List use get_or
+from std.Bool use cond, ◌&&◌
+from std.Option use some, none
+"""
+
+
+def loaded_proof(index, expr, pc, code, elf, *, base=0, label="loaded"):
+    """Discharge placed_N from the raw bytes at a mapped address."""
+    offset = pc - base
+    if offset < 0 or not code or offset + 4 * len(code) > len(elf):
+        raise ValueError("incomplete linked function")
+    raw = elf[offset:offset + 4 * len(code)]
+    sequence = ", ".join(f"0x{x:08X}" for x in code)
+    installed = f"""    let s = record initial {{
+        registers = record initial.registers {{ pc = {pc} }};
+        bytes = λ p. let k = p - {pc} in
+            cond (leb {pc} p && ltb k {len(raw)})
+                (get_or [ {", ".join(map(str, raw))} ] k 0) (initial.bytes p);
+    }} in"""
+    return f"""
+pub {label}_{index} : (initial : Machine) →
+{installed}
+    let result = replay [ {sequence} ] s in
+    (outcome s result {expr}) × elim result [
+        none ↦ (some s ≡ none)
+        | some t ↦ (t.registers.x 27 ≡ initial.registers.x 27)
+    ]
+unfolding load replay decode decode_more decode_richer
+{label}_{index} initial =
+{installed}
+    (placed_{index} s {" ".join(["refl"] * len(code))}, refl)
+"""
+
+
 def generate(crate, source, elf, *, loaded=False):
     wanted = {f"{crate}::{name}".encode(): expr for name, expr in functions(source.decode()).items()}
     return generate_at(source, elf, wanted, symbols(elf, wanted), loaded=loaded)
@@ -113,12 +149,7 @@ def generate(crate, source, elf, *, loaded=False):
 def generate_at(source, elf, wanted, targets, *, loaded=False):
     module = with_literals(HEADER, wanted.values()) + f"\n-- Source SHA256 {sha256(source).hexdigest()}\n-- ELF SHA256 {sha256(elf).hexdigest()}\n"
     if loaded:
-        module += """from Prim.Native.Nat use ◌-◌
-from native.Bool use leb, ltb
-from native.List use get_or
-from std.Bool use cond, ◌&&◌
-from std.Option use some, none
-"""
+        module += LOAD_IMPORTS
     for index, (name, expr) in enumerate(wanted.items()):
         pc, code = targets[name]
         sequence = ", ".join(f"0x{x:08X}" for x in code)
@@ -152,28 +183,7 @@ placed_{index} s {' '.join(names)} =
       refl, omega, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl)
 """
         if loaded:
-            raw = elf[pc:pc + 4 * len(code)]
-            if len(raw) != 4 * len(code):
-                raise ValueError("incomplete linked function")
-            installed = f"""    let s = record initial {{
-        registers = record initial.registers {{ pc = {pc} }};
-        bytes = λ p. let k = p - {pc} in
-            cond (leb {pc} p && ltb k {len(raw)})
-                (get_or [ {", ".join(map(str, raw))} ] k 0) (initial.bytes p);
-    }} in"""
-            module += f"""
-pub loaded_{index} : (initial : Machine) →
-{installed}
-    let result = replay [ {sequence} ] s in
-    (outcome s result {expr}) × elim result [
-        none ↦ (some s ≡ none)
-        | some t ↦ (t.registers.x 27 ≡ initial.registers.x 27)
-    ]
-unfolding load replay decode decode_more decode_richer
-loaded_{index} initial =
-{installed}
-    (placed_{index} s {" ".join(["refl"] * len(code))}, refl)
-"""
+            module += loaded_proof(index, expr, pc, code, elf)
     return module, len(targets)
 
 

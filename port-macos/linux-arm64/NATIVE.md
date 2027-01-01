@@ -291,7 +291,18 @@ machine at the symbol address, sets the PC and discharges those premises
 by little-endian reduction. It also proves that X27, which may point at
 the host dispatch table, is preserved on return. The ELF reader still
 selects the symbol and byte interval. Each overlay covers one function.
-The separate compact certificate format keeps its existing obligations.
+The verified build, replay, batch and equivalence paths also check
+`delivered_0` at the leaf address in the final executable. For a nested
+call this covers the inner helper. The wrapper and its call are checked
+in the program theorem. X27 preservation here applies only to the leaf.
+Full bundles additionally check `loaded_0` against the compiler's
+reference PIE. Compact bundles have only the delivered image.
+
+Run `python3 test-delivered.py "$KIT"` with the Linux validation kit.
+[The Moto controls](delivered-moto.log) check all four layouts. With
+the original instruction premises fixed, a one-byte change in either
+reference image fails at `loaded_0`. Changing the delivered leaf in any
+of the four layouts fails at `delivered_0`.
 
 On Pixel, [the wordmath controls](loaded-wordmath-pixel.log)
 (`rt97-controls`) rejected a byte mismatch with the decoded words
@@ -934,8 +945,11 @@ the postcondition uniquely determines the result.
 The build creates a private driver so the compiler retains the function
 with dynamic inputs. It uses `--strict` for the application. The compiler
 reports that its intermediate link has no proof. The independent check
-then regenerates and checks two leaf declarations and one complete ELF
-theorem before publishing the directory. Only `program` is executable.
+then checks four leaf declarations and one complete ELF theorem before
+publishing the directory. Compact builds check three leaf declarations.
+The two original declarations remain in `Leaf.antt`. The checker driver
+regenerates that file and adds the byte proofs in memory on each check,
+so existing bundles keep their format. Only `program` is executable.
 `linked.elf` records the compiler output for checking the symbol against
 the original instructions. The driver is outside the theorem and absent
 from `program`. Keep the full directory for replay. Pass the original

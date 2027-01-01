@@ -80,6 +80,25 @@ export function checkObjects(dist,object,symbols,bodies) {
   forged[row.bytes.byteOffset-bodies.byteOffset]^=1;
   forged.writeBigUInt64LE(objectChecksum(forged.subarray(first,-32)),forged.length-32);
   assert.throws(()=>bindFunctions(forged,object,wanted),/body identity/);
+  // Insert a second definition at the first row boundary. Give it a new
+  // name or ID independently to test both uniqueness conditions.
+  const insert=extra=>{
+    assert.equal(bodies[first],8);
+    const more=Buffer.concat([bodies.subarray(0,first),Buffer.of(9),extra,bodies.subarray(first+1)]);
+    more.writeBigUInt64LE(objectChecksum(more.subarray(first,-32)),more.length-32);
+    return more;
+  };
+  for(const at of [0,9]) {
+    const duplicate=Buffer.from(row.bytes);
+    duplicate[at]^=1;
+    assert.throws(()=>bindFunctions(insert(duplicate),object,[name]),/body identity/);
+  }
+  // A complete definition inside an unrelated signature is not a row.
+  const size=Buffer.alloc(4);
+  size.writeUInt32LE(row.bytes.length);
+  const decoy=Buffer.concat([Buffer.alloc(8),Buffer.of(1,65,1),size,row.bytes,Buffer.of(0)]);
+  assert.deepEqual(bindFunctions(insert(decoy),object,[name]).get(name).row.bytes,row.bytes);
+  console.log('bodies',bodies.toString('base64'));
   console.log('definition',row.bytes.toString('hex'));
   const result=check(caller,helper,symbols);
   const [probe,call]=caller.relocations;

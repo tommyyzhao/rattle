@@ -31,13 +31,14 @@ if f"const runtime = Buffer.from('{encoded}','base64');" not in cli.splitlines()
 files['.build/vm.wasm'] = vm
 for name in RUNTIME_FILES:
     source = root / name
-    body = '\n'.join(line.removeprefix('export ') for line in source.read_text().splitlines()
+    body = '\n'.join(line if line.startswith('export class CompileError') else line.removeprefix('export ') for line in source.read_text().splitlines()
                      if not line.startswith('import ')) + '\n'
     if cli.count(body) != 1:
         sys.exit('rebuild CLI before archiving: source mismatch in ' + name)
     files[name] = source
 files['test-scheduler.mjs'] = root / 'test-scheduler.mjs'
 files['test-layout.mjs'] = root / 'test-layout.mjs'
+files['test-stages.mjs'] = root / 'test-stages.mjs'
 files['test-object.mjs'] = root / 'test-object.mjs'
 files['test-dispatch.mjs'] = root / 'test-dispatch.mjs'
 files['test-trace-reader.mjs'] = root / 'test-trace-reader.mjs'
@@ -48,7 +49,7 @@ files['test-registers.mjs'] = root / 'test-registers.mjs'
 files['test-memory.mjs'] = root / 'test-memory.mjs'
 for name in ['README.md', 'check.py', 'controls.py', 'Boundary.lean', 'Scheduler.lean',
              'Dispatch.lean', 'Session.lean', 'Replay.lean', 'Selection.lean', 'Calls.lean', 'Registers.lean', 'Stack.lean', 'Segments.lean', 'Elf.lean', 'Relocation.lean', 'ObjectFile.lean', 'TraceExit.lean', 'ContextExit.lean', 'BranchBytes.lean', 'TraceModule.lean', 'RegisterLoop.lean', 'MixedTrace.lean', 'LinkedTrace.lean', 'LoadedCalls.lean', 'FlagWrite.lean', 'Package.lean', 'Trace.lean', 'Conditions.lean',
-             'VersionBlock.lean', 'Multiply.lean', 'VectorIO.lean', 'Memory.lean', 'MemoryGuard.lean', 'Address.lean', 'Transfer.lean', 'Arguments.lean', 'Restart.lean', 'Prefix.lean', 'Recording.lean', 'Cache.lean', 'MemoryLoop.lean', 'ContextFrame.lean', 'LoopReturn.lean', 'LoopChunks.lean', 'BodySymbol.lean', 'Flags.lean', 'Branches.lean', 'Wasm.lean', 'Wasm.antt']:
+             'VersionBlock.lean', 'Multiply.lean', 'VectorIO.lean', 'Memory.lean', 'MemoryGuard.lean', 'Address.lean', 'Transfer.lean', 'Arguments.lean', 'Restart.lean', 'Prefix.lean', 'Recording.lean', 'Cache.lean', 'MemoryLoop.lean', 'ContextFrame.lean', 'LoopReturn.lean', 'LoopChunks.lean', 'BodySymbol.lean', 'BodyFile.lean', 'Flags.lean', 'Branches.lean', 'Wasm.lean', 'Wasm.antt']:
     files['formal/' + name] = root / 'formal' / name
 files['formal/test-boundary.mjs'] = root / 'formal' / 'test-boundary.mjs'
 files['formal/peer.mjs'] = root / 'formal' / 'peer.mjs'

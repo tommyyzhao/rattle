@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Compare the linked ELF observations in test-symbols.mjs with the Lean reader."""
 import argparse
+import base64
 from hashlib import sha256
 import re
 import runpy
@@ -160,6 +161,47 @@ def mir_examples(definition, line, records, elf):
                f'{str(index is None).lower()} := by decide +kernel\n')
 
 
+def file_examples(full, definition, line, records):
+    _, payload = full.split()
+    data = base64.b64decode(payload, validate=True)
+    if len(data) > 8192:
+        raise ValueError('oversized body file')
+    header = data.split(b'\n', 1)[0].split(b' ')
+    if len(header) != 3 or not header[1] or len(header[1]) > 128:
+        raise ValueError('invalid compiler identifier')
+    _, caller, helper = records.split()
+    _, pc, target, _, reference, before, after = line.split()
+    args = (f'{list(bytes.fromhex(helper))} {int(pc)+0x400000} {int(target)+0x400000} '
+            f'{int(reference)} {list(map(int, before.split(",")))} {list(map(int, after.split(",")))}')
+    chunks = ',\n'.join(str(list(data[i:i+64])) for i in range(0, len(data), 64))
+    yield f"""
+namespace BodyObservation
+set_option maxRecDepth 24576
+set_option maxHeartbeats 3000000
+def file : List Nat := [{chunks}].flatten
+def compiler : List Nat := {list(header[1])}
+def caller : List Nat := {list(bytes.fromhex(caller))}
+def expected : List Nat := {list(bytes.fromhex(definition.split()[1]))}
+def selectRow (xs : List Nat) := (BodyFile.resolve compiler xs caller).map BodyFile.encode
+example : selectRow file = some expected := by decide +kernel
+example : BodyFile.check compiler file caller {args} = true := by decide +kernel
+
+-- Synthetic framing tests. Checksums are intentionally opaque to the model.
+def envelope (own linked : List (List Nat)) :=
+  BodyFile.banner compiler ++ VersionBlock.little 8 10 ++ List.replicate 22 0 ++
+  [own.length] ++ own.flatten ++ [0,0,0,linked.length] ++ linked.flatten ++ List.replicate 32 0
+def decoy := List.replicate 8 0 ++ [1,65,1] ++ VersionBlock.little 4 expected.length ++ expected ++ [0]
+example : selectRow (envelope [decoy,expected] []) = some expected := by decide +kernel
+example : selectRow (envelope [decoy] []) = none := by decide +kernel
+example : selectRow (envelope [] [expected]) = none := by decide +kernel
+example : selectRow (envelope [expected,expected] []) = none := by decide +kernel
+example : selectRow (envelope [expected,expected.set 0 0] []) = none := by decide +kernel
+example : selectRow (envelope [expected,expected.set 9 65] []) = none := by decide +kernel
+example : selectRow (envelope [expected] [] ++ [0]) = none := by decide +kernel
+end BodyObservation
+"""
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('report', type=Path)
@@ -176,6 +218,7 @@ if __name__ == '__main__':
     memory, = (s for s in lines if s.startswith('memory '))
     near, = (s for s in lines if s.startswith('near '))
     records, = (s for s in lines if s.startswith('records '))
+    full, = (s for s in lines if s.startswith('bodies '))
     definition, = (s for s in lines if s.startswith('definition '))
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / 'Linked.lean'
@@ -183,6 +226,7 @@ if __name__ == '__main__':
         observed = examples(line, [int(x) for x in memory.split()[1:]], offsets, elf)
         path.write_text(boundary_model()+'\n'+observed+near_example(near, records, elf)
                         +''.join(mir_examples(definition, near, records, elf))
+                        +''.join(file_examples(full, definition, near, records))
                         +''.join(certificates(elf)))
-        subprocess.run([args.lean, '-j1', '-DwarningAsError=true', path], check=True, timeout=90)
-    print('checked linked ELF64 directory, signed startup displacement and product call, executable symbol ranges and four call paths, checked MIR identity and rejected eight altered records')
+        subprocess.run([args.lean, '-j1', '-s65536', '-DwarningAsError=true', path], check=True, timeout=90)
+    print('checked linked ELF64 directory, signed startup displacement and product call, executable symbol ranges and four call paths, checked MIR identity and rejected eight altered records, resolved full bodies file and tested seven layouts')

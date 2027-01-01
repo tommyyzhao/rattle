@@ -622,10 +622,10 @@ the predicate proof.
 
 ## Compiler, loader, loop and host composition
 
-The offline archive includes the 315-theorem audit and its 204 controls.
+The offline archive includes the 326-theorem audit and its 210 controls.
 From its root run `python3 formal/controls.py --boundary-only --lean lean`
 with Python 3.10+ and Lean 4.37.1. Run `node --test test-mixed-trace.mjs test-register-loop.mjs test-trace-reader.mjs test-branches.mjs test-dispatch.mjs test-object.mjs test-scheduler.mjs test-layout.mjs test-registers.mjs test-memory.mjs formal/test-boundary.mjs`
-from the same directory. Packaging checks the VM bytes and inlined object reader, host, device, scheduler
+from the same directory. Packaging checks the VM bytes and inlined compiler driver, object reader, host, device, scheduler
 and loop bodies against the CLI. Run the linked symbol check with
 `RATTLE_DIST=. node formal/test-symbols.mjs`. The remaining Node source tests in this
 document refer to the full checkout.
@@ -638,8 +638,8 @@ The driver combines Package, Branches, Trace and Flags with
 [Memory.lean](Memory.lean) plus [VectorIO.lean](VectorIO.lean) and
 [Multiply.lean](Multiply.lean) with [VersionBlock.lean](VersionBlock.lean)
 in a temporary translation unit. It
-requires 315 named theorem dependency reports, rejects unexpected axioms
-and treats warnings as errors. The negative run requires 204 separate
+requires 326 named theorem dependency reports, rejects unexpected axioms
+and treats warnings as errors. The negative run requires 210 separate
 false-proposition diagnostics at the added declarations. Crashes,
 timeouts and parse errors fail the controls.
 
@@ -1357,9 +1357,24 @@ the Lean argument model with native AnTT machine execution.
 signature and source packet at a supplied definition boundary. `identity`
 recovers the exact prefix and the corresponding object definition with
 the same ID and name. `captured` ties the selected slices to both stage
-outputs under replay. The sequential readers supply the boundaries.
-They skip packed packets by length, so an apparent symbol inside a packet
-cannot select a definition.
+outputs under replay when the boundaries are supplied.
+
+[BodyFile.lean](BodyFile.lean) derives the application body boundary
+from the full sequential file. It checks the stage banner, versions,
+definition count, signatures, source packets, summaries and remaining
+lists through the two zero directory lengths. Only rows in the first
+list are eligible. Selection requires exactly one match on either ID or
+name, and that row must match both. The proof reconstructs the bytes
+on either side of the row and derives a bounded slice. `BodyFile.product`
+then applies the loaded call theorem without a supplied body offset.
+
+The ELF report includes the complete wordmath bodies file. Lean checks
+the selected row against the JavaScript observation and checks the
+linked call starting from the full file. Additional examples cover
+a decoy inside a signature, linked-only definitions, duplicates and
+trailing bytes. These structural examples leave checksums to the host.
+The archive includes `test-stages.mjs` for a two-module replay using
+`RATTLE_DIST=. node --test test-stages.mjs`.
 
 For a non-generic binary u64 call with the baseline scratch layout,
 `binary` encodes a direct call on copies of locals 0 and 1 and a return
@@ -1373,7 +1388,7 @@ The wordmath fixture matches four retained functions by both name and
 ID and rejects a changed ID with a recomputed checksum. The ELF command
 below checks the original product record and eight mutations covering the
 ID, name, signature and source tags, packet length, target, argument and
-return. The library object, reader boundaries, helper contract and
+return. The library object, object-side boundaries, checksums, helper contract and
 transcription of the packed format remain trusted inputs. No general
 MIR interpreter, optimization proof or derivation from source is implied.
 
@@ -1433,7 +1448,7 @@ that cell. Fuel and the incoming Wasm operand stack are unchanged across
 this fragment. This assumes the fixed path and a spill of the entry
 registers. The surrounding JIT dispatch and fuel charge remain separate.
 
-The JavaScript traversal still supplies the record boundaries, directory
+The JavaScript traversal still supplies object record boundaries, directory
 and checksum implementation. The proof assumes that the ELF reader has
 located the right symbols. Stack-probe linkage, scratch-register liveness
 and return-stack safety for arbitrary calls remain open.

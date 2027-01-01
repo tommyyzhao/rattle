@@ -13,7 +13,7 @@ import re
 from zipfile import ZipFile
 
 
-RUNTIME_FILES = ('object.mjs', 'trace-reader.mjs', 'loops.mjs', 'scheduler.mjs', 'devices.mjs', 'host.mjs')
+RUNTIME_FILES = ('object.mjs', 'trace-reader.mjs', 'loops.mjs', 'scheduler.mjs', 'devices.mjs', 'host.mjs', 'compiler.mjs')
 
 
 def digest(data):
@@ -50,8 +50,8 @@ def verify(z):
         module = Path(__file__).with_name(name).read_bytes()
         if z.read(name) != module:
             raise ValueError(f'{name} differs from source')
-        body = '\n'.join(s.removeprefix('export ') for s in module.decode().splitlines()
-                         if not s.startswith('import ')) + '\n'
+        body = '\n'.join(s if s.startswith('export class CompileError') else s.removeprefix('export ')
+                         for s in module.decode().splitlines() if not s.startswith('import ')) + '\n'
         if cli.count(body) != 1:
             raise ValueError(f'{name} differs from CLI')
 

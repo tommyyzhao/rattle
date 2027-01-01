@@ -22,7 +22,7 @@ from Prim.Native.Nat use ℕ, ◌/◌, ◌+◌, ◌*◌, ◌^◌, ◌-◌
 from native.Bool use eqb, leb, ltb
 from native.List use get_or
 from native.Bits use zero-bit_or
-from std.Bool use cond, true, false, ◌&&◌
+from std.Bool use Bool, cond, true, false, ◌&&◌
 from std.List use [], ◌∷◌
 from std.Option use Option, none, some
 from std.Path use refl, sym, ◌≡◌
@@ -130,7 +130,7 @@ SCAN = (0xF84000E0, 0xD2800111, 0xAB1100E7, 0xD53B4210, 0xD2630210,
 STRING = (0xAA0603E8, 0x384000C0, 0xD2800031, 0xAB1100C6, 0xD53B4210,
           0xD2630210, 0xD51B4210, 0xD2800011, 0xEB11001F, 0x540000C0, 0x17FFFFF7)
 ENTRY_BYTES = 888  # through the adapter RET
-RUNTIME_BYTES = 1724 - 992
+RUNTIME_BYTES = 1780 - 992
 
 
 def string_model():
@@ -652,13 +652,14 @@ pub stack_choice : (s initial : Machine) (arg last extra origin env aux : ℕ) (
     × (v.bytes ≡ s.bytes)
     × (reg v.registers 27 ≡ reg s.registers 27) × (reg v.registers 28 ≡ reg s.registers 28)
     × (reg v.registers 4 ≡ reg s.registers 4) × (reg v.registers 5 ≡ reg s.registers 5)
+    × (reg v.registers 13 ≡ reg s.registers 13)
 unfolding load stored decode decode_more decode_richer
 stack_choice s initial arg last extra origin env aux buf out pos memory =
     let soft = soft_limit (reg s.registers 0) (reg s.registers 12) (reg s.registers 13) in
     rw (pos, memory, zero-bit_or (reg s.registers 14))
         (refl, refl, grind_qf only,
          grind_qf only (zero-bit_or (selected soft (reg s.registers 14))),
-         grind_qf only (zero-bit_or (selected soft (reg s.registers 14))), refl, refl, refl, refl, refl)
+         grind_qf only (zero-bit_or (selected soft (reg s.registers 14))), refl, refl, refl, refl, refl, refl)
 """
 
 
@@ -681,6 +682,12 @@ signal_at s state = elim state [
         × (reg v.registers 8 ≡ 135) × (reg v.registers 30 ≡ {pc+1724})
         × (v.bytes ≡ s.bytes) × (reg v.registers 27 ≡ reg s.registers 27)
         × (reg v.registers 28 ≡ {pc+80})
+        × (reg v.registers 12 ≡ reg s.registers 12)
+        × (reg v.registers 13 ≡ reg s.registers 13)
+        × (reg v.registers 14 ≡ reg s.registers 14)
+        × (reg v.registers 21 ≡ reg s.registers 4)
+        × (reg v.registers 22 ≡ reg s.registers 5)
+        × (reg v.registers 20 ≡ reg s.registers 3)
 ]
 
 pub signal_request : (s initial : Machine) (arg last extra origin env aux : ℕ) (buf out : Bytes) →
@@ -692,7 +699,107 @@ unfolding load stored decode decode_more decode_richer
 signal_request s initial arg last extra origin env aux buf out pos table memory =
     rw (pos, memory, table)
         (refl, refl, refl, grind_qf only (zero-bit_or (reg s.registers 6)),
-         refl, refl, refl, refl, refl, refl, table)
+         refl, refl, refl, refl, refl, refl, table, refl, refl, refl,
+         grind_qf only (zero-bit_or (reg s.registers 4)), grind_qf only (zero-bit_or (reg s.registers 5)),
+         grind_qf only (zero-bit_or (reg s.registers 3)))
+"""
+
+
+def retry_bound_model():
+    # First failure caps at 8 MiB. Ten more halvings leave at most
+    # 8192 bytes, strictly below the 16 KiB alignment quantum.
+    size = "candidate"
+    bound = "retry_cap candidate"
+    for i in range(11):
+        if i:
+            bound = f"retry_half ({size}) {8388608 >> (i - 1)} ({bound})"
+        size = f"smaller ({size})"
+    return f"""
+abbrev smaller : ℕ → ℕ
+smaller n = selected (n / 2) 8388608
+
+pub retry_cap : (n : ℕ) → leb (smaller n) 8388608 ≡ true
+retry_cap n = grind_qf only
+
+pub retry_half : (n bound : ℕ) → leb n bound ≡ true → leb (smaller n) (bound / 2) ≡ true
+retry_half n bound h = grind_qf only (h)
+
+pub retry_zero : (n : ℕ) → leb n 8192 ≡ true → aligned n ≡ 0
+retry_zero n h = grind_qf only (h)
+
+pub retry_exhausted : (candidate top sp : ℕ) →
+    leb (stack_need (stack_base top 0)) sp ≡ false →
+    leb (stack_need (stack_base top (aligned ({size})))) sp ≡ false
+retry_exhausted candidate top sp short =
+    rw (retry_zero ({size}) ({bound})) short
+"""
+
+
+def probe_model(pc):
+    # Eight adapter instructions through RET, MOVN, CMP and B.NE.
+    resume = "advance (" * 11 + "state" + ")" * 11
+    retry = "advance (" * 11 + "state" + ")" * 11
+    return f"""
+abbrev probe_reply : ℕ → Machine → Machine
+probe_reply status s = record s {{
+    registers = with_pc (wrap (s.registers.pc + 4)) (with_reg 0 status s.registers);
+}}
+
+abbrev probe_run : Option Machine → Option Machine
+probe_run state = {resume}
+
+abbrev probe_ok : ℕ → Bool
+probe_ok status = eqb (wrap status) (2 ^ 64 - 22)
+
+pub resume_probe : (s initial : Machine) (arg last extra origin env aux status : ℕ) (buf out : Bytes) →
+    s.registers.pc ≡ {pc+852} → reg s.registers 30 ≡ {pc+1724} →
+    s.bytes ≡ limit_bytes out (response_bytes buf
+        (bounds_bytes arg last extra origin env aux (installed initial).bytes)) →
+    let result = probe_run (some (probe_reply status s)) in
+    let v = recover result s in
+    (result ≡ some v) × (v.registers.pc ≡ cond (probe_ok status) {pc+1736} {pc+1756})
+    × (v.bytes ≡ s.bytes) × (reg v.registers 12 ≡ reg s.registers 12)
+    × (reg v.registers 13 ≡ reg s.registers 13) × (reg v.registers 14 ≡ reg s.registers 14)
+    × (reg v.registers 4 ≡ reg s.registers 21) × (reg v.registers 5 ≡ reg s.registers 22)
+    × (reg v.registers 27 ≡ reg s.registers 27) × (reg v.registers 28 ≡ reg s.registers 28)
+    × (reg v.registers 3 ≡ reg s.registers 20)
+unfolding load stored decode decode_more decode_richer
+resume_probe s initial arg last extra origin env aux status buf out pos link memory =
+    rw (pos, memory, link) (refl, grind_qf only, refl, refl, refl, refl,
+        grind_qf only (zero-bit_or (reg s.registers 21)), grind_qf only (zero-bit_or (reg s.registers 22)),
+        refl, refl, grind_qf only (zero-bit_or (reg s.registers 20)))
+
+abbrev retry_run : Option Machine → Option Machine
+retry_run state = {retry}
+
+pub retry_stack : (s initial : Machine) (arg last extra origin env aux : ℕ) (buf out : Bytes) →
+    s.registers.pc ≡ {pc+1756} →
+    s.bytes ≡ limit_bytes out (response_bytes buf
+        (bounds_bytes arg last extra origin env aux (installed initial).bytes)) →
+    let result = retry_run (some s) in
+    let v = recover result s in
+    let size = selected (reg s.registers 12 / 2) (reg s.registers 13) in
+    (result ≡ some v) × (v.registers.pc ≡ {pc+1608})
+    × (reg v.registers 12 ≡ size) × (reg v.registers 6 ≡ aligned size)
+    × (v.bytes ≡ s.bytes) × (reg v.registers 13 ≡ reg s.registers 13)
+    × (reg v.registers 14 ≡ reg s.registers 14)
+    × (reg v.registers 4 ≡ reg s.registers 4) × (reg v.registers 5 ≡ reg s.registers 5)
+    × (reg v.registers 27 ≡ reg s.registers 27) × (reg v.registers 28 ≡ reg s.registers 28)
+unfolding load stored decode decode_more decode_richer
+retry_stack s initial arg last extra origin env aux buf out pos memory =
+    let size = selected (reg s.registers 12 / 2) (reg s.registers 13) in
+    rw (pos, memory, zero-bit_or (reg s.registers 13))
+        (refl, refl, grind_qf only, grind_qf only (zero-bit_or size),
+         refl, refl, refl, refl, refl, refl, refl)
+
+pub accept_stack : (s initial : Machine) (arg last extra origin env aux : ℕ) (buf out : Bytes) →
+    s.registers.pc ≡ {pc+1736} →
+    s.bytes ≡ limit_bytes out (response_bytes buf
+        (bounds_bytes arg last extra origin env aux (installed initial).bytes)) →
+    advance (some s) ≡ some (record s {{ registers = with_pc {pc+1796} s.registers }})
+unfolding load stored decode decode_more decode_richer
+accept_stack s initial arg last extra origin env aux buf out pos memory =
+    rw (pos, memory) refl
 """
 
 
@@ -720,12 +827,17 @@ pub stack_guard : (s initial : Machine) (arg last extra origin env aux : ℕ) (b
     × (reg v.registers 6 ≡ base) × (reg v.registers 3 ≡ wrap (base + 16384))
     × (reg v.registers 1 ≡ stack_need base) × (v.bytes ≡ s.bytes)
     × (reg v.registers 27 ≡ reg s.registers 27) × (reg v.registers 28 ≡ reg s.registers 28)
+        × (reg v.registers 12 ≡ reg s.registers 12)
+        × (reg v.registers 13 ≡ reg s.registers 13)
+        × (reg v.registers 14 ≡ reg s.registers 14)
+        × (reg v.registers 4 ≡ reg s.registers 4)
+        × (reg v.registers 5 ≡ reg s.registers 5)
 unfolding load stored decode decode_more decode_richer
 stack_guard s initial arg last extra origin env aux buf out pos memory =
     let base = stack_base (reg s.registers 5) (reg s.registers 6) in
     rw (pos, memory, zero-bit_or (reg s.registers 5), zero-bit_or (reg s.registers 6),
         zero-bit_or (reg s.registers 4))
-        (refl, grind_qf only, grind_qf only (zero-bit_or base), omega, omega, refl, refl, refl)
+        (refl, grind_qf only, grind_qf only (zero-bit_or base), omega, omega, refl, refl, refl, refl, refl, refl, refl, refl)
 
 pub reject_stack : (s initial : Machine) (arg last extra origin env aux : ℕ) (buf out : Bytes) →
     s.registers.pc ≡ {pc+1684} →
@@ -838,6 +950,23 @@ def limit_controls(checker, entry, raw, runtime, objects):
     stack_controls(checker, entry, raw, runtime, objects, groups)
 
 
+def retry_bound_controls(checker, entry):
+    # Isolate the arithmetic so the negative checks do not replay ELF fetches.
+    choice = stack_choice_model(entry)
+    guard = guard_model(entry)
+    module = (HEADER + choice[choice.index("abbrev selected"):choice.index("pub stack_choice")]
+              + guard[guard.index("abbrev stack_base"):guard.index("pub stack_guard")]
+              + retry_bound_model())
+    count = BASE_COUNT + 9
+    LEAVES["check_module"](checker, module, count)
+    for old, new, lemma in (("leb n 8192", "leb n 16384", "retry_zero"),
+                            ("selected (n / 2) 8388608", "selected n 8388608", "retry_half")):
+        if module.count(old) != 1:
+            raise ValueError(f"missing unique retry control for {lemma}")
+        LEAVES["expect_rejection"](checker, module.replace(old, new), count, lemma)
+        print(f"rejected {new} in {lemma}", flush=True)
+
+
 def guard_controls(checker, entry, raw, runtime, objects):
     # Save/restore across SVC, stack subtraction, allocation headroom,
     # unsigned branch (including equality), and the failure destination.
@@ -846,7 +975,10 @@ def guard_controls(checker, entry, raw, runtime, objects):
         ("abbrev clamp_run", 16, "resume_loads", ((872, 0x20),)),
         ("pub reject_stack", 34, "stack_guard", ((1608, 0x20), (1644, 0x20), (1680, 1))),
         ("abbrev signal_run", 35, "reject_stack", ((1684, 1),)),
-        ("abbrev argv_test", 38, "signal_request", ((540, 0x20), (1704, 0x20), (1712, 0x20))),
+        ("abbrev probe_reply", 38, "signal_request", ((540, 0x20), (1704, 0x20), (1712, 0x20))),
+        ("abbrev retry_run", 42, "resume_probe", ((1724, 0x20), (1732, 1))),
+        ("pub accept_stack", 44, "retry_stack", ((1756, 0x20), (1773, 0x10), (1776, 1))),
+        ("abbrev smaller", 45, "accept_stack", ((1736, 1),)),
     )
     stack_controls(checker, entry, raw, runtime, objects, groups)
 
@@ -932,7 +1064,7 @@ argv_prefix u stack mem pos base table host memory w0 w1 w2 w3 w4 w5 =
     module += bounds_model(pc, dest) + sysinfo_model(pc, settings)
     module += sysinfo_reply_model(pc, settings) + clamp_model(pc)
     module += rlimit_model(pc, settings) + rlimit_reply_model(pc, settings) + stack_choice_model(pc)
-    module += guard_model(pc) + signal_model(pc)
+    module += guard_model(pc) + signal_model(pc) + probe_model(pc) + retry_bound_model()
     module += pointer_model(pc) + pointer_loop(pc + 1016, "argv")
     module += string_model() + byte_loop(pc + 1088, "string")
     module += scan_string(pc) + pointer_loop(pc + 1156, "envp")
@@ -1006,28 +1138,66 @@ finish_sysinfo initial (some s) limit origin aux extra last env status buf h =
         rw (t.4, r.6) h.6, rw (t.5, r.7) h.7, rw t.6 r.2,
         rw (t.7, r.8) h.9, rw (t.8, r.9) h.10)
 
-abbrev stack_at : ℕ → ℕ → ℕ → Bytes → Bytes → Bytes → Option Machine → Type 0
-stack_at limit origin status buf out mem state =
-    let soft = soft_limit (wrap status) (wrap (load 8 {settings} out)) 8388608 in
-    let target = memory_target (wrap (load 8 {settings+32} buf))
-            (wrap (load 8 {settings+64} buf)) 8388608 in
+abbrev stack_at : ℕ → ℕ → ℕ → ℕ → Bytes → Bytes → Bytes → Option Machine → Type 0
+stack_at limit origin candidate cap buf out mem state =
     elim state [
         none ↦ ⊥
         | some v ↦ (v.registers.pc ≡ {pc+1608})
-          × (reg v.registers 12 ≡ selected soft target)
-          × (reg v.registers 14 ≡ cond (ltb target soft) 8388608 soft)
-          × (reg v.registers 6 ≡ aligned (selected soft target))
+          × (reg v.registers 12 ≡ candidate)
+          × (reg v.registers 14 ≡ cap)
+          × (reg v.registers 6 ≡ aligned candidate)
           × (v.bytes ≡ limit_bytes out (response_bytes buf mem))
           × (reg v.registers 27 ≡ 0) × (reg v.registers 28 ≡ {pc+80})
           × (reg v.registers 4 ≡ stack_base origin 8) × (reg v.registers 5 ≡ stack_limit limit)
+          × (reg v.registers 13 ≡ 8388608)
     ]
 
-abbrev guarded_at : ℕ → ℕ → ℕ → Bytes → Bytes → Bytes → Option Machine → Type 0
-guarded_at limit origin status buf out mem state =
-    let soft = soft_limit (wrap status) (wrap (load 8 {settings} out)) 8388608 in
-    let target = memory_target (wrap (load 8 {settings+32} buf))
-            (wrap (load 8 {settings+64} buf)) 8388608 in
-    let base = stack_base (stack_limit limit) (aligned (selected soft target)) in
+abbrev probe_at : ℕ → ℕ → ℕ → ℕ → Bytes → Bytes → Bytes → Machine → Option Machine → Type 0
+probe_at limit origin candidate cap buf out mem s state = elim state [
+    none ↦ ⊥
+    | some u ↦ (status : ℕ) →
+        let result = probe_run (some (probe_reply status u)) in
+        let v = recover result u in
+        let retry = retry_run (some v) in
+        let size = smaller candidate in
+        (result ≡ some v) × (v.registers.pc ≡ cond (probe_ok status) {pc+1736} {pc+1756})
+        × (v.bytes ≡ s.bytes) × (reg v.registers 3 ≡ reg s.registers 3)
+        × (reg v.registers 12 ≡ reg s.registers 12) × (reg v.registers 14 ≡ reg s.registers 14)
+        × (reg v.registers 27 ≡ reg s.registers 27) × (reg v.registers 28 ≡ {pc+80})
+        × (probe_ok status ≡ true →
+            advance (some v) ≡ some (record v {{ registers = with_pc {pc+1796} v.registers }}))
+        × (probe_ok status ≡ false →
+            stack_at limit origin size cap buf out mem retry)
+]
+
+pub finish_probe : (s initial : Machine) (state : Option Machine)
+    (limit arg last extra origin env aux candidate cap : ℕ) (buf out : Bytes) →
+    let mem = bounds_bytes arg last extra origin env aux (installed initial).bytes in
+    s.bytes ≡ limit_bytes out (response_bytes buf mem) →
+    reg s.registers 12 ≡ candidate → reg s.registers 13 ≡ 8388608 →
+    reg s.registers 14 ≡ cap → reg s.registers 27 ≡ 0 →
+    reg s.registers 4 ≡ stack_base origin 8 → reg s.registers 5 ≡ stack_limit limit →
+    signal_at s state → probe_at limit origin candidate cap buf out mem s state
+finish_probe s initial none limit arg last extra origin env aux candidate cap buf out memory size fallback bound host sp top h = absurd h
+finish_probe s initial (some u) limit arg last extra origin env aux candidate cap buf out memory size fallback bound host sp top h =
+    λ status.
+    let r = resume_probe u initial arg last extra origin env aux status buf out h.0 h.7 (rw h.8 memory) in
+    let v = recover (probe_run (some (probe_reply status u))) u in
+    (r.0, r.1, rw r.2 h.8, rw r.10 h.16, rw r.3 h.11, rw r.5 h.13, rw r.8 h.9, rw r.9 h.10,
+     λ ok. accept_stack v initial arg last extra origin env aux buf out
+         (rw (r.1, ok) refl) (rw (r.2, h.8) memory),
+     λ again.
+        let q = retry_stack v initial arg last extra origin env aux buf out
+            (rw (r.1, again) refl) (rw (r.2, h.8) memory) in
+        rw q.0 (q.1, rw (q.2, r.3, r.4, h.11, h.12, size, fallback) refl, rw (q.6, r.5, h.13) bound,
+            rw (q.3, r.3, r.4, h.11, h.12, size, fallback) refl, rw (q.4, r.2, h.8) memory,
+            rw (q.9, r.8, h.9) host, rw (q.10, r.9) h.10, rw (q.7, r.6, h.14) sp,
+            rw (q.8, r.7, h.15) top, rw (q.5, r.4, h.12) fallback))
+
+
+abbrev guarded_at : ℕ → ℕ → ℕ → ℕ → Bytes → Bytes → Bytes → Option Machine → Type 0
+guarded_at limit origin candidate cap buf out mem state =
+    let base = stack_base (stack_limit limit) (aligned candidate) in
     let fits = leb (stack_need base) (stack_base origin 8) in
     elim state [
         none ↦ ⊥
@@ -1036,24 +1206,32 @@ guarded_at limit origin status buf out mem state =
           × (reg v.registers 1 ≡ stack_need base)
           × (v.bytes ≡ limit_bytes out (response_bytes buf mem))
           × (reg v.registers 27 ≡ 0) × (reg v.registers 28 ≡ {pc+80})
-          × (fits ≡ true → signal_at v (signal_run (some v)))
+          × (reg v.registers 12 ≡ candidate) × (reg v.registers 13 ≡ 8388608)
+          × (reg v.registers 14 ≡ cap)
+          × (reg v.registers 4 ≡ stack_base origin 8) × (reg v.registers 5 ≡ stack_limit limit)
+          × (fits ≡ true → (signal_at v (signal_run (some v))) × (probe_at limit origin candidate cap buf out mem v (signal_run (some v))))
           × (fits ≡ false → advance (some v) ≡ some (record v {{ registers = with_pc {pc+3544} v.registers }}))
     ]
 
 pub follow_guard : (initial : Machine) (state : Option Machine)
-    (limit arg last extra origin env aux status : ℕ) (buf out : Bytes) →
+    (limit arg last extra origin env aux candidate cap : ℕ) (buf out : Bytes) →
     let mem = bounds_bytes arg last extra origin env aux (installed initial).bytes in
-    stack_at limit origin status buf out mem state →
-    guarded_at limit origin status buf out mem (guard_run state)
-follow_guard initial none limit arg last extra origin env aux status buf out h = absurd h
-follow_guard initial (some s) limit arg last extra origin env aux status buf out h =
+    stack_at limit origin candidate cap buf out mem state →
+    guarded_at limit origin candidate cap buf out mem (guard_run state)
+follow_guard initial none limit arg last extra origin env aux candidate cap buf out h = absurd h
+follow_guard initial (some s) limit arg last extra origin env aux candidate cap buf out h =
     let r = stack_guard s initial arg last extra origin env aux buf out h.0 h.4 in
     let v = recover (guard_run (some s)) s in
     rw r.0 (rw (r.1, h.8, h.3, h.7) refl,
         rw (r.2, h.8, h.3) refl, rw (r.3, h.8, h.3) refl, rw (r.4, h.8, h.3) refl,
         rw r.5 h.4, rw r.6 h.5, rw r.7 h.6,
-        λ ok. signal_request v initial arg last extra origin env aux buf out
-            (rw (r.1, h.8, h.3, h.7, ok) refl) (rw r.7 h.6) (rw r.5 h.4),
+        rw r.8 h.1, rw r.9 h.9, rw r.10 h.2, rw r.11 h.7, rw r.12 h.8,
+        λ ok.
+            let req = signal_request v initial arg last extra origin env aux buf out
+                (rw (r.1, h.8, h.3, h.7, ok) refl) (rw r.7 h.6) (rw r.5 h.4) in
+            (req, finish_probe v initial (signal_run (some v)) limit arg last extra origin env aux candidate cap buf out
+                (rw r.5 h.4) (rw r.8 h.1) (rw r.9 h.9) (rw r.10 h.2) (rw r.6 h.5)
+                (rw r.11 h.7) (rw r.12 h.8) req),
         λ short. reject_stack v initial arg last extra origin env aux buf out
             (rw (r.1, h.8, h.3, h.7, short) refl) (rw r.5 h.4))
 
@@ -1066,9 +1244,12 @@ limit_at limit origin buf mem state = elim state [
       × (reg v.registers 8 ≡ 163) × (reg v.registers 30 ≡ {pc+1552})
       × (v.bytes ≡ response_bytes buf mem)
       × ((status : ℕ) (out : Bytes) →
+            let soft = soft_limit (wrap status) (wrap (load 8 {settings} out)) 8388608 in
+            let target = memory_target (wrap (load 8 {settings+32} buf))
+                    (wrap (load 8 {settings+64} buf)) 8388608 in
             let chosen = stack_run (limit_load (some (limit_reply status out v))) in
-            (stack_at limit origin status buf out mem chosen)
-            × (guarded_at limit origin status buf out mem (guard_run chosen)))
+            (stack_at limit origin (selected soft target) (cond (ltb target soft) 8388608 soft) buf out mem chosen)
+            × (guarded_at limit origin (selected soft target) (cond (ltb target soft) 8388608 soft) buf out mem (guard_run chosen)))
 ]
 
 pub finish_limit : (initial : Machine) (state : Option Machine)
@@ -1086,15 +1267,18 @@ finish_limit initial (some s) limit arg last extra origin env aux buf h =
         let v = recover (limit_load (some (limit_reply status out u))) u in
         let bytes : v.bytes ≡ limit_bytes out (response_bytes buf mem) = rw (t.4, saved) refl in
         let q = stack_choice v initial arg last extra origin env aux buf out t.1 bytes in
+        let soft = soft_limit (wrap status) (wrap (load 8 {settings} out)) 8388608 in
+        let target = memory_target (wrap (load 8 {settings+32} buf))
+                (wrap (load 8 {settings+64} buf)) 8388608 in
         let chosen = stack_run (limit_load (some (limit_reply status out u))) in
-        let stack : stack_at limit origin status buf out mem chosen =
+        let stack : stack_at limit origin (selected soft target) (cond (ltb target soft) 8388608 soft) buf out mem chosen =
           rw (t.0, q.0) (q.1,
             rw (q.2, t.3, t.2, t.7, t.8, r.11, r.12, h.5, h.1) refl,
             rw (q.3, t.3, t.2, t.7, t.8, r.11, r.12, h.5, h.1) refl,
             rw (q.4, t.3, t.2, t.7, t.8, r.11, r.12, h.5, h.1) refl,
             rw q.5 bytes, rw (q.6, t.5, r.9) h.3, rw (q.7, t.6) r.10,
-            rw (q.8, t.9, r.13) h.6, rw (q.9, t.10, r.14) h.7) in
-        (stack, follow_guard initial chosen limit arg last extra origin env aux status buf out stack))
+            rw (q.8, t.9, r.13) h.6, rw (q.9, t.10, r.14) h.7, rw (q.10, t.7, r.11) h.5) in
+        (stack, follow_guard initial chosen limit arg last extra origin env aux (selected soft target) (cond (ltb target soft) 8388608 soft) buf out stack))
 
 pub handoff : (initial : Machine) (state : Option Machine) (origin aux limit extra last env : ℕ) →
     let mem = (installed initial).bytes in
@@ -1922,7 +2106,7 @@ guarded s index first second transfer_ok fetch =
 GATE = gate(START)
 BASE_COUNT = 4
 GUARDED_COUNT = 39
-LINKED_COUNT = 109
+LINKED_COUNT = 123
 
 
 def adapter(name):
@@ -2090,6 +2274,7 @@ def controls(checker, elf, table):
         reply_controls(checker, entry, raw, runtime, objects)
         limit_controls(checker, entry, raw, runtime, objects)
         guard_controls(checker, entry, raw, runtime, objects)
+        retry_bound_controls(checker, entry)
         # Independently require the instruction semantics to refute a minimum.
         wrong = linked.replace("cond (ltb best value) value best", "cond (ltb value best) value best")
         LEAVES["expect_rejection"](checker, HEADER + GATE + wrong, GUARDED_COUNT + LINKED_COUNT, "argv_round")

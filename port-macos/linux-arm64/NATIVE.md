@@ -572,7 +572,7 @@ The [Axon replay](startup-raw-axon.log) (`rt87-imagefull`) checked
 all four image paths and 139 shims on compiler `2c2b49850`. The
 altered branch byte and all earlier negative controls were rejected.
 
-The runtime overlay spans 732 bytes starting at entry + 992. For both
+The runtime overlay spans 788 bytes starting at entry + 992. For both
 supported page sizes, `argv_4096` and `argv_16384` compose the startup
 result with six further fetches. At entry + 1016, X3 holds the initial
 stack address, X7 and X9 point eight bytes beyond it, X2 holds the
@@ -771,8 +771,8 @@ stack size for each supported page size.
 When the comparison succeeds, `signal_request` follows 66 more
 instructions from +1704 to the SVC at +852. It proves Linux ARM64
 syscall number 135 (rt_sigprocmask), arguments (3, base, 0, 8) in
-X0–X3, and return address +1724 in X30. This is a probe. The theorem
-stops before SVC and does not assume any particular error response.
+X0–X3, and return address +1724 in X30. This is a probe. The request
+theorem stops before SVC.
 
 [Workpool replays](startup-guard.log) checked both page sizes and
 139 shims on each compiler image. The first run (`rt107`) covered
@@ -781,11 +781,39 @@ arithmetic and branches. The second (`rt108`) included the probe
 and rejected three changes to the request number and arguments.
 Both optimized rebuilds matched the pinned compiler digest.
 
+For any returned status, `probe_reply` advances past SVC and updates
+X0, assuming no change to memory or other registers. `resume_probe`
+executes the eight adapter return instructions and three instructions
+at +1724. If the low 64 bits of the reply encode −22, `accept_stack`
+follows the branch at +1736 to +1796. Otherwise `retry_stack` follows
+six instructions from +1756 and five more from +1588. X12 becomes
+`min(floor(previous X12 / 2), 8388608)`. X6 holds that value rounded
+down to a 16 KiB boundary. The proof uses the unrounded candidate for
+the next halving.
+
+`finish_probe` reestablishes the input predicate of `follow_guard` at
++1608 with this new candidate, the same stack bounds, host registers,
+X14 and memory. This allows the same proof to apply again. The separate
+arithmetic theorem `retry_exhausted` assumes that a zero-size candidate
+fails the unsigned guard at these bounds. The first retry caps X12 at
+8 MiB. Ten further halvings leave at most 8192 bytes, aligned to zero.
+Under that assumption the guard therefore rejects the eleventh retry
+if reached. This does not establish termination for arbitrary machine
+states or guarantee that a syscall returns.
+
+The [Workpool replay](startup-retry.log) checked both page sizes and
+139 shims on the standalone image on Axon and the rebuilt optimized
+image on Moto. Six changed instructions were rejected, covering the
+status constant, predicate, retry shift, conditional select and both
+branch destinations. Two arithmetic controls removed the halving or
+included a full alignment unit in the zero-size claim. AnTT rejected
+both in the expected declarations.
+
 The model assumes readable, mapped stack and instruction memory. It
 does not establish loader placement, valid stack layout, termination
 on unterminated vectors, kernel behavior, the units or accuracy of the
-returned fields, absence of arithmetic wraparound, or execution after
-the signal probe or at +3544.
+returned fields, absence of arithmetic wraparound, or execution at
++1796 or +3544.
 
 The ARM64 `_overflow` reporter replaces the inherited x86 bytes in the
 ordinary Linux runtime. `verify-overflow.py` checks its 27 AnTT declarations

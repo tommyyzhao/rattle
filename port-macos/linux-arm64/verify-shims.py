@@ -136,12 +136,54 @@ page_live : (s : Machine) (size : ℕ) (state : Option Machine) →
 page_live s size none h = absurd h
 page_live s size (some u) h = (refl, h.0, h.1, h.2, h.3, h.4)
 """
-    for size, steps in ((4096, 5), (16384, 7)):
+    for size, steps in ((4096, 5), (16384, 7), ("unsupported", 6)):
+        reject = size == "unsupported"
         indices = [9, 10] + ([11, 12] if size == 16384 else []) + [17, 18, 19]
+        if reject:
+            indices = list(range(9, 17))
         loads = "\n".join(f"    load 4 {pc+4*i} s.bytes ≡ {start[i]:#x} →" for i in indices)
         names = [f"w{i}" for i in indices]
         run = "advance (" * steps + "some s" + ")" * steps
-        module += f"""
+        if reject:
+            module += f"""
+pub runtime_unsupported : (s : Machine) (size : ℕ) →
+    eqb size 4096 ≡ false → eqb size 16384 ≡ false →
+    s.registers.pc ≡ {pc+36} → reg s.registers 1 ≡ size →
+{loads}
+    let result = {run} in
+    let u = recover result s in
+    (result ≡ some u) × (u.registers.pc ≡ {pc+60})
+    × (reg u.registers 0 ≡ 126) × (reg u.registers 8 ≡ 94)
+    × (load 4 u.registers.pc u.bytes ≡ 0xD4000001)
+    × (load 4 (wrap (u.registers.pc + 4)) u.bytes ≡ 0xD4200000)
+    × (u.bytes ≡ s.bytes)
+unfolding decode decode_more decode_richer
+runtime_unsupported s size small large pos value {" ".join(names)} =
+    let a : eqb (wrap (wrap (reg s.registers 1) + (2 ^ 64 - 1 - 4096) + 1)) 0 ≡ false =
+        grind_qf only (small, value) in
+    let b : eqb (wrap (wrap (reg s.registers 1) + (2 ^ 64 - 1 - 16384) + 1)) 0 ≡ false =
+        grind_qf only (large, value) in
+    rw (pos, w9, w10, a, w11, w12, b, w13, w14)
+        (refl, refl, refl, refl, w15, w16, refl)
+"""
+            condition = "(unsupported : ℕ) → eqb unsupported 4096 ≡ false → eqb unsupported 16384 ≡ false →"
+            params = "unsupported small large "
+            post = f"""    (result ≡ some u) × (u.registers.pc ≡ {pc+60})
+    × (reg u.registers 0 ≡ 126) × (reg u.registers 8 ≡ 94)
+    × (load 4 u.registers.pc u.bytes ≡ 0xD4000001)
+    × (load 4 (wrap (u.registers.pc + 4)) u.bytes ≡ 0xD4200000)
+    × (u.bytes ≡ s.bytes)"""
+            conclude = "rw p.0 (end.0, end.1, end.2, end.3, end.4, end.5, rw (end.6, tm) refl)"
+        else:
+            condition = params = ""
+            post = f"""    (result ≡ some u) × (u.registers.pc ≡ {pc+992})
+    × (reg u.registers 4 ≡ wrap s.registers.sp)
+    × (reg u.registers 28 ≡ {pc+80})
+    × (reg u.registers 27 ≡ 0)
+    × (u.bytes ≡ s.bytes)"""
+            conclude = """rw p.0 (end.0, end.1, rw (end.2, p.4, a.4, h.2) refl, end.3,
+        rw (end.4, p.3, a.3) refl, rw (end.5, tm) refl)"""
+            module += f"""
 pub runtime_{size} : (s : Machine) → s.registers.pc ≡ {pc+36} →
     reg s.registers 1 ≡ {size} →
 {loads}
@@ -168,18 +210,14 @@ runtime_{size} s pos size {" ".join(names)} =
     let result = {"advance (" * steps}located{")" * steps} in
     let u = recover result t in"""
         module += f"""
-pub boot_{size} : (xs : Env) (ys : Search) (s : Machine) →
+pub boot_{size} : {condition} (xs : Env) (ys : Search) (s : Machine) →
     s.registers.pc ≡ {pc} →
 {required}
     terminated xs (initial_env s) s.bytes →
     has_page ys (aux_address xs (initial_env s)) s.bytes {size} →
 {context}
-    (result ≡ some u) × (u.registers.pc ≡ {pc+992})
-    × (reg u.registers 4 ≡ wrap s.registers.sp)
-    × (reg u.registers 28 ≡ {pc+80})
-    × (reg u.registers 27 ≡ 0)
-    × (u.bytes ≡ s.bytes)
-boot_{size} xs ys s pos {" ".join(f"w{i}" for i in fetches)} term page_ok =
+{post}
+boot_{size} {params}xs ys s pos {" ".join(f"w{i}" for i in fetches)} term page_ok =
 {context}
     let h = startup_env xs s (rw pos w0) (rw pos w1) (rw pos w2) (rw pos w3) (rw pos w4) term in
     let a = aux_live env (aux_address xs (initial_env s)) aux h.4 in
@@ -192,9 +230,8 @@ boot_{size} xs ys s pos {" ".join(f"w{i}" for i in fetches)} term page_ok =
     let p = page_live v {size} located found in
     let tp : t.registers.pc ≡ {pc+36} = rw (p.1, ap) refl in
     let tm : t.bytes ≡ s.bytes = rw (p.5, am) refl in
-    let end = runtime_{size} t tp p.2 {" ".join(f"(rw tm {w})" for w in names)} in
-    rw p.0 (end.0, end.1, rw (end.2, p.4, a.4, h.2) refl, end.3,
-        rw (end.4, p.3, a.3) refl, rw (end.5, tm) refl)
+    let end = runtime_{size} t {params}tp p.2 {" ".join(f"(rw tm {w})" for w in names)} in
+    {conclude}
 """
     return module
 
@@ -632,7 +669,7 @@ def generate(elf, table):
     if guarded:
         entry, = struct.unpack_from("<Q", elf, 24)
         header += linked_startup(entry, START)
-        extra += 7
+        extra += 9
     proof = header + f"\n-- Compiler SHA256 {sha256(elf).hexdigest()}\n"
     for name, (pc, code) in symbols.items():
         index = wanted[name]
@@ -703,8 +740,14 @@ def controls(checker, elf, table):
             raise ValueError("missing startup theorem")
         wrong = before + sep + after.replace(f"u.registers.pc ≡ {entry+992}",
                                              f"u.registers.pc ≡ {entry+996}", 1)
-        LEAVES["expect_rejection"](checker, HEADER + GATE + wrong, GUARDED_COUNT + 7, "boot_16384")
+        LEAVES["expect_rejection"](checker, HEADER + GATE + wrong, GUARDED_COUNT + 9, "boot_16384")
         print("rejected wrong runtime destination for 16 KiB pages", flush=True)
+        before, sep, after = linked.partition("pub boot_unsupported :")
+        if not sep:
+            raise ValueError("missing unsupported-page theorem")
+        wrong = before + sep + after.replace("reg u.registers 0 ≡ 126", "reg u.registers 0 ≡ 125", 1)
+        LEAVES["expect_rejection"](checker, HEADER + GATE + wrong, GUARDED_COUNT + 9, "boot_unsupported")
+        print("rejected wrong unsupported-page exit status", flush=True)
         for i in range(len(GUARD)):
             changed = bytearray(elf)
             changed[pc + 4 * i] ^= 1

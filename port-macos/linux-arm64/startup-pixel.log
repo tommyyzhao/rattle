@@ -1,5 +1,6 @@
 checked 139 compiler shims, image SHA256 2c2b49850b5613a70e64a6495b9cd83877fbe62507675bcd5816d0c3ccf90536
 rejected an auxiliary pointer at the environment sentinel
 rejected wrong runtime destination for 16 KiB pages
+rejected wrong unsupported-page exit status
 altered startup, clobbered host register and changed guard rejected
 wrong slot, wrong branch register, bad relocation and reordered ABI rejected

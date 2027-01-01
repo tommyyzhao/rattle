@@ -233,7 +233,86 @@ boot_{size} {params}xs ys s pos {" ".join(f"w{i}" for i in fetches)} term page_o
     let end = runtime_{size} t {params}tp p.2 {" ".join(f"(rw tm {w})" for w in names)} in
     {conclude}
 """
-    return module
+    return module + missing_page(pc, start)
+
+
+def missing_page(pc, start):
+    # Each iteration still takes four instructions. On AT_NULL the two
+    # moves that set up exit_group replace the usual CMP and B.NE.
+    tail = [5, 6, 7, 8, 13, 14, 15, 16]
+    def loads(indices):
+        return "\n".join(f"    load 4 {pc+4*i} s.bytes ≡ {start[i]:#x} →" for i in indices)
+
+    def names(indices):
+        return " ".join(f"w{i}" for i in indices)
+
+    def reuse(mem):
+        return " ".join(f"(rw {mem} w{i})" for i in tail)
+
+    all_words = [*range(5), *tail]
+    return f"""
+abbrev no_page : Search → ℕ → Bytes → Type 0
+no_page page_entry p mem = wrap (load 8 p mem) ≡ 0
+no_page (skip rest) p mem =
+    (eqb (wrap (load 8 p mem)) 0 ≡ false)
+    × (eqb (wrap (load 8 p mem)) 6 ≡ false)
+    × no_page rest (wrap (p + 16)) mem
+
+abbrev halted : Bytes → Option Machine → Type 0
+halted mem state = elim state [
+    none ↦ ⊥
+    | some u ↦ (u.registers.pc ≡ {pc+60})
+      × (reg u.registers 0 ≡ 126) × (reg u.registers 8 ≡ 94)
+      × (load 4 u.registers.pc u.bytes ≡ 0xD4000001)
+      × (load 4 (wrap (u.registers.pc + 4)) u.bytes ≡ 0xD4200000)
+      × (u.bytes ≡ mem)
+]
+
+halt_frame : (a b : Bytes) (state : Option Machine) →
+    a ≡ b → halted a state → halted b state
+halt_frame a b none eq h = absurd h
+halt_frame a b (some u) eq h = (h.0, h.1, h.2, h.3, h.4, rw (h.5, eq) refl)
+
+pub scan_missing : (xs : Search) (s : Machine) →
+    s.registers.pc ≡ {pc+20} →
+{loads(tail)}
+    no_page xs (reg s.registers 16) s.bytes →
+    halted s.bytes (search_page xs (some s))
+unfolding decode decode_more decode_richer
+scan_missing page_entry s pos {names(tail)} h =
+    rw (pos, w5, w6, h, w13, w14) (refl, refl, refl, w15, w16, refl)
+scan_missing (skip xs) s pos {names(tail)} h =
+    let next = pair_step (some s) in
+    let u = recover next s in
+    let key = wrap (load 8 (reg s.registers 16) s.bytes) in
+    let nz : eqb (wrap (wrap key + (2 ^ 64 - 1 - 6) + 1)) 0 ≡ false =
+        grind_qf only (h.1) in
+    let live : next ≡ some u = rw (pos, w5, w6, h.0, w7, w8) refl in
+    let loop : u.registers.pc ≡ {pc+20} = rw (pos, w5, w6, h.0, w7, w8, nz) refl in
+    let addr : reg u.registers 16 ≡ wrap (reg s.registers 16 + 16) =
+        rw (pos, w5, w6, h.0, w7, w8) omega in
+    let mem : u.bytes ≡ s.bytes = rw (pos, w5, w6, h.0, w7, w8) refl in
+    let ih = scan_missing xs u loop {reuse("mem")} (rw (addr, mem) h.2) in
+    rw live (halt_frame u.bytes s.bytes (search_page xs (some u)) mem ih)
+
+pub boot_missing : (xs : Env) (ys : Search) (s : Machine) →
+    s.registers.pc ≡ {pc} →
+{loads(all_words)}
+    terminated xs (initial_env s) s.bytes →
+    no_page ys (aux_address xs (initial_env s)) s.bytes →
+    halted s.bytes (search_page ys (traverse xs (advance (advance (advance (some s))))))
+boot_missing xs ys s pos {names(all_words)} term absent =
+    let next = advance (advance (advance (some s))) in
+    let env = recover next s in
+    let aux = traverse xs next in
+    let v = recover aux env in
+    let h = startup_env xs s (rw pos w0) (rw pos w1) (rw pos w2) (rw pos w3) (rw pos w4) term in
+    let a = aux_live env (aux_address xs (initial_env s)) aux h.4 in
+    let ap : v.registers.pc ≡ {pc+20} = rw (a.1, h.1, pos) refl in
+    let am : v.bytes ≡ s.bytes = rw (a.5, h.3) refl in
+    let done = scan_missing ys v ap {reuse("am")} (rw (a.2, am) absent) in
+    rw a.0 (halt_frame v.bytes s.bytes (search_page ys (some v)) am done)
+"""
 
 
 def gate(start):
@@ -634,6 +713,7 @@ guarded s index first second transfer_ok fetch =
 GATE = gate(START)
 BASE_COUNT = 4
 GUARDED_COUNT = 39
+LINKED_COUNT = 14
 
 
 def adapter(name):
@@ -669,7 +749,7 @@ def generate(elf, table):
     if guarded:
         entry, = struct.unpack_from("<Q", elf, 24)
         header += linked_startup(entry, START)
-        extra += 9
+        extra += LINKED_COUNT
     proof = header + f"\n-- Compiler SHA256 {sha256(elf).hexdigest()}\n"
     for name, (pc, code) in symbols.items():
         index = wanted[name]
@@ -740,14 +820,19 @@ def controls(checker, elf, table):
             raise ValueError("missing startup theorem")
         wrong = before + sep + after.replace(f"u.registers.pc ≡ {entry+992}",
                                              f"u.registers.pc ≡ {entry+996}", 1)
-        LEAVES["expect_rejection"](checker, HEADER + GATE + wrong, GUARDED_COUNT + 9, "boot_16384")
+        LEAVES["expect_rejection"](checker, HEADER + GATE + wrong, GUARDED_COUNT + LINKED_COUNT, "boot_16384")
         print("rejected wrong runtime destination for 16 KiB pages", flush=True)
         before, sep, after = linked.partition("pub boot_unsupported :")
         if not sep:
             raise ValueError("missing unsupported-page theorem")
         wrong = before + sep + after.replace("reg u.registers 0 ≡ 126", "reg u.registers 0 ≡ 125", 1)
-        LEAVES["expect_rejection"](checker, HEADER + GATE + wrong, GUARDED_COUNT + 9, "boot_unsupported")
+        LEAVES["expect_rejection"](checker, HEADER + GATE + wrong, GUARDED_COUNT + LINKED_COUNT, "boot_unsupported")
         print("rejected wrong unsupported-page exit status", flush=True)
+        # A zero pointer in the value field is not an AT_NULL tag.
+        wrong = linked.replace("no_page page_entry p mem = wrap (load 8 p mem)",
+                               "no_page page_entry p mem = wrap (load 8 (wrap (p + 8)) mem)")
+        LEAVES["expect_rejection"](checker, HEADER + GATE + wrong, GUARDED_COUNT + LINKED_COUNT, "scan_missing")
+        print("rejected testing the auxiliary value instead of its tag", flush=True)
         for i in range(len(GUARD)):
             changed = bytearray(elf)
             changed[pc + 4 * i] ^= 1

@@ -486,9 +486,9 @@ stack pointer modulo 2^64, X27 zero, X28 equal to entry + 80 and memory
 unchanged. Two controls move the auxiliary pointer back one word and
 the 16 KiB runtime target forward one instruction.
 
-The [Pixel replay](startup-pixel.log) (`rt87-refusefull`) checked the
+The [Pixel replay](startup-pixel.log) (`rt87-nullfull`) checked the
 linked startup and all 139 stubs together on standalone compiler
-`2c2b49850`. All three new refusal controls and the prior mutation suite passed.
+`2c2b49850`. All four startup refusal controls and the prior mutation suite passed.
 
 For any other value in the AT_PAGESZ pair, `boot_unsupported`
 traverses the same environment and auxiliary lists and executes both
@@ -497,10 +497,19 @@ are SVC and BRK, X8 is 94 and X0 is 126. The proof stops before the
 system call. A negative control changes the status to 125, the value
 used by the separate missing-host guard.
 
+When AT_NULL precedes AT_PAGESZ, `boot_missing` proves the same exit
+request from process entry. In `no_page`, the last auxiliary pair must
+have tag zero, with no constraint on its value. Earlier pairs must have
+neither tag zero nor tag six. Each skipped pair executes LDP, CBZ, CMP
+and B.NE. The terminal pair takes CBZ directly to the two moves that
+prepare the exit request. The induction reuses the four-instruction
+step for both cases. The control tests the value field for zero instead
+of the tag and must fail at `scan_missing`.
+
 The model assumes readable, mapped stack and instruction memory. It does
-not establish the loader's placement or stack layout, the path when
-AT_NULL precedes AT_PAGESZ, termination on malformed inputs, syscall
-behavior or correctness beyond the runtime branch.
+not establish the loader's placement or stack layout, termination on
+unterminated vectors, syscall behavior or correctness beyond the
+runtime branch.
 
 The ARM64 `_overflow` reporter replaces the inherited x86 bytes in the
 ordinary Linux runtime. `verify-overflow.py` checks its 27 AnTT declarations

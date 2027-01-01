@@ -10,14 +10,16 @@ from verified import LEAVES
 
 MODULE = """-- SPDX-License-Identifier: Apache-2.0
 from Arm64.Decode use decode, decode_more
-from Arm64.Execute use Machine, execute
+from Arm64.Execute use Machine, execute, load
+from IntegerFlags.Fetch use advance
 from Arm64.State use reg
+from Arm64.Richer use decode_richer
 from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌%◌, ◌^◌, ◌≤◌, ◌<◌
 from native.Bool use ltb
 from native.Bits use bit_and_self
 from std.Bool use Bool, cond, true, false, not, ◌&&◌
 from std.Option use none, some
-from std.Path use ◌≡◌
+from std.Path use refl, ◌≡◌
 
 abbrev W64 : ℕ
 W64 = 2 ^ 64
@@ -129,14 +131,15 @@ adds_cset_vs_exact s = grind_qf
 """
 
 DECLS = 18
+LINKED_DECLS = DECLS + 11
 
 
 SOURCE_SHA = "9e8880bfb7008068a62fdedf1b8b74f3c389d15833ffeb6af5c9d0818f130749"
 SYMBOL = b"dbm_witness::checked_add_i64"
 
-# Restricted lowering for the 211-crate kit. Only the ADD sources and
-# branch polarities are variable. All other operands, destinations, branch
-# offsets and both return sequences must match before lifting the sign tests.
+# Restricted lowering for the 211-crate kit. Vary only the operand fields, polarity
+# and immediates exercised by the negative controls. All remaining bits
+# must match before lifting the sign tests.
 TEMPLATE = (
     0x8b0600e2, 0xea0700ff, 0xd2800000, 0x9a9f47e0,  # sum, x0 = nonneg(a)
     0xea0600df, 0xd2800001, 0x9a9f47e1,              # x1 = nonneg(b)
@@ -172,11 +175,84 @@ emitted_sign_{src} s = grind_qf only (bit_and_self (reg s.registers {src}))
 """
 
 
+def compare_lemma(words, start, left, right):
+    return f"""
+pub emitted_compare_{start} : (s : Machine) (a b : Bool) →
+    reg s.registers {left} ≡ cond a 1 0 →
+    reg s.registers {right} ≡ cond b 1 0 →
+    load 4 s.registers.pc s.bytes ≡ {words[start]:#x} →
+    load 4 (wrap64 (s.registers.pc + 4)) s.bytes ≡ {words[start + 1]:#x} →
+    elim (advance (advance (some s))) [
+      none ↦ (some s ≡ none)
+      | some t ↦
+        (t.registers.z ≡ same_bool a b)
+        × (t.registers.pc ≡ wrap64 (s.registers.pc + 8))
+        × (reg t.registers 2 ≡ reg s.registers 2)
+        × (reg t.registers 0 ≡ reg s.registers 0)
+        × (t.bytes ≡ s.bytes)
+    ]
+unfolding decode decode_more decode_richer
+emitted_compare_{start} s a b x y first second =
+  rw (first, second) (grind_qf only (x, y), omega, refl, refl, refl)
+"""
+
+
+def branch_lemma(words, index, target):
+    # Target is a symbol word index from the control-flow specification,
+    # independent of the encoded displacement. PC arithmetic wraps at 64 bits.
+    delta = 4 * (target - index) % (1 << 64)
+    return f"""
+pub emitted_branch_{index} : (s : Machine) →
+    load 4 s.registers.pc s.bytes ≡ {words[index]:#x} →
+    elim (advance (some s)) [
+      none ↦ (some s ≡ none)
+      | some t ↦
+        (t.registers.pc ≡ cond s.registers.z
+          (wrap64 (s.registers.pc + {delta})) (wrap64 (s.registers.pc + 4)))
+        × (reg t.registers 2 ≡ reg s.registers 2)
+        × (t.registers.sp ≡ s.registers.sp)
+        × (t.bytes ≡ s.bytes)
+    ]
+unfolding decode decode_more
+emitted_branch_{index} s present = rw present (grind_qf, refl, refl, refl)
+"""
+
+
+def return_lemma(words, start, end, tag):
+    pc = "s.registers.pc"
+    state = "(some s)"
+    premises = []
+    args = []
+    for index in range(start, end):
+        args.append(f"w{index}")
+        premises.append(f"    load 4 {pc} s.bytes ≡ {words[index]:#x} →")
+        pc = f"(wrap64 ({pc} + 4))"
+        state = f"(advance {state})"
+    payload = "reg s.registers 2" if tag else "0"
+    return f"""
+pub emitted_return_{start} : (s : Machine) →
+{chr(10).join(premises)}
+    elim {state} [
+      none ↦ (some s ≡ none)
+      | some t ↦
+        (reg t.registers 0 ≡ {tag})
+        × (reg t.registers 2 ≡ {payload})
+        × (t.registers.pc ≡ wrap64 (load 8 (reg s.registers 4) s.bytes))
+        × (reg t.registers 4 ≡ wrap64 (reg s.registers 4 + 8))
+        × (t.registers.sp ≡ s.registers.sp)
+        × (t.bytes ≡ s.bytes)
+    ]
+unfolding decode decode_more decode_richer
+emitted_return_{start} s {" ".join(args)} =
+  rw ({", ".join(args)}) (refl, refl, refl, omega, refl, refl)
+"""
+
+
 def lifted_module(words):
     if len(words) != len(TEMPLATE):
         raise ValueError("unexpected checked_add_i64 extent")
     for i, (word, expected) in enumerate(zip(words, TEMPLATE)):
-        mask = {0: (31 << 16) | (31 << 5), 9: 1, 18: 1}.get(i, 0)
+        mask = {0: (31 << 16) | (31 << 5), 8: 65536, 17: 65536, 9: 1, 18: 1, 10: 32, 19: 32}.get(i, 0)
         if (word ^ expected) & ~mask:
             raise ValueError(f"unsupported checked_add_i64 word {i}")
 
@@ -186,7 +262,10 @@ def lifted_module(words):
     first = branch(9, "(same_bool (nonneg a) (nonneg b))")
     second = branch(18, "(same_bool (nonneg total) (nonneg a))")
     signs = sign_lemma(words, 1, 7, 0) + sign_lemma(words, 4, 6, 1) + sign_lemma(words, 13, 2, 1)
-    return MODULE + signs + f"""
+    comparisons = compare_lemma(words, 7, 0, 1) + compare_lemma(words, 16, 1, 0)
+    branches = branch_lemma(words, 9, 13) + branch_lemma(words, 18, 10)
+    returns = return_lemma(words, 10, 13, 1) + return_lemma(words, 19, 23, 0)
+    return MODULE + signs + comparisons + branches + returns + f"""
 pub emitted_add : (s : Machine) →
     elim (decode {words[0]:#x}) [
       none ↦ (some s ≡ none)
@@ -204,19 +283,26 @@ lifted_tag a b = grind_qf
 """
 
 
+ELF_CONTROLS = (
+    (0, 16, "emitted_add"),
+    (8, 16, "emitted_compare_7"), (17, 16, "emitted_compare_16"),
+    (9, 0, "emitted_branch_9"), (18, 0, "emitted_branch_18"),
+    (10, 5, "emitted_return_10"), (19, 5, "emitted_return_19"),
+)
+
+
 def check_elf(checker, elf, test):
     from native_elf import symbols
     pc, words = symbols(elf, {SYMBOL: None})[SYMBOL]
     module = lifted_module(words)
-    LEAVES["check_module"](checker, module, DECLS + 5)
+    LEAVES["check_module"](checker, module, LINKED_DECLS)
     if test:
-        for index, bit, lemma in ((0, 16, "emitted_add"), (9, 0, "lifted_tag"),
-                                  (18, 0, "lifted_tag")):
+        for index, bit, lemma in ELF_CONTROLS:
             changed = bytearray(elf)
             changed[pc + 4 * index + bit // 8] ^= 1 << (bit % 8)
             _, mutated = symbols(bytes(changed), {SYMBOL: None})[SYMBOL]
-            LEAVES["expect_rejection"](checker, lifted_module(mutated), DECLS + 5, lemma)
-        print("rejected ADD operand and both branch polarity mutations")
+            LEAVES["expect_rejection"](checker, lifted_module(mutated), LINKED_DECLS, lemma)
+        print("rejected ADD, comparison, branch and return mutations")
     print(f"checked emitted ADD, sign tests and lifted tag at {pc:#x}, ELF SHA256 {sha256(elf).hexdigest()}")
     return module
 
@@ -261,13 +347,13 @@ def proof_inputs(checker):
 def receipt(source, module, inputs, elf):
     linked = elf is not None
     record = {
-        "coverage": "dbm-laws+decoded-add-signs+lifted-tag" if linked else "dbm-laws",
+        "coverage": "dbm-laws+decoded-add-signs-comparisons-branches-returns+lifted-tag" if linked else "dbm-laws",
         "dbm_witness_rt_sha256": sha256(source).hexdigest(),
         "antt_module_sha256": sha256(module.encode()).hexdigest(),
         **inputs,
         "elf_sha256": sha256(elf).hexdigest() if linked else None,
-        "declarations": DECLS + (5 if linked else 0),
-        "neg_controls_rejected": 7 if linked else 4,
+        "declarations": LINKED_DECLS if linked else DECLS,
+        "neg_controls_rejected": 4 + (len(ELF_CONTROLS) if linked else 0),
     }
     return (json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n").encode()
 
@@ -320,7 +406,7 @@ if __name__ == "__main__":
         LEAVES["check_module"](checker, module, DECLS)
     else:
         module = check_elf(checker, elf, test)
-    print(f"checked {DECLS} DBM declarations, source SHA256 {SOURCE_SHA}", flush=True)
+    print(f"checked {DECLS if elf is None else LINKED_DECLS} DBM declarations, source SHA256 {SOURCE_SHA}", flush=True)
     if test:
         controls(checker)
         if proof_inputs(checker) != inputs:

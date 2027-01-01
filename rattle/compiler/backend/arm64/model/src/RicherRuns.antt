@@ -16,7 +16,7 @@ from Arm64.Richer use
     neg, page_address, prefetch, product, put_lane, quotient, rbit, repeat, repeat_word, return,
     rev, reverse_words, ror, sbfm, scvtf, select, set_flags, shift_by, shift_left, shift_right,
     shift_right_signed, shuffle, shuffle_table, smax, smin, sqadd, sqsub, sqxtn, sqxtun, sshl,
-    store, store_release, sub, sum, sum_carry, sum_constant, sum_halves, sum_of_half, take_half,
+    store, store_release, sub, sum, sum_carry, sum_constant, sum_halves, compare_byte, sum_of_half, take_half,
     trn1, trn2, turn, uabd, ubfm, umax, umin, uqadd, uqsub, uqxtn, ushl, uzp1, uzp2, whole,
     whole_not, widen_floats, xtn, zip1, zip2
 from Arm64.State use
@@ -363,6 +363,8 @@ set_richer (bitwise_constant wide op value d n) _ s =
 set_richer (sum wide subtracts sets kind amount d n m) _ s =
     added wide subtracts sets d (low wide s n) (shifted kind (bits_of wide) (low wide s m) amount)
       (of_bool subtracts) s
+set_richer (compare_byte n m) _ s =
+    added false true true 31 (low false s n) (reg s m % 256) 1 s
 set_richer (sum_of_half wide subtracts sets signed d n m) _ s =
     let half = low false s m in
     added wide subtracts sets d (low wide s n)

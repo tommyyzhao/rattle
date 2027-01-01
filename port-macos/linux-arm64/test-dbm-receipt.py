@@ -118,3 +118,39 @@ attribution(other + primary, False)
 attribution(other + "  while in `wanted`\n", False)
 attribution(other.replace("mismatch", "mismatch (in `wanted`)"), False)
 print("primary diagnostic attribution controls passed")
+
+# Boolean branch tests alone cannot distinguish UXTB from a wider extension.
+BYTE_COMPARE = """from Arm64.Decode use decode, decode_more
+from Arm64.Richer use decode_richer
+from Arm64.Execute use Machine, execute
+from Arm64.State use reg
+from Prim.Native.Nat use ℕ, ◌%◌
+from native.Bool use eqb
+from std.Option use none, some
+from std.Path use refl, ◌≡◌
+
+pub cmp : (s : Machine) →
+    elim (decode 0x6B21029F) [
+      none ↦ (some s ≡ none)
+      | some i ↦ (execute i s).registers.z ≡ eqb (reg s.registers 20 % 4294967296) (reg s.registers 1 % 256)
+    ]
+unfolding decode decode_more decode_richer
+cmp s = grind_qf
+
+pub no_sp : decode 0x6B2103FF ≡ none
+unfolding decode decode_more decode_richer
+no_sp = refl
+
+pub no_shift : decode 0x6B21069F ≡ none
+unfolding decode decode_more decode_richer
+no_shift = refl
+"""
+
+if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--checker", type=Path, help="also check the ARM64 UXTB model")
+    args = parser.parse_args()
+    if args.checker:
+        driver["LEAVES"]["check_module"](args.checker.resolve(), BYTE_COMPARE, 3)
+        print("arbitrary byte comparison and excluded SP/shift forms passed")

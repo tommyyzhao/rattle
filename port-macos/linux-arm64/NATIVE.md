@@ -518,11 +518,16 @@ python3 verify-dbm-witness.py --checker "$CHECKER" --elf dbm --replay dbm.json
 ```
 
 This checks the entire 23-word symbol against a restricted template and
-adds five AnTT declarations. One checks the actual ADD and three check
-the TST/MOV/CSET sign sequences for both operands and the sum. Each
-starts from an arbitrary machine state. The fifth proves the option tag
-from the two lifted branch predicates. Three ELF controls change the ADD
-operand and each branch polarity separately.
+adds eleven AnTT declarations to the eighteen DBM declarations. One checks
+the ADD and three check the TST/MOV/CSET sign sequences. Two fetch and
+execute the mask and CMP pairs for Boolean inputs and prove the resulting
+Z flag. The model decodes the unshifted 32-bit CMP with UXTB and excludes
+WSP as the first operand. Two more fetch the conditional branches and
+check taken and fallthrough PCs, including the backward edge. Two execute
+the return blocks, checking the tag, payload, virtual stack pop through
+X4, return PC, SP and memory. The last proves the option tag from the
+lifted predicates. Seven ELF controls change the ADD operand, both
+comparison operands, both branch polarities and both return values.
 Replay reruns the checker and controls before comparing the canonical
 receipt. It binds source, ELF, generated module, checker, verification scripts
 (including the mutation policy) and the manifests
@@ -539,13 +544,14 @@ substitute for that diagnostic. The checker must also exit with status 1
 and report matching module and project rejection counts. The cycle mutation
 allows a zero-weight self-loop while preserving the proof’s arguments.
 Limits, signals and incomplete reports fail the run.
-Run `python3 test-dbm-receipt.py` in this directory
-to exercise the report parser and project binding with injected faults.
+Run `python3 test-dbm-receipt.py --checker "$CHECKER"` here to exercise
+the report parser and project binding with injected faults, check Z for
+arbitrary register values and exclude WSP and shifted UXTB encodings.
 These checks do not establish which axioms or native operations a theorem
-uses. The connections between these fragments, the
-comparisons, control flow, stack and return still rely on the template.
-This does not prove the whole function, the DBM loop or the relationship
-of the entire ELF to the source. The illustrative ADDS/CSET theorem is separate.
+uses. Each fragment starts with its own machine state. The template
+still connects these states. There is no composed proof of all paths
+through the function, the DBM loop or the relationship of the entire ELF
+to the source. The illustrative ADDS/CSET theorem is separate.
 
 `python3 test-native-workflow.py "$KIT"` runs in a source checkout with
 a newly staged compiler. It compares strict builds of three programs from

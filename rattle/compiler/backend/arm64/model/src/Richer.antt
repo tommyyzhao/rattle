@@ -62,6 +62,7 @@ pub data Richer : Type 0 where
   bitwise : (wide : Bool) → Bitwise → (flips : Bool) → Shift → (amount d n m : ℕ) → Richer
   bitwise_constant : (wide : Bool) → Bitwise → (value d n : ℕ) → Richer
   sum : (wide subtracts sets : Bool) → Shift → (amount d n m : ℕ) → Richer
+  compare_byte : (n m : ℕ) → Richer
   sum_of_half : (wide subtracts sets signed : Bool) (d n m : ℕ) → Richer
   sum_constant : (wide subtracts sets : Bool) (value d n : ℕ) → Richer
   sum_carry : (wide subtracts sets : Bool) (d n m : ℕ) → Richer
@@ -189,6 +190,9 @@ mod _ (w : ℕ) where
       (bitwise wide (bitwise_of (at w 29 2)) (bit w 21) (shift_of (at w 22 2)) (at w 10 6) d n m),
     only (eqb (at w 24 5) 0b01011 && not (bit w 21) && ltb (at w 22 2) 3 && fits_width (at w 10 6))
       (sum wide (bit w 30) (bit w 29) (shift_of (at w 22 2)) (at w 10 6) d n m),
+    -- CMP Wn, Wm, UXTB #0. Exclude WSP as the first operand.
+    only (eqb w (0x6B20001F + 65536 * m + 32 * n) && not (eqb n 31))
+      (compare_byte n m),
     -- `UXTW` and `SXTW`. Register 31 would be the stack pointer.
     only
       (eqb (at w 21 8) 0b01011001

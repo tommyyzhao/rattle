@@ -1,0 +1,13 @@
+rt101-final
+checked 139 compiler shims, image SHA256 2c2b49850b5613a70e64a6495b9cd83877fbe62507675bcd5816d0c3ccf90536
+rt101-faults
+rejected LDURB from X7 instead of X6 in the runtime image
+rejected two-byte stride in the argument string specification
+rt101-envfault
+rejected changed environment destination X11 instead of X10
+rt101-rebuilt
+built 212 objects in 20.6s
+linked 211 objects in 22.5s total
+1ba418086130cd1de5ca32d1392eb25084e94ffd46242fb72392a4a0eb625dde  stage1/rattle-compiler.elf
+rebuilt/rattle-compiler.elf: OK
+checked 139 compiler shims, image SHA256 1ba418086130cd1de5ca32d1392eb25084e94ffd46242fb72392a4a0eb625dde

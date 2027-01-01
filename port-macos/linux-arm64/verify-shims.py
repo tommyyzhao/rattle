@@ -25,7 +25,7 @@ from native.Bits use zero-bit_or
 from std.Bool use cond, true, false, ◌&&◌
 from std.List use [], ◌∷◌
 from std.Option use Option, none, some
-from std.Path use refl, ◌≡◌
+from std.Path use refl, sym, ◌≡◌
 
 abbrev transfer : Machine → ℕ → ℕ → ℕ → Type 0
 transfer s index first second =
@@ -126,7 +126,125 @@ SCAN = (0xF84000E0, 0xD2800111, 0xAB1100E7, 0xD53B4210, 0xD2630210,
         0xEB11001F, 0x540000C0, 0x17FFFFF4)
 
 
-RUNTIME_BYTES = 4 * (len(ARGV) + len(SCAN))
+# Save the maximum argument pointer, then scan through its first NUL.
+STRING = (0xAA0603E8, 0x384000C0, 0xD2800031, 0xAB1100C6, 0xD53B4210,
+          0xD2630210, 0xD51B4210, 0xD2800011, 0xEB11001F, 0x540000C0, 0x17FFFFF7)
+RUNTIME_BYTES = 1156 - 992
+
+
+def scan_string(pc):
+    loads = "\n".join(f"    load 4 {pc+1084+i*4} mem ≡ {word:#x} →" for i, word in enumerate(STRING))
+    args = " ".join(f"w{i}" for i in range(len(STRING)))
+    run = "advance (" * 9 + "state" + ")" * 9
+    return f"""
+abbrev string_test : Option Machine → Option Machine
+string_test state = {run}
+
+pub string_round : (s : Machine) (mem : Bytes) →
+    s.registers.pc ≡ {pc+1088} → s.bytes ≡ mem →
+{loads}
+    let result = string_test (some s) in
+    let v = recover result s in
+    let p = reg s.registers 6 in
+    let x = wrap (load 1 p mem) in
+    (result ≡ some v) × (v.registers.pc ≡ cond (eqb x 0) {pc+1144} {pc+1124})
+    × (reg v.registers 6 ≡ wrap (p + 1))
+    × (reg v.registers 7 ≡ reg s.registers 7)
+    × (v.bytes ≡ mem) × (reg v.registers 2 ≡ reg s.registers 2)
+    × (reg v.registers 9 ≡ reg s.registers 9)
+    × (reg v.registers 27 ≡ reg s.registers 27)
+    × (reg v.registers 28 ≡ reg s.registers 28)
+    × (reg v.registers 8 ≡ reg s.registers 8)
+unfolding decode decode_more decode_richer
+string_round s mem pos bytes {args} =
+    rw (pos, bytes, w1, w2, w3, w4, w5, w6, w7, w8, w9)
+        (refl, grind_qf only, omega, refl, refl, refl, refl, refl, refl, refl)
+
+-- The spine counts nonzero bytes, ending at the first NUL.
+abbrev nul : Env → ℕ → Bytes → Type 0
+nul sentinel p mem = wrap (load 1 p mem) ≡ 0
+nul (pointer rest) p mem =
+    (eqb (wrap (load 1 p mem)) 0 ≡ false) × nul rest (wrap (p + 1)) mem
+
+abbrev string_walk : Env → Option Machine → Option Machine
+string_walk sentinel state = string_test state
+string_walk (pointer rest) state = string_walk rest (advance (string_test state))
+
+abbrev string_at : ℕ → ℕ → ℕ → ℕ → ℕ → Bytes → Option Machine → Type 0
+string_at address origin env p begin mem state = elim state [
+    none ↦ ⊥
+    | some s ↦ (s.registers.pc ≡ address) × (reg s.registers 7 ≡ env)
+      × (reg s.registers 6 ≡ p) × (s.bytes ≡ mem)
+      × (reg s.registers 2 ≡ wrap (load 8 origin mem))
+      × (reg s.registers 9 ≡ origin) × (reg s.registers 27 ≡ 0)
+      × (reg s.registers 28 ≡ {pc+80}) × (reg s.registers 8 ≡ begin)
+]
+
+pub string_loop : (xs : Env) (s : Machine) (origin env p begin : ℕ) (mem : Bytes) →
+{loads}
+    string_at {pc+1088} origin env p begin mem (some s) →
+    nul xs p mem →
+    string_at {pc+1144} origin env (wrap (p + pointer_count xs + 1)) begin mem
+        (string_walk xs (some s))
+unfolding decode decode_more decode_richer
+string_loop sentinel s origin env p begin mem {args} h done =
+    let r = string_round s mem h.0 h.3 {args} in
+    rw r.0 (rw (r.1, h.2, done) refl, rw r.3 h.1, rw (r.2, h.2) omega,
+        r.4, rw r.5 h.4, rw r.6 h.5, rw r.7 h.6, rw r.8 h.7, rw r.9 h.8)
+string_loop (pointer xs) s origin env p begin mem {args} h done =
+    let r = string_round s mem h.0 h.3 {args} in
+    let t = recover (string_test (some s)) s in
+    let here : t.registers.pc ≡ {pc+1124} = rw (r.1, h.2, done.0) refl in
+    let next = advance (some t) in
+    let u = recover next t in
+    let live : next ≡ some u = rw (here, r.4, w10) refl in
+    let step : string_at {pc+1088} origin env (wrap (p + 1)) begin mem (some u) =
+        rw (here, r.4, w10) (refl, rw r.3 h.1, rw (r.2, h.2) refl, refl,
+            rw r.5 h.4, rw r.6 h.5, rw r.7 h.6, rw r.8 h.7, rw r.9 h.8) in
+    let dist : wrap (p + pointer_count (pointer xs) + 1) ≡
+        wrap (wrap (p + 1) + pointer_count xs + 1) = omega in
+    rw (r.0, live, dist) (string_loop xs u origin env (wrap (p + 1)) begin mem {args} step done.1)
+
+pub begin_string : (xs : Env) (state : Option Machine) (origin env p : ℕ) (mem : Bytes) →
+{loads}
+    argv_at {pc+1084} origin env p mem state → nul xs p mem →
+    string_at {pc+1144} origin env (wrap (p + pointer_count xs + 1)) p mem
+        (string_walk xs (advance state))
+unfolding decode decode_more decode_richer
+begin_string xs none origin env p mem {args} h done = absurd h
+begin_string xs (some s) origin env p mem {args} h done =
+    let next = advance (some s) in
+    let u = recover next s in
+    let live : next ≡ some u = rw (h.0, h.3, w0) refl in
+    let step : string_at {pc+1088} origin env p p mem (some u) =
+        rw (h.0, h.3, w0, zero-bit_or (reg s.registers 6))
+            (refl, h.1, h.2, refl, h.4, h.5, h.6, h.7, omega (h.2)) in
+    rw live (string_loop xs u origin env p p mem {args} step done)
+
+abbrev env_ready : ℕ → ℕ → ℕ → ℕ → Bytes → Option Machine → Type 0
+env_ready origin env last begin mem state = elim state [
+    none ↦ ⊥
+    | some s ↦ (s.registers.pc ≡ {pc+1156}) × (reg s.registers 7 ≡ env)
+      × (reg s.registers 6 ≡ begin) × (s.bytes ≡ mem)
+      × (reg s.registers 2 ≡ wrap (load 8 origin mem))
+      × (reg s.registers 9 ≡ origin) × (reg s.registers 27 ≡ 0)
+      × (reg s.registers 28 ≡ {pc+80}) × (reg s.registers 8 ≡ begin)
+      × (reg s.registers 1 ≡ last) × (reg s.registers 10 ≡ env)
+]
+
+pub env_setup : (state : Option Machine) (origin env last begin : ℕ) (mem : Bytes) →
+    load 4 {pc+1144} mem ≡ 0xAA0603E1 →
+    load 4 {pc+1148} mem ≡ 0xAA0703EA →
+    load 4 {pc+1152} mem ≡ 0xAA0803E6 →
+    string_at {pc+1144} origin env last begin mem state →
+    env_ready origin env last begin mem (advance (advance (advance state)))
+unfolding decode decode_more decode_richer
+env_setup none origin env last begin mem w0 w1 w2 h = absurd h
+env_setup (some s) origin env last begin mem w0 w1 w2 h =
+    rw (h.0, h.3, w0, w1, w2, zero-bit_or (reg s.registers 6),
+        zero-bit_or (reg s.registers 7), zero-bit_or (reg s.registers 8))
+       (refl, h.1, omega (h.8), refl, h.4, h.5, h.6, h.7, h.8, omega (h.2), omega (h.1))
+"""
 
 
 def scan_argv(pc):
@@ -282,7 +400,7 @@ argv_prefix u stack mem pos base table host memory w0 w1 w2 w3 w4 w5 =
         (refl, refl, omega, omega, omega (zero-bit_or (wrap (wrap (wrap (wrap stack) + 8 + 0)))),
          grind_qf only, refl, refl, refl, refl)
 """
-    module += scan_argv(pc)
+    module += scan_argv(pc) + scan_string(pc)
     for size, steps in ((4096, 5), (16384, 7), ("unsupported", 6)):
         reject = size == "unsupported"
         indices = [9, 10] + ([11, 12] if size == 16384 else []) + [17, 18, 19]
@@ -429,6 +547,55 @@ scan_{size} xs ys args initial term page_ok arg_ok =
     let r = argv_{size} xs ys initial term page_ok in
     rw r.0 (argv_loop args v2 origin origin 0 s.bytes {" ".join(["refl"] * len(SCAN))}
         (r.1, r.3, r.6, r.9, r.5, r.4, r.7, r.8) arg_ok)
+
+pub string_{size} : (xs : Env) (ys : Search) (args chars : Env) (initial : Machine) →
+    let s = installed initial in
+    let origin = wrap (s.registers.sp + 8) in
+    let best = highest args origin 0 s.bytes in
+    terminated xs (initial_env s) s.bytes →
+    has_page ys (aux_address xs (initial_env s)) s.bytes {size} →
+    terminated args origin s.bytes →
+    nul chars best s.bytes →
+{context}
+    let ready = {argv_run.replace("some u", "result")} in
+    string_at {pc+1144} origin (aux_address args origin)
+        (wrap (best + pointer_count chars + 1)) best s.bytes
+        (string_walk chars (advance (argv_walk args ready)))
+unfolding load
+string_{size} xs ys args chars initial term page_ok arg_ok str_ok =
+    let s = installed initial in
+    let origin = wrap (s.registers.sp + 8) in
+{context}
+    let ready = {argv_run.replace("some u", "result")} in
+    begin_string chars (argv_walk args ready) origin (aux_address args origin)
+        (highest args origin 0 s.bytes) s.bytes {" ".join(["refl"] * len(STRING))}
+        (scan_{size} xs ys args initial term page_ok arg_ok) str_ok
+
+pub environment_{size} : (xs : Env) (ys : Search) (args chars : Env) (initial : Machine) →
+    let s = installed initial in
+    let origin = wrap (s.registers.sp + 8) in
+    let best = highest args origin 0 s.bytes in
+    terminated xs (initial_env s) s.bytes →
+    has_page ys (aux_address xs (initial_env s)) s.bytes {size} →
+    terminated args origin s.bytes →
+    nul chars best s.bytes →
+    load 8 (wrap (wrap s.registers.sp + 0)) s.bytes ≡ pointer_count args →
+{context}
+    let ready = {argv_run.replace("some u", "result")} in
+    let end = string_walk chars (advance (argv_walk args ready)) in
+    env_ready origin (initial_env s) (wrap (best + pointer_count chars + 1)) best s.bytes
+        (advance (advance (advance end)))
+unfolding load
+environment_{size} xs ys args chars initial term page_ok arg_ok str_ok count =
+    let s = installed initial in
+    let origin = wrap (s.registers.sp + 8) in
+    let best = highest args origin 0 s.bytes in
+{context}
+    let ready = {argv_run.replace("some u", "result")} in
+    let end = string_walk chars (advance (argv_walk args ready)) in
+    let h = string_{size} xs ys args chars initial term page_ok arg_ok str_ok in
+    env_setup end origin (initial_env s) (wrap (best + pointer_count chars + 1)) best
+        s.bytes refl refl refl (rw (sym (argv_to_env s args count)) h)
 """
     return module + missing_page(pc, start)
 
@@ -919,7 +1086,7 @@ guarded s index first second transfer_ok fetch =
 GATE = gate(START)
 BASE_COUNT = 4
 GUARDED_COUNT = 39
-LINKED_COUNT = 34
+LINKED_COUNT = 47
 
 
 def adapter(name):
@@ -955,7 +1122,7 @@ def generate(elf, table):
     if guarded:
         entry, = struct.unpack_from("<Q", elf, 24)
         text, length, _ = layout(elf)
-        if entry + 4 * len(START) > text + length or entry + 1084 + 4 > text + length:
+        if entry + 4 * len(START) > text + length or entry + 1156 + 4 > text + length:
             raise ValueError("startup or runtime destination outside executable segment")
         header += linked_startup(entry, START, elf[entry:entry + 4*len(START)],
                                  elf[entry+992:entry+992 + RUNTIME_BYTES])
@@ -1044,6 +1211,22 @@ def controls(checker, elf, table):
         bad = linked_startup(entry, START, raw, altered)
         LEAVES["expect_rejection"](checker, HEADER + GATE + bad, GUARDED_COUNT + LINKED_COUNT, "scan_4096")
         print("rejected reversed pointer selection in the runtime image", flush=True)
+        # Change only the installed LDURB base, leaving the expected
+        # instruction, pointer scan and argument bytes untouched.
+        altered = bytearray(runtime)
+        altered[1088 - 992] ^= 0x20
+        bad = linked_startup(entry, START, raw, altered)
+        LEAVES["expect_rejection"](checker, HEADER + GATE + bad, GUARDED_COUNT + LINKED_COUNT, "string_4096")
+        print("rejected LDURB from X7 instead of X6 in the runtime image", flush=True)
+        wrong = linked.replace("wrap (p + 1))\n    × (reg v.registers 7",
+                               "wrap (p + 2))\n    × (reg v.registers 7", 1)
+        LEAVES["expect_rejection"](checker, HEADER + GATE + wrong, GUARDED_COUNT + LINKED_COUNT, "string_round")
+        print("rejected two-byte stride in the argument string specification", flush=True)
+        altered = bytearray(runtime)
+        altered[1148 - 992] ^= 1
+        bad = linked_startup(entry, START, raw, altered)
+        LEAVES["expect_rejection"](checker, HEADER + GATE + bad, GUARDED_COUNT + LINKED_COUNT, "environment_4096")
+        print("rejected changed environment destination X11 instead of X10", flush=True)
         # Independently require the instruction semantics to refute a minimum.
         wrong = linked.replace("cond (ltb best value) value best", "cond (ltb value best) value best")
         LEAVES["expect_rejection"](checker, HEADER + GATE + wrong, GUARDED_COUNT + LINKED_COUNT, "argv_round")

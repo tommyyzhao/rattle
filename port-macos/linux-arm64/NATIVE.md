@@ -563,7 +563,7 @@ The model overlays those bytes on an arbitrary machine and sets its PC.
 AnTT computes each little-endian fetch from the overlay. Only the
 stack predicates and page-size conditions remain as inputs to these
 theorems. A separate check requires the file-backed RX segment to
-extend through the instruction at entry + 1084. Changing
+extend through the instruction at entry + 1156. Changing
 the last byte of the runtime branch while keeping the instruction
 specification fixed must invalidate `image_4096`.
 
@@ -571,7 +571,7 @@ The [Axon replay](startup-raw-axon.log) (`rt87-imagefull`) checked
 all four image paths and 139 shims on compiler `2c2b49850`. The
 altered branch byte and all earlier negative controls were rejected.
 
-The runtime overlay spans 76 bytes starting at entry + 992. For both
+The runtime overlay spans 164 bytes starting at entry + 992. For both
 supported page sizes, `argv_4096` and `argv_16384` compose the startup
 result with six further fetches. At entry + 1016, X3 holds the initial
 stack address, X7 and X9 point eight bytes beyond it, X2 holds the
@@ -610,10 +610,36 @@ digest `1ba418086`, edit controls, scan and 139 shims. The separate
 count lemma was added after those jobs started. The [Moto replay](startup-count-moto.log)
 (`rt96-distance2`) checked the combined declarations on `2c2b49850`.
 
+The `string_4096` and `string_16384` theorems continue from the pointer
+scan to entry + 1144. The MOV at +1084 saves the maximum pointer in X8.
+Starting there in memory, `nul` requires a finite sequence of nonzero
+bytes followed by a zero. The length is arbitrary and can be zero.
+`string_round` checks the byte load, increment, carry adjustment, compare
+and branch. `string_loop` takes the backward branch for every nonzero
+byte. X6 ends one byte past the first NUL, modulo 2^64. The premise
+concerns only the string at the highest address. It does not imply that
+all arguments are valid or that a null pointer is mapped when argc is zero.
+
+The two `environment_*` theorems additionally require the stack count
+to match the argument vector. They apply `argv_to_env` and execute the
+three moves at +1144 through +1152. At +1156, X1 points past the NUL,
+X6 and X8 hold the original maximum, and X7 and X10 point to the same
+environment used in the startup page search. X2, X9, X27, X28 and
+memory retain the values established by the pointer scan.
+
+[Workpool evidence](startup-string.log) records four checks. On Moto,
+`rt101-final` checked the environment setup and 139 shims on compiler
+`2c2b49850`. The optimized rebuild `rt101-rebuilt` reproduced
+`1ba418086` and checked 139 shims and the string scan through +1144,
+before the environment setup extension. On Axon, `rt101-faults`
+rejected a byte load using X7 instead of X6 in the installed ELF and
+an independent specification that advanced by two bytes. On Moto,
+`rt101-envfault` rejected a MOV into X11 instead of X10 at +1148.
+
 The model assumes readable, mapped stack and instruction memory. It
 does not establish loader placement, valid stack layout, termination
 on unterminated vectors, syscall behavior or execution of the
-instruction at entry + 1084 and beyond.
+instruction at entry + 1156 and beyond.
 
 The ARM64 `_overflow` reporter replaces the inherited x86 bytes in the
 ordinary Linux runtime. `verify-overflow.py` checks its 27 AnTT declarations

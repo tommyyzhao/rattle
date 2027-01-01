@@ -117,3 +117,40 @@ theorem retry (fuel n j : Nat) (entry : n ≤ fuel) (pos : j < n) :
 #print axioms writeback
 #print axioms retry
 end Access
+
+namespace Access
+
+-- A successful STR followed by two writev slices from the same range.
+-- No other writer may modify the memory between the store and the copies.
+def bytes (v : Nat) := (List.range 8).map fun i => v / 256^i % 256
+
+def copy (m : Nat → Nat) (a : Nat) (is : List Nat) := is.map fun i => m (a+i)
+
+def send (m : Nat → Nat) (a split : Nat) (err : Bool) : List Streams.Event :=
+  [⟨err, copy m a ((List.range 8).take split)⟩,
+   ⟨err, copy m a ((List.range 8).drop split)⟩]
+
+theorem gather (m : Nat → Nat) (a v split : Nat) :
+    copy (store m a 8 v) a ((List.range 8).take split) ++
+    copy (store m a 8 v) a ((List.range 8).drop split) = bytes v := by
+  unfold copy bytes
+  rw [← List.map_append, List.take_append_drop]
+  apply List.map_congr_left
+  intro i hi
+  have lt := List.mem_range.mp hi
+  simp [store, lt]
+
+-- The stream is chosen independently of the load width. The delivered
+-- bytes include the upper half, so an erroneous X extension is observable.
+theorem transfer (m : Nat → Nat) (a split size opc : Nat) (err : Bool) (x : BitVec 64)
+    (valid : 2 ≤ opc ∧ opc ≤ 3 ∧ size + opc ≤ 4) :
+    (execute x (emit size opc)).bind (fun v =>
+      Streams.replay 8 ⟨[],[]⟩ (send (store m a 8 v) a split err)) =
+    some (if err then ⟨[], bytes (cast x size opc)⟩ else ⟨bytes (cast x size opc), []⟩) := by
+  rw [signed x size opc valid, Option.bind_some, Streams.delivery _ _ _ (by simp)]
+  have len : (bytes (cast x size opc)).length = 8 := by simp [bytes]
+  cases err <;> simp [Streams.total, send, Streams.collect, gather, len, -List.take_range, -List.length_append]
+
+#print axioms gather
+#print axioms transfer
+end Access

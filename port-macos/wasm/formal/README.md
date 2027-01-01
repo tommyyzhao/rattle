@@ -275,10 +275,10 @@ the predicate proof.
 
 ## Compiler, loader, loop and host composition
 
-The offline archive includes the 41-theorem audit and its eighteen controls.
+The offline archive includes the 43-theorem audit and its nineteen controls.
 From its root run `python3 formal/controls.py --boundary-only --lean lean`
-with Python 3.10+ and Lean 4.37.1. Run `node --test test-scheduler.mjs test-memory.mjs`
-from the same directory. Packaging checks the VM bytes and inlined scheduler
+with Python 3.10+ and Lean 4.37.1. Run `node --test test-scheduler.mjs test-memory.mjs formal/test-boundary.mjs`
+from the same directory. Packaging checks the VM bytes and inlined host, device, scheduler
 and loop bodies against the CLI. Run the linked symbol check with
 `RATTLE_DIST=. node formal/test-symbols.mjs`. The remaining Node source tests in this
 document refer to the full checkout.
@@ -289,8 +289,8 @@ The driver combines Package, Branches, Trace and Flags with
 [Dispatch.lean](Dispatch.lean), [Session.lean](Session.lean),
 [Replay.lean](Replay.lean), [Selection.lean](Selection.lean) and
 [Memory.lean](Memory.lean) in a temporary translation unit. It
-requires 41 named theorem dependency reports, rejects unexpected axioms
-and treats warnings as errors. The negative run requires eighteen separate
+requires 43 named theorem dependency reports, rejects unexpected axioms
+and treats warnings as errors. The negative run requires nineteen separate
 false-proposition diagnostics at the added declarations. Crashes,
 timeouts and parse errors fail the controls.
 
@@ -439,3 +439,13 @@ opcode mutation. The suffix check samples registers and immediates. It
 does not prove either decoder, the Rust build, trace formation, V8, or
 equivalence of arbitrary programs. The model excludes register aliasing
 with writeback, SP semantics, concurrent modification and host calls.
+
+`Access.gather` and `Access.transfer` compose a signed load with a modeled
+eight-byte STR and two successful output slices. For any split and either
+stream, concatenation gives exactly the little-endian bytes of the signed
+cast. The model assumes valid descriptors and ranges, complete copies and
+no intervening writes. It starts with the input word already in memory.
+The linked guest in `formal/test-boundary.mjs` also exercises readv from
+buffered stdin, 8193 loop iterations, writev split after three bytes and
+exit. It checks all eight output bytes and the exit byte on both engines.
+Short reads, device errors and syscall decoding remain outside the theorem.

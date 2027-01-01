@@ -11,7 +11,7 @@ dist, kit, archive = map(Path, sys.argv[1:])
 files = {}
 for name in ['rattle.mjs', 'rattle.d.mts', 'example.mts', *(f'data{i}.mjs' for i in range(5))]:
     files[name] = dist / name
-# Package the standalone scheduler and memory suites only with the same interpreter
+# Package the standalone host, scheduler and memory suites only with the same interpreter
 # bytes and inlined loop and scheduler bodies it will exercise.
 cli = files['rattle.mjs'].read_text()
 vm = root / '.build/vm.wasm'
@@ -19,7 +19,7 @@ encoded = base64.b64encode(vm.read_bytes()).decode()
 if f"const runtime = Buffer.from('{encoded}','base64');" not in cli.splitlines():
     sys.exit('rebuild CLI before archiving: interpreter mismatch')
 files['.build/vm.wasm'] = vm
-for name in ['loops.mjs', 'scheduler.mjs']:
+for name in ['loops.mjs', 'scheduler.mjs', 'devices.mjs', 'host.mjs']:
     source = root / name
     body = '\n'.join(line.removeprefix('export ') for line in source.read_text().splitlines()
                      if not line.startswith('import ')) + '\n'
@@ -32,6 +32,7 @@ for name in ['README.md', 'check.py', 'controls.py', 'Boundary.lean', 'Scheduler
              'Dispatch.lean', 'Session.lean', 'Replay.lean', 'Selection.lean', 'Package.lean', 'Trace.lean', 'Conditions.lean',
              'Memory.lean', 'Flags.lean', 'Branches.lean', 'Wasm.lean', 'Wasm.antt']:
     files['formal/' + name] = root / 'formal' / name
+files['formal/test-boundary.mjs'] = root / 'formal' / 'test-boundary.mjs'
 files['formal/test-symbols.mjs'] = root / 'formal/test-symbols.mjs'
 for name in ['wordmath.rt', 'native_elf.py']:
     files['linux-arm64/' + name] = root.parent / 'linux-arm64' / name

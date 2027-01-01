@@ -118,7 +118,7 @@ def audit_boundary(checker):
               'Replay.unique', 'Replay.deterministic', 'Replay.instructions',
               'Selection.larger', 'Selection.projection', 'Selection.loaded',
               'Access.signed', 'Access.narrow', 'Access.overlap', 'Access.code',
-              'Access.writeback', 'Access.retry')
+              'Access.writeback', 'Access.retry', 'Access.gather', 'Access.transfer')
 
 
 def lean(image, checker, source):

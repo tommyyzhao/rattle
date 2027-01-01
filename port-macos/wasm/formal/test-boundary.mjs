@@ -167,3 +167,43 @@ test('compiler snapshots keep sparse guest pages isolated across edits',()=>{
     }
   }
 });
+
+// Consume an input word through readv, load its signed low part on every
+// loop turn, and write all eight result bytes via two unaligned iovecs.
+// Checking only exit status would miss every sign-extension error.
+function transfer(op,fd,n) {
+  const elf=image(n);
+  const mov=(r,x)=>0xd2800000+x*32+r;
+  const adr=(r,target,at)=>0x10000000+(target-at)*8+r;
+  const call=0xd63f0380;
+  const code=[
+    mov(0,19),mov(7,0),adr(6,352,136),mov(2,2),call,
+    adr(5,448,148),mov(3,n),
+    op+5*32+1,0xd1000463,0xb5ffffc3, // signed load X1/W1, decrement, CBNZ -8
+    0xf90000a1,mov(0,20),mov(7,fd),call,
+    0x91000027,mov(0,231),call,
+  ];
+  code.forEach((x,i)=>elf.writeUInt32LE(x,128+4*i));
+  [base+448,3,base+451,5].forEach((x,i)=>elf.writeBigUInt64LE(BigInt(x),352+8*i));
+  return new WebAssembly.Module(packageProgram(runtime,elf));
+}
+
+test('signed loads survive readv, JIT handoff, STR, writev and process exit',()=>{
+  const n=8193, budget=BigInt(14+3*n);
+  for(const [op,width,dest] of [[0x39800000,8,64],[0x79800000,16,64],[0xb9800000,32,64],
+      [0x39c00000,8,32],[0x79c00000,16,32]]) {
+    const fd=dest===32?2:1, vm=transfer(op,fd,n);
+    for(const fast of [false,true]) for(const value of [0x807f8081n,0x800080ffn,0x7f7f7f7fn]) {
+      const input=Buffer.alloc(8), out=[], stats={compiled:0,entries:0,instructions:0};
+      input.writeBigUInt64LE(value);
+      const code=execute(vm,null,['main'],new Map(),input,{
+        fast,instructions:budget,maxOutput:8,stats,
+        writeOutput:(id,bytes)=>{assert.equal(id,fd);out.push(bytes);},
+      });
+      assert.deepEqual(out.map(x=>x.length),[3,5]);
+      assert.equal(Buffer.concat(out).readBigUInt64LE(),BigInt.asUintN(dest,BigInt.asIntN(width,value)));
+      assert.equal(code,Number(value&255n));
+      assert.equal(stats.instructions>0,fast);
+    }
+  }
+});

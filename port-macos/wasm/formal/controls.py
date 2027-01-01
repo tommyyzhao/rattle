@@ -34,6 +34,7 @@ def check_boundary(checker):
         'crossing store': 'Access.store (fun _ => 0) 4095 2 65535 4096 = 0',
         'early writeback': '(Access.attempt 0 8 3 128 4).2 = 8',
         'lost address bits': 'Access.guardOK 0x100400000 128 4',
+        'duplicated slice': 'Access.bytes 256 = [0,1,1,0,0,0,0,0]',
     }
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / 'Wrong.lean'

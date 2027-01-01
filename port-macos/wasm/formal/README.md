@@ -326,7 +326,7 @@ the predicate proof.
 
 ## Compiler, loader, loop and host composition
 
-The offline archive includes the 86-theorem audit and its 47 controls.
+The offline archive includes the 100-theorem audit and its 52 controls.
 From its root run `python3 formal/controls.py --boundary-only --lean lean`
 with Python 3.10+ and Lean 4.37.1. Run `node --test test-scheduler.mjs test-layout.mjs test-registers.mjs test-memory.mjs formal/test-boundary.mjs`
 from the same directory. Packaging checks the VM bytes and inlined host, device, scheduler
@@ -338,12 +338,12 @@ In the repository, run the Lean and control commands above with the original lea
 The driver combines Package, Branches, Trace and Flags with
 [Boundary.lean](Boundary.lean), [Scheduler.lean](Scheduler.lean),
 [Dispatch.lean](Dispatch.lean), [Session.lean](Session.lean),
-[Replay.lean](Replay.lean), [Selection.lean](Selection.lean), [Calls.lean](Calls.lean), [Registers.lean](Registers.lean), [Stack.lean](Stack.lean), [Segments.lean](Segments.lean) and
+[Replay.lean](Replay.lean), [Selection.lean](Selection.lean), [Calls.lean](Calls.lean), [Registers.lean](Registers.lean), [Stack.lean](Stack.lean), [Segments.lean](Segments.lean), [Elf.lean](Elf.lean) and
 [Memory.lean](Memory.lean) plus [VectorIO.lean](VectorIO.lean) and
 [Multiply.lean](Multiply.lean) with [VersionBlock.lean](VersionBlock.lean)
 in a temporary translation unit. It
-requires 86 named theorem dependency reports, rejects unexpected axioms
-and treats warnings as errors. The negative run requires 47 separate
+requires 100 named theorem dependency reports, rejects unexpected axioms
+and treats warnings as errors. The negative run requires 52 separate
 false-proposition diagnostics at the added declarations. Crashes,
 timeouts and parse errors fail the controls.
 
@@ -653,6 +653,44 @@ replaces that word by a NOP on a copy, compares both function bodies,
 then runs a valid i64.add mutation and requires the wrong answer for
 3 × 2. Run `node --test test-layout.mjs` for producer and consumer checks.
 
-ELF field extraction, the executable flag, linkage to source, actual
+Agreement with the JavaScript ELF reader, linkage to source, actual
 trace selection, and the Wasm engine remain assumptions. The proofs do
 not give a general correspondence for the non-register parts of the call.
+
+## ELF readback
+
+[Elf.lean](Elf.lean) decodes little-endian fields in the raw ELF64
+header and program table. It filters PT_LOAD entries, including each
+execute bit. Given a successful inspection with the whole table inside
+the copied range, `readback` proves that truncation to that range yields
+the identical directory and load extent. `readyPrefix` carries the
+executable stub and destination checks across the same truncation.
+`startup` connects these premises and package acceptance to the
+instruction fetched at the signed branch destination in initial memory.
+
+Run the following in the offline archive to check an actual compiler
+output, including its non-load records.
+
+```sh
+RATTLE_DIST=. node formal/test-symbols.mjs > symbols.log
+python3 formal/elf.py symbols.log
+```
+
+The recorder compares initialized memory with the ELF before entering
+the guest, checks padding and zero-fill and exports the header and
+eight bytes of startup code. Python independently decodes the fields
+and checks executable ranges. Lean checks the observed directory and
+branch equation. The receipt relies on the recorder to associate the
+startup bytes with the stated offset. No claim is made about general
+ELF support, execution permissions after startup, or the Rust and JS
+implementations obeying the model on all inputs.
+
+The mapped file must fit in initial memory, while the last zero-fill
+tail can extend beyond it. For a successful cold allocation, `room`
+bounds all load regions below the page-aligned stack and `growth`
+proves that file bytes and zero-fill remain correct in the bounded
+memory after growth. The test grows the actual memory before inspecting
+the complete zero-fill ranges. The checker compares the observed byte
+length to the model's page rounding, stack allowance and argv space.
+This assumes successful memory growth. Saved checkpoint restoration and
+subsequent writes to the stack, argv and guest memory are separate.

@@ -28,7 +28,50 @@ const base=0x400000, ctx=0x200000, stack=0x4000000, stop=0x5000000;
 const {memory,run}=new WebAssembly.Instance(new WebAssembly.Module(wasm),{
   env:{fault:assert.fail,syscall:assert.fail}
 }).exports;
+// The final BSS can extend beyond the initial 128 MiB. Match the cold
+// host growth before checking zero-fill, then take a fresh buffer view.
+let high=0;
+for(let i=0;i<elf.readUInt16LE(56);i++) {
+  const p=Number(elf.readBigUInt64LE(32))+56*i;
+  if(elf.readUInt32LE(p)===1)
+    high=Math.max(high,Number(elf.readBigUInt64LE(p+16)+elf.readBigUInt64LE(p+40)));
+}
+const initial=memory.buffer.byteLength;
+const required=Math.ceil((base+high)/65536)*65536+(65<<20);
+assert.ok(required<=1024**3);
+if(required>initial) memory.grow((required-initial)/65536);
 const mem=Buffer.from(memory.buffer);
+assert.equal(mem.length,Math.max(initial,required));
+console.log('memory',initial,base+high,mem.length);
+const zero=Buffer.alloc(65536);
+function checkZero(lo,hi) {
+  for(let p=lo;p<hi;p+=zero.length) {
+    const n=Math.min(zero.length,hi-p);
+    assert.ok(mem.subarray(base+p,base+p+n).equals(zero.subarray(0,n)));
+  }
+}
+// Record the complete program-header table and the startup pair. Check
+// actual initialized bytes before the first guest call changes memory.
+const tableEnd=Number(elf.readBigUInt64LE(32))+56*elf.readUInt16LE(56);
+const stub=Number(elf.readBigUInt64LE(24))+72;
+const limit=elfOffset();
+const header=elf.subarray(0,tableEnd), pair=elf.subarray(stub,stub+8);
+assert.deepEqual(mem.subarray(base,base+limit),elf.subarray(0,limit));
+assert.deepEqual(mem.subarray(base+stub,base+stub+8),pair);
+let prev=0;
+for(let i=0;i<elf.readUInt16LE(56);i++) {
+  const p=Number(elf.readBigUInt64LE(32))+56*i;
+  if(elf.readUInt32LE(p)!==1) continue;
+  const addr=Number(elf.readBigUInt64LE(p+16));
+  const end=addr+Number(elf.readBigUInt64LE(p+32));
+  const top=addr+Number(elf.readBigUInt64LE(p+40));
+  assert.ok(prev<=addr && end<=top && base+top<=mem.length);
+  checkZero(prev,addr);
+  checkZero(end,top);
+  prev=end;
+}
+assert.equal(prev,limit);
+console.log('elf64',header.toString('hex'),pair.toString('hex'),limit);
 const set=(i,x)=>mem.writeBigUInt64LE(BigInt(x),ctx+i*8);
 const get=i=>mem.readBigUInt64LE(ctx+i*8);
 function call(pc,a,b) {

@@ -66,6 +66,11 @@ def check_boundary(checker):
         'nonzero gap': 'Segments.scan [1,9,2] 0 0 [⟨0,0,1,2,false⟩,⟨2,2,1,1,true⟩] = some 3',
         'wrong load bias': 'Segments.scan [1] 0 0 [⟨0,1,1,1,true⟩] = some 1',
         'add for product': 'RegisterStack.check [0x9b117c00] [66,0,32,1,32,18,124,124,33,1] = true',
+        'swapped ELF word': 'Elf.little [1,2,3,4] 0 4 = 0x01020304',
+        'nonload as load': '(Elf.row [2,0,0,0] 0).isSome = true',
+        'read-only as executable': '(Elf.row [1,0,0,0,4] 0).map Segments.Load.executable = some true',
+        'new page inherits bytes': 'Elf.grown (fun _ => 7) [⟨0,0,1,134217728,false⟩] 134217728 = some 7',
+        'beyond grown memory': 'Elf.grown (fun _ => 0) [] 134217728 = some 0',
         'unmapped return': 'Calls.executable 0x1fffff',
     }
     with tempfile.TemporaryDirectory() as tmp:

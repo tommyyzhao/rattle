@@ -443,13 +443,7 @@ def controls(checker, elf, table):
         # syscall veneer, but clobbers the reserved host register X27.
         words = list(START)
         words[18] = 0x1000005B
-        try:
-            LEAVES["check_module"](checker, HEADER + gate(words), GUARDED_COUNT)
-        except ValueError as error:
-            if "in `enter_runtime`" not in str(error):
-                raise
-        else:
-            raise ValueError("accepted ADR to the wrong register")
+        LEAVES["expect_rejection"](checker, HEADER + gate(words), GUARDED_COUNT, "enter_runtime")
         for i in range(len(GUARD)):
             changed = bytearray(elf)
             changed[pc + 4 * i] ^= 1
@@ -472,14 +466,8 @@ def controls(checker, elf, table):
         proof, _ = generate(bytes(changed), table)
         # Only rerun the affected adapter and stub for each negative case.
         case = proof.split("-- " + first.decode() + "\n", 1)[1].split("-- rattle_shim_", 1)[0]
-        try:
-            LEAVES["check_module"](checker, HEADER + (GATE if guarded else "") + case,
-                                   3 + (GUARDED_COUNT if guarded else BASE_COUNT))
-        except ValueError as error:
-            if f"in `{error_name}`" not in str(error):
-                raise
-        else:
-            raise ValueError("accepted an altered table transfer")
+        LEAVES["expect_rejection"](checker, HEADER + (GATE if guarded else "") + case,
+                                   3 + (GUARDED_COUNT if guarded else BASE_COUNT), error_name)
     names = table.splitlines(keepends=True)
     names[0], names[1] = names[1], names[0]
     swapped = b"".join(names)

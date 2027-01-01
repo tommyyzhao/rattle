@@ -11,7 +11,7 @@ names = ["checked_add_pos_safe", "checked_add_neg_safe", "signed_diff_telescope"
 
 
 def failed(code, summary):
-    results = [subprocess.CompletedProcess([], code, f"src/Validated.antt:1:1: error: in `{name}`\n" + summary)
+    results = [subprocess.CompletedProcess([], code, f"src/Validated.antt:1:1: NoProofFound: in `{name}`: mismatch\n" + summary)
                for name in names]
     with patch("subprocess.run", side_effect=results):
         try:
@@ -30,6 +30,10 @@ project = driver["LEAVES"]["PROJECT"]
 read = Path.read_bytes
 checker = Path(__file__)
 original = driver["proof_inputs"](checker)
+policy = checker.with_name("validate-leaves.py").resolve()
+with patch.object(Path, "read_bytes", lambda p: read(p) + (b"\n" if p.resolve() == policy else b"")):
+    if driver["proof_inputs"](checker) == original:
+        raise AssertionError("unbound refusal policy")
 dep = (project / "../../src/Lib.antt").resolve()
 with patch.object(Path, "read_bytes", lambda p: read(p) + (b"\n" if p == dep else b"")):
     if driver["proof_inputs"](checker) == original:
@@ -65,3 +69,29 @@ for output in (accepted + accepted, accepted.replace("0 not,", "10 not,"),
             continue
         raise AssertionError("accepted inconsistent summary")
 print("duplicate, mismatched, incomplete and contradictory reports rejected")
+
+
+def attribution(diagnostic, should_pass):
+    with patch("subprocess.run", return_value=subprocess.CompletedProcess([], 1, diagnostic + refused)):
+        try:
+            driver["LEAVES"]["expect_rejection"](checker, driver["MODULE"], 18, "wanted")
+        except ValueError:
+            if should_pass:
+                raise
+        else:
+            if not should_pass:
+                raise AssertionError(f"misattributed rejection: {diagnostic}")
+
+
+primary = "src/Validated.antt:12:7: NoProofFound: in `wanted`: mismatch\n"
+other = primary.replace("wanted", "other")
+attribution(primary, True)
+attribution("x" * 3000 + "\n" + primary, True)
+attribution("src/Validated.antt:12:7: TypeMismatch: bad value (in `wanted`)\n", True)
+attribution(primary.replace("Validated", "Other"), False)
+attribution(primary.replace("NoProofFound", "note"), False)
+attribution(primary.replace("NoProofFound", "ResourceLimit"), False)
+attribution(other + primary, False)
+attribution(other + "  while in `wanted`\n", False)
+attribution(other.replace("mismatch", "mismatch (in `wanted`)"), False)
+print("primary diagnostic attribution controls passed")

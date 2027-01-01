@@ -421,24 +421,18 @@ def controls(checker, elf):
         return bytes(buf)
 
     for label, offset, value, expected in (
-        ("wrong candidate reg", 0x00, 0xCB0501F0, "in `check_x4`"),
-        ("inverted cbz", 0x0C, 0xB5000270, "in `check_x4`"),
-        ("wrong shift", 0x08, 0xD369FE10, "in `check_x4`"),
-        ("wrong trap word", 0x50, 0xD503201F, "in `trap_words`"),
-        ("wrong main length", 0x60, 0xD2800942, "in `select_main`"),
-        ("wrong other length", 0x6C, 0xD28009E2, "in `select_other`"),
-        ("wrong fd", 0x70, 0xD2800020, "in `write_request`"),
-        ("wrong syscall", 0x74, 0xD28007E8, "in `write_request`"),
-        ("wrong back-edge", 0x7C, 0x17FFFFF6, "in `write_request`"),
+        ("wrong candidate reg", 0x00, 0xCB0501F0, "check_x4"),
+        ("inverted cbz", 0x0C, 0xB5000270, "check_x4"),
+        ("wrong shift", 0x08, 0xD369FE10, "check_x4"),
+        ("wrong trap word", 0x50, 0xD503201F, "trap_words"),
+        ("wrong main length", 0x60, 0xD2800942, "select_main"),
+        ("wrong other length", 0x6C, 0xD28009E2, "select_other"),
+        ("wrong fd", 0x70, 0xD2800020, "write_request"),
+        ("wrong syscall", 0x74, 0xD28007E8, "write_request"),
+        ("wrong back-edge", 0x7C, 0x17FFFFF6, "write_request"),
     ):
         proof, count = generate(mutated(offset, value))
-        try:
-            LEAVES["check_module"](checker, proof, count)
-        except ValueError as error:
-            if expected not in str(error):
-                raise ValueError(f"{label}: unexpected error {error}") from error
-        else:
-            raise ValueError(f"accepted mutated overflow handler: {label}")
+        LEAVES["expect_rejection"](checker, proof, count, expected)
 
     buf = bytearray(elf)
     buf[pc + 0x80] ^= 1

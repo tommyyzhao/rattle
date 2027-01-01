@@ -160,6 +160,33 @@ def validate(checker, source, exe, output=None):
 class ProofRejected(ValueError):
     """A complete AnTT check refused declarations in the requested module."""
 
+    def __init__(self, output, name):
+        super().__init__(output[:2500])
+        # AnTT puts the declaration first on wrapped errors and last on
+        # short ones. Ignore continuations, notes and later cascade errors.
+        self.declaration = None
+        location = re.compile(rf"src/{re.escape(name)}\.antt:[1-9][0-9]*:[1-9][0-9]*: (\w+): (.*)")
+        for line in output.splitlines():
+            match = location.fullmatch(line)
+            if not match or match[1] in ("warning", "note"):
+                continue
+            if match[1] in ("NoProofFound", "TypeMismatch", "RewriteNoOccurrence", "TacticRefused"):
+                first = re.match(r"in `(\w+)`: ", match[2])
+                last = re.search(r" \(in `(\w+)`\)$", match[2])
+                if first or last:
+                    self.declaration = (first or last)[1]
+            break
+
+
+def expect_rejection(checker, module, declarations, lemma):
+    try:
+        check_module(checker, module, declarations)
+    except ProofRejected as error:
+        if error.declaration == lemma:
+            return
+        raise ValueError(f"expected primary refusal in {lemma}, got {error.declaration}: {error}") from error
+    raise ValueError(f"accepted mutated proof for {lemma}")
+
 
 def check_module(checker, module, declarations):
     check_modules(checker, {"Validated": (module, declarations)})
@@ -199,7 +226,7 @@ def check_modules(checker, modules):
                 if (result.returncode == 1 and len(modules) == 1 and summary[1]
                         and int(summary[2]) >= int(report[1]) and int(report[2]) > 0
                         and report[2] == summary[3]):
-                    raise ProofRejected(result.stdout[:2500])
+                    raise ProofRejected(result.stdout, name)
             raise ValueError(f"AnTT check failed (exit {result.returncode}): {result.stdout[:2500]}")
 
 

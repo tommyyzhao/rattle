@@ -524,16 +524,22 @@ starts from an arbitrary machine state. The fifth proves the option tag
 from the two lifted branch predicates. Three ELF controls change the ADD
 operand and each branch polarity separately.
 Replay reruns the checker and controls before comparing the canonical
-receipt. It binds source, ELF, generated module, checker and the manifests
+receipt. It binds source, ELF, generated module, checker, verification scripts
+(including the mutation policy) and the manifests
 and AnTT sources of all six mounted projects, including unused modules.
-The verifier checks those project inputs and the checker before and after
+The verifier checks those inputs before and after
 the run. Use a stable trusted tree. Changes to the projects require a new
 receipt, including when upgrading from the older receipt format. Retain
 the original receipt separately.
 
-Only a completed refusal with the expected diagnostic and matching rejection
-counts qualifies as a negative control. Limits, signals and incomplete
-reports fail the run. Run `python3 test-dbm-receipt.py` in this directory
+For DBM, overflow and shim proof mutations, the first primary diagnostic
+in the generated module must name the expected declaration and report a
+recognized proof failure. Notes, quoted names and later errors cannot
+substitute for that diagnostic. The checker must also exit with status 1
+and report matching module and project rejection counts. The cycle mutation
+allows a zero-weight self-loop while preserving the proof’s arguments.
+Limits, signals and incomplete reports fail the run.
+Run `python3 test-dbm-receipt.py` in this directory
 to exercise the report parser and project binding with injected faults.
 These checks do not establish which axioms or native operations a theorem
 uses. The connections between these fragments, the

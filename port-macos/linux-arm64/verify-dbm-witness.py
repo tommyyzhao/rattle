@@ -215,13 +215,7 @@ def check_elf(checker, elf, test):
             changed = bytearray(elf)
             changed[pc + 4 * index + bit // 8] ^= 1 << (bit % 8)
             _, mutated = symbols(bytes(changed), {SYMBOL: None})[SYMBOL]
-            try:
-                LEAVES["check_module"](checker, lifted_module(mutated), DECLS + 5)
-            except LEAVES["ProofRejected"] as error:
-                if f"in `{lemma}`" not in str(error):
-                    raise
-            else:
-                raise ValueError(f"accepted changed instruction {index}")
+            LEAVES["expect_rejection"](checker, lifted_module(mutated), DECLS + 5, lemma)
         print("rejected ADD operand and both branch polarity mutations")
     print(f"checked emitted ADD, sign tests and lifted tag at {pc:#x}, ELF SHA256 {sha256(elf).hexdigest()}")
     return module
@@ -256,7 +250,11 @@ def proof_inputs(checker):
             if path.suffix == ".antt":
                 files[name + "/" + path.relative_to(folder).as_posix()] = sha256(path.read_bytes()).hexdigest()
     encoded = json.dumps(files, sort_keys=True, separators=(",", ":")).encode()
-    return {"checker_sha256": sha256(checker.read_bytes()).hexdigest(),
+    # A change to a negative control or its acceptance policy can leave
+    # the positive module and the number of controls unchanged.
+    drivers = {name: sha256(Path(__file__).with_name(name).read_bytes()).hexdigest()
+               for name in ("verify-dbm-witness.py", "verified.py", "validate-leaves.py", "native_elf.py")}
+    return {"verification_drivers": drivers, "checker_sha256": sha256(checker.read_bytes()).hexdigest(),
             "proof_inputs_sha256": sha256(encoded).hexdigest(), "proof_input_files": len(files)}
 
 
@@ -279,30 +277,27 @@ def controls(checker):
         ("dropped negation in overflow guard",
          "same_bool (nonneg a) (nonneg b) && not (same_bool (nonneg s) (nonneg a))",
          "same_bool (nonneg a) (nonneg b) && same_bool (nonneg s) (nonneg a)",
-         "in `checked_add_pos_safe`"),
+         "checked_add_pos_safe"),
         ("wrong half-range boundary",
          "H64 = 2 ^ 63",
          "H64 = 2 ^ 62",
-         "in `checked_add_neg_safe`"),
+         "checked_add_neg_safe"),
         ("unsound telescoping bound",
          "pa + H64 ≤ pd + bias (wrap64 (c1 + c2))",
          "pa + H64 ≤ pd + bias c1",
-         "in `signed_diff_telescope`"),
-        ("unsound non-strict cycle",
+         "signed_diff_telescope"),
+        # Keep the proof well-formed. A zero-weight self-loop now satisfies
+        # all premises, so the contradiction must fail on mathematical grounds.
+        ("zero-weight cycle",
          "H64 ≤ c → c < W64 → p + H64 ≤ p + bias c → ⊥",
-         "c < W64 → p + H64 ≤ p + bias c → ⊥",
-         "in `signed_neg_cycle_unsat`"),
+         "0 ≤ c → c < W64 → p + H64 ≤ p + bias c → ⊥",
+         "signed_neg_cycle_unsat"),
     )
     for label, old, new, expected in cases:
-        assert MODULE.count(old) == 1, label
+        if MODULE.count(old) != 1:
+            raise ValueError(f"expected one mutation site for {label}")
         mutated = MODULE.replace(old, new, 1)
-        try:
-            LEAVES["check_module"](checker, mutated, DECLS)
-        except LEAVES["ProofRejected"] as error:
-            if expected not in str(error):
-                raise ValueError(f"{label}: unexpected error {error}") from error
-        else:
-            raise ValueError(f"accepted unsound DBM witness module: {label}")
+        LEAVES["expect_rejection"](checker, mutated, DECLS, expected)
     print(f"all {len(cases)} DBM witness negative controls rejected", flush=True)
 
 

@@ -105,6 +105,7 @@ def boundary_model():
     parts.append((HERE / 'VersionBlock.lean').read_text())
     parts.append((HERE / 'Calls.lean').read_text())
     parts.append((HERE / 'Registers.lean').read_text())
+    parts.append((HERE / 'Stack.lean').read_text())
     return '\n'.join(parts)
 
 
@@ -132,7 +133,9 @@ def audit_boundary(checker):
               'VersionBlock.linkedBytes',
               'Calls.subtract', 'Calls.multiply', 'Calls.select', 'Calls.value', 'Calls.loaded', 'Calls.retry',
               'Registers.safe', 'Registers.one', 'Registers.sequence', 'Registers.writeback',
-              'Registers.decoded', 'Registers.remainder', 'Registers.quotient')
+              'Registers.fields', 'Registers.decoded', 'Registers.remainder', 'Registers.quotient',
+              'RegisterStack.typed', 'RegisterStack.push',
+              'RegisterStack.body', 'RegisterStack.sound')
 
 
 def lean(image, checker, source):

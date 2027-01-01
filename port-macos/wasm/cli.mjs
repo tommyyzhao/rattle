@@ -8,10 +8,10 @@ import {isMainThread} from 'node:worker_threads';
 import {once} from 'node:events';
 import {doctor,createCompiler,runProgram} from './api.mjs';
 import {checkProof,admittedCount,proofAssets,proofFlags} from './proof.mjs';
-import {execute} from './host.mjs';
+import {execute,programModule} from './host.mjs';
 import {readSources,CompileError} from './compiler.mjs';
 import {selfTest} from './self-test.mjs';
-import {sample,manifest} from './.build/embedded.mjs';
+import {sample,manifest,runtime} from './.build/embedded.mjs';
 
 const help = `Usage: node rattle.mjs COMMAND
   doctor                              Check the compiler kit and VM
@@ -214,7 +214,7 @@ async function main([mode,...args]) {
   if (pipe) {
     // Guest code is synchronous. Buffered Node writes may not drain before
     // the guest blocks on its next read, so send each reply synchronously.
-    process.exitCode = execute(new WebAssembly.Module(wasm),null,[name,...args],
+    process.exitCode = execute(programModule(runtime,wasm),null,[name,...args],
       new Map(),Buffer.alloc(0),{
         ...options,
         readInput:bytes=>readSync(0,bytes,0,bytes.length,null),

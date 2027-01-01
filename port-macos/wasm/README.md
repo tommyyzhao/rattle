@@ -125,6 +125,36 @@ run carries the program's numeric code and UTF-8 stdout and stderr.
 `ok` indicates completion of the request, so inspect the code as well.
 Errors have `ok:false` and a message. A bad request does not end the stream.
 
+### Replaying a complete build
+
+From a Node ES module with the kit alongside it, use the synchronous
+API for a cold capture and a separate cold replay.
+
+```js
+import {buildStages, replayStages, runProgram} from './rattle.mjs';
+const files = {
+  'main.rt': 'mod math; fn main() { println!("{}", math::answer()); }',
+  'math.rt': 'pub fn answer() -> u64 { 42 }',
+};
+const record = buildStages('main.rt', files);
+const bytes = replayStages('main.rt', files, record);
+console.log(runProgram(bytes).stdout.toString());
+```
+
+The record includes the root, a private copy of all source bytes,
+`bodies` (the compiler's binary .rtb), `object`, the full linked `elf` and
+`wasm`. Keep these private if the sources are private. Replay compares all
+six fields including relative module names and ELF metadata outside memory.
+It returns the fresh package. Timings and diagnostic text are informational.
+The extra passes cost time and memory. Ordinary builds skip the bodies pass.
+
+The bundled ARM64 frontend supports `bodies` and rejects the separate
+`mir` command. Both `bodies` and `object` read the source with the same
+interfaces and check flags. Capture checks the compiler, interface and
+dependency versions on those two independent outputs. Object generation
+does not consume the captured file. Replay establishes byte agreement
+for this build, with no proof of general source or MIR semantics.
+
 ### What is reused
 
 After reading the library, the object step can save the guest registers
@@ -160,7 +190,12 @@ linked program in an active data segment. The host starts a fresh instance,
 constructs argv and implements the two imports `env.syscall` and `env.fault`.
 Neither compilation nor execution launches a native executable.
 The packager checks the runtime prefix, active segment and mapped file
-bytes on each build. See the [memory initialization theorem](formal/README.md#cli-packaging).
+bytes on each build. At execution the API, worker and CLI read the package
+again and require the exact bundled VM, canonical active segment and
+matching ELF extent. Recompile applications from other VM versions.
+Adding custom Wasm sections after packaging will also be rejected.
+A different guest image of the same shape can still run. Use a trusted
+source record and `replayStages` to compare its contents. See the [memory initialization theorem](formal/README.md#cli-packaging).
 
 ARM64 instructions remain in the program. A hot application loop may
 run as a second core Wasm module sharing the interpreter's linear memory.
@@ -364,7 +399,7 @@ sh build.sh
 node --test test-vm.mjs test-loops.mjs test-scheduler.mjs
 node resources.mjs /path/to/rattle-linux .build/dist
 python3 package.py .build/dist
-RATTLE_DIST=.build/dist node --test --test-concurrency=1 test-verdict.mjs test-signed.mjs
+RATTLE_DIST=.build/dist node --test --test-concurrency=1 test-verdict.mjs test-signed.mjs test-loader.mjs test-stages.mjs
 python3 check.py .build/dist
 ```
 

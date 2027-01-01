@@ -2,8 +2,8 @@
 import {createHash} from 'node:crypto';
 import {readFileSync as read,existsSync} from 'node:fs';
 import {brotliDecompressSync} from 'node:zlib';
-import {execute} from './host.mjs';
-import {session} from './compiler.mjs';
+import {execute,programModule} from './host.mjs';
+import {session,compareStages} from './compiler.mjs';
 import {manifest,runtime,partURL} from './.build/embedded.mjs';
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -36,26 +36,46 @@ export function doctor() {
     bytes:manifest.bytes,proofs:false,anttData:['antt0','antt1','antt2','antt3','std0','std1'].every(f=>existsSync(partURL(f+'.mjs')))};
 }
 
+function copySources(root,sources) {
+  if (typeof root !== 'string' || !sources || typeof sources !== 'object' || Array.isArray(sources))
+    throw Error('expected a root name and a map of sources');
+  const files = Object.create(null);
+  let total = 0;
+  const names = Object.keys(sources).sort();
+  if (names.length > 4096) throw Error('too many modules');
+  for (const name of names) {
+    const text = sources[name];
+    if (typeof text !== 'string' && !(text instanceof Uint8Array))
+      throw Error('expected source text or bytes for '+name);
+    files[name] = Buffer.from(text);
+    total += files[name].length;
+    if (total > 32 << 20) throw Error('source limit exceeded');
+  }
+  return {files,names};
+}
+
+// Independent cold replay. The guest linker still runs with --unproved.
+export function buildStages(root,sources) {
+  const {files} = copySources(root,sources);
+  const result = session(runtime,openKit(),{warm:false})(root,files,{stages:true});
+  return {...result,root,sources:files};
+}
+
+// Compare exact caller-supplied records with a fresh build. No supplied
+// intermediate goes to the guest linker or to WebAssembly.Module.
+export function replayStages(root,sources,record) {
+  const fresh = buildStages(root,sources);
+  compareStages(fresh,record);
+  return fresh.wasm;
+}
+
 // Cache a single successful artifact. Include paths and raw bytes, and frame
 // the key with JSON so neither delimiters nor module order can alias inputs.
 export function createCompiler({warm=true}={}) {
   const build = session(runtime,openKit(),{warm});
   let previous;
   return (root, sources, {check=false}={}) => {
-    if (typeof root !== 'string' || !sources || typeof sources !== 'object' || Array.isArray(sources))
-      throw Error('expected a root name and a map of sources');
-    const files = Object.create(null);
-    let total = 0;
-    const names = Object.keys(sources).sort();
-    if (names.length > 4096) throw Error('too many modules');
-    for (const name of names) {
-      const text = sources[name];
-      if (typeof text !== 'string' && !(text instanceof Uint8Array))
-        throw Error('expected source text or bytes for '+name);
-      files[name] = Buffer.from(text);
-      total += files[name].length;
-      if (total > 32 << 20) throw Error('source limit exceeded');
-    }
+    const {files,names} = copySources(root,sources);
     const key = JSON.stringify([root,Boolean(process.env.RATTLE_SLOW),
       names.map(name=>[name,digest(files[name])])]);
     if (warm && key === previous?.key) {
@@ -80,7 +100,7 @@ export function runProgram(bytes, {name='main',args=[],stdin='',instructions=100
     throw Error('invalid instruction budget');
   const stats = profile ? {compiled:0,entries:0,instructions:0} : undefined;
   const streams = [[],[],[]];
-  const code = execute(new WebAssembly.Module(bytes),null,[name,...args],new Map(),Buffer.from(stdin),{
+  const code = execute(programModule(runtime,bytes),null,[name,...args],new Map(),Buffer.from(stdin),{
     writeOutput:(fd,b)=>streams[fd].push(b),instructions,maxOutput,maxMemory,dir,tcp,fast,stats,
   });
   return {code,...(stats ? {stats} : {}), stdout:Buffer.concat(streams[1]), stderr:Buffer.concat(streams[2])};

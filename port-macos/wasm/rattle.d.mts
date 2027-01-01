@@ -8,7 +8,7 @@ export interface Diagnostic {
   column: number;
 }
 export class CompileError extends Error {
-  readonly stage: 'object' | 'link';
+  readonly stage: 'bodies' | 'object' | 'link';
   readonly code: number;
   readonly stderr: string;
   readonly diagnostics: Diagnostic[];
@@ -24,6 +24,19 @@ export interface Compiler {
   (root: string, sources: Sources, options: {check: true}): Check;
 }
 export function createCompiler(options?: {warm?: boolean}): Compiler;
+export interface StageRecord {
+  root: string;
+  sources: Record<string,Uint8Array>;
+  bodies: Uint8Array;
+  object: Uint8Array;
+  elf: Uint8Array;
+  wasm: Uint8Array;
+}
+export interface Stages extends Build, StageRecord {
+  timings: {bodies:number; object:number; link:number};
+}
+export function buildStages(root:string, sources:Sources): Stages;
+export function replayStages(root:string, sources:Sources, record:StageRecord): Uint8Array;
 export function doctor(): {
   node: string; v8: string; platform: string; arch: string;
   format: number; kit: string; vm: string; bytes: number; proofs: false; anttData: boolean;

@@ -89,7 +89,7 @@ def boundary_model():
     # Build one translation unit so the model imports the exact definitions
     # already audited above without needing a writable Lean package cache.
     parts = ['import Std']
-    for name in ('Package', 'Branches', 'Trace'):
+    for name in ('Package', 'Branches', 'Trace', 'Flags'):
         parts.extend(line for line in (HERE / (name + '.lean')).read_text().splitlines()
                      if line != 'import Std' and not line.startswith('#print axioms '))
     parts.append((HERE / 'Boundary.lean').read_text())
@@ -97,6 +97,8 @@ def boundary_model():
                  if line != 'import Std')
     parts.append((HERE / 'Dispatch.lean').read_text())
     parts.append((HERE / 'Session.lean').read_text())
+    parts.append((HERE / 'Replay.lean').read_text())
+    parts.append((HERE / 'Selection.lean').read_text())
     return '\n'.join(parts)
 
 
@@ -110,7 +112,10 @@ def audit_boundary(checker):
               'Scheduler.fifo', 'Scheduler.move', 'Scheduler.reachable', 'Scheduler.handoff',
               'Scheduler.shared', 'Scheduler.preemption', 'Scheduler.narrow',
               'Monitor.singleUse', 'Monitor.linear', 'Dispatch.turn',
-              'Session.restart', 'Session.builds')
+              'Session.restart', 'Session.builds',
+              'Replay.complete', 'Replay.minimal', 'Replay.canonical', 'Replay.interfaces', 'Replay.loadedImage',
+              'Replay.unique', 'Replay.deterministic', 'Replay.instructions',
+              'Selection.larger', 'Selection.projection', 'Selection.loaded')
 
 
 def lean(image, checker, source):

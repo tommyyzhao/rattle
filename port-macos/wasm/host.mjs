@@ -253,7 +253,7 @@ export function execute(vm, image, argv, files = new Map(), input = Buffer.alloc
       }
       case 257: {
         const name = fileName(b);
-        if (image && (c & (3|64|512)) && !/^\/(app\.object|program)(\.\d+\.partial)?$/.test(name))
+        if (image && (c & (3|64|512)) && !/^\/(app\.object|app\.rtb|program)(\.\d+\.partial)?$/.test(name))
           return -13;
         trace('open',name,c);
         if (mounts.handles(name)) {
@@ -383,7 +383,7 @@ export function checkedRuntime(runtime) {
 
 // Independently read back the active segment modeled in formal/Package.lean.
 // Only the bundled runtime is supported. Compare raw bytes before execution.
-export function checkSegment(runtime, file, wasm) {
+function readSegment(runtime, wasm) {
   let pos = runtime.length;
   function requireByte(expected) {
     if (wasm[pos++] !== expected) throw Error('bad active segment tag');
@@ -402,8 +402,26 @@ export function checkSegment(runtime, file, wasm) {
   requireByte(11);
   if (size() !== wasm.length - pos) throw Error('bad data section length');
   for (const x of [1,0,65,128,128,128,2,11]) requireByte(x);
-  if (size() !== file.length || BASE + file.length > 128 << 20 ||
-      !wasm.subarray(pos).equals(file)) throw Error('bad active segment payload');
+  const length = size();
+  if (length !== wasm.length-pos || BASE+length > 128 << 20)
+    throw Error('bad active segment payload');
+  return wasm.subarray(pos);
+}
+
+export function checkSegment(runtime, file, wasm) {
+  if (!readSegment(runtime,wasm).equals(file)) throw Error('bad active segment payload');
+}
+
+// File, API and worker callers can supply a package from outside this
+// compiler invocation. Check the same private copy that V8 will compile.
+export function programModule(runtime, bytes) {
+  if (!(bytes instanceof Uint8Array)) throw Error('expected Wasm bytes');
+  if (bytes.byteLength > runtime.length + (128<<20) - BASE + 17)
+    throw Error('program exceeds initial memory');
+  const wasm = Buffer.from(bytes);
+  const file = readSegment(runtime,wasm);
+  if (layout(file).fileEnd !== file.length) throw Error('unexpected mapped file length');
+  return new WebAssembly.Module(wasm);
 }
 
 // The runtime has no data section. Append one active segment containing

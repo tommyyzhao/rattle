@@ -24,6 +24,10 @@ def check_boundary(checker):
         'stale reservation': '(Monitor.attempt none (4096,3)).2 = 0',
         'aliased cache key': ('Session.run (fun _ : Nat => 0) (fun _ => true) '
                               '(fun x => x) none [5,8] = [5,8]'),
+        'overlong length': 'Replay.size 4 [129,0,42] = some (1,[42])',
+        'truncated length': 'Replay.size 4 [129] = some (1,[])',
+        'signed maximum': ('Selection.evaluate 0 0xffffffffffffffff '
+                           '⟨0,0,fun _ => 0,false,false⟩ = some 0'),
         'wrong exit byte': 'Countdown.finish ⟨[],[]⟩ 1 257 = some (⟨[1],[]⟩,257)',
     }
     with tempfile.TemporaryDirectory() as tmp:

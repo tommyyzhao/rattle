@@ -119,6 +119,62 @@ Seven further fixtures are valid Wasm but have incompatible runtime
 profiles, including exchanged import signatures.
 The Lean check above also checks the packaging and trace theorems.
 
+## Stage replay and package consumption
+
+[Replay.lean](Replay.lean) models successful consumer checks. `minimal`
+proves that accepted length encodings equal the emitted representation. `complete` proves
+that every in-bounds emitted package satisfies the readback conditions.
+`canonical` and `unique` show that the exact runtime and one mapped file
+determine the package and that two different files cannot decode from it.
+`loadedImage` relates a replayed ELF prefix to every byte in the initial
+guest memory, including zeroes beyond the final mapped byte before startup.
+`instructions` transfers this equality to every four-byte little-endian
+fetch in any range fully inside the mapped prefix. The symbol table and
+the assertion that a named function occupies that range remain external.
+`deterministic` compares complete records for fixed, deterministic body,
+object and link functions. The functions are parameters. Their implementation,
+termination, agreement on language semantics and the ELF extent calculation
+are assumptions.
+
+`interfaces` shows that the two extra body versions follow the same two
+interface records as the object and that each used version has a library
+provider with the same compiler ID. The model starts at decoded headers.
+The JS reader uses the format from compiler/cli/header and the compact
+lengths from compiler/encoding. It checks the version block checksum.
+It leaves the body payload and machine code opaque. Version IDs are labels,
+and two different inputs can have the same interfaces.
+
+In the checkout, run `RATTLE_DIST=.build/dist node --test test-loader.mjs
+test-stages.mjs`. The tests cover extra Wasm sections, an incorrect ELF
+extent, file and pipe runners, a worker, two-module stage replay, changed
+records, V8 memory and both guest modes. The linker still uses `--unproved`.
+
+## A linked unsigned comparison
+
+[Selection.lean](Selection.lean) models the exact 30-word block at indices
+14 through 43 of the baseline `wordmath::larger` symbol. `larger` proves
+that the result register holds the unsigned maximum for all pairs of
+64-bit inputs after 19 modeled instructions. `projection` ties the carry
+and zero tests to the existing interpreter arithmetic model. `loaded`
+composes this result with the replayed image and instruction fetch theorem.
+Its premise on the ELF words is checked by an implementation test.
+
+From the checkout, run
+`RATTLE_DIST=.build/dist node formal/test-symbols.mjs`. This recompiles
+the pinned native wordmath source in Wasm, reads symbol ranges with the
+lead's native_elf.py, compares the linked words with V8 memory and the
+Lean list, and invokes three functions via X7, X6 and the return slot
+at X4. A valid Wasm mutation inverts CSINC and changes the application
+output for 3 and 2. Shape checks alone accept that changed program.
+
+The model assumes the stack probe succeeded, the FP-relative cells
+are disjoint and valid, inputs are in the indicated registers and no
+other writer changes the code or frame. It omits the prologue, epilogue,
+startup relocations, the caller and other instructions. Its word
+interpreter covers the executed paths of this fixed block. The test
+binds the source hash and the actual word range outside the kernel.
+The difference and product symbols have runtime comparisons only here.
+
 ## Trace accounting
 
 [Trace.lean](Trace.lean) models the instruction budget in [loops.mjs](../loops.mjs).
@@ -219,19 +275,21 @@ the predicate proof.
 
 ## Compiler, loader, loop and host composition
 
-The offline archive includes the 24-theorem audit and its ten controls.
+The offline archive includes the 35-theorem audit and its thirteen controls.
 From its root run `python3 formal/controls.py --boundary-only --lean lean`
 with Python 3.10+ and Lean 4.37.1. Run `node --test test-scheduler.mjs`
 from the same directory. Packaging checks the VM bytes and inlined scheduler
-and loop bodies against the CLI. The remaining Node source tests in this
+and loop bodies against the CLI. Run the linked symbol check with
+`RATTLE_DIST=. node formal/test-symbols.mjs`. The remaining Node source tests in this
 document refer to the full checkout.
 
 In the repository, run the Lean and control commands above with the original leaves.wasm.
-The driver combines Package, Branches and Trace with
+The driver combines Package, Branches, Trace and Flags with
 [Boundary.lean](Boundary.lean), [Scheduler.lean](Scheduler.lean),
-[Dispatch.lean](Dispatch.lean) and [Session.lean](Session.lean) in a temporary translation unit. It
-requires 24 named theorem dependency reports, rejects unexpected axioms
-and treats warnings as errors. The negative run requires ten separate
+[Dispatch.lean](Dispatch.lean), [Session.lean](Session.lean),
+[Replay.lean](Replay.lean) and [Selection.lean](Selection.lean) in a temporary translation unit. It
+requires 35 named theorem dependency reports, rejects unexpected axioms
+and treats warnings as errors. The negative run requires thirteen separate
 false-proposition diagnostics at the added declarations. Crashes,
 timeouts and parse errors fail the controls.
 

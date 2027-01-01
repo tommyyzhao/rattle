@@ -28,9 +28,12 @@ for name in ['loops.mjs', 'scheduler.mjs']:
     files[name] = source
 files['test-scheduler.mjs'] = root / 'test-scheduler.mjs'
 for name in ['README.md', 'check.py', 'controls.py', 'Boundary.lean', 'Scheduler.lean',
-             'Dispatch.lean', 'Session.lean', 'Package.lean', 'Trace.lean', 'Conditions.lean',
+             'Dispatch.lean', 'Session.lean', 'Replay.lean', 'Selection.lean', 'Package.lean', 'Trace.lean', 'Conditions.lean',
              'Flags.lean', 'Branches.lean', 'Wasm.lean', 'Wasm.antt']:
     files['formal/' + name] = root / 'formal' / name
+files['formal/test-symbols.mjs'] = root / 'formal/test-symbols.mjs'
+for name in ['wordmath.rt', 'native_elf.py']:
+    files['linux-arm64/' + name] = root.parent / 'linux-arm64' / name
 for name in ['direct.mjs', 'lab.mjs', 'corpus.mjs', 'test.mjs', 'README.md']:
     files['direct/' + name] = root / 'direct' / name
 if (dist / 'antt0.mjs').exists():

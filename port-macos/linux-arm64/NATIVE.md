@@ -560,7 +560,7 @@ records both the source and ELF digests as comments for identification.
 The source control changes `Some(s)` to `Some(a)` and must fail the pin.
 
 ```sh
-python3 verify-dbm-paths.py dbm --checker "$CHECKER" --test --emit CheckedImage.antt
+python3 verify-dbm-paths.py dbm --checker "$CHECKER" --test --emit CheckedImage.antt --emit-callers Callers.antt
 ```
 
 The generated `checked_image` theorem puts the 23 words extracted from
@@ -591,7 +591,46 @@ controls replace a redundant X0 clear with either an X3 clear or a load
 from X4 into X0. The next instruction overwrites X0, so testing only the
 returned arithmetic value would miss both changes.
 
-This is a machine-level theorem about that symbol in the ARM64 model.
+### Repeated additions and both witness callers
+
+The [Moto replay](dbm-paths-moto.log) (Workpool `rt81-complete`) checked
+46 declarations in the arithmetic and path module and nine in the
+caller module, then rejected all 18 controls. These counts include
+definitions and shared laws. The log identifies the exact ELF.
+
+The same invocation checks `prefix_bound` by induction on the number of
+successful additions. `origin` starts at a potential with zero weight.
+`seed_edge` starts with the first edge's weight, as in negative-cycle
+replay. Each extension supplies an arbitrary machine with the previous
+sum in X7, the next edge's weight in X6, and a potential satisfying the
+edge inequality. Its X0 tag must be one **after execution** of the linked
+addition. The next total is read from that execution's X2. The proof uses
+`checked_image` to establish exact signed addition at each extension.
+`witness_bound` derives the requested inequality given the final biased
+comparison. `no_negative_cycle` rules out a negative total when the
+initial and final potentials coincide. Reversing an edge inequality or
+accepting an error tag must invalidate the induction.
+
+The checker also generates a separate `Callers` module from the same
+ELF. In each caller the ADR and pre-indexed STR fragment proves that
+X4 decreases by eight and that an eight-byte load from the new slot
+recovers the continuation address. This requires X4 to be at least eight.
+A separate theorem executes the extracted BL at the reviewed word offset,
+proving that the target equals the checked helper's symbol address, that
+X30 contains the expected link address and that X7, X6 and X4 are unchanged.
+Two more theorems per caller start at the continuation with X0 set to
+zero or one. They check the stack adjustment, X2 and X12 preservation
+and the exact failure or fall-through PC. Per caller, rejection controls
+change the ADR displacement, the register stored on the stack, the call
+displacement and the error-branch displacement. The indices and
+frame sizes in `dbm_callers.py` are specific to this build.
+
+These are separate machine fragments and an induction over valid calls.
+Caller-side edge lookup, bounds checks, non-aliasing of the return slot
+with code and the handoff between fragments remain unproved. In particular this does
+not establish that arbitrary arrays produce a valid prefix.
+
+The machine-level result uses the ARM64 model.
 It assumes readable memory, including the virtual stack. It does not
 prove instruction permissions, every ABI preservation obligation, the
 source parser, the DBM loops, the rest of the ELF or compiler correctness.

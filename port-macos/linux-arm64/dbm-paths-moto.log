@@ -1,0 +1,19 @@
+checked mixed, safe and overflow paths at 0x15690, ELF SHA256 20eeb019810e36aacc1022a1d531ad558113ae13d9b57845e8c8919bca3f5933
+rejected changed source payload
+rejected error tag in prefix_bound
+rejected reversed edge in prefix_bound
+rejected changed word at 0x15478 in push_replay_diff_witness
+rejected changed word at 0x1547c in push_replay_diff_witness
+rejected changed word at 0x15480 in call_replay_diff_witness
+rejected changed word at 0x1548c in resume_replay_diff_witness_0
+rejected changed word at 0x175e4 in push_replay_neg_cycle
+rejected changed word at 0x175e8 in push_replay_neg_cycle
+rejected changed word at 0x175ec in call_replay_neg_cycle
+rejected changed word at 0x175f8 in resume_replay_neg_cycle_0
+rejected off-by-one signed result in path_mixed
+rejected redundant data load
+rejected mutation at word 2 in emitted_block_0
+rejected mutation at word 9 in emitted_block_0
+rejected mutation at word 18 in emitted_block_13
+rejected mutation at word 10 in path_mixed
+rejected mutation at word 19 in path_overflow

@@ -21,7 +21,7 @@ def pack(checker, archive, source=False):
     files.extend(PORT / p for p in ("NATIVE.md", "verified.py", "verified_call.py", "nested.rt", "scaled.rt", "test-call.py", "test-native-call.py", "equivalent.py", "test-verified.py", "affine.rt", "offset.rt", "xor.rt",
                                     "replay.py", "test-replay.py", "validate-leaves.py", "verify-shims.py", "verify-overflow.py", "standalone.py", "compile-leaves.sh", "test-leaves.py",
                                     "exit-image.py", "write_image.py", "test-exit-image.py", "native_elf.py", "test-overflow.py",
-                                    "verify-dbm-witness.py", "verify-dbm-paths.py", "test-dbm-receipt.py", "dbm_witness.rt", "test-dbm-witness.py",
+                                    "verify-dbm-witness.py", "verify-dbm-paths.py", "dbm_callers.py", "test-dbm-receipt.py", "dbm_witness.rt", "test-dbm-witness.py",
                                     "slot_image.py", "test-slot-image.py",
                                     "wordmath.rt", "witness.rt", "chains.rt", "witness.py"))
     for path in (ROOT / "antt/third_party").rglob("*"):

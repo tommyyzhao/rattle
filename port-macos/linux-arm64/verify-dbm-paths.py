@@ -6,11 +6,12 @@ from hashlib import sha256
 from pathlib import Path
 import runpy
 
+import dbm_callers
 from native_elf import symbols
 
 DBM = runpy.run_path(str(Path(__file__).with_name("verify-dbm-witness.py")))
 ROUTES = ("mixed", "safe", "overflow")
-COUNT = DBM["DECLS"] + 11 + len(ROUTES)
+COUNT = DBM["DECLS"] + 11 + len(ROUTES) + 14
 HEADER = """
 -- Decode at the live PC. Only the ABI return pop may touch data.
 abbrev guarded : Option Machine → Option Machine
@@ -170,7 +171,7 @@ def path_lemma(words, route):
 pub path_{route} : (s : Machine) →
 {chr(10).join(loads)}
     elim {steps(len(indices), 's')} [
-      none ↦ (some s ≡ none)
+      none ↦ ⊥
       | some t ↦
         (reg t.registers 0 ≡ {int(success)})
         × (reg t.registers 2 ≡ {total if success else '0'})
@@ -206,12 +207,14 @@ def all_paths(words, entry_pc):
     stable = f"(same_bool (nonneg (wrap64 ({a} + {b}))) (nonneg {a}))"
     image = ", ".join(f"{w:#x}" for w in words)
     return f"""
-abbrev outcome : Machine → Bool → Bool → Type 0
-outcome s same stable =
-    let final = cond same (cond stable {steps(19, "s")} {steps(20, "s")}) {steps(13, "s")} in
-    let overflowed = same && not stable in
+abbrev finish : Machine → Bool → Bool → Option Machine
+finish s same stable =
+    cond same (cond stable {steps(19, "s")} {steps(20, "s")}) {steps(13, "s")}
+
+abbrev post : Machine → Bool → Option Machine → Type 0
+post s overflowed final =
     elim final [
-      none ↦ (some s ≡ none)
+      none ↦ ⊥
       | some t ↦
         (reg t.registers 0 ≡ cond overflowed 0 1)
         × (reg t.registers 2 ≡ cond overflowed 0 (wrap64 ({a} + {b})))
@@ -222,6 +225,9 @@ outcome s same stable =
         × signed_result {a} {b} overflowed (reg t.registers 2)
         × preserved s t
     ]
+
+abbrev outcome : Machine → Bool → Bool → Type 0
+outcome s same stable = post s (same && not stable) (finish s same stable)
 
 by_signs : (s : Machine) (x y : Bool) →
 {premises}
@@ -243,12 +249,90 @@ pub checked_image : (s : Machine) →
 unfolding extent load
 checked_image s =
     checked_add (entry s {entry_pc:#x} [ {image} ]) {" ".join(["refl"] * len(words))}
+
+abbrev returned : Machine → Machine
+returned s =
+    let start = entry s {entry_pc:#x} [ {image} ] in
+    unwrap (finish start {same} {stable}) start
+
+accepted : (s : Machine) (failed : Bool) (final : Option Machine) →
+    post s failed final →
+    reg (unwrap final s).registers 0 ≡ 1 →
+    bias (reg (unwrap final s).registers 2) + H64 ≡ bias {a} + bias {b}
+accepted s failed none h _ = absurd h
+accepted s false (some t) h _ = h.6
+accepted s true (some t) h ok = absurd (omega (h.0, ok))
+
+pub returned_exact : (s : Machine) →
+    reg (returned s).registers 0 ≡ 1 →
+    bias (reg (returned s).registers 2) + H64 ≡ bias {a} + bias {b}
+returned_exact s =
+    let start = entry s {entry_pc:#x} [ {image} ] in
+    accepted start ({same} && not {stable}) (finish start {same} {stable}) (checked_image s)
+
+-- A prefix starts at one potential. Each additional edge carries its
+-- actual call inputs, and names the next potential.
+pub data Prefix : Type 0 where
+    origin : ℕ → Prefix
+    seed_edge : ℕ → ℕ → ℕ → Prefix
+    extend : Prefix → Machine → ℕ → Prefix
+
+abbrev initial : Prefix → ℕ
+initial (origin p) = p
+initial (seed_edge p _ _) = p
+initial (extend xs _ _) = initial xs
+
+abbrev current : Prefix → ℕ
+current (origin p) = p
+current (seed_edge _ q _) = q
+current (extend _ _ q) = q
+
+abbrev total : Prefix → ℕ
+total (origin _) = 0
+total (seed_edge _ _ c) = c
+total (extend _ s _) = reg (returned s).registers 2
+
+abbrev valid : Prefix → Type 0
+valid (origin p) = p ≡ p
+valid (seed_edge p q c) = (c < W64) × (p + H64 ≤ q + bias c)
+valid (extend xs s q) =
+    valid xs
+    × ({a} ≡ total xs)
+    × (current xs + H64 ≤ q + bias {b})
+    × (reg (returned s).registers 0 ≡ 1)
+
+pub prefix_bound : (xs : Prefix) → valid xs →
+    initial xs + H64 ≤ current xs + bias (total xs)
+prefix_bound (origin p) _ = omega
+prefix_bound (seed_edge p q c) h = h.1
+prefix_bound (extend xs s q) h =
+    let prev = prefix_bound xs h.0 in
+    let exact : bias (reg (returned s).registers 2) + H64 ≡ bias (total xs) + bias {b} =
+        rw (sym h.1) (returned_exact s h.3) in
+    omega (prev, h.2, exact)
+
+total_word : (xs : Prefix) → valid xs → total xs < W64
+total_word (origin p) _ = omega
+total_word (seed_edge p q c) h = h.0
+total_word (extend xs s q) _ = omega
+
+pub witness_bound : (xs : Prefix) (bound : ℕ) → valid xs →
+    bias (total xs) ≤ bias bound →
+    initial xs + H64 ≤ current xs + bias bound
+witness_bound xs bound h le = omega (prefix_bound xs h, le)
+
+pub no_negative_cycle : (xs : Prefix) → valid xs →
+    initial xs ≡ current xs → H64 ≤ total xs → ⊥
+no_negative_cycle xs h closed neg =
+    let bound : current xs + H64 ≤ current xs + bias (total xs) =
+        omega (closed, prefix_bound xs h) in
+    signed_neg_cycle_unsat (current xs) (total xs) neg (total_word xs h) bound
 """
 
 
 def proof(words, pc):
     # unwrap is only used with a proof that the entire block returned some.
-    module = DBM["MODULE"].replace("use none, some", "use Option, none, some")
+    module = DBM["MODULE"].replace("use none, some", "use Option, none, some").replace("use refl, ◌≡◌", "use refl, sym, ◌≡◌")
     module = module.replace("from IntegerFlags.Fetch use advance",
                             "from IntegerFlags.Linked use extent\n"
                             "from Arm64.Execute use is_predictable, access_of\nfrom IntegerFlags.Translation use entry, permitted\nfrom std.List use [], ◌∷◌")
@@ -274,7 +358,8 @@ def verify(checker, elf, test):
     module = (f"-- dbm_witness.rt SHA256 {digest}\n-- ELF SHA256 {elf_digest}\n"
               + proof(words, pc))
     leaves = DBM["LEAVES"]
-    leaves["check_module"](checker, module, COUNT)
+    callers, sites = dbm_callers.generate(elf, pc)
+    leaves["check_modules"](checker, {"Validated": (module, COUNT), "Callers": (callers, dbm_callers.COUNT)})
     print(f"checked mixed, safe and overflow paths at {pc:#x}, ELF SHA256 {elf_digest}", flush=True)
     if test:
         try:
@@ -283,6 +368,22 @@ def verify(checker, elf, test):
             print("rejected changed source payload", flush=True)
         else:
             raise ValueError("accepted changed source payload")
+        for before, after, label in (
+            ("× (reg (returned s).registers 0 ≡ 1)", "× (reg (returned s).registers 0 ≡ 0)", "error tag"),
+            ("current xs + H64 ≤ q + bias", "q + H64 ≤ current xs + bias", "reversed edge"),
+        ):
+            if module.count(before) != 1:
+                raise ValueError(f"missing control site for {label}")
+            leaves["expect_rejection"](checker, module.replace(before, after), COUNT, "prefix_bound")
+            print(f"rejected {label} in prefix_bound", flush=True)
+        for name, site in sites.items():
+            for offset, mask, lemma in ((-8, 32, f"push_{name}"), (-4, 1, f"push_{name}"),
+                                        (0, 1, f"call_{name}"), (12, 32, f"resume_{name}_0")):
+                changed = bytearray(elf)
+                changed[site + offset] ^= mask
+                bad, _ = dbm_callers.generate(bytes(changed), pc)
+                leaves["expect_rejection"](checker, bad, dbm_callers.COUNT, lemma)
+                print(f"rejected changed word at {site+offset:#x} in {lemma}", flush=True)
         off_by_one = module.replace("bias payload + H64 ≡", "bias payload + H64 + 1 ≡")
         leaves["expect_rejection"](checker, off_by_one, COUNT, "path_mixed")
         print("rejected off-by-one signed result in path_mixed", flush=True)
@@ -302,7 +403,7 @@ def verify(checker, elf, test):
             _, bad = symbols(bytes(changed), {DBM["SYMBOL"]: None})[DBM["SYMBOL"]]
             leaves["expect_rejection"](checker, proof(bad, pc), COUNT, name)
             print(f"rejected mutation at word {index} in {name}", flush=True)
-    return module
+    return module, callers
 
 
 if __name__ == "__main__":
@@ -310,8 +411,11 @@ if __name__ == "__main__":
     parser.add_argument("elf", type=Path)
     parser.add_argument("--checker", type=Path, default=Path("antt-linux"))
     parser.add_argument("--emit", type=Path)
+    parser.add_argument("--emit-callers", type=Path)
     parser.add_argument("--test", action="store_true")
     args = parser.parse_args()
-    module = verify(args.checker.resolve(), args.elf.read_bytes(), args.test)
+    module, callers = verify(args.checker.resolve(), args.elf.read_bytes(), args.test)
     if args.emit:
         args.emit.write_text(module)
+    if args.emit_callers:
+        args.emit_callers.write_text(callers)

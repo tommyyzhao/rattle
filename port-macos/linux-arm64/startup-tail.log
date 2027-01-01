@@ -1,0 +1,16 @@
+rt102-combined
+checked 139 compiler shims, image SHA256 2c2b49850b5613a70e64a6495b9cd83877fbe62507675bcd5816d0c3ccf90536
+rt102-rebuilt
+built 212 objects in 20.2s
+linked 211 objects in 22.2s total
+1ba418086130cd1de5ca32d1392eb25084e94ffd46242fb72392a4a0eb625dde  stage1/rattle-compiler.elf
+rebuilt/rattle-compiler.elf: OK
+checked 139 compiler shims, image SHA256 1ba418086130cd1de5ca32d1392eb25084e94ffd46242fb72392a4a0eb625dde
+rt102-pointers
+rejected changed environment back edge with argv loop intact
+rejected discarding the maximum argument pointer before the environment scan
+rt102-strings
+rejected changed byte load at entry + 1224
+rejected changed byte load at entry + 1284
+rt102-min
+rejected minimum in place of the largest argument pointer

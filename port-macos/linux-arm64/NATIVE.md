@@ -563,7 +563,7 @@ The model overlays those bytes on an arbitrary machine and sets its PC.
 AnTT computes each little-endian fetch from the overlay. Only the
 stack predicates and page-size conditions remain as inputs to these
 theorems. A separate check requires the file-backed RX segment to
-extend through the instruction at entry + 1156. Changing
+extend through the instruction at entry + 1340. Changing
 the last byte of the runtime branch while keeping the instruction
 specification fixed must invalidate `image_4096`.
 
@@ -571,7 +571,7 @@ The [Axon replay](startup-raw-axon.log) (`rt87-imagefull`) checked
 all four image paths and 139 shims on compiler `2c2b49850`. The
 altered branch byte and all earlier negative controls were rejected.
 
-The runtime overlay spans 164 bytes starting at entry + 992. For both
+The runtime overlay spans 348 bytes starting at entry + 992. For both
 supported page sizes, `argv_4096` and `argv_16384` compose the startup
 result with six further fetches. At entry + 1016, X3 holds the initial
 stack address, X7 and X9 point eight bytes beyond it, X2 holds the
@@ -636,10 +636,39 @@ rejected a byte load using X7 instead of X6 in the installed ELF and
 an independent specification that advanced by two bytes. On Moto,
 `rt101-envfault` rejected a MOV into X11 instead of X10 at +1148.
 
+The `auxiliary_4096` and `auxiliary_16384` theorems follow the
+environment pointer scan from +1156 to +1224. Its instructions match
+the argument scan at +1016, with independent fetches at the second PC.
+The proof reuses the same terminated environment as the initial page
+search. X7 arrives at the same auxiliary vector. X6 holds the maximum
+over both vectors, including when the environment is empty. X1 and X8
+retain the end and start of the highest-addressed argument string, and
+X10 retains the environment base.
+
+The two `tail_*` theorems then execute a byte scan at +1224, copy X6
+to X8 at +1280 and execute another byte scan at +1284. They require
+two NUL-terminated byte sequences, one beginning at the combined
+maximum and the other immediately after its first NUL. Neither
+termination nor the meaning of the second string follows from the
+pointer vectors alone. At +1340 X8 holds the second start and X6
+points just past the second terminator. X1, X2, X7, X9, X10, X27,
+X28 and memory retain their values from +1224. Each scan accepts
+an empty sequence and uses 64-bit wrapping addresses.
+
+[Workpool replays](startup-tail.log) checked these theorems and 139
+shims against standalone compiler `2c2b49850` on Axon and the rebuilt
+optimized compiler `1ba418086` on Moto. Axon's first combined check
+timed out at 240 seconds. The full compiler check now allows 600
+seconds and completed in 295 seconds. Smaller checks retain 240 seconds.
+The optimized run used the prior timeout with the same proof text.
+Separate controls rejected a changed branch at +1204 with the argument
+loop intact, a reset of the running maximum, a minimum in place of a
+maximum, and independently changed byte loads at +1224 and +1284.
+
 The model assumes readable, mapped stack and instruction memory. It
 does not establish loader placement, valid stack layout, termination
 on unterminated vectors, syscall behavior or execution of the
-instruction at entry + 1156 and beyond.
+instruction at entry + 1340 and beyond.
 
 The ARM64 `_overflow` reporter replaces the inherited x86 bytes in the
 ordinary Linux runtime. `verify-overflow.py` checks its 27 AnTT declarations

@@ -129,36 +129,14 @@ SCAN = (0xF84000E0, 0xD2800111, 0xAB1100E7, 0xD53B4210, 0xD2630210,
 # Save the maximum argument pointer, then scan through its first NUL.
 STRING = (0xAA0603E8, 0x384000C0, 0xD2800031, 0xAB1100C6, 0xD53B4210,
           0xD2630210, 0xD51B4210, 0xD2800011, 0xEB11001F, 0x540000C0, 0x17FFFFF7)
-RUNTIME_BYTES = 1156 - 992
+RUNTIME_BYTES = 1340 - 992
 
 
-def scan_string(pc):
-    loads = "\n".join(f"    load 4 {pc+1084+i*4} mem ≡ {word:#x} →" for i, word in enumerate(STRING))
-    args = " ".join(f"w{i}" for i in range(len(STRING)))
+def string_model():
     run = "advance (" * 9 + "state" + ")" * 9
     return f"""
 abbrev string_test : Option Machine → Option Machine
 string_test state = {run}
-
-pub string_round : (s : Machine) (mem : Bytes) →
-    s.registers.pc ≡ {pc+1088} → s.bytes ≡ mem →
-{loads}
-    let result = string_test (some s) in
-    let v = recover result s in
-    let p = reg s.registers 6 in
-    let x = wrap (load 1 p mem) in
-    (result ≡ some v) × (v.registers.pc ≡ cond (eqb x 0) {pc+1144} {pc+1124})
-    × (reg v.registers 6 ≡ wrap (p + 1))
-    × (reg v.registers 7 ≡ reg s.registers 7)
-    × (v.bytes ≡ mem) × (reg v.registers 2 ≡ reg s.registers 2)
-    × (reg v.registers 9 ≡ reg s.registers 9)
-    × (reg v.registers 27 ≡ reg s.registers 27)
-    × (reg v.registers 28 ≡ reg s.registers 28)
-    × (reg v.registers 8 ≡ reg s.registers 8)
-unfolding decode decode_more decode_richer
-string_round s mem pos bytes {args} =
-    rw (pos, bytes, w1, w2, w3, w4, w5, w6, w7, w8, w9)
-        (refl, grind_qf only, omega, refl, refl, refl, refl, refl, refl, refl)
 
 -- The spine counts nonzero bytes, ending at the first NUL.
 abbrev nul : Env → ℕ → Bytes → Type 0
@@ -171,55 +149,86 @@ string_walk sentinel state = string_test state
 string_walk (pointer rest) state = string_walk rest (advance (string_test state))
 
 abbrev string_at : ℕ → ℕ → ℕ → ℕ → ℕ → Bytes → Option Machine → Type 0
-string_at address origin env p begin mem state = elim state [
-    none ↦ ⊥
-    | some s ↦ (s.registers.pc ≡ address) × (reg s.registers 7 ≡ env)
-      × (reg s.registers 6 ≡ p) × (s.bytes ≡ mem)
-      × (reg s.registers 2 ≡ wrap (load 8 origin mem))
-      × (reg s.registers 9 ≡ origin) × (reg s.registers 27 ≡ 0)
-      × (reg s.registers 28 ≡ {pc+80}) × (reg s.registers 8 ≡ begin)
-]
+string_at address origin env p begin mem = pointer_at (λ x _ _. x ≡ begin) address origin env p mem
+"""
 
-pub string_loop : (xs : Env) (s : Machine) (origin env p begin : ℕ) (mem : Bytes) →
+
+def byte_loads(base):
+    return "\n".join(f"    load 4 {base+4*i} mem ≡ {word:#x} →" for i, word in enumerate(STRING[1:]))
+
+
+def byte_loop(base, name):
+    loads = byte_loads(base)
+    args = " ".join(f"w{i}" for i in range(1, len(STRING)))
+    return f"""
+pub {name}_round : (s : Machine) (mem : Bytes) →
+    s.registers.pc ≡ {base} → s.bytes ≡ mem →
 {loads}
-    string_at {pc+1088} origin env p begin mem (some s) →
+    let result = string_test (some s) in
+    let v = recover result s in
+    let p = reg s.registers 6 in
+    let x = wrap (load 1 p mem) in
+    (result ≡ some v) × (v.registers.pc ≡ cond (eqb x 0) {base+56} {base+36})
+    × (reg v.registers 6 ≡ wrap (p + 1))
+    × (reg v.registers 7 ≡ reg s.registers 7)
+    × (v.bytes ≡ mem) × (reg v.registers 2 ≡ reg s.registers 2)
+    × (reg v.registers 9 ≡ reg s.registers 9)
+    × (reg v.registers 27 ≡ reg s.registers 27)
+    × (reg v.registers 28 ≡ reg s.registers 28)
+    × (reg v.registers 8 ≡ reg s.registers 8)
+    × (reg v.registers 1 ≡ reg s.registers 1)
+    × (reg v.registers 10 ≡ reg s.registers 10)
+unfolding decode decode_more decode_richer
+{name}_round s mem pos bytes {args} =
+    rw (pos, bytes, w1, w2, w3, w4, w5, w6, w7, w8, w9)
+        (refl, grind_qf only, omega, refl, refl, refl, refl, refl, refl, refl, refl, refl)
+
+pub {name}_loop : (keep : ℕ → ℕ → ℕ → Type 0) (xs : Env) (s : Machine) (origin env p : ℕ) (mem : Bytes) →
+{loads}
+    pointer_at keep {base} origin env p mem (some s) →
     nul xs p mem →
-    string_at {pc+1144} origin env (wrap (p + pointer_count xs + 1)) begin mem
+    pointer_at keep {base+56} origin env (wrap (p + pointer_count xs + 1)) mem
         (string_walk xs (some s))
 unfolding decode decode_more decode_richer
-string_loop sentinel s origin env p begin mem {args} h done =
-    let r = string_round s mem h.0 h.3 {args} in
+{name}_loop keep sentinel s origin env p mem {args} h done =
+    let r = {name}_round s mem h.0 h.3 {args} in
     rw r.0 (rw (r.1, h.2, done) refl, rw r.3 h.1, rw (r.2, h.2) omega,
-        r.4, rw r.5 h.4, rw r.6 h.5, rw r.7 h.6, rw r.8 h.7, rw r.9 h.8)
-string_loop (pointer xs) s origin env p begin mem {args} h done =
-    let r = string_round s mem h.0 h.3 {args} in
+        r.4, rw r.5 h.4, rw r.6 h.5, rw r.7 h.6, rw r.8 h.7, rw (r.9, r.10, r.11) h.8)
+{name}_loop keep (pointer xs) s origin env p mem {args} h done =
+    let r = {name}_round s mem h.0 h.3 {args} in
     let t = recover (string_test (some s)) s in
-    let here : t.registers.pc ≡ {pc+1124} = rw (r.1, h.2, done.0) refl in
+    let here : t.registers.pc ≡ {base+36} = rw (r.1, h.2, done.0) refl in
     let next = advance (some t) in
     let u = recover next t in
     let live : next ≡ some u = rw (here, r.4, w10) refl in
-    let step : string_at {pc+1088} origin env (wrap (p + 1)) begin mem (some u) =
+    let step : pointer_at keep {base} origin env (wrap (p + 1)) mem (some u) =
         rw (here, r.4, w10) (refl, rw r.3 h.1, rw (r.2, h.2) refl, refl,
-            rw r.5 h.4, rw r.6 h.5, rw r.7 h.6, rw r.8 h.7, rw r.9 h.8) in
+            rw r.5 h.4, rw r.6 h.5, rw r.7 h.6, rw r.8 h.7, rw (r.9, r.10, r.11) h.8) in
     let dist : wrap (p + pointer_count (pointer xs) + 1) ≡
         wrap (wrap (p + 1) + pointer_count xs + 1) = omega in
-    rw (r.0, live, dist) (string_loop xs u origin env (wrap (p + 1)) begin mem {args} step done.1)
+    rw (r.0, live, dist) ({name}_loop keep xs u origin env (wrap (p + 1)) mem {args} step done.1)
+"""
 
+
+def scan_string(pc):
+    loads = f"    load 4 {pc+1084} mem ≡ {STRING[0]:#x} →\n" + byte_loads(pc + 1088)
+    args = " ".join(f"w{i}" for i in range(1, len(STRING)))
+    return f"""
 pub begin_string : (xs : Env) (state : Option Machine) (origin env p : ℕ) (mem : Bytes) →
 {loads}
     argv_at {pc+1084} origin env p mem state → nul xs p mem →
     string_at {pc+1144} origin env (wrap (p + pointer_count xs + 1)) p mem
         (string_walk xs (advance state))
 unfolding decode decode_more decode_richer
-begin_string xs none origin env p mem {args} h done = absurd h
-begin_string xs (some s) origin env p mem {args} h done =
+begin_string xs none origin env p mem w0 {args} h done = absurd h
+begin_string xs (some s) origin env p mem w0 {args} h done =
     let next = advance (some s) in
     let u = recover next s in
     let live : next ≡ some u = rw (h.0, h.3, w0) refl in
     let step : string_at {pc+1088} origin env p p mem (some u) =
         rw (h.0, h.3, w0, zero-bit_or (reg s.registers 6))
             (refl, h.1, h.2, refl, h.4, h.5, h.6, h.7, omega (h.2)) in
-    rw live (string_loop xs u origin env p p mem {args} step done)
+    rw live (string_loop (λ x _ _. x ≡ p) xs u origin env p mem {args} step done)
 
 abbrev env_ready : ℕ → ℕ → ℕ → ℕ → Bytes → Option Machine → Type 0
 env_ready origin env last begin mem state = elim state [
@@ -247,9 +256,42 @@ env_setup (some s) origin env last begin mem w0 w1 w2 h =
 """
 
 
-def scan_argv(pc):
-    loads = "\n".join(f"    load 4 {pc+1016+i*4} mem ≡ {word:#x} →" for i, word in enumerate(SCAN))
-    args = " ".join(f"w{i}" for i in range(len(SCAN)))
+def scan_tail(pc):
+    loads = byte_loads(pc + 1224)
+    tail_loads = byte_loads(pc + 1284)
+    args = " ".join(f"w{i}" for i in range(1, len(STRING)))
+    return f"""
+pub walk_env_string : (xs : Env) (state : Option Machine) (origin aux p best last env : ℕ) (mem : Bytes) →
+{loads}
+    pointer_at (env_frame_saved best last env) {pc+1224} origin aux p mem state →
+    nul xs p mem →
+    pointer_at (env_frame_saved best last env) {pc+1280} origin aux
+        (wrap (p + pointer_count xs + 1)) mem (string_walk xs state)
+walk_env_string xs none origin aux p best last env mem {args} h done = absurd h
+walk_env_string xs (some s) origin aux p best last env mem {args} h done =
+    env_string_loop (env_frame_saved best last env) xs s origin aux p mem {args} h done
+
+pub walk_tail_string : (xs : Env) (state : Option Machine) (origin aux p best last env : ℕ) (mem : Bytes) →
+    load 4 {pc+1280} mem ≡ 0xAA0603E8 →
+{tail_loads}
+    pointer_at (env_frame_saved best last env) {pc+1280} origin aux p mem state →
+    nul xs p mem →
+    pointer_at (env_frame_saved p last env) {pc+1340} origin aux
+        (wrap (p + pointer_count xs + 1)) mem (string_walk xs (advance state))
+unfolding decode decode_more decode_richer
+walk_tail_string xs none origin aux p best last env mem w0 {args} h done = absurd h
+walk_tail_string xs (some s) origin aux p best last env mem w0 {args} h done =
+    let next = advance (some s) in
+    let u = recover next s in
+    let live : next ≡ some u = rw (h.0, h.3, w0) refl in
+    let step : pointer_at (env_frame_saved p last env) {pc+1284} origin aux p mem (some u) =
+        rw (h.0, h.3, w0, zero-bit_or (reg s.registers 6))
+            (refl, h.1, h.2, refl, h.4, h.5, h.6, h.7, (omega (h.2), h.8.1, h.8.2)) in
+    rw live (tail_string_loop (env_frame_saved p last env) xs u origin aux p mem {args} step done)
+"""
+
+
+def pointer_model(pc):
     run = "advance (" * 12 + "state" + ")" * 12
     return f"""
 abbrev argv_test : Option Machine → Option Machine
@@ -257,25 +299,6 @@ argv_test state = {run}
 
 abbrev larger_pointer : ℕ → ℕ → ℕ
 larger_pointer value best = cond (ltb best value) value best
-
-pub argv_round : (s : Machine) (mem : Bytes) →
-    s.registers.pc ≡ {pc+1016} → s.bytes ≡ mem →
-{loads}
-    let result = argv_test (some s) in
-    let v = recover result s in
-    let p = reg s.registers 7 in
-    let x = wrap (load 8 p mem) in
-    (result ≡ some v) × (v.registers.pc ≡ cond (eqb x 0) {pc+1084} {pc+1064})
-    × (reg v.registers 7 ≡ wrap (p + 8))
-    × (reg v.registers 6 ≡ larger_pointer x (reg s.registers 6))
-    × (v.bytes ≡ mem) × (reg v.registers 2 ≡ reg s.registers 2)
-    × (reg v.registers 9 ≡ reg s.registers 9)
-    × (reg v.registers 27 ≡ reg s.registers 27)
-    × (reg v.registers 28 ≡ reg s.registers 28)
-unfolding decode decode_more decode_richer
-argv_round s mem pos bytes w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 =
-    rw (pos, bytes, w0, w1, w2, w3, w4, w5, w6, w7, w8, w9, w10, w11, zero-bit_or (reg s.registers 6))
-        (refl, grind_qf only, omega, grind_qf only, refl, refl, refl, refl, refl)
 
 abbrev highest : Env → ℕ → ℕ → Bytes → ℕ
 highest sentinel p best mem = best
@@ -301,41 +324,91 @@ abbrev argv_walk : Env → Option Machine → Option Machine
 argv_walk sentinel state = argv_test state
 argv_walk (pointer rest) state = argv_walk rest (advance (argv_test state))
 
-abbrev argv_at : ℕ → ℕ → ℕ → ℕ → Bytes → Option Machine → Type 0
-argv_at address origin p best mem state = elim state [
+abbrev pointer_at : (ℕ → ℕ → ℕ → Type 0) → ℕ → ℕ → ℕ → ℕ → Bytes → Option Machine → Type 0
+pointer_at keep address origin p best mem state = elim state [
     none ↦ ⊥
     | some s ↦ (s.registers.pc ≡ address) × (reg s.registers 7 ≡ p)
       × (reg s.registers 6 ≡ best) × (s.bytes ≡ mem)
       × (reg s.registers 2 ≡ wrap (load 8 origin mem))
       × (reg s.registers 9 ≡ origin) × (reg s.registers 27 ≡ 0)
       × (reg s.registers 28 ≡ {pc+80})
+      × (keep (reg s.registers 8) (reg s.registers 1) (reg s.registers 10))
 ]
 
-pub argv_loop : (xs : Env) (s : Machine) (origin p best : ℕ) (mem : Bytes) →
+abbrev argv_at : ℕ → ℕ → ℕ → ℕ → Bytes → Option Machine → Type 0
+argv_at = pointer_at (λ x _ _. x ≡ x)
+"""
+
+
+def pointer_loop(base, name):
+    # Same instructions at two PCs. Check their fetches independently.
+    loads = "\n".join(f"    load 4 {base+i*4} mem ≡ {word:#x} →" for i, word in enumerate(SCAN))
+    args = " ".join(f"w{i}" for i in range(len(SCAN)))
+    proof = f"""
+pub {name}_round : (s : Machine) (mem : Bytes) →
+    s.registers.pc ≡ {base} → s.bytes ≡ mem →
 {loads}
-    argv_at {pc+1016} origin p best mem (some s) →
-    terminated xs p mem →
-    argv_at {pc+1084} origin (aux_address xs p) (highest xs p best mem) mem (argv_walk xs (some s))
+    let result = argv_test (some s) in
+    let v = recover result s in
+    let p = reg s.registers 7 in
+    let x = wrap (load 8 p mem) in
+    (result ≡ some v) × (v.registers.pc ≡ cond (eqb x 0) {base+68} {base+48})
+    × (reg v.registers 7 ≡ wrap (p + 8))
+    × (reg v.registers 6 ≡ larger_pointer x (reg s.registers 6))
+    × (v.bytes ≡ mem) × (reg v.registers 2 ≡ reg s.registers 2)
+    × (reg v.registers 9 ≡ reg s.registers 9)
+    × (reg v.registers 27 ≡ reg s.registers 27)
+    × (reg v.registers 28 ≡ reg s.registers 28)
+    × (reg v.registers 8 ≡ reg s.registers 8)
+    × (reg v.registers 1 ≡ reg s.registers 1)
+    × (reg v.registers 10 ≡ reg s.registers 10)
 unfolding decode decode_more decode_richer
-argv_loop sentinel s origin p best mem {args} h done =
-    let r = argv_round s mem h.0 h.3 {args} in
+{name}_round s mem pos bytes w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 =
+    rw (pos, bytes, w0, w1, w2, w3, w4, w5, w6, w7, w8, w9, w10, w11, zero-bit_or (reg s.registers 6))
+        (refl, grind_qf only, omega, grind_qf only, refl, refl, refl, refl, refl, refl, refl, refl)
+
+pub {name}_loop : (keep : ℕ → ℕ → ℕ → Type 0) (xs : Env) (s : Machine) (origin p best : ℕ) (mem : Bytes) →
+{loads}
+    pointer_at keep {base} origin p best mem (some s) →
+    terminated xs p mem →
+    pointer_at keep {base+68} origin (aux_address xs p) (highest xs p best mem) mem (argv_walk xs (some s))
+unfolding decode decode_more decode_richer
+{name}_loop keep sentinel s origin p best mem {args} h done =
+    let r = {name}_round s mem h.0 h.3 {args} in
     rw r.0 (rw (r.1, h.1, done) refl, rw (r.2, h.1) refl,
         rw (r.3, h.1, done, h.2) (grind_qf only), r.4, rw r.5 h.4,
-        rw r.6 h.5, rw r.7 h.6, rw r.8 h.7)
-argv_loop (pointer xs) s origin p best mem {args} h done =
-    let r = argv_round s mem h.0 h.3 {args} in
+        rw r.6 h.5, rw r.7 h.6, rw r.8 h.7, rw (r.9, r.10, r.11) h.8)
+{name}_loop keep (pointer xs) s origin p best mem {args} h done =
+    let r = {name}_round s mem h.0 h.3 {args} in
     let t = recover (argv_test (some s)) s in
-    let here : t.registers.pc ≡ {pc+1064} = rw (r.1, h.1, done.0) refl in
+    let here : t.registers.pc ≡ {base+48} = rw (r.1, h.1, done.0) refl in
     let next = advance (some t) in
     let u = recover next t in
     let live : next ≡ some u = rw (here, r.4, w12) refl in
-    let step : argv_at {pc+1016} origin (wrap (p + 8))
+    let step : pointer_at keep {base} origin (wrap (p + 8))
         (larger_pointer (wrap (load 8 p mem)) best) mem (some u) =
         rw (here, r.4, w12) (refl, rw (r.2, h.1) refl, rw (r.3, h.1, h.2) refl,
-            refl, rw r.5 h.4, rw r.6 h.5, rw r.7 h.6, rw r.8 h.7) in
-    rw (r.0, live) (argv_loop xs u origin (wrap (p + 8))
+            refl, rw r.5 h.4, rw r.6 h.5, rw r.7 h.6, rw r.8 h.7, rw (r.9, r.10, r.11) h.8) in
+    rw (r.0, live) ({name}_loop keep xs u origin (wrap (p + 8))
         (larger_pointer (wrap (load 8 p mem)) best) mem {args} step done.1)
 """
+    if name == "envp":
+        proof += f"""
+
+abbrev env_frame_saved : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+env_frame_saved begin last env x8 x1 x10 = (x8 ≡ begin) × (x1 ≡ last) × (x10 ≡ env)
+
+pub scan_envp : (xs : Env) (state : Option Machine) (origin env last begin : ℕ) (mem : Bytes) →
+{loads}
+    env_ready origin env last begin mem state → terminated xs env mem →
+    pointer_at (env_frame_saved begin last env) {base+68} origin (aux_address xs env)
+        (highest xs env begin mem) mem (argv_walk xs state)
+scan_envp xs none origin env last begin mem {args} h done = absurd h
+scan_envp xs (some s) origin env last begin mem {args} h done =
+    envp_loop (env_frame_saved begin last env) xs s origin env begin mem {args}
+        (h.0, h.1, h.2, h.3, h.4, h.5, h.6, h.7, (h.8, h.9, h.10)) done
+"""
+    return proof
 
 
 def linked_startup(pc, start, raw, runtime):
@@ -400,7 +473,10 @@ argv_prefix u stack mem pos base table host memory w0 w1 w2 w3 w4 w5 =
         (refl, refl, omega, omega, omega (zero-bit_or (wrap (wrap (wrap (wrap stack) + 8 + 0)))),
          grind_qf only, refl, refl, refl, refl)
 """
-    module += scan_argv(pc) + scan_string(pc)
+    module += pointer_model(pc) + pointer_loop(pc + 1016, "argv")
+    module += string_model() + byte_loop(pc + 1088, "string")
+    module += scan_string(pc) + pointer_loop(pc + 1156, "envp")
+    module += byte_loop(pc + 1224, "env_string") + byte_loop(pc + 1284, "tail_string") + scan_tail(pc)
     for size, steps in ((4096, 5), (16384, 7), ("unsupported", 6)):
         reject = size == "unsupported"
         indices = [9, 10] + ([11, 12] if size == 16384 else []) + [17, 18, 19]
@@ -545,8 +621,8 @@ scan_{size} xs ys args initial term page_ok arg_ok =
     let ready = {argv_run.replace("some u", "result")} in
     let v2 = recover ready u in
     let r = argv_{size} xs ys initial term page_ok in
-    rw r.0 (argv_loop args v2 origin origin 0 s.bytes {" ".join(["refl"] * len(SCAN))}
-        (r.1, r.3, r.6, r.9, r.5, r.4, r.7, r.8) arg_ok)
+    rw r.0 (argv_loop (λ x _ _. x ≡ x) args v2 origin origin 0 s.bytes {" ".join(["refl"] * len(SCAN))}
+        (r.1, r.3, r.6, r.9, r.5, r.4, r.7, r.8, refl) arg_ok)
 
 pub string_{size} : (xs : Env) (ys : Search) (args chars : Env) (initial : Machine) →
     let s = installed initial in
@@ -596,6 +672,79 @@ environment_{size} xs ys args chars initial term page_ok arg_ok str_ok count =
     let h = string_{size} xs ys args chars initial term page_ok arg_ok str_ok in
     env_setup end origin (initial_env s) (wrap (best + pointer_count chars + 1)) best
         s.bytes refl refl refl (rw (sym (argv_to_env s args count)) h)
+
+pub auxiliary_{size} : (xs : Env) (ys : Search) (args chars : Env) (initial : Machine) →
+    let s = installed initial in
+    let origin = wrap (s.registers.sp + 8) in
+    let best = highest args origin 0 s.bytes in
+    let env_base = initial_env s in
+    let last = wrap (best + pointer_count chars + 1) in
+    terminated xs env_base s.bytes →
+    has_page ys (aux_address xs env_base) s.bytes {size} →
+    terminated args origin s.bytes →
+    nul chars best s.bytes →
+    load 8 (wrap (wrap s.registers.sp + 0)) s.bytes ≡ pointer_count args →
+{context}
+    let ready = {argv_run.replace("some u", "result")} in
+    let end = string_walk chars (advance (argv_walk args ready)) in
+    let start = advance (advance (advance end)) in
+    pointer_at (env_frame_saved best last env_base) {pc+1224} origin (aux_address xs env_base)
+        (highest xs env_base best s.bytes) s.bytes (argv_walk xs start)
+unfolding load
+auxiliary_{size} xs ys args chars initial term page_ok arg_ok str_ok count =
+    let s = installed initial in
+    let origin = wrap (s.registers.sp + 8) in
+    let best = highest args origin 0 s.bytes in
+{context}
+    let ready = {argv_run.replace("some u", "result")} in
+    let end = string_walk chars (advance (argv_walk args ready)) in
+    let start = advance (advance (advance end)) in
+    scan_envp xs start origin (initial_env s) (wrap (best + pointer_count chars + 1)) best
+        s.bytes {" ".join(["refl"] * len(SCAN))}
+        (environment_{size} xs ys args chars initial term page_ok arg_ok str_ok count) term
+
+pub tail_{size} : (xs : Env) (ys : Search) (args chars first second : Env) (initial : Machine) →
+    let s = installed initial in
+    let origin = wrap (s.registers.sp + 8) in
+    let best = highest args origin 0 s.bytes in
+    let env_base = initial_env s in
+    let last = wrap (best + pointer_count chars + 1) in
+    let top = highest xs env_base best s.bytes in
+    let next_string = wrap (top + pointer_count first + 1) in
+    terminated xs env_base s.bytes →
+    has_page ys (aux_address xs env_base) s.bytes {size} →
+    terminated args origin s.bytes →
+    nul chars best s.bytes →
+    load 8 (wrap (wrap s.registers.sp + 0)) s.bytes ≡ pointer_count args →
+    nul first top s.bytes →
+    nul second next_string s.bytes →
+{context}
+    let ready = {argv_run.replace("some u", "result")} in
+    let end = string_walk chars (advance (argv_walk args ready)) in
+    let start = advance (advance (advance end)) in
+    let saved = string_walk first (argv_walk xs start) in
+    pointer_at (env_frame_saved next_string last env_base) {pc+1340} origin
+        (aux_address xs env_base) (wrap (next_string + pointer_count second + 1))
+        s.bytes (string_walk second (advance saved))
+unfolding load
+tail_{size} xs ys args chars first second initial term page_ok arg_ok str_ok count one two =
+    let s = installed initial in
+    let origin = wrap (s.registers.sp + 8) in
+    let best = highest args origin 0 s.bytes in
+    let env_base = initial_env s in
+    let last = wrap (best + pointer_count chars + 1) in
+    let top = highest xs env_base best s.bytes in
+    let next_string = wrap (top + pointer_count first + 1) in
+{context}
+    let ready = {argv_run.replace("some u", "result")} in
+    let end = string_walk chars (advance (argv_walk args ready)) in
+    let start = advance (advance (advance end)) in
+    let saved = string_walk first (argv_walk xs start) in
+    let a = auxiliary_{size} xs ys args chars initial term page_ok arg_ok str_ok count in
+    let b = walk_env_string first (argv_walk xs start) origin (aux_address xs env_base)
+        top best last env_base s.bytes {" ".join(["refl"] * 10)} a one in
+    walk_tail_string second saved origin (aux_address xs env_base)
+        next_string best last env_base s.bytes {" ".join(["refl"] * 11)} b two
 """
     return module + missing_page(pc, start)
 
@@ -1086,7 +1235,7 @@ guarded s index first second transfer_ok fetch =
 GATE = gate(START)
 BASE_COUNT = 4
 GUARDED_COUNT = 39
-LINKED_COUNT = 47
+LINKED_COUNT = 62
 
 
 def adapter(name):
@@ -1122,7 +1271,7 @@ def generate(elf, table):
     if guarded:
         entry, = struct.unpack_from("<Q", elf, 24)
         text, length, _ = layout(elf)
-        if entry + 4 * len(START) > text + length or entry + 1156 + 4 > text + length:
+        if entry + 4 * len(START) > text + length or entry + 1340 + 4 > text + length:
             raise ValueError("startup or runtime destination outside executable segment")
         header += linked_startup(entry, START, elf[entry:entry + 4*len(START)],
                                  elf[entry+992:entry+992 + RUNTIME_BYTES])
@@ -1227,6 +1376,24 @@ def controls(checker, elf, table):
         bad = linked_startup(entry, START, raw, altered)
         LEAVES["expect_rejection"](checker, HEADER + GATE + bad, GUARDED_COUNT + LINKED_COUNT, "environment_4096")
         print("rejected changed environment destination X11 instead of X10", flush=True)
+        # Change only the second pointer loop. The matching argv code
+        # at +1016 must not supply the fetch proof for this branch.
+        altered = bytearray(runtime)
+        altered[1204 - 992] ^= 1
+        bad = linked_startup(entry, START, raw, altered)
+        LEAVES["expect_rejection"](checker, HEADER + GATE + bad, GUARDED_COUNT + LINKED_COUNT, "auxiliary_4096")
+        print("rejected changed environment back edge with argv loop intact", flush=True)
+        wrong = linked.replace("highest xs env begin mem", "highest xs env 0 mem", 1)
+        LEAVES["expect_rejection"](checker, HEADER + GATE + wrong, GUARDED_COUNT + LINKED_COUNT, "scan_envp")
+        print("rejected discarding the maximum argument pointer before the environment scan", flush=True)
+        # The two byte scans use identical loop bodies, separated by
+        # a move saving the second string's start in X8.
+        for offset in (1224, 1284):
+            altered = bytearray(runtime)
+            altered[offset - 992] ^= 0x20
+            bad = linked_startup(entry, START, raw, altered)
+            LEAVES["expect_rejection"](checker, HEADER + GATE + bad, GUARDED_COUNT + LINKED_COUNT, "tail_4096")
+            print(f"rejected changed byte load at entry + {offset}", flush=True)
         # Independently require the instruction semantics to refute a minimum.
         wrong = linked.replace("cond (ltb best value) value best", "cond (ltb value best) value best")
         LEAVES["expect_rejection"](checker, HEADER + GATE + wrong, GUARDED_COUNT + LINKED_COUNT, "argv_round")
@@ -1295,7 +1462,8 @@ if __name__ == "__main__":
     elf = (args.kit / "rattle-compiler.elf").read_bytes()
     table = (args.kit / "shims.txt").read_bytes()
     proof, count = generate(elf, table)
-    LEAVES["check_module"](args.checker.resolve(), proof, count)
+    # Full startup and all adapters share a single no-cache run.
+    LEAVES["check_module"](args.checker.resolve(), proof, count, timeout=600)
     print(f"checked {proof.count('pub placed_')} compiler shims, image SHA256 {sha256(elf).hexdigest()}", flush=True)
     if args.test:
         controls(args.checker.resolve(), elf, table)

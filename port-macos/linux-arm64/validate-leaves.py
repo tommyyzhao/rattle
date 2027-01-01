@@ -228,11 +228,11 @@ def expect_rejection(checker, module, declarations, lemma):
     raise ValueError(f"accepted mutated proof for {lemma}")
 
 
-def check_module(checker, module, declarations):
-    check_modules(checker, {"Validated": (module, declarations)})
+def check_module(checker, module, declarations, *, timeout=240):
+    check_modules(checker, {"Validated": (module, declarations)}, timeout=timeout)
 
 
-def check_modules(checker, modules):
+def check_modules(checker, modules, *, timeout=240):
     if not modules or any(not re.fullmatch(r"[A-Z][a-zA-Z0-9]*", name) for name in modules):
         raise ValueError("expected named proof modules")
     with tempfile.TemporaryDirectory(dir=PROJECT.parent) as tmp:
@@ -244,7 +244,7 @@ def check_modules(checker, modules):
         for name, (module, _) in modules.items():
             with (root / f"src/{name}.antt").open("x") as file:
                 file.write(module)
-        result = subprocess.run([checker, "check", "--no-cache", "src"], cwd=root, timeout=240,
+        result = subprocess.run([checker, "check", "--no-cache", "src"], cwd=root, timeout=timeout,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         lines = result.stdout.splitlines()
         summaries = [line for line in lines if " checked together:" in line]

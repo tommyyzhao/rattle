@@ -133,6 +133,17 @@ def check_boundary(checker):
         'unexpected link': 'RegisterLoop.back 0x400000 1 0x97ffffff = true',
         'oversize register loop': 'RegisterLoop.back 0x400000 512 0x17fffe00 = true',
         'unaligned register loop': 'RegisterLoop.back 0x400001 1 0x17ffffff = true',
+        'truncated guest fetch': 'MixedTrace.bounded [1,2,3] [0] = true',
+        'misaligned guest fetch': 'MixedTrace.bounded [1,2,3,4,5] [1] = true',
+        'arithmetic jump': 'MixedTrace.validSite ⟨0x400000,0x400008,0x8b010000⟩ 0 = true',
+        'direct fallthrough': 'MixedTrace.validSite ⟨0x400000,0x400004,0x14000002⟩ 0 = true',
+        'unexpected call': 'MixedTrace.validSite ⟨0x400000,0x400008,0x94000002⟩ 0 = true',
+        'unrecorded successor': 'MixedTrace.validSite ⟨0x400000,0x40000c,0xb4000040⟩ 0 = true',
+        'wrong W predicate': ('ContextExit.taken (MixedTrace.guest (fun _ => 4294967296) 0) '
+                              '0x35000040 = true'),
+        'early exit writes suffix': ('(MixedTrace.evaluate 0 [⟨0x400000,0x400004,0xb4000040⟩,'
+                                     '⟨0x400004,0x400008,0x8b010021⟩] 0 '
+                                     '(fun i => if i = 8 then 1 else 0)).1 8 = 2'),
         'wrong lap charge': 'BranchBytes.readLap 512 (BranchBytes.lapBytes 512) = some 1',
         'unmapped return': 'Calls.executable 0x1fffff',
     }
@@ -144,7 +155,10 @@ def check_boundary(checker):
             lines[source.count('\n') + 1] = label
             source += f'example : {statement} := by decide +kernel\n'
         path.write_text(source)
-        result = subprocess.run([checker, '-j1', '-DwarningAsError=true', path], timeout=90,
+        # Each negative control intentionally produces one diagnostic.
+        # Leave room for unexpected errors so the audit can distinguish them.
+        result = subprocess.run([checker, '-j1', '-DwarningAsError=true',
+                                 f'-DmaxErrors={len(lines)+1}', path], timeout=90,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         errors = [line for line in result.stdout.splitlines() if ': error:' in line]
         if (result.returncode != 1 or len(errors) != len(lines)

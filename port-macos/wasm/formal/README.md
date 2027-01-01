@@ -340,6 +340,49 @@ and `commit`. It assumes the context ABI and instruction selection, and
 does not mechanize general Wasm execution, Rust compilation, host calls,
 traces with internal branches or agreement with arbitrary Rattle source.
 
+## Mixed arithmetic and conditional exits
+
+[MixedTrace.lean](MixedTrace.lean) checks a guest file, a list of
+**guest byte offsets** in execution order and one complete Wasm image.
+The offsets can skip instructions or revisit them. They supply the path
+recorded by the interpreter. The checker derives the Wasm body itself,
+including each charge from the position on that path. It accepts one
+to 512 instructions from the register subset above plus B, B.cond,
+CBZ and CBNZ (W and X). The last recorded successor is the head.
+
+* `fetched` and `loaded` bind every recorded fetch to the initialized
+  file. Each instruction must be aligned and entirely in bounds.
+* `oneTurn` uses the current arithmetic result when evaluating each
+  predicate. The reference stops at the first divergent edge. The
+  corresponding modeled stack execution skips the suffix and charges
+  the executed prefix, including any instructions that emitted no bytes.
+* `simulate` repeats this argument until a side exit or an insufficient
+  grant, for any 64-bit initial fuel. `accepted` locates the entire
+  modeled body inside the module and relates its final spill, fuel and
+  PC to the guest result. `unique` proves uniqueness of that reference
+  result. For a grant bounded by 1024 turns, `handoff` combines the
+  charge with any modeled scheduler tail.
+
+Run from the offline archive.
+
+```sh
+node --test test-mixed-trace.mjs
+node formal/mixed-trace.mjs > mixed.log
+python3 formal/mixed-trace.py mixed.log --lean lean
+```
+
+The four image checks reject inverted predicates and shortened paths.
+The differential test steps the packaged interpreter one instruction
+at a time until it first leaves the recorded path. It compares both
+the raw module and the chunked wrapper, including all flag values and
+condition codes on both recorded successors.
+
+Flags are fixed inputs here. The proof excludes flag-producing
+operations, memory, calls, indirect branches and retries. It establishes
+a run in the fragment semantics and assumes the fixed context ABI.
+Uniqueness applies to the guest reference. Neither V8 execution nor
+general Rattle source translation is covered.
+
 ## Trace accounting
 
 [Trace.lean](Trace.lean) models the instruction budget in [loops.mjs](../loops.mjs).
@@ -486,9 +529,9 @@ the predicate proof.
 
 ## Compiler, loader, loop and host composition
 
-The offline archive includes the 154-theorem audit and its 96 controls.
+The offline archive includes the 167-theorem audit and its 104 controls.
 From its root run `python3 formal/controls.py --boundary-only --lean lean`
-with Python 3.10+ and Lean 4.37.1. Run `node --test test-register-loop.mjs test-trace-reader.mjs test-branches.mjs test-dispatch.mjs test-object.mjs test-scheduler.mjs test-layout.mjs test-registers.mjs test-memory.mjs formal/test-boundary.mjs`
+with Python 3.10+ and Lean 4.37.1. Run `node --test test-mixed-trace.mjs test-register-loop.mjs test-trace-reader.mjs test-branches.mjs test-dispatch.mjs test-object.mjs test-scheduler.mjs test-layout.mjs test-registers.mjs test-memory.mjs formal/test-boundary.mjs`
 from the same directory. Packaging checks the VM bytes and inlined object reader, host, device, scheduler
 and loop bodies against the CLI. Run the linked symbol check with
 `RATTLE_DIST=. node formal/test-symbols.mjs`. The remaining Node source tests in this
@@ -502,8 +545,8 @@ The driver combines Package, Branches, Trace and Flags with
 [Memory.lean](Memory.lean) plus [VectorIO.lean](VectorIO.lean) and
 [Multiply.lean](Multiply.lean) with [VersionBlock.lean](VersionBlock.lean)
 in a temporary translation unit. It
-requires 154 named theorem dependency reports, rejects unexpected axioms
-and treats warnings as errors. The negative run requires 96 separate
+requires 167 named theorem dependency reports, rejects unexpected axioms
+and treats warnings as errors. The negative run requires 104 separate
 false-proposition diagnostics at the added declarations. Crashes,
 timeouts and parse errors fail the controls.
 

@@ -379,7 +379,9 @@ Before instantiation, an independent reader checks the complete emitted
 module against guest memory. A mismatched byte stops compilation with
 `invalid trace module`. See the [layout proof and its limits](formal/README.md#whole-trace-module-layout).
 The [register loop proof](formal/README.md#register-loops-from-guest-file-to-trace-return)
-also checks repeated turns against guest file bytes. When resuming a
+also checks repeated turns against guest file bytes. The
+[mixed trace proof](formal/README.md#mixed-arithmetic-and-conditional-exits)
+covers internal conditional exits and their scheduler charges. When resuming a
 compiler checkpoint or scheduled guest, the interpreter clears the
 reserved X31 slot to match the zero operand used by traces.
 

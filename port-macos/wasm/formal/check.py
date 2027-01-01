@@ -117,6 +117,7 @@ def boundary_model():
     parts.append((HERE / 'BranchBytes.lean').read_text())
     parts.append((HERE / 'TraceModule.lean').read_text())
     parts.append((HERE / 'RegisterLoop.lean').read_text())
+    parts.append((HERE / 'MixedTrace.lean').read_text())
     return '\n'.join(parts)
 
 
@@ -168,7 +169,11 @@ def audit_boundary(checker):
               'BranchBytes.guardAndLap', 'TraceModule.exactFrame', 'TraceModule.segments',
               'TraceModule.canonical', 'TraceModule.layout', 'TraceModule.located', 'TraceModule.branch',
               'RegisterLoop.arrayRun', 'RegisterLoop.resumed', 'RegisterLoop.loaded', 'RegisterLoop.target', 'RegisterLoop.execution',
-              'RegisterLoop.spill', 'RegisterLoop.literal', 'RegisterLoop.accepted')
+              'RegisterLoop.spill', 'RegisterLoop.literal', 'RegisterLoop.accepted',
+              'MixedTrace.plainJump', 'MixedTrace.context', 'MixedTrace.oneTurn',
+              'MixedTrace.replaceFuel', 'MixedTrace.simulate', 'MixedTrace.fetched',
+              'MixedTrace.writeback', 'MixedTrace.accepted', 'MixedTrace.loaded',
+              'MixedTrace.handoff', 'MixedTrace.accounting', 'MixedTrace.dispatch', 'MixedTrace.unique')
 
 
 def lean(image, checker, source):

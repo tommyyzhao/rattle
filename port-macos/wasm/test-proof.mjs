@@ -16,6 +16,7 @@ test('actual AnTT module, false equality, hole and failed publishing gate',async
   const ok = await checkProof(source);
   assert.equal(ok.code,0,ok.messages);
   assert.match(ok.messages,/1 declaration\(s\) admitted, 0 rejected, 0 with holes/);
+  if (process.env.RATTLE_ANTT_PROFILE==='compact') assert.doesNotMatch(ok.messages,/ON TRUST/);
   const hole = await checkProof(source.replace('= refl','= ?'));
   assert.equal(hole.code,1,hole.messages);
   assert.match(hole.messages,/1 with holes/);

@@ -9,6 +9,15 @@ import {fileURLToPath} from 'node:url';
 import {gunzipSync} from 'node:zlib';
 import {partURL} from './.build/embedded.mjs';
 
+// The smaller arena forces a fresh elaboration of imports. Do not silently
+// change the proof environment based on the machine running a replay.
+export function proofFlags() {
+  const mode = process.env.RATTLE_ANTT_PROFILE ?? 'default';
+  if (mode==='default') return [];
+  if (mode==='compact') return ['--arena-nodes','262144','--no-cache'];
+  throw Error('unknown RATTLE_ANTT_PROFILE');
+}
+
 export const proofAssets = [
   ['antt',4,'0a8612f90975b13c1834c978095ab721275c31f125c7b31caf27132ad260bc9b'],
   ['std',2,'b5a63ced0cf271562588147f3b289b6911ee6cf6d6470bc0ac5a3cdf5bcfd820'],
@@ -60,6 +69,7 @@ export async function checkProof(source,{timeout=180000}={}) {
     throw Error('invalid AnTT timeout');
   if (typeof source !== 'string' && !(source instanceof Uint8Array)) throw Error('expected AnTT source');
   if (!source.length || Buffer.byteLength(source)>1<<20) throw Error('invalid AnTT source size');
+  proofFlags();
   const root = mkdtempSync(join(tmpdir(),'rattle-antt-'));
   let child;
   try {
@@ -119,7 +129,7 @@ if (process.env.RATTLE_ANTT_CHILD === '1') {
   let code;
   try {
     const wasi = new WASI({
-      version:'preview1', args:['antt','check',file],
+      version:'preview1', args:['antt','check',...proofFlags(),file],
       env:{ANTT_CACHE_DIR:'/cache',ANTT_STACK_KIB:'1100'},
       preopens:{'/':root,'/cache':join(root,'cache')},
       stdout:fd,stderr:fd,returnOnExit:true,

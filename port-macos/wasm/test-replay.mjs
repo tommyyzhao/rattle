@@ -31,6 +31,8 @@ test('receipt binds source, standalone proof, checker, compiler and executable',
   const record = JSON.parse(original);
   assert.equal(record.executableProved,false);
   assert.equal(record.admitted,1);
+  assert.deepEqual(record.flags,process.env.RATTLE_ANTT_PROFILE==='compact'
+    ? ['--arena-nodes','262144','--no-cache'] : []);
   assert.equal(record.sources.length,2);
   const ok=run('replay',pin,...args);
   assert.equal(ok.status,0,ok.stderr);
@@ -41,14 +43,29 @@ test('receipt binds source, standalone proof, checker, compiler and executable',
     assert.equal(result.status,2,result.stderr);
     assert.match(result.stderr,reason);
   }
+  const profile = process.env.RATTLE_ANTT_PROFILE;
+  process.env.RATTLE_ANTT_PROFILE = profile==='compact' ? 'default' : 'compact';
+  try { reject(/inputs or artifact changed/); }
+  finally {
+    if (profile===undefined) delete process.env.RATTLE_ANTT_PROFILE;
+    else process.env.RATTLE_ANTT_PROFILE=profile;
+  }
   for (const file of [src,mod,proof,out]) {
     const old=readFileSync(file);
-    const changed=Buffer.concat([old,Buffer.from('\n')]);
+    // A named empty custom section changes the bytes but preserves validity.
+    const changed=Buffer.concat([old,file===out ? Buffer.from([0,2,1,120]) : Buffer.from('\n')]);
     writeFileSync(file,changed);
     reject(/inputs or artifact changed/);
     if (file===out) {
       writeFileSync(receipt,JSON.stringify({...record,wasm:hash(changed)},null,2)+'\n');
       reject(/trusted digest/);
+      assert(WebAssembly.validate(changed));
+      // Even if supplied a new pin for the rewritten record, the fresh
+      // compiler must detect that the requested sources did not emit it.
+      const forged=run('replay',hash(readFileSync(receipt)),...args);
+      assert.equal(forged.status,2,forged.stderr);
+      assert.match(forged.stderr,/rebuilt Wasm differs/);
+      assert.deepEqual(readFileSync(out),changed);
       writeFileSync(receipt,original);
     }
     writeFileSync(file,old);

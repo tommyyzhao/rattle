@@ -7,7 +7,7 @@ import {fileURLToPath} from 'node:url';
 import {isMainThread} from 'node:worker_threads';
 import {once} from 'node:events';
 import {doctor,createCompiler,runProgram} from './api.mjs';
-import {checkProof,admittedCount,proofAssets} from './proof.mjs';
+import {checkProof,admittedCount,proofAssets,proofFlags} from './proof.mjs';
 import {execute} from './host.mjs';
 import {readSources,CompileError} from './compiler.mjs';
 import {selfTest} from './self-test.mjs';
@@ -123,7 +123,7 @@ const proofHash = bytes => createHash('sha256').update(bytes).digest('hex');
 function buildReceipt(root,files,wasm,proof,count) {
   const record = {
     format:1,coverage:'standalone-antt',executableProved:false,
-    checker:'5cb23fd4f93b',assets:proofAssets.map(([name,,hash])=>[name,hash]),
+    checker:'5cb23fd4f93b',flags:proofFlags(),assets:proofAssets.map(([name,,hash])=>[name,hash]),
     cli:proofHash(read(new URL(import.meta.url))),kit:manifest.sha256,
     root,sources:Object.keys(files).sort().map(name=>[name,proofHash(files[name])]),
     proof:proofHash(proof),admitted:count,wasm:proofHash(wasm),

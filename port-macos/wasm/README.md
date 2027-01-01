@@ -267,13 +267,31 @@ reclaims the checker memory after every verdict. On Workpool x86-64
 Node 26.15.1, checking sum.antt with the same pinned inputs took 827,352
 KiB peak RSS with the default engine and 704,340 KiB with those flags
 (`rattle-w4-measure`). Both runs admitted one declaration with 149 imported
-kernel items on trust. Larger proofs can require more memory. WASI imports are wrapped in plain JS
+kernel items on trust. Larger proofs and errors can require more memory.
+WASI imports are wrapped in plain JS
 trampolines to avoid a Node 22 (V8 12.4) Fast-API GC crash in `uvwasi`.
 Supply one module up to 1 MiB in the bundled Try project. The main kernel
 runs with native natural numbers enabled. The proved kernel is absent.
 See the [AnTT Wasm notes](../../antt/tools/wasm/README.md). Use Node
 22.22.3 or newer with the checker flags available. Allow headroom for
-the harness and any other processes in the same memory cgroup. From the repository, after assembling the CLI,
+the harness and any other processes in the same memory cgroup.
+
+For small proofs in a memory-constrained sandbox, set
+`RATTLE_ANTT_PROFILE=compact` before running the compiler and replay.
+This profile sets `--arena-nodes 262144 --no-cache`. It rechecks imported
+source and reduces the space available for term nodes. It can cost more
+time and memory for valid proofs. A large library can exhaust the smaller
+arena. No automatic retry or change of profile occurs. The receipt pins
+the checker flags, so replay with a different profile fails. The default
+profile uses the published import cache.
+
+On x64 Workpool, the nested proof tests passed with a 985 MiB limit in
+compact mode (`rattle-w4-compact1`, peak 1,014,546,432 bytes). The same
+tests under the default profile were interrupted at 945 and 1,030 MiB.
+A separate run with more headroom passed. The hole was the largest case.
+These numbers describe this fixture and host only.
+
+From the repository, after assembling the CLI,
 fetch the two pinned compressed artifacts and split them into data files
 with `python3 proof-kit.py .build/dist`. For offline packing, first place
 `antt.wasm.gz` and `std.bin.gz` in that directory. Both packaging and
@@ -283,7 +301,7 @@ To prepare a single combined Vibe run, use
 `python3 cloud.py .build/dist .build/cloud`. Upload the ten original
 `cloud0.mjs` through `cloud9.mjs` files. In a fresh directory run
 `node cloud0.mjs`, then `cd rattle-check` and run
-`node --test --test-concurrency=1 test-runtime.mjs test-proof.mjs`.
+`node --test --test-concurrency=1 test-runtime.mjs test-proof.mjs test-replay.mjs`.
 The unpacker writes a new directory and checks the data before use.
 No package installation is needed.
 

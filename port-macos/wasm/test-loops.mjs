@@ -2,7 +2,7 @@
 import {readFileSync} from 'node:fs';
 import {strict as assert} from 'node:assert';
 import test from 'node:test';
-import {compileLoop} from './loops.mjs';
+import {compileLoop,conditionCode} from './loops.mjs';
 import {schedule} from './scheduler.mjs';
 
 const ctx=0x200000, base=0x400000, data=0x500000;
@@ -146,6 +146,43 @@ test('ADDS and SUBS match unbounded integer results and signed overflow',()=>{
         assert.equal(mem.readBigUInt64LE(ctx+16),result);
         assert.equal(mem.readBigUInt64LE(ctx+24),BigInt(flags)<<28n);
         assert.equal(mem.readUInt32LE(ctx+768),flags);
+      }
+    }
+  }
+});
+
+test('all B.cond and CSEL predicates agree with the checked fragments',()=>{
+  const model=readFileSync(new URL('formal/Conditions.lean',import.meta.url),'utf8');
+  const rows=JSON.parse(model.match(/^def code : List \(List Nat\) := (.*)$/m)[1]);
+  assert.equal(rows.length,16);
+  // Bit f of each independent truth mask is the answer for NZCV=f.
+  const masks=[0xf0f0,0x0f0f,0xcccc,0x3333,0xff00,0x00ff,0xaaaa,0x5555,
+    0x0c0c,0xf3f3,0xaa55,0x55aa,0x0a05,0xf5fa,0xffff,0xffff];
+  const {memory,run}=machine();
+  for (let c=0;c<16;c++) {
+    const branch=0x54000040+c; // B.cond +8
+    const select=0x9a810002+(c<<12); // CSEL X2,X0,X1
+    assert.deepEqual(conditionCode(branch),rows[c]);
+    assert.deepEqual(conditionCode(select>>>12),rows[c]);
+    for (const backward of [false,true]) {
+      // Predict fallthrough for the forward branch, taken for B.cond -8.
+      const words=backward ? [select,0xd503201f,0x54ffffc0+c] : [select,branch,0x17fffffe];
+      const loop=compileLoop(memory,install(memory,words));
+      assert(loop);
+      for (let f=0;f<16;f++) {
+        const take=!!(masks[c] & (1<<f));
+        const remaining=!backward && take ? 1n : 0n;
+        for (const fast of [false,true]) {
+          const mem=context(memory,[17,29]);
+          mem.writeUInt32LE(f,ctx+768);
+          if (fast) assert.equal(loop(3n),remaining);
+          else assert.equal(run(0,0,3n-remaining,0,3),1);
+          assert.equal(mem.readBigUInt64LE(ctx),17n);
+          assert.equal(mem.readBigUInt64LE(ctx+8),29n);
+          assert.equal(mem.readBigUInt64LE(ctx+16),take ? 17n : 29n);
+          assert.equal(mem.readUInt32LE(ctx+768),f);
+          assert.equal(mem.readBigUInt64LE(ctx+776),BigInt(take===backward ? base : base+12));
+        }
       }
     }
   }

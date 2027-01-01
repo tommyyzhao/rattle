@@ -137,6 +137,22 @@ fetch or the correctness of the generated trace bytes. The loop tests
 exercise actual interpreter and generated trace code on 98 boundary
 cases against unbounded integer arithmetic, including MRS readback.
 
+## Conditional branches and selects
+
+[Conditions.lean](Conditions.lean) interprets the exact Wasm predicate
+fragments for all 16 condition codes. For each NZCV nibble and every
+initial operand stack, the fragment pushes the specified i32 truth
+value and preserves the previous stack. The model treats comparison
+results as booleans and limits local 32 to zero-extended four-bit flags.
+Both AL and NV are unconditional.
+
+Run both the Lean check above and `node --test test-loops.mjs`. The latter
+compares the current emitter output to the proof literals and runs the
+interpreter and JIT on CSEL followed by a forward or backward B.cond.
+Independent masks check the decision, register state, fuel and next PC.
+The theorem ends at the predicate result. The surrounding ARM64 decode,
+branch target, trace side exit and select are covered by execution tests.
+
 ## Trust boundary
 
 These are hand-written models of a Wasm subset. Their agreement with

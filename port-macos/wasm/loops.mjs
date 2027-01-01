@@ -31,7 +31,7 @@ const F=32, A=33, B=34, R=35, Addr=36, Next=37;
 const get = k => [0x20,k], set = k => [0x21,k];
 const reg64 = n => n===31 ? constant(0) : get(n+1);
 const binary = (a,b,op)=>[...a,...b,op];
-function conditionCode(cond) {
+export function conditionCode(cond) {
   const bit = mask => [...get(F),...constant(mask),0x83,0x50,0x45];
   const equal = [...bit(8),...bit(1),0x46];
   const tests = [bit(4),bit(2),bit(8),bit(1),[...bit(2),...bit(4),0x45,0x71],

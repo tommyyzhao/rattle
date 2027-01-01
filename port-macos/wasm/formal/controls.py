@@ -4,7 +4,9 @@ import argparse
 from pathlib import Path
 import subprocess
 
-from check import antt, bodies, lean
+from unittest.mock import patch
+
+from check import antt, bodies, extracted, lean
 
 
 def variants(image):
@@ -54,7 +56,20 @@ if __name__ == '__main__':
         parser.error("select at least one control suite")
     image = args.image.read_bytes()
     if args.lean:
-        lean(image, args.lean)
+        lean(image, args.lean, args.source.resolve())
+        # Keep the image and all byte checks intact. Only the extracted
+        # source witness changes, so the new expression equality must fail.
+        terms = extracted(args.source.resolve())
+        terms['difference'] = '(minus second first)'
+        with patch('check.extracted', return_value=terms):
+            try:
+                lean(image, args.lean, args.source.resolve())
+            except ValueError as error:
+                if 'Pilot.render' not in str(error) or 'is false' not in str(error):
+                    raise
+            else:
+                raise AssertionError("stale source expression")
+        print('control passed source expression', flush=True)
     if args.antt:
         antt(image, args.source.resolve(), args.antt.resolve())
     for name, changed in variants(image):
@@ -62,7 +77,7 @@ if __name__ == '__main__':
             runtime(image, name, changed)
         if args.lean:
             try:
-                lean(changed, args.lean)
+                lean(changed, args.lean, args.source.resolve())
             except ValueError as error:
                 if ('decide (decode image =' not in str(error) or
                         '(kernel) application type mismatch' not in str(error)):

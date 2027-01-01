@@ -86,6 +86,16 @@ def terms := [minus first second, times first second, choose first second second
               plus (plus first first) second, plus (minus first second) second,
               plus (times first second) first, choose first second first second, plus first second]
 
+-- The driver supplies the extractor output as data, never as Lean syntax.
+def render : Expr → String
+  | first => "first"
+  | second => "second"
+  | plus x y => "(plus " ++ render x ++ " " ++ render y ++ ")"
+  | minus x y => "(minus " ++ render x ++ " " ++ render y ++ ")"
+  | times x y => "(times " ++ render x ++ " " ++ render y ++ ")"
+  | choose x y l r => "(choose " ++ render x ++ " " ++ render y ++ " " ++
+      render l ++ " " ++ render r ++ ")"
+
 theorem decoded : decode image = some (terms.map lower) := by decide +kernel
 
 theorem executes (a b : Word) (name : String) (e : Expr)

@@ -34,7 +34,10 @@ matching native extractor, sources, model project and libraries. Use
   of this profile are supported.
 * `lower_correct` proves by induction that lowering an expression pushes
   exactly its wrapped 64-bit value while preserving an arbitrary stack
-  and continuation. `executes` connects the decoded function to that
+  and continuation. The driver also requires Lean to prove that rendering
+  its expression trees and pairing them with export names reproduces the
+  native extractor's output. Both checker modes regenerate the bundle
+  from the source directory. `executes` connects the decoded function to that
   lemma. `contracts` proves all ten postconditions for every pair of
   64-bit inputs, including ties and wraparound. A stuck computation or
   leftover operand cannot satisfy the result. The comparison flag models
@@ -54,9 +57,12 @@ matching native extractor, sources, model project and libraries. Use
 Replacing addition, reversing subtraction, reversing select operands,
 switching to signed comparison and redirecting an export change behavior.
 Adding a custom section preserves the sampled behavior but violates exact
-identity. All six must fail the runtime identity guard before execution. Lean must reject each at the decoding equality. AnTT must report
-a type mismatch for each changed body. The Python envelope check must
-reject the other two. Timeouts and unrelated failures fail the suite.
+identity. All six must fail the runtime identity guard before execution.
+Lean must reject each at the decoding equality. AnTT must report a type
+mismatch for each changed body. The Python envelope check rejects the
+redirected export and the custom section. A separate control reverses
+the extracted subtraction while holding the module fixed. Lean must
+reject the expression equality. Timeouts and unrelated failures fail the suite.
 The Lean driver checks the printed dependencies of the final theorems
 against propext, Classical.choice and Quot.sound and treats warnings as errors.
 

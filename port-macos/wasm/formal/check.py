@@ -39,9 +39,7 @@ def bodies(image):
     return result
 
 
-def antt(image, source, checker):
-    sys.path.insert(0, str(source))
-    native = runpy.run_path(str(source / 'validate-leaves.py'))
+def extracted(source):
     script = subprocess.check_output([sys.executable, HERE.parent / 'bundle.py', source])
     if script != (HERE.parent / 'pilot.js').read_bytes():
         raise ValueError("unreviewed pilot or source change")
@@ -49,6 +47,16 @@ def antt(image, source, checker):
     terms = json.loads(script.splitlines()[2].removeprefix(b'const leaves = ')[:-1])
     if set(terms) != set(NAMES):
         raise ValueError("unexpected leaf set")
+    for term in terms.values():
+        if not re.fullmatch(r'(?:first|second|plus|minus|times|choose|[ ()])+', term):
+            raise ValueError("unsupported expression token")
+    return terms
+
+
+def antt(image, source, checker):
+    terms = extracted(source)
+    sys.path.insert(0, str(source))
+    native = runpy.run_path(str(source / 'validate-leaves.py'))
     proof = (HERE / 'Wasm.antt').read_text()
     for name, code in bodies(image).items():
         proof += f"""
@@ -69,7 +77,12 @@ def audit(checker, path, theorem):
         raise ValueError("Lean proof or axiom audit failed: " + result.stdout[:1500])
 
 
-def lean(image, checker):
+def lean(image, checker, source):
+    terms = extracted(source)
+    pairs = ', '.join(f'("{name}", "{terms[name]}")' for name in NAMES)
+    link = f"""
+example : Pilot.names.zip (Pilot.terms.map Pilot.render) = [{pairs}] := by decide +kernel
+"""
     model = (HERE / 'Wasm.lean').read_text()
     marker = 'def image : Bytes := '
     if model.count(marker) != 1:
@@ -77,7 +90,7 @@ def lean(image, checker):
     original = model.split(marker)[1].splitlines()[0]
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / 'Proof.lean'
-        path.write_text(model.replace(marker + original, marker + str(list(image))))
+        path.write_text(model.replace(marker + original, marker + str(list(image))) + link)
         audit(checker, path, 'Pilot.contracts')
         if image != bytes(json.loads(original)):
             raise ValueError("different reference image")
@@ -96,7 +109,7 @@ if __name__ == '__main__':
     if args.lean:
         audit(args.lean, HERE / 'Package.lean', 'Package.loaded')
         audit(args.lean, HERE / 'Trace.lean', 'Trace.accounting')
-        lean(data, args.lean)
+        lean(data, args.lean, args.source.resolve())
     if args.antt:
         antt(data, args.source.resolve(), args.antt.resolve())
     checks = [name for name, enabled in [('Lean', args.lean), ('AnTT', args.antt)] if enabled]

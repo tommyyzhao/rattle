@@ -1,0 +1,7 @@
+wordmath.rt: proved 3 leaf functions, ELF SHA256 5a059454672003dee3af4e409dc0ced862257e238de4eddbf1d0183103bfcceb
+rejected mismatched ELF byte
+rejected X27 clobber before subtraction
+rejected altered expression
+rejected incorrect arithmetic
+rejected wrong return register
+rejected unknown instruction

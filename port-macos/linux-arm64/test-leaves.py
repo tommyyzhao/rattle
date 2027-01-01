@@ -20,6 +20,24 @@ def test(checker, wordmath):
     pc, words = VALIDATOR["symbols"](data, {symbol: None})[symbol]
     if words[0] != 0xCB0600E7 or words[-1] != 0xD65F03C0:
         raise ValueError("expected the linked SUB through RET")
+    # Hold the decoded words fixed while mutating the byte overlay alone.
+    term = VALIDATOR["functions"](source.read_text())["difference"]
+    damaged = bytearray(data)
+    damaged[pc] ^= 1
+    module, _ = VALIDATOR["generate_at"](source.read_bytes(), bytes(damaged),
+                                         {symbol: term}, {symbol: (pc, words)}, loaded=True)
+    VALIDATOR["expect_rejection"](checker, module, 3, "loaded_0")
+    print("rejected mismatched ELF byte")
+
+    # Insert MOVZ X27,#1 before the real arithmetic. The earlier arithmetic
+    # and return theorems still hold. Only the X27 frame should reject this.
+    clobber = 0xD280003B
+    damaged = bytearray(data)
+    struct.pack_into("<I", damaged, pc - 4, clobber)
+    module, _ = VALIDATOR["generate_at"](source.read_bytes(), bytes(damaged),
+                                         {symbol: term}, {symbol: (pc - 4, (clobber, *words))}, loaded=True)
+    VALIDATOR["expect_rejection"](checker, module, 3, "loaded_0")
+    print("rejected X27 clobber before subtraction")
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         altered = root / "wordmath.rt"

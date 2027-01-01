@@ -283,6 +283,25 @@ unconfined main, other functions, the loader or exception behavior.
 The claim assumes the indicated entry convention, a readable return
 slot and a loaded, executable symbol at the indicated virtual address.
 
+Direct validation now emits three declarations per optimized symbol.
+`leaf_N` executes decoded words at the symbol address. `placed_N`
+replays them from memory given individual fetch premises. `loaded_N`
+copies the corresponding raw ELF bytes into an otherwise arbitrary
+machine at the symbol address, sets the PC and discharges those premises
+by little-endian reduction. It also proves that X27, which may point at
+the host dispatch table, is preserved on return. The ELF reader still
+selects the symbol and byte interval. Each overlay covers one function.
+The separate compact certificate format keeps its existing obligations.
+
+On Pixel, [the wordmath controls](loaded-wordmath-pixel.log)
+(`rt97-controls`) rejected a byte mismatch with the decoded words
+held fixed. They also rejected an inserted MOVZ X27,#1 before the
+subtraction, at the new theorem. The [archive replay](loaded-replay-pixel.log)
+(`rt97-archives`) checked eight leaves from three optimized applications,
+both saved formats, the associated process proofs and negative controls.
+The optimizer reported a baseline fallback for a library helper. The
+claims apply to the checked symbols only.
+
 ### Small standalone executables
 
 After validating a normal linked program, extract the optimized arithmetic
@@ -998,7 +1017,10 @@ For a bundle containing the three examples in `--unique` mode, run
 `python3 "$l/replay.py" ./antt-linux /path/to/bundle`. This compares the
 sources to the local examples, reads the linked programs, regenerates all
 six proof modules, compares the saved proofs and executable bytes and
-checks 24 declarations together in one AnTT process without a cache.
+checks 32 declarations together in one AnTT process without a cache.
+An older saved leaf module must match the original two-declaration
+generator byte for byte. Replay checks the strengthened three-declaration
+form for every leaf regardless of the saved format.
 Add `--exact-source` to replay to strengthen each regenerated process
 theorem. After checking the original archive, the replay proves equality
 to the bytes of each declaration from `#[inline(never)]` through the

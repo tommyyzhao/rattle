@@ -6,7 +6,7 @@ import argparse
 import shutil
 import tempfile
 
-from replay import LEAVES, regenerate
+from replay import EXAMPLES, LEAVES, regenerate
 
 
 def test(checker, root):
@@ -14,6 +14,17 @@ def test(checker, root):
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp) / "bundle"
         shutil.copytree(root, folder)
+        for loaded in (False, True):
+            for name in EXAMPLES:
+                case = folder / name
+                text, _ = LEAVES["generate"](name, (case / f"{name}.rt").read_bytes(),
+                                             (case / "program").read_bytes(), loaded=loaded)
+                certificate = case / "Validated.antt"
+                certificate.chmod(0o600)
+                certificate.write_text(text)
+            if regenerate(folder) != modules:
+                raise ValueError("old and new archives must replay identical strengthened modules")
+        print("both saved formats regenerate the same proofs", flush=True)
         for path in ("wordmath/wordmath.rt", "chains/program", "witness/Validated.antt",
                      "wordmath/images/Validated.antt", "chains/images/undo"):
             file = folder / path

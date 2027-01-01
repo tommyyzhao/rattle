@@ -19,8 +19,15 @@ def regenerate(root, *, exact=False):
         if source != (HERE / f"{name}.rt").read_bytes():
             raise ValueError(f"{name}: source differs from the distributed fixture")
         program = (folder / "program").read_bytes()
-        leaf, functions = LEAVES["generate"](name, source, program)
-        if functions != expected or (folder / "Validated.antt").read_bytes() != leaf.encode():
+        leaf, functions = LEAVES["generate"](name, source, program, loaded=True)
+        archived = (folder / "Validated.antt").read_bytes()
+        # Accept byte-identical earlier certificates but always recheck
+        # the strengthened theorem against the supplied ELF.
+        if archived != leaf.encode():
+            legacy, _ = LEAVES["generate"](name, source, program)
+            if archived != legacy.encode():
+                raise ValueError(f"{name}: mismatched optimized leaf proofs")
+        if functions != expected:
             raise ValueError(f"{name}: expected {expected} matching optimized leaf proofs")
         images, process, declarations = IMAGES["generate"](name, source, program, unique=True)
         IMAGES["match_images"](folder / "images", images, process)
@@ -31,7 +38,7 @@ def regenerate(root, *, exact=False):
                 name, source, program, unique=True, exact_functions=True)
             if bound != images or count != declarations:
                 raise ValueError(f"{name}: source binding changed the image set")
-        modules[f"Leaves{index}"] = (leaf, 2 * functions)
+        modules[f"Leaves{index}"] = (leaf, 3 * functions)
         modules[f"Process{index}"] = (process, declarations)
     return modules
 

@@ -105,13 +105,20 @@ from std.Path use refl, ◌≡◌
 """
 
 
-def generate(crate, source, elf):
+def generate(crate, source, elf, *, loaded=False):
     wanted = {f"{crate}::{name}".encode(): expr for name, expr in functions(source.decode()).items()}
-    return generate_at(source, elf, wanted, symbols(elf, wanted))
+    return generate_at(source, elf, wanted, symbols(elf, wanted), loaded=loaded)
 
 
-def generate_at(source, elf, wanted, targets):
+def generate_at(source, elf, wanted, targets, *, loaded=False):
     module = with_literals(HEADER, wanted.values()) + f"\n-- Source SHA256 {sha256(source).hexdigest()}\n-- ELF SHA256 {sha256(elf).hexdigest()}\n"
+    if loaded:
+        module += """from Prim.Native.Nat use ◌-◌
+from native.Bool use leb, ltb
+from native.List use get_or
+from std.Bool use cond, ◌&&◌
+from std.Option use some, none
+"""
     for index, (name, expr) in enumerate(wanted.items()):
         pc, code = targets[name]
         sequence = ", ".join(f"0x{x:08X}" for x in code)
@@ -144,13 +151,36 @@ placed_{index} s {' '.join(names)} =
     (grind_qf only (zero-bit_or a, zero-bit_or b, zero-bit_or (value a b {expr}){bit_facts(expr)}),
       refl, omega, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl)
 """
+        if loaded:
+            raw = elf[pc:pc + 4 * len(code)]
+            if len(raw) != 4 * len(code):
+                raise ValueError("incomplete linked function")
+            installed = f"""    let s = record initial {{
+        registers = record initial.registers {{ pc = {pc} }};
+        bytes = λ p. let k = p - {pc} in
+            cond (leb {pc} p && ltb k {len(raw)})
+                (get_or [ {", ".join(map(str, raw))} ] k 0) (initial.bytes p);
+    }} in"""
+            module += f"""
+pub loaded_{index} : (initial : Machine) →
+{installed}
+    let result = replay [ {sequence} ] s in
+    (outcome s result {expr}) × elim result [
+        none ↦ (some s ≡ none)
+        | some t ↦ (t.registers.x 27 ≡ initial.registers.x 27)
+    ]
+unfolding load replay decode decode_more decode_richer
+loaded_{index} initial =
+{installed}
+    (placed_{index} s {" ".join(["refl"] * len(code))}, refl)
+"""
     return module, len(targets)
 
 
 def validate(checker, source, exe, output=None):
     elf = exe.read_bytes()
-    module, count = generate(source.stem, source.read_bytes(), elf)
-    check_module(checker, module, 2 * count)
+    module, count = generate(source.stem, source.read_bytes(), elf, loaded=True)
+    check_module(checker, module, 3 * count)
     if output:
         with output.open("x") as file:
             file.write(module)

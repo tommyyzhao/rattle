@@ -12,6 +12,10 @@ for (const size of [16373,16374,16383,16384,2097151,2097152]) {
   const elf = Buffer.alloc(size+8,0x5a);
   elf.fill(0,0,256);
   elf.writeUInt32LE(0x464c457f);
+  elf.writeUInt32LE(0x010102,4);
+  elf.writeUInt32LE(1,20);
+  elf.writeUInt32LE(64+56*65536,52);
+  elf.writeUInt32LE(5,68);
   elf.writeUInt32LE(0xb70003,16);
   elf.writeBigUInt64LE(128n,24);
   elf.writeBigUInt64LE(64n,32);

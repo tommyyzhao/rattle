@@ -11,29 +11,39 @@ const hex = n => '0x' + n.toString(16);
 const trace = (...xs) => { if (process.env.RATTLE_TRACE) console.error(...xs); };
 
 function layout(image) {
-  if (image.readUInt32LE() !== 0x464c457f || image.readUInt32LE(16) !== 0xb70003)
+  if (image.length < 64 || image.readUInt32LE() !== 0x464c457f ||
+      image.readUIntLE(4,3) !== 0x010102 || image.readUInt32LE(16) !== 0xb70003 ||
+      image.readUInt32LE(20) !== 1 || image.readUInt16LE(52) !== 64 ||
+      image.readUInt16LE(54) !== 56)
     throw Error('expected a Rattle ARM64 Linux PIE');
   const word = offset => {
     const n = Number(image.readBigUInt64LE(offset));
     if (!Number.isSafeInteger(n)) throw Error('bad segment layout');
     return n;
   };
+  const table = word(32), count = image.readUInt16LE(56);
+  const tableEnd = table + 56*count;
+  if (table < 64 || tableEnd > image.length) throw Error('bad program header layout');
   const segments = [];
   const backed = (at, length) => segments.some(([lo, hi]) => lo <= at && at + length <= hi);
   let end = 0, fileEnd = 0;
-  for (let i = 0, p = word(32); i < image.readUInt16LE(56); i++, p += 56) {
+  for (let i = 0, p = table; i < count; i++, p += 56) {
     if (image.readUInt32LE(p) !== 1) continue;
     const offset = word(p+8), bytes = word(p+32), extent = word(p+40);
-    if (offset !== word(p+16) || bytes > extent || offset+bytes > image.length ||
+    if (offset < end || offset !== word(p+16) || bytes > extent || offset+bytes > image.length ||
         offset+extent > 2**32-BASE) throw Error('bad segment layout');
-    segments.push([offset, offset+bytes]);
-    fileEnd = Math.max(fileEnd,offset+bytes);
-    end = Math.max(end,offset+extent);
+    // One active Wasm segment copies the entire prefix. Padding between
+    // file ranges includes any BSS belonging to the preceding PT_LOAD.
+    if (image.subarray(fileEnd,offset).some(byte=>byte!==0))
+      throw Error('nonzero gap in segment layout');
+    if (image.readUInt32LE(p+4)&1) segments.push([offset, offset+bytes]);
+    fileEnd = offset+bytes;
+    end = offset+extent;
   }
   // See linux-arm64/entry.S. Set up the virtual stack and bypass only the
   // host-specific auxv check and native syscall adapter.
   const branch = word(24) + 19 * 4;
-  if (branch%4 || !backed(branch-4,8) || word(32)+56*image.readUInt16LE(56)>fileEnd)
+  if (branch%4 || !backed(branch-4,8) || tableEnd>fileEnd)
     throw Error('entry or headers outside loaded image');
   const jump = image.readUInt32LE(branch);
   if (image.readUInt32LE(branch-4) !== 0x1000005c || jump >>> 26 !== 5)

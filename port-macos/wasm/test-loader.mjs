@@ -13,7 +13,7 @@ const {runProgram,createWorker}=await import(pathToFileURL(cli));
 const runtime=readFileSync(new URL('.build/vm.wasm',import.meta.url));
 const elf=Buffer.alloc(512);
 for(const [at,x] of [[0,0x464c457f],[16,0xb70003],[24,256],[32,64],[56,1],
-  [64,1],[96,512],[104,512],[328,0x1000005c],[332,0x17ffffcd],
+  [4,0x010102],[20,1],[52,64+56*65536],[64,1],[68,5],[96,512],[104,512],[328,0x1000005c],[332,0x17ffffcd],
   [128,0xd2800547],[132,0xd2801ce0],[136,0xd63f0380]]) elf.writeUInt32LE(x,at);
 const app=packageProgram(runtime,elf);
 const custom=Buffer.from([0,1,0]);

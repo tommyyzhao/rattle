@@ -62,6 +62,10 @@ def check_boundary(checker):
         'reversed division': 'RegisterStack.check [0x9ac10802] [32,2,80,4,126,66,0,5,32,2,32,1,128,11,33,3] = true',
         'ignored invalid instruction': 'RegisterStack.check [0x9ac11002] [] = true',
         'appended stack result': 'RegisterStack.check [0x8b010002] [32,1,32,2,124,33,3,66,0] = true',
+        'overlapping BSS': 'Segments.scan [1,0,2] 0 0 [⟨0,0,1,3,false⟩,⟨2,2,1,1,true⟩] = some 3',
+        'nonzero gap': 'Segments.scan [1,9,2] 0 0 [⟨0,0,1,2,false⟩,⟨2,2,1,1,true⟩] = some 3',
+        'wrong load bias': 'Segments.scan [1] 0 0 [⟨0,1,1,1,true⟩] = some 1',
+        'add for product': 'RegisterStack.check [0x9b117c00] [66,0,32,1,32,18,124,124,33,1] = true',
         'unmapped return': 'Calls.executable 0x1fffff',
     }
     with tempfile.TemporaryDirectory() as tmp:

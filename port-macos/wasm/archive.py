@@ -27,10 +27,11 @@ for name in ['loops.mjs', 'scheduler.mjs', 'devices.mjs', 'host.mjs']:
         sys.exit('rebuild CLI before archiving: source mismatch in ' + name)
     files[name] = source
 files['test-scheduler.mjs'] = root / 'test-scheduler.mjs'
+files['test-layout.mjs'] = root / 'test-layout.mjs'
 files['test-registers.mjs'] = root / 'test-registers.mjs'
 files['test-memory.mjs'] = root / 'test-memory.mjs'
 for name in ['README.md', 'check.py', 'controls.py', 'Boundary.lean', 'Scheduler.lean',
-             'Dispatch.lean', 'Session.lean', 'Replay.lean', 'Selection.lean', 'Calls.lean', 'Registers.lean', 'Stack.lean', 'Package.lean', 'Trace.lean', 'Conditions.lean',
+             'Dispatch.lean', 'Session.lean', 'Replay.lean', 'Selection.lean', 'Calls.lean', 'Registers.lean', 'Stack.lean', 'Segments.lean', 'Package.lean', 'Trace.lean', 'Conditions.lean',
              'VersionBlock.lean', 'Multiply.lean', 'VectorIO.lean', 'Memory.lean', 'Flags.lean', 'Branches.lean', 'Wasm.lean', 'Wasm.antt']:
     files['formal/' + name] = root / 'formal' / name
 files['formal/test-boundary.mjs'] = root / 'formal' / 'test-boundary.mjs'

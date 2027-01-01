@@ -194,7 +194,11 @@ Neither compilation nor execution launches a native executable.
 The packager checks the runtime prefix, active segment and mapped file
 bytes on each build. At execution the API, worker and CLI read the package
 again and require the exact bundled VM, canonical active segment and
-matching ELF extent. Recompile applications from other VM versions.
+matching ELF extent. The loader expects little-endian ELF64 headers,
+ordered nonoverlapping loads at their file offsets, zero padding between
+file ranges and an executable entry stub and destination. See the
+[segment proof](formal/README.md#linked-segments-and-register-execution).
+Recompile applications from other VM versions.
 Adding custom Wasm sections after packaging will also be rejected.
 A different guest image of the same shape can still run. Use a trusted
 source record and `replayStages` to compare its contents. See the [memory initialization theorem](formal/README.md#cli-packaging).

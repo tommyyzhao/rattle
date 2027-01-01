@@ -2,7 +2,7 @@
 // Inspect the staged ELF with the independent native reader. Invoke actual
 // baseline symbols through the guest ABI, without the command-line parser.
 import assert from 'node:assert/strict';
-import {compileLoop} from '../loops.mjs';
+import {compileLoop,emitLoop} from '../loops.mjs';
 import {createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {existsSync,readFileSync} from 'node:fs';
@@ -112,6 +112,37 @@ for(const [name,expected] of Object.entries(reference)) {
     set(4,stack); set(5,fp); set(6,b); set(7,a); set(97,entry);
     mem.writeBigUInt64LE(BigInt(target),stack);
   }
+  function checkProduct(path) {
+    const model=readFileSync(new URL('Segments.lean',import.meta.url),'utf8');
+    const body=Buffer.from(JSON.parse(model.match(/def productBytes : Bytes := (\[[0-9, ]+\])/)[1]));
+    const at=base+192752;
+    assert.equal(path.filter(pc=>pc===at).length,1);
+    assert.equal(mem.readUInt32LE(at),0x9b117c00);
+    const full=Buffer.from(emitLoop(memory,path).bytes);
+    const pos=full.indexOf(body);
+    assert.ok(pos>0 && pos===full.lastIndexOf(body));
+    // Repeat translation after removing just the guest multiplication.
+    // The two code-section lengths can differ. Everything from the
+    // locals declaration onwards must match after deleting the fragment.
+    const without=Buffer.alloc(Math.max(...path)+4);
+    mem.copy(without,0,0,without.length);
+    without.writeUInt32LE(0xd503201f,at);
+    const nop=Buffer.from(emitLoop(without,path).bytes);
+    assert.ok(WebAssembly.validate(nop));
+    const locals=Buffer.from([1,37,126]);
+    const startFull=full.indexOf(locals), startNop=nop.indexOf(locals);
+    assert.ok(startFull>0 && startNop>0 && pos>startFull);
+    assert.deepEqual(Buffer.concat([full.subarray(startFull,pos),full.subarray(pos+body.length)]),
+      nop.subarray(startNop));
+    assert.equal(full[pos+6],126);
+    full[pos+6]=124;
+    assert.ok(WebAssembly.validate(full));
+    start(3n,2n);
+    const changed=new WebAssembly.Instance(new WebAssembly.Module(full),{e:{m:memory}}).exports.f;
+    assert.equal(changed(BigInt(path.length)),0n);
+    assert.equal(get(0),5n);
+    console.log('matched linked product bytes and distinguished i64.add');
+  }
   for(const [a,b] of pairs) {
     start(a,b);
     const count=run(landing,0,513n,0,5)-3;
@@ -135,6 +166,7 @@ for(const [name,expected] of Object.entries(reference)) {
       const recorded=path.map(p=>[p-base,mem.readUInt32LE(p)]);
       assert.deepEqual(recorded,certificate(label));
       for(const [pos,w] of recorded) assert.equal(elf.readUInt32LE(pos),w);
+      if(name==='product') checkProduct([...path,landing]);
       const loop=compileLoop(memory,[...path,landing]);
       assert.ok(loop,name+' path '+key);
       traces.set(key,loop);

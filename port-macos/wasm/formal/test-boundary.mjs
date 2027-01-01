@@ -16,7 +16,8 @@ function image(n) {
   const elf=Buffer.alloc(512);
   const put=(at,x)=>elf.writeUInt32LE(x>>>0,at);
   put(0,0x464c457f); put(16,0xb70003); put(24,256); put(32,64);
-  put(56,1); put(64,1); put(96,512); put(104,512);
+  put(4,0x010102); put(20,1); put(52,64+56*65536);
+  put(56,1); put(64,1); put(68,5); put(96,512); put(104,512);
   put(328,0x1000005c); put(332,0x17ffffcd);
   const code=[0xd2800020,0xd2800027,0x100007c6,0xd2800022,0xd2800003+n*32,0xd2800001,
     0x91000421,0xd1000463,0xb5ffffc3,0x390000c1,0xd63f0380,0x91000027,0xd2801ce0,0xd63f0380];
@@ -66,9 +67,14 @@ test('literal addresses keep bit 27 across the signed i32.const boundary',()=>{
 
 test('decline missing segment bytes, truncated headers and invalid entry targets',()=>{
   const gap=image(1);
-  gap.writeBigUInt64LE(256n,72);
-  gap.writeBigUInt64LE(256n,80);
+  // Keep the headers backed and the first segment non-executable.
+  gap.writeUInt16LE(2,56);
+  gap.writeUInt32LE(4,68);
   gap.writeBigUInt64LE(256n,96);
+  gap.writeBigUInt64LE(256n,104);
+  gap.fill(0,120,176);
+  for(const [at,x] of [[120,1],[124,5],[128,256],[136,256],[152,256],[160,256]])
+    gap.writeUInt32LE(x,at);
   assert.throws(()=>packageProgram(runtime,gap),/target outside loaded image/);
   for(const [at,x] of [[96,513],[104,511],[96,332],[332,0x17ffffac],[332,0x1400002d]]) {
     const elf=image(1);

@@ -326,9 +326,9 @@ the predicate proof.
 
 ## Compiler, loader, loop and host composition
 
-The offline archive includes the 81-theorem audit and its 43 controls.
+The offline archive includes the 86-theorem audit and its 47 controls.
 From its root run `python3 formal/controls.py --boundary-only --lean lean`
-with Python 3.10+ and Lean 4.37.1. Run `node --test test-scheduler.mjs test-registers.mjs test-memory.mjs formal/test-boundary.mjs`
+with Python 3.10+ and Lean 4.37.1. Run `node --test test-scheduler.mjs test-layout.mjs test-registers.mjs test-memory.mjs formal/test-boundary.mjs`
 from the same directory. Packaging checks the VM bytes and inlined host, device, scheduler
 and loop bodies against the CLI. Run the linked symbol check with
 `RATTLE_DIST=. node formal/test-symbols.mjs`. The remaining Node source tests in this
@@ -338,12 +338,12 @@ In the repository, run the Lean and control commands above with the original lea
 The driver combines Package, Branches, Trace and Flags with
 [Boundary.lean](Boundary.lean), [Scheduler.lean](Scheduler.lean),
 [Dispatch.lean](Dispatch.lean), [Session.lean](Session.lean),
-[Replay.lean](Replay.lean), [Selection.lean](Selection.lean), [Calls.lean](Calls.lean), [Registers.lean](Registers.lean), [Stack.lean](Stack.lean) and
+[Replay.lean](Replay.lean), [Selection.lean](Selection.lean), [Calls.lean](Calls.lean), [Registers.lean](Registers.lean), [Stack.lean](Stack.lean), [Segments.lean](Segments.lean) and
 [Memory.lean](Memory.lean) plus [VectorIO.lean](VectorIO.lean) and
 [Multiply.lean](Multiply.lean) with [VersionBlock.lean](VersionBlock.lean)
 in a temporary translation unit. It
-requires 81 named theorem dependency reports, rejects unexpected axioms
-and treats warnings as errors. The negative run requires 43 separate
+requires 86 named theorem dependency reports, rejects unexpected axioms
+and treats warnings as errors. The negative run requires 47 separate
 false-proposition diagnostics at the added declarations. Crashes,
 timeouts and parse errors fail the controls.
 
@@ -627,3 +627,32 @@ bodies and rejects the valid signedness mutation. Every source, destination
 and accumulator position rotates through all registers for each applicable
 operation. The recorder, shell extraction, surrounding loop, memory import,
 PC and fuel accounting outside the body are outside this theorem.
+
+## Linked segments and register execution
+
+[Segments.lean](Segments.lean) starts with decoded PT_LOAD entries in
+program-header order. The host copies one contiguous file prefix into
+zero-initialized Wasm memory. An earlier segment's BSS can fall inside
+that prefix. The scan therefore checks each gap between file ranges for
+zero bytes and requires the next segment to start beyond the previous
+memory extent. The last segment may have nonzero symbol table bytes after
+its file range. Those bytes stay outside the prefix.
+
+For any accepted list, `extent` bounds the file ranges and proves zero
+contents of each copied part of a zero-fill tail. `mapped` composes this
+with `Replay.loadedImage` for every byte in every load, including BSS.
+`translated` transfers an accepted register fragment from the linked ELF
+to a run of the same Wasm bytes against the words fetched after loading.
+It requires the entire instruction range in a file-backed executable
+segment. The conclusions concern initial memory before guest writes.
+
+`productStep` connects the actual multiply instruction from the linked
+helper to the call model for arbitrary register inputs. Run
+`RATTLE_DIST=. node formal/test-symbols.mjs` in the archive. The test
+replaces that word by a NOP on a copy, compares both function bodies,
+then runs a valid i64.add mutation and requires the wrong answer for
+3 × 2. Run `node --test test-layout.mjs` for producer and consumer checks.
+
+ELF field extraction, the executable flag, linkage to source, actual
+trace selection, and the Wasm engine remain assumptions. The proofs do
+not give a general correspondence for the non-register parts of the call.

@@ -30,6 +30,17 @@ def test(kit, root):
     invoke()
     if not os.path.samestat(first, record.stat()):
         raise ValueError("expected a cache hit")
+    source.write_text(text + "// café\n")
+    invoke()
+    prior = record.stat()
+    stamp = source.stat()
+    source.write_text(text + "// café\n\n")
+    os.utime(source, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    invoke()
+    if os.path.samestat(prior, record.stat()):
+        raise ValueError("trailing newline edit was ignored")
+    source.write_text(text)
+    invoke()
     stamp = source.stat()
     source.write_text(text.replace("12345", "false"))
     os.utime(source, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))

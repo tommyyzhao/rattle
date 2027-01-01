@@ -33,12 +33,23 @@ fi
 # Only cache flat modules declared at the start of the root. Every other
 # potential file dependency makes this invocation ineligible for reuse.
 sources=("$src")
+# Length-prefix path and contents for an unambiguous binary comparison.
+# source_key runs in the C locale, so lengths count bytes including final LFs.
+source_bytes=
+source_sizes=()
+remember_source() {
+    if [[ $mode == check && ! -x $kit/dev-check ]]; then
+        source_bytes+="${#1}:$1${#2}:$2"
+        source_sizes+=("${#2}")
+    fi
+}
 source_key() {
     local body rest module file dir
     local declaration=$'^mod ([A-Za-z_][A-Za-z_0-9]*);\n'
     dir=${src%/*}
     [[ $dir != "$src" ]] || dir=.
     if IFS= read -r -d '' body <"$src"; then return 1; fi
+    remember_source "$src" "$body"
     rest=$body
     while [[ $rest =~ $declaration ]]; do
         module=${BASH_REMATCH[1]}
@@ -47,6 +58,7 @@ source_key() {
         [[ -f $file && ! -L $file && ! -e $dir/$module ]] || return 1
         if IFS= read -r -d '' body <"$file"; then return 1; fi
         [[ ! $body =~ mod|include|env!|path|macro ]] || return 1
+        remember_source "$file" "$body"
         sources+=("$file")
     done
     [[ ! $rest =~ mod|include|env!|path|macro ]]
@@ -59,23 +71,50 @@ if [[ $mode == check && -n $eligible && -x $kit/front ]]; then
     if [[ -x $kit/dev-check ]]; then
         exec "$kit/dev-check" "$cache" "$kit" "$name" "$0" "${sources[@]}"
     fi
-    stamp=$(stat -Lc '%d:%i:%s:%z:%y' -- "${compiler[@]}" "$kit/core.rti" "$kit/std.rti" "$0" "${sources[@]}")
-    key="$stamp:${#name}:$name:$(sha256sum -- "${sources[@]}")"
-    if [[ -f $cache/check ]] && ! IFS= read -r -d '' saved <"$cache/check" && [[ $saved == "$key" ]]; then
+    # A newer source rules out reuse. Overlap metadata collection with
+    # compilation on definite misses. Inputs must be stable for the call.
+    possible=yes
+    for file in "${sources[@]}"; do
+        if [[ $file -nt $cache/check ]]; then possible=; break; fi
+    done
+    exec 7< <(stat -Lc '%s:%d:%i:%z:%y' -- "${sources[@]}" "${compiler[@]}" "$kit/core.rti" "$kit/std.rti" "$0")
+    metadata=$!
+    make_key() {
+        local stamp remaining size
+        IFS= read -r -d '' stamp <&7 || :
+        exec 7<&-
+        wait "$metadata" || return 1
+        # Bash read reports both EOF and I/O errors as failure. Reject
+        # partial reads even when timestamps match.
+        remaining=$stamp
+        for size in "${source_sizes[@]}"; do
+            [[ ${remaining%%:*} == "$size" ]] || return 1
+            remaining=${remaining#*$'\n'}
+        done
+        key="shell-check-v2:$stamp:${#name}:$name:$source_bytes"
+    }
+    key=
+    if [[ $possible ]] && make_key && [[ -f $cache/check ]] &&
+       ! IFS= read -r -d '' saved <"$cache/check" && [[ $saved == "$key" ]]; then
         exit 0
     fi
-    # Private output per invocation. A concurrent writer can only replace
-    # the whole entry. No generated code is ever loaded from this cache.
-    out=$cache/job.$BASHPID
-    trap 'rm -f -- "$out.mir" "$out.log" "$out.key"' EXIT
+    # Never publish MIR. Reuse the private diagnostics file for a successful
+    # cache entry and replace it atomically without a second cleanup process.
+    out=$cache/job.$BASHPID.log
+    trap 'rm -f -- "$out"' EXIT
     status=0
     "$kit/front" mir "${common[@]}" --interface "$kit/core.rti" --interface "$kit/std.rti" \
-        --output "$out.mir" "$src" >"$out.log" 2>&1 || status=$?
-    if [[ -s $out.log ]]; then
-        cat "$out.log" >&2
-    elif (( status == 0 )); then
-        printf '%s' "$key" >"$out.key"
-        mv -fT -- "$out.key" "$cache/check"
+        --output /dev/null "$src" 7<&- >"$out" 2>&1 || status=$?
+    if [[ ! $possible ]]; then make_key || key=; fi
+    if [[ -s $out ]]; then
+        if IFS= read -r -d '' diagnostic <"$out"; then
+            cat "$out" >&2
+        else
+            printf '%s' "$diagnostic" >&2
+        fi
+    elif (( status == 0 )) && [[ $key ]]; then
+        printf '%s' "$key" >"$out"
+        exec mv -fT -- "$out" "$cache/check"
     fi
     exit "$status"
 fi

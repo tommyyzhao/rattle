@@ -297,7 +297,16 @@ was 1.0093 for the type repair, 28.93 ms versus 28.67 ms. To test the
 installer with a standalone kit containing the matching interfaces and
 MIR, run `python3 test-install-dev.py "$KIT"` on Linux ARM64 with a static
 C toolchain. It exercises both drivers and a failed link leaving a
-partial output. The shell fallback retains the earlier performance caveat.
+partial output.
+
+The Bash fallback reuses the module scan to length-prefix source paths
+and bytes, checks read lengths against file sizes and overlaps metadata
+collection with compilation on definite misses. Its private record is
+published by atomic rename. On [Pixel](bench-invoice-shell-pixel.jsonl)
+(`rt82-shell86`, seven rounds, same compiler and Blood versions) 13 of
+16 medians passed. Body, type and repair checks were 1.212×, 1.625×
+and 1.142× Blood. The hardware differs from the Moto baseline. Use the
+static helper where available.
 
 On exclusive Axon, Workpool `rt83-app` reproduced the optimized session
 compiler digest above and ran the same invoice workload twice. Both the

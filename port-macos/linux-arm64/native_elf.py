@@ -103,9 +103,8 @@ def layout(elf):
     return text, length, table[8] // 24
 
 
-def symbols(elf, wanted, *, prefix=None, max_bytes=256):
-    # Parse the exact same immutable bytes for both metadata and instructions.
-    start, size, _ = layout(elf)
+def symbol_entries(elf):
+    """Share the section and name validation for code and data symbols."""
     shoff, = struct.unpack_from("<Q", elf, 40)
     stride, count = struct.unpack_from("<HH", elf, 58)
     if stride != 64 or shoff + count * stride > len(elf):
@@ -116,9 +115,20 @@ def symbols(elf, wanted, *, prefix=None, max_bytes=256):
     if sym[9] != 24 or strings[1] != 3 or any(s[4]+s[5] > len(elf) for s in (sym, strings)):
         raise ValueError("invalid symbol or string table")
     names = elf[strings[4]:strings[4]+strings[5]]
+
+    def entries():
+        for off, info, _, section, pc, length in struct.iter_unpack("<IBBHQQ", elf[sym[4]:sym[4]+sym[5]]):
+            yield names[off:names.index(b"\0", off)], info, section, pc, length
+
+    return sections, entries()
+
+
+def symbols(elf, wanted, *, prefix=None, max_bytes=256):
+    # Parse the exact same immutable bytes for both metadata and instructions.
+    start, size, _ = layout(elf)
+    sections, entries = symbol_entries(elf)
     found = {}
-    for off, info, _, section, pc, length in struct.iter_unpack("<IBBHQQ", elf[sym[4]:sym[4]+sym[5]]):
-        name = names[off:names.index(b"\0", off)]
+    for name, info, section, pc, length in entries:
         if name not in wanted:
             if prefix is not None and name.startswith(prefix):
                 raise ValueError(f"unexpected symbol: {name!r}")

@@ -7,18 +7,18 @@ import struct
 from hashlib import sha256
 from pathlib import Path
 from verified import HERE, LEAVES
-from native_elf import layout
+from native_elf import layout, symbol_entries
 from standalone import GUARD, START, check_entry, imports
 
 HEADER = """-- SPDX-License-Identifier: Apache-2.0
 from Arm64.Decode use decode, decode_more
-from Arm64.Execute use Bytes, Access, Machine, access_of, execute, is_predictable, load, reads, wrap
+from Arm64.Execute use Bytes, Access, Machine, access_of, execute, is_predictable, load, stored, reads, wrap
 from Arm64.State use reg, with_pc, with_reg
 from Arm64.Richer use decode_richer
 from IntegerFlags.Translation use entry
 from IntegerFlags.Fetch use advance
 from IntegerFlags.Linked use extent
-from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌^◌, ◌-◌
+from Prim.Native.Nat use ℕ, ◌/◌, ◌+◌, ◌*◌, ◌^◌, ◌-◌
 from native.Bool use eqb, leb, ltb
 from native.List use get_or
 from native.Bits use zero-bit_or
@@ -129,7 +129,7 @@ SCAN = (0xF84000E0, 0xD2800111, 0xAB1100E7, 0xD53B4210, 0xD2630210,
 # Save the maximum argument pointer, then scan through its first NUL.
 STRING = (0xAA0603E8, 0x384000C0, 0xD2800031, 0xAB1100C6, 0xD53B4210,
           0xD2630210, 0xD51B4210, 0xD2800011, 0xEB11001F, 0x540000C0, 0x17FFFFF7)
-RUNTIME_BYTES = 1340 - 992
+RUNTIME_BYTES = 1424 - 992
 
 
 def string_model():
@@ -411,7 +411,83 @@ scan_envp xs (some s) origin env last begin mem {args} h done =
     return proof
 
 
-def linked_startup(pc, start, raw, runtime):
+def input_bounds(elf):
+    """Require the six-word global to lie in allocated, writable BSS."""
+    layout(elf)
+    phoff, = struct.unpack_from("<Q", elf, 32)
+    phnum, = struct.unpack_from("<H", elf, 56)
+    rw, = [s for s in struct.iter_unpack("<IIQQQQQQ", elf[phoff:phoff + phnum * 56])
+           if s[:2] == (1, 6)]
+    sections, entries = symbol_entries(elf)
+    (info, index, address, size), = [row for name, *row in entries if name == b"_input_bounds"]
+    if index >= len(sections):
+        raise ValueError('invalid _input_bounds section')
+    section = sections[index]
+    if (info != 0x11 or size != 48 or address % 8 or section[1:3] != (8, 3)
+            or not section[3] <= address <= section[3] + section[5] - size
+            or not rw[3] + rw[5] <= address <= rw[3] + rw[6] - size):
+        raise ValueError("invalid _input_bounds object")
+    return address
+
+
+def bounds_model(pc, dest):
+    run = "advance (" * 14 + "state" + ")" * 14
+    stores = "advance (" * 6 + "state" + ")" * 6
+    return f"""
+abbrev stack_limit : ℕ → ℕ
+stack_limit p = (wrap (p + 33792) / 16384) * 16384
+
+abbrev setup_bounds : Option Machine → Option Machine
+setup_bounds state = {run}
+
+abbrev bounds_bytes : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bytes → Bytes
+bounds_bytes arg last extra argv env aux mem =
+    stored 8 {dest+40} aux (stored 8 {dest+32} env (stored 8 {dest+24} argv
+        (stored 8 {dest+16} extra (stored 8 {dest+8} last (stored 8 {dest} arg mem)))))
+
+abbrev save_bounds : Option Machine → Option Machine
+save_bounds state = {stores}
+
+pub bounds_address : (s initial : Machine) →
+    s.registers.pc ≡ {pc+1340} → s.bytes ≡ (installed initial).bytes →
+    let result = save_bounds (setup_bounds (some s)) in
+    let v = recover result s in
+    (result ≡ some v) × (v.registers.pc ≡ {pc+1424})
+    × (reg v.registers 0 ≡ {dest})
+    × (reg v.registers 5 ≡ stack_limit (reg s.registers 6))
+    × (reg v.registers 6 ≡ stack_limit (reg s.registers 6))
+    × (v.bytes ≡ bounds_bytes (reg s.registers 2) (reg s.registers 1)
+         (reg s.registers 8) (reg s.registers 9) (reg s.registers 10) (reg s.registers 7) s.bytes)
+    × (reg v.registers 1 ≡ reg s.registers 1)
+    × (reg v.registers 2 ≡ reg s.registers 2)
+    × (reg v.registers 7 ≡ reg s.registers 7)
+    × (reg v.registers 8 ≡ reg s.registers 8)
+    × (reg v.registers 9 ≡ reg s.registers 9)
+    × (reg v.registers 10 ≡ reg s.registers 10)
+    × (reg v.registers 27 ≡ reg s.registers 27)
+    × (reg v.registers 28 ≡ reg s.registers 28)
+unfolding load stored decode decode_more decode_richer
+bounds_address s initial pos memory =
+    rw (pos, memory)
+        (refl, refl, refl, grind_qf only (zero-bit_or (stack_limit (reg s.registers 6))),
+         omega, refl, refl, refl, refl, refl, refl, refl, refl, refl)
+
+"""
+
+
+def bounds_controls(checker, entry, raw, runtime, dest):
+    # Keep these checks independent of the earlier stack traversal lemmas.
+    for offset, mask in ((1360, 0x20), (1396, 8), (1400, 3)):
+        altered = bytearray(runtime)
+        altered[offset - 992] ^= mask
+        prefix, sep, _ = linked_startup(entry, START, raw, altered, dest).partition("abbrev argv_test")
+        if not sep:
+            raise ValueError("missing startup proof boundary")
+        LEAVES["expect_rejection"](checker, HEADER + GATE + prefix, GUARDED_COUNT + 10, "bounds_address")
+        print(f"rejected changed bounds calculation or store at entry + {offset}", flush=True)
+
+
+def linked_startup(pc, start, raw, runtime, dest):
     """Compose live fetches at the compiler's unrelocated ELF entry."""
     if len(raw) != 4 * len(start) or len(runtime) != RUNTIME_BYTES:
         raise ValueError("incomplete startup byte image")
@@ -473,10 +549,34 @@ argv_prefix u stack mem pos base table host memory w0 w1 w2 w3 w4 w5 =
         (refl, refl, omega, omega, omega (zero-bit_or (wrap (wrap (wrap (wrap stack) + 8 + 0)))),
          grind_qf only, refl, refl, refl, refl)
 """
+    module += bounds_model(pc, dest)
     module += pointer_model(pc) + pointer_loop(pc + 1016, "argv")
     module += string_model() + byte_loop(pc + 1088, "string")
     module += scan_string(pc) + pointer_loop(pc + 1156, "envp")
     module += byte_loop(pc + 1224, "env_string") + byte_loop(pc + 1284, "tail_string") + scan_tail(pc)
+    module += f"""
+abbrev bounds_at : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bytes → Option Machine → Type 0
+bounds_at origin aux limit extra last env mem state = elim state [
+    none ↦ ⊥
+    | some v ↦ (v.registers.pc ≡ {pc+1424})
+      × (reg v.registers 0 ≡ {dest})
+      × (reg v.registers 5 ≡ stack_limit limit)
+      × (reg v.registers 6 ≡ stack_limit limit)
+      × (v.bytes ≡ bounds_bytes (wrap (load 8 origin mem)) last extra origin env aux mem)
+      × (reg v.registers 27 ≡ 0) × (reg v.registers 28 ≡ {pc+80})
+]
+
+pub handoff : (initial : Machine) (state : Option Machine) (origin aux limit extra last env : ℕ) →
+    let mem = (installed initial).bytes in
+    pointer_at (env_frame_saved extra last env) {pc+1340} origin aux limit mem state →
+    bounds_at origin aux limit extra last env mem (save_bounds (setup_bounds state))
+handoff initial none origin aux limit extra last env h = absurd h
+handoff initial (some s) origin aux limit extra last env h =
+    let r = bounds_address s initial h.0 h.3 in
+    rw r.0 (r.1, r.2, rw (r.3, h.2) refl, rw (r.4, h.2) refl,
+        rw (r.5, h.4, h.8.1, h.8.0, h.5, h.8.2, h.1, h.3) refl,
+        rw r.12 h.6, rw r.13 h.7)
+"""
     for size, steps in ((4096, 5), (16384, 7), ("unsupported", 6)):
         reject = size == "unsupported"
         indices = [9, 10] + ([11, 12] if size == 16384 else []) + [17, 18, 19]
@@ -745,6 +845,46 @@ tail_{size} xs ys args chars first second initial term page_ok arg_ok str_ok cou
         top best last env_base s.bytes {" ".join(["refl"] * 10)} a one in
     walk_tail_string second saved origin (aux_address xs env_base)
         next_string best last env_base s.bytes {" ".join(["refl"] * 11)} b two
+
+pub bounds_{size} : (xs : Env) (ys : Search) (args chars first second : Env) (initial : Machine) →
+    let s = installed initial in
+    let origin = wrap (s.registers.sp + 8) in
+    let best = highest args origin 0 s.bytes in
+    let env_base = initial_env s in
+    let last = wrap (best + pointer_count chars + 1) in
+    let top = highest xs env_base best s.bytes in
+    let next_string = wrap (top + pointer_count first + 1) in
+    terminated xs env_base s.bytes →
+    has_page ys (aux_address xs env_base) s.bytes {size} →
+    terminated args origin s.bytes →
+    nul chars best s.bytes →
+    load 8 (wrap (wrap s.registers.sp + 0)) s.bytes ≡ pointer_count args →
+    nul first top s.bytes →
+    nul second next_string s.bytes →
+{context}
+    let ready = {argv_run.replace("some u", "result")} in
+    let end = string_walk chars (advance (argv_walk args ready)) in
+    let start = advance (advance (advance end)) in
+    let saved = string_walk first (argv_walk xs start) in
+    bounds_at origin (aux_address xs env_base) (wrap (next_string + pointer_count second + 1))
+        next_string last env_base s.bytes (save_bounds (setup_bounds (string_walk second (advance saved))))
+unfolding load
+bounds_{size} xs ys args chars first second initial term page_ok arg_ok str_ok count one two =
+    let s = installed initial in
+    let origin = wrap (s.registers.sp + 8) in
+    let best = highest args origin 0 s.bytes in
+    let env_base = initial_env s in
+    let last = wrap (best + pointer_count chars + 1) in
+    let top = highest xs env_base best s.bytes in
+    let next_string = wrap (top + pointer_count first + 1) in
+{context}
+    let ready = {argv_run.replace("some u", "result")} in
+    let end = string_walk chars (advance (argv_walk args ready)) in
+    let start = advance (advance (advance end)) in
+    let saved = string_walk first (argv_walk xs start) in
+    handoff initial (string_walk second (advance saved)) origin (aux_address xs env_base)
+        (wrap (next_string + pointer_count second + 1)) next_string last env_base
+        (tail_{size} xs ys args chars first second initial term page_ok arg_ok str_ok count one two)
 """
     return module + missing_page(pc, start)
 
@@ -1235,7 +1375,7 @@ guarded s index first second transfer_ok fetch =
 GATE = gate(START)
 BASE_COUNT = 4
 GUARDED_COUNT = 39
-LINKED_COUNT = 62
+LINKED_COUNT = 71
 
 
 def adapter(name):
@@ -1271,10 +1411,10 @@ def generate(elf, table):
     if guarded:
         entry, = struct.unpack_from("<Q", elf, 24)
         text, length, _ = layout(elf)
-        if entry + 4 * len(START) > text + length or entry + 1340 + 4 > text + length:
+        if entry + 4 * len(START) > text + length or entry + 1424 + 4 > text + length:
             raise ValueError("startup or runtime destination outside executable segment")
         header += linked_startup(entry, START, elf[entry:entry + 4*len(START)],
-                                 elf[entry+992:entry+992 + RUNTIME_BYTES])
+                                 elf[entry+992:entry+992 + RUNTIME_BYTES], input_bounds(elf))
         extra += LINKED_COUNT
     proof = header + f"\n-- Compiler SHA256 {sha256(elf).hexdigest()}\n"
     for name, (pc, code) in symbols.items():
@@ -1342,29 +1482,30 @@ def controls(checker, elf, table):
         print("rejected an auxiliary pointer at the environment sentinel", flush=True)
         raw = elf[entry:entry + 4*len(START)]
         runtime = elf[entry+992:entry+992 + RUNTIME_BYTES]
-        linked = linked_startup(entry, START, raw, runtime)
+        dest = input_bounds(elf)
+        linked = linked_startup(entry, START, raw, runtime, dest)
         # Keep the decoded word specification unchanged. Mutate only the
         # last byte of the installed runtime branch.
-        bad = linked_startup(entry, START, raw[:-1] + bytes([raw[-1] ^ 1]), runtime)
+        bad = linked_startup(entry, START, raw[:-1] + bytes([raw[-1] ^ 1]), runtime, dest)
         LEAVES["expect_rejection"](checker, HEADER + GATE + bad, GUARDED_COUNT + LINKED_COUNT, "image_4096")
         print("rejected changed runtime branch byte in the loaded image", flush=True)
         # Change only the destination of LDUR X2,[X7] to X0 in the ELF overlay.
         altered = bytearray(runtime)
         altered[16] ^= 2
-        bad = linked_startup(entry, START, raw, altered)
+        bad = linked_startup(entry, START, raw, altered, dest)
         LEAVES["expect_rejection"](checker, HEADER + GATE + bad, GUARDED_COUNT + LINKED_COUNT, "argv_4096")
         print("rejected changed argv load destination in the runtime image", flush=True)
         # CSEL HI -> LS in the actual bytes, leaving the expected words intact.
         altered = bytearray(runtime)
         altered[4 * (len(ARGV) + 8) + 1] ^= 0x10
-        bad = linked_startup(entry, START, raw, altered)
+        bad = linked_startup(entry, START, raw, altered, dest)
         LEAVES["expect_rejection"](checker, HEADER + GATE + bad, GUARDED_COUNT + LINKED_COUNT, "scan_4096")
         print("rejected reversed pointer selection in the runtime image", flush=True)
         # Change only the installed LDURB base, leaving the expected
         # instruction, pointer scan and argument bytes untouched.
         altered = bytearray(runtime)
         altered[1088 - 992] ^= 0x20
-        bad = linked_startup(entry, START, raw, altered)
+        bad = linked_startup(entry, START, raw, altered, dest)
         LEAVES["expect_rejection"](checker, HEADER + GATE + bad, GUARDED_COUNT + LINKED_COUNT, "string_4096")
         print("rejected LDURB from X7 instead of X6 in the runtime image", flush=True)
         wrong = linked.replace("wrap (p + 1))\n    × (reg v.registers 7",
@@ -1373,14 +1514,14 @@ def controls(checker, elf, table):
         print("rejected two-byte stride in the argument string specification", flush=True)
         altered = bytearray(runtime)
         altered[1148 - 992] ^= 1
-        bad = linked_startup(entry, START, raw, altered)
+        bad = linked_startup(entry, START, raw, altered, dest)
         LEAVES["expect_rejection"](checker, HEADER + GATE + bad, GUARDED_COUNT + LINKED_COUNT, "environment_4096")
         print("rejected changed environment destination X11 instead of X10", flush=True)
         # Change only the second pointer loop. The matching argv code
         # at +1016 must not supply the fetch proof for this branch.
         altered = bytearray(runtime)
         altered[1204 - 992] ^= 1
-        bad = linked_startup(entry, START, raw, altered)
+        bad = linked_startup(entry, START, raw, altered, dest)
         LEAVES["expect_rejection"](checker, HEADER + GATE + bad, GUARDED_COUNT + LINKED_COUNT, "auxiliary_4096")
         print("rejected changed environment back edge with argv loop intact", flush=True)
         wrong = linked.replace("highest xs env begin mem", "highest xs env 0 mem", 1)
@@ -1391,9 +1532,10 @@ def controls(checker, elf, table):
         for offset in (1224, 1284):
             altered = bytearray(runtime)
             altered[offset - 992] ^= 0x20
-            bad = linked_startup(entry, START, raw, altered)
+            bad = linked_startup(entry, START, raw, altered, dest)
             LEAVES["expect_rejection"](checker, HEADER + GATE + bad, GUARDED_COUNT + LINKED_COUNT, "tail_4096")
             print(f"rejected changed byte load at entry + {offset}", flush=True)
+        bounds_controls(checker, entry, raw, runtime, dest)
         # Independently require the instruction semantics to refute a minimum.
         wrong = linked.replace("cond (ltb best value) value best", "cond (ltb value best) value best")
         LEAVES["expect_rejection"](checker, HEADER + GATE + wrong, GUARDED_COUNT + LINKED_COUNT, "argv_round")

@@ -563,7 +563,7 @@ The model overlays those bytes on an arbitrary machine and sets its PC.
 AnTT computes each little-endian fetch from the overlay. Only the
 stack predicates and page-size conditions remain as inputs to these
 theorems. A separate check requires the file-backed RX segment to
-extend through the instruction at entry + 1340. Changing
+extend through the instruction at entry + 1424. Changing
 the last byte of the runtime branch while keeping the instruction
 specification fixed must invalidate `image_4096`.
 
@@ -571,7 +571,7 @@ The [Axon replay](startup-raw-axon.log) (`rt87-imagefull`) checked
 all four image paths and 139 shims on compiler `2c2b49850`. The
 altered branch byte and all earlier negative controls were rejected.
 
-The runtime overlay spans 348 bytes starting at entry + 992. For both
+The runtime overlay spans 432 bytes starting at entry + 992. For both
 supported page sizes, `argv_4096` and `argv_16384` compose the startup
 result with six further fetches. At entry + 1016, X3 holds the initial
 stack address, X7 and X9 point eight bytes beyond it, X2 holds the
@@ -665,10 +665,33 @@ Separate controls rejected a changed branch at +1204 with the argument
 loop intact, a reset of the running maximum, a minimum in place of a
 maximum, and independently changed byte loads at +1224 and +1284.
 
+The `bounds_4096` and `bounds_16384` theorems continue from the
+same entry and stack predicates through 20 more instructions. They
+compute X5 and X6 by adding 33,792 to the pointer past the second
+terminator modulo 2^64 and rounding down to a multiple of 16,384.
+The alignment is the same for both page sizes. The address calculation
+reads a signed displacement at +1396 and branches over that word.
+The checker independently requires a unique 48-byte `_input_bounds`
+global aligned to eight bytes in writable, allocated NOBITS storage
+inside the zero-filled part of the RW segment.
+
+At +1424 X0 points to that symbol. The memory result equals the
+original overlay with six consecutive little-endian 64-bit stores,
+in order, of argv[0], the pointer past the argument string, the
+start of the trailing string, argv, envp and the auxiliary vector.
+Here argv[0] means the word at initial SP + 8, even for zero argc.
+X27 remains zero and X28 points to entry + 80.
+
+[Workpool replays](startup-bounds.log) checked this path and all 139
+shims on Moto for standalone compiler `2c2b49850` and optimized rebuild
+`1ba418086`. Axon rejected independent changes to the shift count at
++1360, the displacement at +1396 and the source of the store at +1400.
+Each failed in `bounds_address`.
+
 The model assumes readable, mapped stack and instruction memory. It
 does not establish loader placement, valid stack layout, termination
 on unterminated vectors, syscall behavior or execution of the
-instruction at entry + 1340 and beyond.
+instruction at entry + 1424 and beyond.
 
 The ARM64 `_overflow` reporter replaces the inherited x86 bytes in the
 ordinary Linux runtime. `verify-overflow.py` checks its 27 AnTT declarations

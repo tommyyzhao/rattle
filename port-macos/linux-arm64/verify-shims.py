@@ -3,6 +3,7 @@
 """Prove the compiler's linked ARM64 transfers into the AnTT table."""
 import argparse
 import re
+import struct
 from hashlib import sha256
 from pathlib import Path
 from verified import HERE, LEAVES
@@ -10,10 +11,11 @@ from standalone import GUARD, START, check_entry, imports
 
 HEADER = """-- SPDX-License-Identifier: Apache-2.0
 from Arm64.Decode use decode, decode_more
-from Arm64.Execute use Access, Machine, access_of, execute, is_predictable, load, reads, wrap
+from Arm64.Execute use Bytes, Access, Machine, access_of, execute, is_predictable, load, reads, wrap
 from Arm64.State use reg, with_pc, with_reg
 from Arm64.Richer use decode_richer
 from IntegerFlags.Translation use entry
+from IntegerFlags.Fetch use advance
 from IntegerFlags.Linked use extent
 from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌^◌, ◌-◌
 from native.Bool use eqb
@@ -108,6 +110,93 @@ unfolding decode decode_more decode_richer
         rw nz omega))
 """
     return proof
+
+
+def linked_startup(pc, start):
+    """Compose live fetches at the compiler's unrelocated ELF entry."""
+    module = """
+abbrev recover : Option Machine → Machine → Machine
+recover state s = elim state [ none ↦ s | some u ↦ u ]
+
+aux_live : (s : Machine) (p : ℕ) (state : Option Machine) →
+    at_aux s p state →
+    let u = recover state s in
+    (state ≡ some u) × (u.registers.pc ≡ wrap (s.registers.pc + 8))
+    × (reg u.registers 16 ≡ p) × (reg u.registers 27 ≡ 0)
+    × (u.registers.sp ≡ s.registers.sp) × (u.bytes ≡ s.bytes)
+aux_live s p none h = absurd h
+aux_live s p (some u) h = (refl, h.0, h.1, h.2, h.3, h.4)
+
+page_live : (s : Machine) (size : ℕ) (state : Option Machine) →
+    found_page s size state →
+    let u = recover state s in
+    (state ≡ some u) × (u.registers.pc ≡ wrap (s.registers.pc + 16))
+    × (reg u.registers 1 ≡ size) × (reg u.registers 27 ≡ reg s.registers 27)
+    × (u.registers.sp ≡ s.registers.sp) × (u.bytes ≡ s.bytes)
+page_live s size none h = absurd h
+page_live s size (some u) h = (refl, h.0, h.1, h.2, h.3, h.4)
+"""
+    for size, steps in ((4096, 5), (16384, 7)):
+        indices = [9, 10] + ([11, 12] if size == 16384 else []) + [17, 18, 19]
+        loads = "\n".join(f"    load 4 {pc+4*i} s.bytes ≡ {start[i]:#x} →" for i in indices)
+        names = [f"w{i}" for i in indices]
+        run = "advance (" * steps + "some s" + ")" * steps
+        module += f"""
+pub runtime_{size} : (s : Machine) → s.registers.pc ≡ {pc+36} →
+    reg s.registers 1 ≡ {size} →
+{loads}
+    let result = {run} in
+    let u = recover result s in
+    (result ≡ some u) × (u.registers.pc ≡ {pc+992})
+    × (reg u.registers 4 ≡ wrap s.registers.sp)
+    × (reg u.registers 28 ≡ {pc+80})
+    × (reg u.registers 27 ≡ reg s.registers 27)
+    × (u.bytes ≡ s.bytes)
+unfolding decode decode_more decode_richer
+runtime_{size} s pos size {" ".join(names)} =
+    rw (pos, {", ".join(names[:2])}, size, {", ".join((names[2:4] + ["size"] if size == 16384 else []) + names[-3:])})
+        (refl, refl, omega, refl, refl, refl)
+"""
+        fetches = [*range(9), *indices]
+        required = "\n".join(f"    load 4 {pc+4*i} s.bytes ≡ {start[i]:#x} →" for i in fetches)
+        context = f"""    let next = advance (advance (advance (some s))) in
+    let env = recover next s in
+    let aux = traverse xs next in
+    let v = recover aux env in
+    let located = search_page ys aux in
+    let t = recover located v in
+    let result = {"advance (" * steps}located{")" * steps} in
+    let u = recover result t in"""
+        module += f"""
+pub boot_{size} : (xs : Env) (ys : Search) (s : Machine) →
+    s.registers.pc ≡ {pc} →
+{required}
+    terminated xs (initial_env s) s.bytes →
+    has_page ys (aux_address xs (initial_env s)) s.bytes {size} →
+{context}
+    (result ≡ some u) × (u.registers.pc ≡ {pc+992})
+    × (reg u.registers 4 ≡ wrap s.registers.sp)
+    × (reg u.registers 28 ≡ {pc+80})
+    × (reg u.registers 27 ≡ 0)
+    × (u.bytes ≡ s.bytes)
+boot_{size} xs ys s pos {" ".join(f"w{i}" for i in fetches)} term page_ok =
+{context}
+    let h = startup_env xs s (rw pos w0) (rw pos w1) (rw pos w2) (rw pos w3) (rw pos w4) term in
+    let a = aux_live env (aux_address xs (initial_env s)) aux h.4 in
+    let ap : v.registers.pc ≡ {pc+20} = rw (a.1, h.1, pos) refl in
+    let am : v.bytes ≡ s.bytes = rw (a.5, h.3) refl in
+    let found : found_page v {size} located =
+        rw a.0 (find_page ys v {size} (rw ap refl)
+            (rw (ap, am) w5) (rw (ap, am) w6) (rw (ap, am) w7) (rw (ap, am) w8)
+            (rw (a.2, am) page_ok)) in
+    let p = page_live v {size} located found in
+    let tp : t.registers.pc ≡ {pc+36} = rw (p.1, ap) refl in
+    let tm : t.bytes ≡ s.bytes = rw (p.5, am) refl in
+    let end = runtime_{size} t tp p.2 {" ".join(f"(rw tm {w})" for w in names)} in
+    rw p.0 (end.0, end.1, rw (end.2, p.4, a.4, h.2) refl, end.3,
+        rw (end.4, p.3, a.3) refl, rw (end.5, tm) refl)
+"""
+    return module
 
 
 def gate(start):
@@ -281,6 +370,161 @@ scan_env s a b = rw (a, b)
   (refl, refl, refl, refl, omega, refl,
     (refl, refl, refl, omega, refl, λ done. rw done omega, λ again. rw again omega))
 
+-- A finite number of non-null environment pointers followed by NULL.
+pub data Env : Type 0 where
+    sentinel : Env
+    pointer : Env → Env
+
+abbrev terminated : Env → ℕ → Bytes → Type 0
+terminated sentinel p mem = wrap (load 8 p mem) ≡ 0
+terminated (pointer rest) p mem =
+    (eqb (wrap (load 8 p mem)) 0 ≡ false) × terminated rest (wrap (p + 8)) mem
+
+abbrev aux_address : Env → ℕ → ℕ
+aux_address sentinel p = wrap (p + 8)
+aux_address (pointer rest) p = aux_address rest (wrap (p + 8))
+
+abbrev traverse : Env → Option Machine → Option Machine
+traverse sentinel state = advance (advance state)
+traverse (pointer rest) state = traverse rest (advance (advance state))
+
+abbrev at_aux : Machine → ℕ → Option Machine → Type 0
+at_aux s p final = elim final [
+    none ↦ ⊥
+    | some u ↦ (u.registers.pc ≡ wrap (s.registers.pc + 8))
+      × (reg u.registers 16 ≡ p)
+      × (reg u.registers 27 ≡ 0)
+      × (u.registers.sp ≡ s.registers.sp)
+      × (u.bytes ≡ s.bytes)
+]
+
+env_frame : (s u : Machine) (p q : ℕ) (final : Option Machine) →
+    u.registers.pc ≡ s.registers.pc → u.registers.sp ≡ s.registers.sp →
+    u.bytes ≡ s.bytes → q ≡ p → at_aux u q final → at_aux s p final
+env_frame s u p q none pc sp mem eq h = absurd h
+env_frame s u p q (some v) pc sp mem eq h =
+    (rw (h.0, pc) refl, rw (h.1, eq) refl, h.2, rw (h.3, sp) refl, rw (h.4, mem) refl)
+
+pub traverse_env : (xs : Env) (s : Machine) →
+    wrap s.registers.pc ≡ s.registers.pc →
+    load 4 s.registers.pc s.bytes ≡ 0x{start[3]:08X} →
+    load 4 (wrap (s.registers.pc + 4)) s.bytes ≡ 0x{start[4]:08X} →
+    terminated xs (reg s.registers 16) s.bytes →
+    at_aux s (aux_address xs (reg s.registers 16)) (traverse xs (some s))
+unfolding decode decode_more decode_richer
+traverse_env sentinel s pc a b h =
+    rw (a, b) (rw h omega, omega, h, refl, refl)
+traverse_env (pointer xs) s pc a b h =
+    let next = advance (advance (some s)) in
+    let u : Machine = elim next [ none ↦ s | some t ↦ t ] in
+    let live : next ≡ some u = rw (a, b) refl in
+    let loop : u.registers.pc ≡ s.registers.pc = rw (a, b, h.0) (omega pc) in
+    let addr : reg u.registers 16 ≡ wrap (reg s.registers 16 + 8) = rw (a, b) omega in
+    let mem : u.bytes ≡ s.bytes = rw (a, b) refl in
+    let stack : u.registers.sp ≡ s.registers.sp = rw (a, b) refl in
+    let ih = traverse_env xs u (rw loop pc) (rw (loop, mem) a) (rw (loop, mem) b)
+        (rw (addr, mem) h.1) in
+    rw (live) (env_frame s u (aux_address xs (wrap (reg s.registers 16 + 8))) (aux_address xs (reg u.registers 16)) (traverse xs (some u)) loop stack mem (rw addr refl) ih)
+
+
+-- Start at the actual process entry, without resetting PC or memory.
+abbrev initial_env : Machine → ℕ
+initial_env s =
+    let p = wrap (wrap s.registers.sp + 0) in
+    wrap (p + 8 * load 8 p s.bytes + 16)
+
+pub startup_env : (xs : Env) (s : Machine) →
+    load 4 s.registers.pc s.bytes ≡ 0x{start[0]:08X} →
+    load 4 (wrap (s.registers.pc + 4)) s.bytes ≡ 0x{start[1]:08X} →
+    load 4 (wrap (wrap (s.registers.pc + 4) + 4)) s.bytes ≡ 0x{start[2]:08X} →
+    load 4 (wrap (s.registers.pc + 12)) s.bytes ≡ 0x{start[3]:08X} →
+    load 4 (wrap (wrap (s.registers.pc + 12) + 4)) s.bytes ≡ 0x{start[4]:08X} →
+    terminated xs (initial_env s) s.bytes →
+    let next = advance (advance (advance (some s))) in
+    let u : Machine = elim next [ none ↦ s | some t ↦ t ] in
+    (next ≡ some u) × (u.registers.pc ≡ wrap (s.registers.pc + 12))
+    × (u.registers.sp ≡ s.registers.sp) × (u.bytes ≡ s.bytes)
+    × at_aux u (aux_address xs (initial_env s)) (traverse xs next)
+unfolding decode decode_more decode_richer load Arm64.RicherRuns.load_bytes
+startup_env xs s a b c d e term =
+    let next = advance (advance (advance (some s))) in
+    let u : Machine = elim next [ none ↦ s | some t ↦ t ] in
+    let live : next ≡ some u = rw (a, b, c) refl in
+    let pc : u.registers.pc ≡ wrap (s.registers.pc + 12) = rw (a, b, c) omega in
+    let mem : u.bytes ≡ s.bytes = rw (a, b, c) refl in
+    let addr : reg u.registers 16 ≡ initial_env s = rw (a, b, c) omega in
+    let done = traverse_env xs u (rw pc omega) (rw (pc, mem) d) (rw (pc, mem) e)
+        (rw (addr, mem) term) in
+    (live, pc, rw (a, b, c) refl, mem,
+        rw live (env_frame u u (aux_address xs (initial_env s)) (aux_address xs (reg u.registers 16))
+            (traverse xs (some u)) refl refl refl (rw addr refl) done))
+
+-- Search for AT_PAGESZ before AT_NULL, consuming real pairs in memory.
+pub data Search : Type 0 where
+    page_entry : Search
+    skip : Search → Search
+
+abbrev has_page : Search → ℕ → Bytes → ℕ → Type 0
+has_page page_entry p mem size =
+    (wrap (load 8 p mem) ≡ 6)
+    × (wrap (load 8 (wrap (p + 8)) mem) ≡ size)
+has_page (skip rest) p mem size =
+    (eqb (wrap (load 8 p mem)) 0 ≡ false)
+    × (eqb (wrap (load 8 p mem)) 6 ≡ false)
+    × has_page rest (wrap (p + 16)) mem size
+
+abbrev pair_step : Option Machine → Option Machine
+pair_step state = advance (advance (advance (advance state)))
+
+abbrev search_page : Search → Option Machine → Option Machine
+search_page page_entry state = pair_step state
+search_page (skip rest) state = search_page rest (pair_step state)
+
+abbrev found_page : Machine → ℕ → Option Machine → Type 0
+found_page s size state = elim state [
+    none ↦ ⊥
+    | some u ↦ (u.registers.pc ≡ wrap (s.registers.pc + 16))
+      × (reg u.registers 1 ≡ size)
+      × (reg u.registers 27 ≡ reg s.registers 27)
+      × (u.registers.sp ≡ s.registers.sp)
+      × (u.bytes ≡ s.bytes)
+]
+
+page_frame : (s u : Machine) (size : ℕ) (final : Option Machine) →
+    u.registers.pc ≡ s.registers.pc → u.registers.sp ≡ s.registers.sp →
+    u.bytes ≡ s.bytes → reg u.registers 27 ≡ reg s.registers 27 →
+    found_page u size final → found_page s size final
+page_frame s u size none pc sp mem host h = absurd h
+page_frame s u size (some v) pc sp mem host h =
+    (rw (h.0, pc) refl, h.1, rw (h.2, host) refl, rw (h.3, sp) refl, rw (h.4, mem) refl)
+
+pub find_page : (xs : Search) (s : Machine) (size : ℕ) →
+    wrap s.registers.pc ≡ s.registers.pc →
+    load 4 s.registers.pc s.bytes ≡ 0x{start[5]:08X} →
+    load 4 (wrap (s.registers.pc + 4)) s.bytes ≡ 0x{start[6]:08X} →
+    load 4 (wrap (wrap (s.registers.pc + 4) + 4)) s.bytes ≡ 0x{start[7]:08X} →
+    load 4 (wrap (wrap (wrap (s.registers.pc + 4) + 4) + 4)) s.bytes ≡ 0x{start[8]:08X} →
+    has_page xs (reg s.registers 16) s.bytes size →
+    found_page s size (search_page xs (some s))
+unfolding decode decode_more decode_richer
+find_page page_entry s size pc a b c d h =
+    rw (a, b, h.0, c, d) (grind_qf only (h.0), h.1, refl, refl, refl)
+find_page (skip xs) s size pc a b c d h =
+    let next = pair_step (some s) in
+    let u : Machine = elim next [ none ↦ s | some t ↦ t ] in
+    let key = wrap (load 8 (reg s.registers 16) s.bytes) in
+    let nz : eqb (wrap (wrap key + (2 ^ 64 - 1 - 6) + 1)) 0 ≡ false =
+        grind_qf only (h.1) in
+    let live : next ≡ some u = rw (a, b, h.0, c, d) refl in
+    let loop : u.registers.pc ≡ s.registers.pc = rw (a, b, h.0, c, d, nz) (omega pc) in
+    let addr : reg u.registers 16 ≡ wrap (reg s.registers 16 + 16) = rw (a, b, h.0, c, d) omega in
+    let mem : u.bytes ≡ s.bytes = rw (a, b, h.0, c, d) refl in
+    let stack : u.registers.sp ≡ s.registers.sp = rw (a, b, h.0, c, d) refl in
+    let host : reg u.registers 27 ≡ reg s.registers 27 = rw (a, b, h.0, c, d) refl in
+    let ih = find_page xs u size (rw loop pc) (rw (loop, mem) a) (rw (loop, mem) b)
+        (rw (loop, mem) c) (rw (loop, mem) d) (rw (addr, mem) h.2) in
+    rw live (page_frame s u size (search_page xs (some u)) loop stack mem host ih)
+
 abbrev refuse : Machine → ℕ → ℕ → ℕ → Type 0
 refuse s status a b =
   elim (decode a) [
@@ -352,7 +596,7 @@ guarded s index first second transfer_ok fetch =
 
 GATE = gate(START)
 BASE_COUNT = 4
-GUARDED_COUNT = 23
+GUARDED_COUNT = 39
 
 
 def adapter(name):
@@ -385,6 +629,10 @@ def generate(elf, table):
             raise ValueError("invalid guard on AnTT table transfer")
     header = HEADER + (GATE if guarded else "")
     extra = GUARDED_COUNT if guarded else BASE_COUNT
+    if guarded:
+        entry, = struct.unpack_from("<Q", elf, 24)
+        header += linked_startup(entry, START)
+        extra += 7
     proof = header + f"\n-- Compiler SHA256 {sha256(elf).hexdigest()}\n"
     for name, (pc, code) in symbols.items():
         index = wanted[name]
@@ -422,7 +670,6 @@ route_{index} s page here a b c = rw (a, b, c)
 
 
 def controls(checker, elf, table):
-    import struct
     first = table.splitlines()[0]
     pc, code = LEAVES["symbols"](elf, {first: None})[first]
     guarded = len(code) == 7
@@ -444,6 +691,20 @@ def controls(checker, elf, table):
         words = list(START)
         words[18] = 0x1000005B
         LEAVES["expect_rejection"](checker, HEADER + gate(words), GUARDED_COUNT, "enter_runtime")
+        # Leave the machine code intact and claim that the sentinel
+        # itself is the first auxiliary-vector word.
+        wrong = GATE.replace("aux_address sentinel p = wrap (p + 8)",
+                             "aux_address sentinel p = wrap p")
+        LEAVES["expect_rejection"](checker, HEADER + wrong, GUARDED_COUNT, "traverse_env")
+        print("rejected an auxiliary pointer at the environment sentinel", flush=True)
+        linked = linked_startup(entry, START)
+        before, sep, after = linked.partition("pub boot_16384 :")
+        if not sep:
+            raise ValueError("missing startup theorem")
+        wrong = before + sep + after.replace(f"u.registers.pc ≡ {entry+992}",
+                                             f"u.registers.pc ≡ {entry+996}", 1)
+        LEAVES["expect_rejection"](checker, HEADER + GATE + wrong, GUARDED_COUNT + 7, "boot_16384")
+        print("rejected wrong runtime destination for 16 KiB pages", flush=True)
         for i in range(len(GUARD)):
             changed = bytearray(elf)
             changed[pc + 4 * i] ^= 1

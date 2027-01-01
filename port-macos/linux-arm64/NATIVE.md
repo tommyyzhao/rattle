@@ -470,10 +470,30 @@ copy SP into X4, form the syscall address in X28 and branch to the
 runtime without changing X27. Tests also change the ADR destination to
 X27 and ask the checker to reject the resulting clobber directly.
 
-The model assumes ordinary, aligned, mapped, non-wrapping stack memory.
-The proofs cover basic blocks and individual loop iterations. Termination,
-composition over an arbitrary startup stack and the syscall implementation
-are outside these results.
+For the direct-entry compiler, `boot_4096` and `boot_16384` compose
+the successful startup path at the ELF entry address. Starting with the
+actual five instruction fetches for argument setup and environment
+scanning, `startup_env` proves traversal of a finite list of nonzero
+pointers followed by a null sentinel. `find_page` consumes any finite
+sequence of auxiliary pairs whose tags are neither AT_NULL nor AT_PAGESZ,
+followed by an AT_PAGESZ pair. Both inductions advance the live machine
+through decoded instructions. Their list shapes specify how many entries
+are present and require the corresponding values in memory.
+
+Given those stack predicates and the fetched instruction words, the
+proofs show execution reaches entry + 992 with X4 equal to the original
+stack pointer modulo 2^64, X27 zero, X28 equal to entry + 80 and memory
+unchanged. Two controls move the auxiliary pointer back one word and
+the 16 KiB runtime target forward one instruction.
+
+The [Pixel replay](startup-pixel.log) (`rt87-bootfull2`) checked the
+linked startup and all 139 stubs together on standalone compiler
+`2c2b49850`. Both new refusal controls and the prior mutation suite passed.
+
+The model assumes readable, mapped stack and instruction memory. It does
+not establish the loader's placement or stack layout, termination on
+malformed inputs, a composed refusal path, or correctness beyond the
+runtime branch.
 
 The ARM64 `_overflow` reporter replaces the inherited x86 bytes in the
 ordinary Linux runtime. `verify-overflow.py` checks its 27 AnTT declarations

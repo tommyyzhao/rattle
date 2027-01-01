@@ -20,6 +20,17 @@
 3. Wasm: the `wrapping_sub`/`wrapping_mul` fast paths are proved. Suggested
    next: baseline prologue and epilogue for `wordmath::difference`.
 4. Blood parity on larger applications is unmeasured.
+5. Wasm host (`../wasm/host.mjs`), reproduced under Node 26, not fixed:
+   - `renameat2` of a file onto itself deletes it; `O_RDONLY|O_TRUNC` wipes it.
+   - Open, unlink, then read throws `TypeError`.
+   - A checkpoint resumes with the old argv, files and instruction budget.
+   - `""`, NULL and -1 paths resolve to `/`.
+   - Buffers below `BASE` overwrite the VM's own stack; buffers past the end
+     throw `RangeError` instead of returning `-EFAULT`.
+   - Large 64-bit syscall arguments lose bits; `mmap` accepts negative lengths.
+   - Empty argv faults the guest; embedded NUL truncates silently.
+   Proposed patch and tests, not reviewed:
+   `~/Projects/private-archives/opensource/rattle/evidence/sprint-wrap-20270101/gemini-5705dcf0/`.
 
 ## Research not yet acted on
 

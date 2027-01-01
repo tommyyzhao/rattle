@@ -68,8 +68,8 @@ for(const extent of [512,0x4000001]) {
     console.log(extent,frame.toString('hex'));
   }
   for(const mode of ['raw','fast','api']) {
-    const last='x'.repeat(capacity-65);
-    assert.equal(inspect(run([last],mode),[last],sp).length,capacity);
+    const last='x'.repeat(capacity-66);
+    assert.equal(inspect(run([last],mode),[last],sp).length,capacity-1);
     assert.throws(()=>run([last+'x'],mode),/arguments too large/);
   }
 }

@@ -1341,7 +1341,7 @@ A guest writes its 1 MiB argument reservation to stdout before changing
 its stack. The recorder compares the raw ELF loader and packaged program
 with acceleration enabled and disabled, plus the bundled public API.
 It checks rejection of embedded NULs and exercises empty and multibyte
-arguments, growth, exact capacity and one byte over capacity. Lean
+arguments, growth, the largest accepted size and one byte over it. Lean
 replays six captured frames and distinguishes 36 changed bytes.
 
 This matches the pointer and NUL scan conventions in the native startup

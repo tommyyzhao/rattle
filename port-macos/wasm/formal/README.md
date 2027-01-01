@@ -326,9 +326,9 @@ the predicate proof.
 
 ## Compiler, loader, loop and host composition
 
-The offline archive includes the 69-theorem audit and its 36 controls.
+The offline archive includes the 76-theorem audit and its 40 controls.
 From its root run `python3 formal/controls.py --boundary-only --lean lean`
-with Python 3.10+ and Lean 4.37.1. Run `node --test test-scheduler.mjs test-memory.mjs formal/test-boundary.mjs`
+with Python 3.10+ and Lean 4.37.1. Run `node --test test-scheduler.mjs test-registers.mjs test-memory.mjs formal/test-boundary.mjs`
 from the same directory. Packaging checks the VM bytes and inlined host, device, scheduler
 and loop bodies against the CLI. Run the linked symbol check with
 `RATTLE_DIST=. node formal/test-symbols.mjs`. The remaining Node source tests in this
@@ -338,12 +338,12 @@ In the repository, run the Lean and control commands above with the original lea
 The driver combines Package, Branches, Trace and Flags with
 [Boundary.lean](Boundary.lean), [Scheduler.lean](Scheduler.lean),
 [Dispatch.lean](Dispatch.lean), [Session.lean](Session.lean),
-[Replay.lean](Replay.lean), [Selection.lean](Selection.lean), [Calls.lean](Calls.lean) and
+[Replay.lean](Replay.lean), [Selection.lean](Selection.lean), [Calls.lean](Calls.lean), [Registers.lean](Registers.lean) and
 [Memory.lean](Memory.lean) plus [VectorIO.lean](VectorIO.lean) and
 [Multiply.lean](Multiply.lean) with [VersionBlock.lean](VersionBlock.lean)
 in a temporary translation unit. It
-requires 69 named theorem dependency reports, rejects unexpected axioms
-and treats warnings as errors. The negative run requires 36 separate
+requires 76 named theorem dependency reports, rejects unexpected axioms
+and treats warnings as errors. The negative run requires 40 separate
 false-proposition diagnostics at the added declarations. Crashes,
 timeouts and parse errors fail the controls.
 
@@ -573,3 +573,30 @@ build must execute the expected output in both modes and demonstrate
 positive JIT instruction coverage when enabled. The test also checks the
 location of errors, subsequent repairs, an unchanged input, invalid data
 and edits spanning two rounds. Allow several minutes.
+
+## Register sequences
+
+[Registers.lean](Registers.lean) decodes unshifted 64-bit ADD, SUB, AND,
+ORR, EOR, MADD, MSUB, UDIV and SDIV without flag writes. For any list
+that decodes, any initial register context and any fuel word, `decoded`
+proves that committing the resulting Wasm locals gives the same bank as
+folding the ARM steps. `sequence` also preserves local zero before the
+loop charges fuel. The proof includes aliases, zero sources, discarded
+destinations and unchanged cells outside the register area.
+
+The model evaluates typed Wasm expressions. It treats division by zero
+and signed MIN / −1 as traps in the underlying Wasm operators. `safe`
+proves that the generated branches never take those paths. `quotient`
+composes UDIV, MSUB and MOV for divisor X1 and proves both quotient and
+remainder for arbitrary inputs. This covers the low-word arithmetic in
+the native division fast path. It excludes its dispatch and wide division.
+
+Run `node --test test-registers.mjs` with the packaged interpreter.
+The test compares 131 kernel-checked bytes for eleven words against
+the emitted loop, using an equal-length NOP path to check the surrounding
+function. It compares the interpreter, JIT and a BigInt oracle on boundary
+values and seeded traces, and distinguishes a valid div_s substitution.
+The byte comparison is a concrete regression test. The general theorem
+assumes the modeled decoder, expression semantics and register layout.
+A general proof of the JavaScript emitter, binary decoding, Rust interpreter,
+engine and host remains open.

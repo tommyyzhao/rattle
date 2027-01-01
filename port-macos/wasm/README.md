@@ -623,3 +623,10 @@ In the checkout run `RATTLE_DIST=.build/dist node --test test-invoice.mjs`.
 This compares results with the independent native workload oracle and
 checks that the JIT executes guest instructions. These are functional
 checks and are separate from native benchmark timings.
+
+## Register division
+
+The loop JIT handles 64-bit UDIV and SDIV. Division by zero yields zero.
+Signed minimum divided by −1 wraps to signed minimum. Run
+`node --test test-registers.mjs` after building the interpreter or in the
+offline archive. See the [register proof and scope](formal/README.md#register-sequences).

@@ -55,6 +55,10 @@ def check_boundary(checker):
         'wrong probe branch': ('(Calls.run [(512000,0x540000ca)] (Calls.start 512000 0 0 0 0 (fun _ => 0))).map '
                                'Calls.State.pc = some (Calls.base + 512004)'),
         'missing nested slot': '160#64 ∉ Calls.scratch',
+        'unprotected signed overflow': 'Registers.binary 127 0x8000000000000000 (-1) = some 0x8000000000000000',
+        'unprotected divide by zero': 'Registers.binary 128 1 0 = some 0',
+        'wrong signed quotient': 'Registers.arm .sdiv (-7) 2 0 = -4',
+        'wrong remainder': '(Registers.fast.foldl Registers.step (fun k => if k = 0 then 17 else 5)) 16 = 3',
         'unmapped return': 'Calls.executable 0x1fffff',
     }
     with tempfile.TemporaryDirectory() as tmp:

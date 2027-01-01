@@ -195,6 +195,14 @@ export function emitLoop(memory,path) {
       assign(d,[...a,...b,...constant(shift&1),0x7c,...conditionCode(i>>>12),0x1b]);
       continue;
     }
+    if (op===0x9a && (i&0xe00000)===0xc00000 && (shift===2 || shift===3)) {
+      // Wasm division traps on zero and on signed MIN / -1. Use lazy
+      // i64-result branches. Negation wraps for every signed divisor -1.
+      const divide=shift===2 ? binary(a,b,0x80) :
+        [...b,...constant(-1),0x51,0x04,0x7e,...constant(0),...a,0x7d,0x05,...a,...b,0x7f,0x0b];
+      assign(d,[...b,0x50,0x04,0x7e,...constant(0),0x05,...divide,0x0b]);
+      continue;
+    }
     if (op===0x9a && (i&0xe00000)===0xc00000 && shift>=8 && shift<=11) {
       assign(d,binary(a,b,[0x86,0x88,0x87,0x8a][shift-8]));
       continue;

@@ -130,7 +130,7 @@ SCAN = (0xF84000E0, 0xD2800111, 0xAB1100E7, 0xD53B4210, 0xD2630210,
 STRING = (0xAA0603E8, 0x384000C0, 0xD2800031, 0xAB1100C6, 0xD53B4210,
           0xD2630210, 0xD51B4210, 0xD2800011, 0xEB11001F, 0x540000C0, 0x17FFFFF7)
 ENTRY_BYTES = 888  # through the adapter RET
-RUNTIME_BYTES = 1608 - 992
+RUNTIME_BYTES = 1724 - 992
 
 
 def string_model():
@@ -178,11 +178,11 @@ pub {name}_round : (s : Machine) (mem : Bytes) →
     × (reg v.registers 28 ≡ reg s.registers 28)
     × (reg v.registers 8 ≡ reg s.registers 8)
     × (reg v.registers 1 ≡ reg s.registers 1)
-    × (reg v.registers 10 ≡ reg s.registers 10)
+    × (reg v.registers 10 ≡ reg s.registers 10) × (reg v.registers 4 ≡ reg s.registers 4)
 unfolding decode decode_more decode_richer
 {name}_round s mem pos bytes {args} =
     rw (pos, bytes, w1, w2, w3, w4, w5, w6, w7, w8, w9)
-        (refl, grind_qf only, omega, refl, refl, refl, refl, refl, refl, refl, refl, refl)
+        (refl, grind_qf only, omega, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl)
 
 pub {name}_loop : (keep : ℕ → ℕ → ℕ → Type 0) (xs : Env) (s : Machine) (origin env p : ℕ) (mem : Bytes) →
 {loads}
@@ -194,7 +194,7 @@ unfolding decode decode_more decode_richer
 {name}_loop keep sentinel s origin env p mem {args} h done =
     let r = {name}_round s mem h.0 h.3 {args} in
     rw r.0 (rw (r.1, h.2, done) refl, rw r.3 h.1, rw (r.2, h.2) omega,
-        r.4, rw r.5 h.4, rw r.6 h.5, rw r.7 h.6, rw r.8 h.7, rw (r.9, r.10, r.11) h.8)
+        r.4, rw r.5 h.4, rw r.6 h.5, rw r.7 h.6, rw r.8 h.7, rw (r.9, r.10, r.11) h.8, rw r.12 h.9)
 {name}_loop keep (pointer xs) s origin env p mem {args} h done =
     let r = {name}_round s mem h.0 h.3 {args} in
     let t = recover (string_test (some s)) s in
@@ -204,7 +204,7 @@ unfolding decode decode_more decode_richer
     let live : next ≡ some u = rw (here, r.4, w10) refl in
     let step : pointer_at keep {base} origin env (wrap (p + 1)) mem (some u) =
         rw (here, r.4, w10) (refl, rw r.3 h.1, rw (r.2, h.2) refl, refl,
-            rw r.5 h.4, rw r.6 h.5, rw r.7 h.6, rw r.8 h.7, rw (r.9, r.10, r.11) h.8) in
+            rw r.5 h.4, rw r.6 h.5, rw r.7 h.6, rw r.8 h.7, rw (r.9, r.10, r.11) h.8, rw r.12 h.9) in
     let dist : wrap (p + pointer_count (pointer xs) + 1) ≡
         wrap (wrap (p + 1) + pointer_count xs + 1) = omega in
     rw (r.0, live, dist) ({name}_loop keep xs u origin env (wrap (p + 1)) mem {args} step done.1)
@@ -228,7 +228,7 @@ begin_string xs (some s) origin env p mem w0 {args} h done =
     let live : next ≡ some u = rw (h.0, h.3, w0) refl in
     let step : string_at {pc+1088} origin env p p mem (some u) =
         rw (h.0, h.3, w0, zero-bit_or (reg s.registers 6))
-            (refl, h.1, h.2, refl, h.4, h.5, h.6, h.7, omega (h.2)) in
+            (refl, h.1, h.2, refl, h.4, h.5, h.6, h.7, omega (h.2), h.9) in
     rw live (string_loop (λ x _ _. x ≡ p) xs u origin env p mem {args} step done)
 
 abbrev env_ready : ℕ → ℕ → ℕ → ℕ → Bytes → Option Machine → Type 0
@@ -240,6 +240,7 @@ env_ready origin env last begin mem state = elim state [
       × (reg s.registers 9 ≡ origin) × (reg s.registers 27 ≡ 0)
       × (reg s.registers 28 ≡ {pc+80}) × (reg s.registers 8 ≡ begin)
       × (reg s.registers 1 ≡ last) × (reg s.registers 10 ≡ env)
+      × (reg s.registers 4 ≡ stack_base origin 8)
 ]
 
 pub env_setup : (state : Option Machine) (origin env last begin : ℕ) (mem : Bytes) →
@@ -253,7 +254,7 @@ env_setup none origin env last begin mem w0 w1 w2 h = absurd h
 env_setup (some s) origin env last begin mem w0 w1 w2 h =
     rw (h.0, h.3, w0, w1, w2, zero-bit_or (reg s.registers 6),
         zero-bit_or (reg s.registers 7), zero-bit_or (reg s.registers 8))
-       (refl, h.1, omega (h.8), refl, h.4, h.5, h.6, h.7, h.8, omega (h.2), omega (h.1))
+       (refl, h.1, omega (h.8), refl, h.4, h.5, h.6, h.7, h.8, omega (h.2), omega (h.1), h.9)
 """
 
 
@@ -287,7 +288,7 @@ walk_tail_string xs (some s) origin aux p best last env mem w0 {args} h done =
     let live : next ≡ some u = rw (h.0, h.3, w0) refl in
     let step : pointer_at (env_frame_saved p last env) {pc+1284} origin aux p mem (some u) =
         rw (h.0, h.3, w0, zero-bit_or (reg s.registers 6))
-            (refl, h.1, h.2, refl, h.4, h.5, h.6, h.7, (omega (h.2), h.8.1, h.8.2)) in
+            (refl, h.1, h.2, refl, h.4, h.5, h.6, h.7, (omega (h.2), h.8.1, h.8.2), h.9) in
     rw live (tail_string_loop (env_frame_saved p last env) xs u origin aux p mem {args} step done)
 """
 
@@ -334,6 +335,7 @@ pointer_at keep address origin p best mem state = elim state [
       × (reg s.registers 9 ≡ origin) × (reg s.registers 27 ≡ 0)
       × (reg s.registers 28 ≡ {pc+80})
       × (keep (reg s.registers 8) (reg s.registers 1) (reg s.registers 10))
+      × (reg s.registers 4 ≡ stack_base origin 8)
 ]
 
 abbrev argv_at : ℕ → ℕ → ℕ → ℕ → Bytes → Option Machine → Type 0
@@ -362,11 +364,11 @@ pub {name}_round : (s : Machine) (mem : Bytes) →
     × (reg v.registers 28 ≡ reg s.registers 28)
     × (reg v.registers 8 ≡ reg s.registers 8)
     × (reg v.registers 1 ≡ reg s.registers 1)
-    × (reg v.registers 10 ≡ reg s.registers 10)
+    × (reg v.registers 10 ≡ reg s.registers 10) × (reg v.registers 4 ≡ reg s.registers 4)
 unfolding decode decode_more decode_richer
 {name}_round s mem pos bytes w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 =
     rw (pos, bytes, w0, w1, w2, w3, w4, w5, w6, w7, w8, w9, w10, w11, zero-bit_or (reg s.registers 6))
-        (refl, grind_qf only, omega, grind_qf only, refl, refl, refl, refl, refl, refl, refl, refl)
+        (refl, grind_qf only, omega, grind_qf only, refl, refl, refl, refl, refl, refl, refl, refl, refl)
 
 pub {name}_loop : (keep : ℕ → ℕ → ℕ → Type 0) (xs : Env) (s : Machine) (origin p best : ℕ) (mem : Bytes) →
 {loads}
@@ -378,7 +380,7 @@ unfolding decode decode_more decode_richer
     let r = {name}_round s mem h.0 h.3 {args} in
     rw r.0 (rw (r.1, h.1, done) refl, rw (r.2, h.1) refl,
         rw (r.3, h.1, done, h.2) (grind_qf only), r.4, rw r.5 h.4,
-        rw r.6 h.5, rw r.7 h.6, rw r.8 h.7, rw (r.9, r.10, r.11) h.8)
+        rw r.6 h.5, rw r.7 h.6, rw r.8 h.7, rw (r.9, r.10, r.11) h.8, rw r.12 h.9)
 {name}_loop keep (pointer xs) s origin p best mem {args} h done =
     let r = {name}_round s mem h.0 h.3 {args} in
     let t = recover (argv_test (some s)) s in
@@ -389,7 +391,7 @@ unfolding decode decode_more decode_richer
     let step : pointer_at keep {base} origin (wrap (p + 8))
         (larger_pointer (wrap (load 8 p mem)) best) mem (some u) =
         rw (here, r.4, w12) (refl, rw (r.2, h.1) refl, rw (r.3, h.1, h.2) refl,
-            refl, rw r.5 h.4, rw r.6 h.5, rw r.7 h.6, rw r.8 h.7, rw (r.9, r.10, r.11) h.8) in
+            refl, rw r.5 h.4, rw r.6 h.5, rw r.7 h.6, rw r.8 h.7, rw (r.9, r.10, r.11) h.8, rw r.12 h.9) in
     rw (r.0, live) ({name}_loop keep xs u origin (wrap (p + 8))
         (larger_pointer (wrap (load 8 p mem)) best) mem {args} step done.1)
 """
@@ -407,7 +409,7 @@ pub scan_envp : (xs : Env) (state : Option Machine) (origin env last begin : ℕ
 scan_envp xs none origin env last begin mem {args} h done = absurd h
 scan_envp xs (some s) origin env last begin mem {args} h done =
     envp_loop (env_frame_saved begin last env) xs s origin env begin mem {args}
-        (h.0, h.1, h.2, h.3, h.4, h.5, h.6, h.7, (h.8, h.9, h.10)) done
+        (h.0, h.1, h.2, h.3, h.4, h.5, h.6, h.7, (h.8, h.9, h.10), h.11) done
 """
     return proof
 
@@ -483,9 +485,10 @@ pub sysinfo_request : (s initial : Machine) (arg last extra origin env aux : ℕ
     × (reg v.registers 30 ≡ {pc+1452}) × (v.bytes ≡ s.bytes)
     × (reg v.registers 27 ≡ reg s.registers 27)
     × (reg v.registers 28 ≡ {pc+80}) × (reg v.registers 7 ≡ {settings})
+    × (reg v.registers 21 ≡ reg s.registers 4) × (reg v.registers 22 ≡ reg s.registers 5)
 unfolding load stored decode decode_more decode_richer
 sysinfo_request s initial arg last extra origin env aux pos table memory =
-    rw (pos, memory, table) (refl, refl, refl, refl, refl, refl, refl, refl, table, refl)
+    rw (pos, memory, table) (refl, refl, refl, refl, refl, refl, refl, refl, table, refl, grind_qf only (zero-bit_or (reg s.registers 4)), grind_qf only (zero-bit_or (reg s.registers 5)))
 """
 
 
@@ -518,9 +521,10 @@ pub resume_loads : (s initial : Machine) (arg last extra origin env aux status :
     × (v.bytes ≡ response_bytes buf s.bytes)
     × (reg v.registers 27 ≡ reg s.registers 27)
     × (reg v.registers 28 ≡ reg s.registers 28)
+    × (reg v.registers 4 ≡ reg s.registers 21) × (reg v.registers 5 ≡ reg s.registers 22)
 unfolding load stored decode decode_more decode_richer
 resume_loads s initial arg last extra origin env aux status buf pos link ptr memory =
-    rw (pos, memory, link, ptr) (refl, refl, refl, refl, refl, refl, refl, refl)
+    rw (pos, memory, link, ptr) (refl, refl, refl, refl, refl, refl, refl, refl, grind_qf only (zero-bit_or (reg s.registers 21)), grind_qf only (zero-bit_or (reg s.registers 22)))
 """
 
 
@@ -546,10 +550,11 @@ pub clamp_memory : (s initial : Machine) (arg last extra origin env aux : ℕ) (
     × (v.bytes ≡ s.bytes) × (reg v.registers 27 ≡ reg s.registers 27)
     × (reg v.registers 28 ≡ reg s.registers 28)
     × (reg v.registers 13 ≡ reg s.registers 13)
+    × (reg v.registers 4 ≡ reg s.registers 4) × (reg v.registers 5 ≡ reg s.registers 5)
 unfolding load stored decode decode_more decode_richer
 clamp_memory s initial arg last extra origin env aux buf pos memory =
     rw (pos, memory, zero-bit_or (reg s.registers 0), zero-bit_or (reg s.registers 13))
-        (refl, refl, grind_qf only, refl, refl, refl, refl)
+        (refl, refl, grind_qf only, refl, refl, refl, refl, refl, refl)
 """
 
 
@@ -574,10 +579,11 @@ pub rlimit_request : (s initial : Machine) (arg last extra origin env aux : ℕ)
     × (reg v.registers 6 ≡ {settings}) × (v.bytes ≡ s.bytes)
     × (reg v.registers 27 ≡ reg s.registers 27) × (reg v.registers 28 ≡ {pc+80})
     × (reg v.registers 13 ≡ reg s.registers 13) × (reg v.registers 14 ≡ reg s.registers 14)
+    × (reg v.registers 21 ≡ reg s.registers 4) × (reg v.registers 22 ≡ reg s.registers 5)
 unfolding load stored decode decode_more decode_richer
 rlimit_request s initial arg last extra origin env aux buf pos table memory =
     rw (pos, memory, table)
-        (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, table, refl, refl)
+        (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, table, refl, refl, grind_qf only (zero-bit_or (reg s.registers 4)), grind_qf only (zero-bit_or (reg s.registers 5)))
 """
 
 
@@ -609,9 +615,10 @@ pub resume_limit : (s initial : Machine) (arg last extra origin env aux status :
     × (v.bytes ≡ limit_bytes out s.bytes)
     × (reg v.registers 27 ≡ reg s.registers 27) × (reg v.registers 28 ≡ reg s.registers 28)
     × (reg v.registers 13 ≡ reg s.registers 13) × (reg v.registers 14 ≡ reg s.registers 14)
+    × (reg v.registers 4 ≡ reg s.registers 21) × (reg v.registers 5 ≡ reg s.registers 22)
 unfolding load stored decode decode_more decode_richer
 resume_limit s initial arg last extra origin env aux status buf out pos link ptr memory =
-    rw (pos, memory, link, ptr) (refl, refl, refl, refl, refl, refl, refl, refl, refl)
+    rw (pos, memory, link, ptr) (refl, refl, refl, refl, refl, refl, refl, refl, refl, grind_qf only (zero-bit_or (reg s.registers 21)), grind_qf only (zero-bit_or (reg s.registers 22)))
 """
 
 
@@ -644,13 +651,90 @@ pub stack_choice : (s initial : Machine) (arg last extra origin env aux : ℕ) (
     × (reg v.registers 6 ≡ aligned (selected soft target))
     × (v.bytes ≡ s.bytes)
     × (reg v.registers 27 ≡ reg s.registers 27) × (reg v.registers 28 ≡ reg s.registers 28)
+    × (reg v.registers 4 ≡ reg s.registers 4) × (reg v.registers 5 ≡ reg s.registers 5)
 unfolding load stored decode decode_more decode_richer
 stack_choice s initial arg last extra origin env aux buf out pos memory =
     let soft = soft_limit (reg s.registers 0) (reg s.registers 12) (reg s.registers 13) in
     rw (pos, memory, zero-bit_or (reg s.registers 14))
         (refl, refl, grind_qf only,
          grind_qf only (zero-bit_or (selected soft (reg s.registers 14))),
-         grind_qf only (zero-bit_or (selected soft (reg s.registers 14))), refl, refl, refl)
+         grind_qf only (zero-bit_or (selected soft (reg s.registers 14))), refl, refl, refl, refl, refl)
+"""
+
+
+def signal_model(pc):
+    # Five setup instructions including BLR, thirteen adapter moves,
+    # 22 skipped syscall numbers, then CMP/B.NE/MOV/B.
+    steps = 5 + 13 + 2 * 22 + 4
+    run = "advance (" * steps + "state" + ")" * steps
+    return f"""
+abbrev signal_run : Option Machine → Option Machine
+signal_run state = {run}
+
+abbrev signal_at : Machine → Option Machine → Type 0
+signal_at s state = elim state [
+    none ↦ ⊥
+    | some v ↦ (v.registers.pc ≡ {pc+852})
+        × (load 4 v.registers.pc v.bytes ≡ 0xd4000001)
+        × (reg v.registers 0 ≡ 3) × (reg v.registers 1 ≡ reg s.registers 6)
+        × (reg v.registers 2 ≡ 0) × (reg v.registers 3 ≡ 8)
+        × (reg v.registers 8 ≡ 135) × (reg v.registers 30 ≡ {pc+1724})
+        × (v.bytes ≡ s.bytes) × (reg v.registers 27 ≡ reg s.registers 27)
+        × (reg v.registers 28 ≡ {pc+80})
+]
+
+pub signal_request : (s initial : Machine) (arg last extra origin env aux : ℕ) (buf out : Bytes) →
+    s.registers.pc ≡ {pc+1704} → reg s.registers 28 ≡ {pc+80} →
+    s.bytes ≡ limit_bytes out (response_bytes buf
+        (bounds_bytes arg last extra origin env aux (installed initial).bytes)) →
+    signal_at s (signal_run (some s))
+unfolding load stored decode decode_more decode_richer
+signal_request s initial arg last extra origin env aux buf out pos table memory =
+    rw (pos, memory, table)
+        (refl, refl, refl, grind_qf only (zero-bit_or (reg s.registers 6)),
+         refl, refl, refl, refl, refl, refl, table)
+"""
+
+
+def guard_model(pc):
+    run = "advance (" * 19 + "state" + ")" * 19
+    return f"""
+abbrev guard_run : Option Machine → Option Machine
+guard_run state = {run}
+
+abbrev stack_base : ℕ → ℕ → ℕ
+stack_base top size = wrap (top + (2 ^ 64 - size))
+
+abbrev stack_need : ℕ → ℕ
+stack_need base = wrap (base + 20512)
+
+pub stack_guard : (s initial : Machine) (arg last extra origin env aux : ℕ) (buf out : Bytes) →
+    s.registers.pc ≡ {pc+1608} →
+    s.bytes ≡ limit_bytes out (response_bytes buf
+        (bounds_bytes arg last extra origin env aux (installed initial).bytes)) →
+    let result = guard_run (some s) in
+    let v = recover result s in
+    let base = stack_base (reg s.registers 5) (reg s.registers 6) in
+    (result ≡ some v)
+    × (v.registers.pc ≡ cond (leb (stack_need base) (reg s.registers 4)) {pc+1704} {pc+1684})
+    × (reg v.registers 6 ≡ base) × (reg v.registers 3 ≡ wrap (base + 16384))
+    × (reg v.registers 1 ≡ stack_need base) × (v.bytes ≡ s.bytes)
+    × (reg v.registers 27 ≡ reg s.registers 27) × (reg v.registers 28 ≡ reg s.registers 28)
+unfolding load stored decode decode_more decode_richer
+stack_guard s initial arg last extra origin env aux buf out pos memory =
+    let base = stack_base (reg s.registers 5) (reg s.registers 6) in
+    rw (pos, memory, zero-bit_or (reg s.registers 5), zero-bit_or (reg s.registers 6),
+        zero-bit_or (reg s.registers 4))
+        (refl, grind_qf only, grind_qf only (zero-bit_or base), omega, omega, refl, refl, refl)
+
+pub reject_stack : (s initial : Machine) (arg last extra origin env aux : ℕ) (buf out : Bytes) →
+    s.registers.pc ≡ {pc+1684} →
+    s.bytes ≡ limit_bytes out (response_bytes buf
+        (bounds_bytes arg last extra origin env aux (installed initial).bytes)) →
+    advance (some s) ≡ some (record s {{ registers = with_pc {pc+3544} s.registers }})
+unfolding load stored decode decode_more decode_richer
+reject_stack s initial arg last extra origin env aux buf out pos memory =
+    rw (pos, memory) refl
 """
 
 
@@ -690,11 +774,12 @@ pub bounds_address : (s initial : Machine) →
     × (reg v.registers 10 ≡ reg s.registers 10)
     × (reg v.registers 27 ≡ reg s.registers 27)
     × (reg v.registers 28 ≡ reg s.registers 28)
+    × (reg v.registers 4 ≡ reg s.registers 4)
 unfolding load stored decode decode_more decode_richer
 bounds_address s initial pos memory =
     rw (pos, memory)
         (refl, refl, refl, grind_qf only (zero-bit_or (stack_limit (reg s.registers 6))),
-         omega, refl, refl, refl, refl, refl, refl, refl, refl, refl)
+         omega, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl)
 
 """
 
@@ -747,9 +832,26 @@ def limit_controls(checker, entry, raw, runtime, objects):
     groups = (
         ("abbrev limit_bytes", 21, "rlimit_request", ((636, 0x20), (1540, 8))),
         ("abbrev stack_run", 25, "resume_limit", ((1553, 0x80),)),
-        ("abbrev argv_test", 30, "stack_choice",
+        ("abbrev guard_run", 30, "stack_choice",
          ((1565, 0x10), (1577, 0x10), (1585, 0x10), (1592, 0x20))),
     )
+    stack_controls(checker, entry, raw, runtime, objects, groups)
+
+
+def guard_controls(checker, entry, raw, runtime, objects):
+    # Save/restore across SVC, stack subtraction, allocation headroom,
+    # unsigned branch (including equality), and the failure destination.
+    groups = (
+        ("abbrev response_bytes", 12, "sysinfo_request", ((96, 1),)),
+        ("abbrev clamp_run", 16, "resume_loads", ((872, 0x20),)),
+        ("pub reject_stack", 34, "stack_guard", ((1608, 0x20), (1644, 0x20), (1680, 1))),
+        ("abbrev signal_run", 35, "reject_stack", ((1684, 1),)),
+        ("abbrev argv_test", 38, "signal_request", ((540, 0x20), (1704, 0x20), (1712, 0x20))),
+    )
+    stack_controls(checker, entry, raw, runtime, objects, groups)
+
+
+def stack_controls(checker, entry, raw, runtime, objects, groups):
     for boundary, count, lemma, changes in groups:
         for offset, mask in changes:
             veneer, body = bytearray(raw), bytearray(runtime)
@@ -812,7 +914,7 @@ page_live s size (some u) h = (refl, h.0, h.1, h.2, h.3, h.4)
     × (reg v2.registers 6 ≡ 0)
     × (reg v2.registers 27 ≡ 0)
     × (reg v2.registers 28 ≡ {pc+80})
-    × (v2.bytes ≡ mem)"""
+    × (v2.bytes ≡ mem) × (reg v2.registers 4 ≡ wrap stack)"""
     argv_run = "advance (" * len(ARGV) + "some u" + ")" * len(ARGV)
     module += f"""
 pub argv_prefix : (u : Machine) (stack : ℕ) (mem : Bytes) →
@@ -825,11 +927,12 @@ unfolding decode decode_more decode_richer
 argv_prefix u stack mem pos base table host memory w0 w1 w2 w3 w4 w5 =
     rw (pos, memory, w0, w1, w2, w3, w4, w5, base, zero-bit_or (wrap stack), table, host)
         (refl, refl, omega, omega, omega (zero-bit_or (wrap (wrap (wrap (wrap stack) + 8 + 0)))),
-         grind_qf only, refl, refl, refl, refl)
+         grind_qf only, refl, refl, refl, refl, refl)
 """
     module += bounds_model(pc, dest) + sysinfo_model(pc, settings)
     module += sysinfo_reply_model(pc, settings) + clamp_model(pc)
     module += rlimit_model(pc, settings) + rlimit_reply_model(pc, settings) + stack_choice_model(pc)
+    module += guard_model(pc) + signal_model(pc)
     module += pointer_model(pc) + pointer_loop(pc + 1016, "argv")
     module += string_model() + byte_loop(pc + 1088, "string")
     module += scan_string(pc) + pointer_loop(pc + 1156, "envp")
@@ -844,10 +947,11 @@ bounds_at origin aux limit extra last env mem state = elim state [
       × (reg v.registers 6 ≡ stack_limit limit)
       × (v.bytes ≡ bounds_bytes (wrap (load 8 origin mem)) last extra origin env aux mem)
       × (reg v.registers 27 ≡ 0) × (reg v.registers 28 ≡ {pc+80})
+      × (reg v.registers 4 ≡ stack_base origin 8)
 ]
 
-abbrev sysinfo_at : ℕ → ℕ → ℕ → ℕ → ℕ → Bytes → Option Machine → Type 0
-sysinfo_at origin aux extra last env mem state = elim state [
+abbrev sysinfo_at : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bytes → Option Machine → Type 0
+sysinfo_at limit origin aux extra last env mem state = elim state [
     none ↦ ⊥
     | some v ↦ (v.registers.pc ≡ {pc+852})
       × (load 4 v.registers.pc v.bytes ≡ 0xd4000001)
@@ -855,24 +959,25 @@ sysinfo_at origin aux extra last env mem state = elim state [
       × (reg v.registers 30 ≡ {pc+1452})
       × (v.bytes ≡ bounds_bytes (wrap (load 8 origin mem)) last extra origin env aux mem)
       × (reg v.registers 27 ≡ 0) × (reg v.registers 28 ≡ {pc+80}) × (reg v.registers 7 ≡ {settings})
+      × (reg v.registers 21 ≡ stack_base origin 8) × (reg v.registers 22 ≡ stack_limit limit)
 ]
 
 pub invoke_sysinfo : (initial : Machine) (state : Option Machine) (origin aux limit extra last env : ℕ) →
     let mem = (installed initial).bytes in
     bounds_at origin aux limit extra last env mem state →
-    sysinfo_at origin aux extra last env mem (sysinfo_run state)
+    sysinfo_at limit origin aux extra last env mem (sysinfo_run state)
 invoke_sysinfo initial none origin aux limit extra last env h = absurd h
 invoke_sysinfo initial (some s) origin aux limit extra last env h =
     let r = sysinfo_request s initial (wrap (load 8 origin (installed initial).bytes))
         last extra origin env aux h.0 h.6 h.4 in
-    rw r.0 (r.1, r.2, r.3, r.4, r.5, rw r.6 h.4, rw r.7 h.5, r.8, r.9)
+    rw r.0 (r.1, r.2, r.3, r.4, r.5, rw r.6 h.4, rw r.7 h.5, r.8, r.9, rw r.10 h.7, rw r.11 h.2)
 
 abbrev after_reply : ℕ → Bytes → Option Machine → Option Machine
 after_reply status buf none = none
 after_reply status buf (some s) = clamp_run (resume_run (some (reply status buf s)))
 
-abbrev budget_at : Bytes → Bytes → Option Machine → Type 0
-budget_at buf mem state = elim state [
+abbrev budget_at : ℕ → ℕ → Bytes → Bytes → Option Machine → Type 0
+budget_at limit origin buf mem state = elim state [
     none ↦ ⊥
     | some v ↦ (v.registers.pc ≡ {pc+1520})
       × (reg v.registers 14 ≡ memory_target (wrap (load 8 {settings+32} buf))
@@ -880,16 +985,17 @@ budget_at buf mem state = elim state [
       × (v.bytes ≡ response_bytes buf mem)
       × (reg v.registers 27 ≡ 0) × (reg v.registers 28 ≡ {pc+80})
       × (reg v.registers 13 ≡ 8388608)
+      × (reg v.registers 4 ≡ stack_base origin 8) × (reg v.registers 5 ≡ stack_limit limit)
 ]
 
 pub finish_sysinfo : (initial : Machine) (state : Option Machine)
-    (origin aux extra last env status : ℕ) (buf : Bytes) →
+    (limit origin aux extra last env status : ℕ) (buf : Bytes) →
     let mem = (installed initial).bytes in
-    sysinfo_at origin aux extra last env mem state →
-    budget_at buf (bounds_bytes (wrap (load 8 origin mem)) last extra origin env aux mem)
+    sysinfo_at limit origin aux extra last env mem state →
+    budget_at limit origin buf (bounds_bytes (wrap (load 8 origin mem)) last extra origin env aux mem)
         (after_reply status buf state)
-finish_sysinfo initial none origin aux extra last env status buf h = absurd h
-finish_sysinfo initial (some s) origin aux extra last env status buf h =
+finish_sysinfo initial none limit origin aux extra last env status buf h = absurd h
+finish_sysinfo initial (some s) limit origin aux extra last env status buf h =
     let arg = wrap (load 8 origin (installed initial).bytes) in
     let r = resume_loads s initial arg last extra origin env aux status buf h.0 h.4 h.8 h.5 in
     let v = recover (resume_run (some (reply status buf s))) s in
@@ -897,10 +1003,11 @@ finish_sysinfo initial (some s) origin aux extra last env status buf h =
             (installed initial).bytes) = rw (r.5, h.5) refl in
     let t = clamp_memory v initial arg last extra origin env aux buf r.1 bytes in
     rw (r.0, t.0) (t.1, rw (t.2, r.3, r.4, r.2) refl, rw t.3 bytes,
-        rw (t.4, r.6) h.6, rw (t.5, r.7) h.7, rw t.6 r.2)
+        rw (t.4, r.6) h.6, rw (t.5, r.7) h.7, rw t.6 r.2,
+        rw (t.7, r.8) h.9, rw (t.8, r.9) h.10)
 
-abbrev stack_at : ℕ → Bytes → Bytes → Bytes → Option Machine → Type 0
-stack_at status buf out mem state =
+abbrev stack_at : ℕ → ℕ → ℕ → Bytes → Bytes → Bytes → Option Machine → Type 0
+stack_at limit origin status buf out mem state =
     let soft = soft_limit (wrap status) (wrap (load 8 {settings} out)) 8388608 in
     let target = memory_target (wrap (load 8 {settings+32} buf))
             (wrap (load 8 {settings+64} buf)) 8388608 in
@@ -912,26 +1019,64 @@ stack_at status buf out mem state =
           × (reg v.registers 6 ≡ aligned (selected soft target))
           × (v.bytes ≡ limit_bytes out (response_bytes buf mem))
           × (reg v.registers 27 ≡ 0) × (reg v.registers 28 ≡ {pc+80})
+          × (reg v.registers 4 ≡ stack_base origin 8) × (reg v.registers 5 ≡ stack_limit limit)
     ]
 
-abbrev limit_at : Bytes → Bytes → Option Machine → Type 0
-limit_at buf mem state = elim state [
+abbrev guarded_at : ℕ → ℕ → ℕ → Bytes → Bytes → Bytes → Option Machine → Type 0
+guarded_at limit origin status buf out mem state =
+    let soft = soft_limit (wrap status) (wrap (load 8 {settings} out)) 8388608 in
+    let target = memory_target (wrap (load 8 {settings+32} buf))
+            (wrap (load 8 {settings+64} buf)) 8388608 in
+    let base = stack_base (stack_limit limit) (aligned (selected soft target)) in
+    let fits = leb (stack_need base) (stack_base origin 8) in
+    elim state [
+        none ↦ ⊥
+        | some v ↦ (v.registers.pc ≡ cond fits {pc+1704} {pc+1684})
+          × (reg v.registers 6 ≡ base) × (reg v.registers 3 ≡ wrap (base + 16384))
+          × (reg v.registers 1 ≡ stack_need base)
+          × (v.bytes ≡ limit_bytes out (response_bytes buf mem))
+          × (reg v.registers 27 ≡ 0) × (reg v.registers 28 ≡ {pc+80})
+          × (fits ≡ true → signal_at v (signal_run (some v)))
+          × (fits ≡ false → advance (some v) ≡ some (record v {{ registers = with_pc {pc+3544} v.registers }}))
+    ]
+
+pub follow_guard : (initial : Machine) (state : Option Machine)
+    (limit arg last extra origin env aux status : ℕ) (buf out : Bytes) →
+    let mem = bounds_bytes arg last extra origin env aux (installed initial).bytes in
+    stack_at limit origin status buf out mem state →
+    guarded_at limit origin status buf out mem (guard_run state)
+follow_guard initial none limit arg last extra origin env aux status buf out h = absurd h
+follow_guard initial (some s) limit arg last extra origin env aux status buf out h =
+    let r = stack_guard s initial arg last extra origin env aux buf out h.0 h.4 in
+    let v = recover (guard_run (some s)) s in
+    rw r.0 (rw (r.1, h.8, h.3, h.7) refl,
+        rw (r.2, h.8, h.3) refl, rw (r.3, h.8, h.3) refl, rw (r.4, h.8, h.3) refl,
+        rw r.5 h.4, rw r.6 h.5, rw r.7 h.6,
+        λ ok. signal_request v initial arg last extra origin env aux buf out
+            (rw (r.1, h.8, h.3, h.7, ok) refl) (rw r.7 h.6) (rw r.5 h.4),
+        λ short. reject_stack v initial arg last extra origin env aux buf out
+            (rw (r.1, h.8, h.3, h.7, short) refl) (rw r.5 h.4))
+
+abbrev limit_at : ℕ → ℕ → Bytes → Bytes → Option Machine → Type 0
+limit_at limit origin buf mem state = elim state [
     none ↦ ⊥
     | some v ↦ (v.registers.pc ≡ {pc+852})
       × (load 4 v.registers.pc v.bytes ≡ 0xd4000001)
       × (reg v.registers 0 ≡ 3) × (reg v.registers 1 ≡ {settings})
       × (reg v.registers 8 ≡ 163) × (reg v.registers 30 ≡ {pc+1552})
       × (v.bytes ≡ response_bytes buf mem)
-      × ((status : ℕ) (out : Bytes) → stack_at status buf out mem
-            (stack_run (limit_load (some (limit_reply status out v)))))
+      × ((status : ℕ) (out : Bytes) →
+            let chosen = stack_run (limit_load (some (limit_reply status out v))) in
+            (stack_at limit origin status buf out mem chosen)
+            × (guarded_at limit origin status buf out mem (guard_run chosen)))
 ]
 
 pub finish_limit : (initial : Machine) (state : Option Machine)
-    (arg last extra origin env aux : ℕ) (buf : Bytes) →
+    (limit arg last extra origin env aux : ℕ) (buf : Bytes) →
     let mem = bounds_bytes arg last extra origin env aux (installed initial).bytes in
-    budget_at buf mem state → limit_at buf mem (rlimit_run state)
-finish_limit initial none arg last extra origin env aux buf h = absurd h
-finish_limit initial (some s) arg last extra origin env aux buf h =
+    budget_at limit origin buf mem state → limit_at limit origin buf mem (rlimit_run state)
+finish_limit initial none limit arg last extra origin env aux buf h = absurd h
+finish_limit initial (some s) limit arg last extra origin env aux buf h =
     let r = rlimit_request s initial arg last extra origin env aux buf h.0 h.4 h.2 in
     let u = recover (rlimit_run (some s)) s in
     let mem = bounds_bytes arg last extra origin env aux (installed initial).bytes in
@@ -941,11 +1086,15 @@ finish_limit initial (some s) arg last extra origin env aux buf h =
         let v = recover (limit_load (some (limit_reply status out u))) u in
         let bytes : v.bytes ≡ limit_bytes out (response_bytes buf mem) = rw (t.4, saved) refl in
         let q = stack_choice v initial arg last extra origin env aux buf out t.1 bytes in
-        rw (t.0, q.0) (q.1,
+        let chosen = stack_run (limit_load (some (limit_reply status out u))) in
+        let stack : stack_at limit origin status buf out mem chosen =
+          rw (t.0, q.0) (q.1,
             rw (q.2, t.3, t.2, t.7, t.8, r.11, r.12, h.5, h.1) refl,
             rw (q.3, t.3, t.2, t.7, t.8, r.11, r.12, h.5, h.1) refl,
             rw (q.4, t.3, t.2, t.7, t.8, r.11, r.12, h.5, h.1) refl,
-            rw q.5 bytes, rw (q.6, t.5, r.9) h.3, rw (q.7, t.6) r.10))
+            rw q.5 bytes, rw (q.6, t.5, r.9) h.3, rw (q.7, t.6) r.10,
+            rw (q.8, t.9, r.13) h.6, rw (q.9, t.10, r.14) h.7) in
+        (stack, follow_guard initial chosen limit arg last extra origin env aux status buf out stack))
 
 pub handoff : (initial : Machine) (state : Option Machine) (origin aux limit extra last env : ℕ) →
     let mem = (installed initial).bytes in
@@ -956,7 +1105,7 @@ handoff initial (some s) origin aux limit extra last env h =
     let r = bounds_address s initial h.0 h.3 in
     rw r.0 (r.1, r.2, rw (r.3, h.2) refl, rw (r.4, h.2) refl,
         rw (r.5, h.4, h.8.1, h.8.0, h.5, h.8.2, h.1, h.3) refl,
-        rw r.12 h.6, rw r.13 h.7)
+        rw r.12 h.6, rw r.13 h.7, rw r.14 h.9)
 """
     for size, steps in ((4096, 5), (16384, 7), ("unsupported", 6)):
         reject = size == "unsupported"
@@ -1103,7 +1252,7 @@ scan_{size} xs ys args initial term page_ok arg_ok =
     let v2 = recover ready u in
     let r = argv_{size} xs ys initial term page_ok in
     rw r.0 (argv_loop (λ x _ _. x ≡ x) args v2 origin origin 0 s.bytes {" ".join(["refl"] * len(SCAN))}
-        (r.1, r.3, r.6, r.9, r.5, r.4, r.7, r.8, refl) arg_ok)
+        (r.1, r.3, r.6, r.9, r.5, r.4, r.7, r.8, refl, omega (r.10)) arg_ok)
 
 pub string_{size} : (xs : Env) (ys : Search) (args chars : Env) (initial : Machine) →
     let s = installed initial in
@@ -1247,15 +1396,16 @@ pub bounds_{size} : (xs : Env) (ys : Search) (args chars first second : Env) (in
     let end = string_walk chars (advance (argv_walk args ready)) in
     let start = advance (advance (advance end)) in
     let saved = string_walk first (argv_walk xs start) in
+    let limit = wrap (next_string + pointer_count second + 1) in
     let state = save_bounds (setup_bounds (string_walk second (advance saved))) in
     (bounds_at origin (aux_address xs env_base) (wrap (next_string + pointer_count second + 1))
         next_string last env_base s.bytes state)
-    × (sysinfo_at origin (aux_address xs env_base) next_string last env_base s.bytes (sysinfo_run state))
+    × (sysinfo_at limit origin (aux_address xs env_base) next_string last env_base s.bytes (sysinfo_run state))
     × ((status : ℕ) (buf : Bytes) →
         let mem = bounds_bytes (wrap (load 8 origin s.bytes)) last next_string origin env_base
             (aux_address xs env_base) s.bytes in
         let ready = after_reply status buf (sysinfo_run state) in
-        (budget_at buf mem ready) × (limit_at buf mem (rlimit_run ready)))
+        (budget_at limit origin buf mem ready) × (limit_at limit origin buf mem (rlimit_run ready)))
 unfolding load
 bounds_{size} xs ys args chars first second initial term page_ok arg_ok str_ok count one two =
     let s = installed initial in
@@ -1270,6 +1420,7 @@ bounds_{size} xs ys args chars first second initial term page_ok arg_ok str_ok c
     let end = string_walk chars (advance (argv_walk args ready)) in
     let start = advance (advance (advance end)) in
     let saved = string_walk first (argv_walk xs start) in
+    let limit = wrap (next_string + pointer_count second + 1) in
     let state = save_bounds (setup_bounds (string_walk second (advance saved))) in
     let h = handoff initial (string_walk second (advance saved)) origin (aux_address xs env_base)
         (wrap (next_string + pointer_count second + 1)) next_string last env_base
@@ -1277,9 +1428,9 @@ bounds_{size} xs ys args chars first second initial term page_ok arg_ok str_ok c
     let request = invoke_sysinfo initial state origin (aux_address xs env_base)
         (wrap (next_string + pointer_count second + 1)) next_string last env_base h in
     (h, request, λ status buf.
-        let budget = finish_sysinfo initial (sysinfo_run state) origin
+        let budget = finish_sysinfo initial (sysinfo_run state) limit origin
             (aux_address xs env_base) next_string last env_base status buf request in
-        (budget, finish_limit initial (after_reply status buf (sysinfo_run state))
+        (budget, finish_limit initial (after_reply status buf (sysinfo_run state)) limit
             (wrap (load 8 origin s.bytes)) last next_string origin env_base (aux_address xs env_base) buf budget))
 """
     return module + missing_page(pc, start)
@@ -1771,7 +1922,7 @@ guarded s index first second transfer_ok fetch =
 GATE = gate(START)
 BASE_COUNT = 4
 GUARDED_COUNT = 39
-LINKED_COUNT = 99
+LINKED_COUNT = 109
 
 
 def adapter(name):
@@ -1807,7 +1958,7 @@ def generate(elf, table):
     if guarded:
         entry, = struct.unpack_from("<Q", elf, 24)
         text, length, _ = layout(elf)
-        if entry + 4 * len(START) > text + length or entry + 1608 + 4 > text + length:
+        if entry + 4 * len(START) > text + length or entry + 3544 + 4 > text + length:
             raise ValueError("startup or runtime destination outside executable segment")
         header += linked_startup(entry, START, elf[entry:entry + ENTRY_BYTES],
                                  elf[entry+992:entry+992 + RUNTIME_BYTES], startup_objects(elf))
@@ -1938,6 +2089,7 @@ def controls(checker, elf, table):
             sysinfo_control(checker, entry, raw, runtime, objects, offset, mask)
         reply_controls(checker, entry, raw, runtime, objects)
         limit_controls(checker, entry, raw, runtime, objects)
+        guard_controls(checker, entry, raw, runtime, objects)
         # Independently require the instruction semantics to refute a minimum.
         wrong = linked.replace("cond (ltb best value) value best", "cond (ltb value best) value best")
         LEAVES["expect_rejection"](checker, HEADER + GATE + wrong, GUARDED_COUNT + LINKED_COUNT, "argv_round")

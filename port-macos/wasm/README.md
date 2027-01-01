@@ -147,6 +147,10 @@ The record includes the root, a private copy of all source bytes,
 six fields including relative module names and ELF metadata outside memory.
 It returns the fresh package. Timings and diagnostic text are informational.
 The extra passes cost time and memory. Ordinary builds skip the bodies pass.
+Each fresh application object passes through [the object reader](object.mjs)
+before linking. It checks block and directory consistency. Stage capture
+also checks the seven library objects and compares depth limits. See
+[the proof scope](formal/README.md#near-calls) for what this covers.
 
 The bundled ARM64 frontend supports `bodies` and rejects the separate
 `mir` command. Both `bodies` and `object` read the source with the same

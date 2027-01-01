@@ -326,10 +326,10 @@ the predicate proof.
 
 ## Compiler, loader, loop and host composition
 
-The offline archive includes the 104-theorem audit and its 56 controls.
+The offline archive includes the 110-theorem audit and its 61 controls.
 From its root run `python3 formal/controls.py --boundary-only --lean lean`
-with Python 3.10+ and Lean 4.37.1. Run `node --test test-scheduler.mjs test-layout.mjs test-registers.mjs test-memory.mjs formal/test-boundary.mjs`
-from the same directory. Packaging checks the VM bytes and inlined host, device, scheduler
+with Python 3.10+ and Lean 4.37.1. Run `node --test test-object.mjs test-scheduler.mjs test-layout.mjs test-registers.mjs test-memory.mjs formal/test-boundary.mjs`
+from the same directory. Packaging checks the VM bytes and inlined object reader, host, device, scheduler
 and loop bodies against the CLI. Run the linked symbol check with
 `RATTLE_DIST=. node formal/test-symbols.mjs`. The remaining Node source tests in this
 document refer to the full checkout.
@@ -338,12 +338,12 @@ In the repository, run the Lean and control commands above with the original lea
 The driver combines Package, Branches, Trace and Flags with
 [Boundary.lean](Boundary.lean), [Scheduler.lean](Scheduler.lean),
 [Dispatch.lean](Dispatch.lean), [Session.lean](Session.lean),
-[Replay.lean](Replay.lean), [Selection.lean](Selection.lean), [Calls.lean](Calls.lean), [Registers.lean](Registers.lean), [Stack.lean](Stack.lean), [Segments.lean](Segments.lean), [Elf.lean](Elf.lean), [Relocation.lean](Relocation.lean) and
+[Replay.lean](Replay.lean), [Selection.lean](Selection.lean), [Calls.lean](Calls.lean), [Registers.lean](Registers.lean), [Stack.lean](Stack.lean), [Segments.lean](Segments.lean), [Elf.lean](Elf.lean), [Relocation.lean](Relocation.lean), [ObjectFile.lean](ObjectFile.lean) and
 [Memory.lean](Memory.lean) plus [VectorIO.lean](VectorIO.lean) and
 [Multiply.lean](Multiply.lean) with [VersionBlock.lean](VersionBlock.lean)
 in a temporary translation unit. It
-requires 104 named theorem dependency reports, rejects unexpected axioms
-and treats warnings as errors. The negative run requires 56 separate
+requires 110 named theorem dependency reports, rejects unexpected axioms
+and treats warnings as errors. The negative run requires 61 separate
 false-proposition diagnostics at the added declarations. Crashes,
 timeouts and parse errors fail the controls.
 
@@ -715,10 +715,32 @@ the PC-relative literal and the branch destination accepted by the JIT.
 The PC supplied to the checker is the ADR address. The direct B sits
 eight bytes later and the return address is 24 bytes after the ADR.
 
-The object reader recognizes the specific short-name declaration layout
-by scanning for candidate names in trusted compiler artifacts. It does
-not parse the entire object directory or establish general symbol
-resolution. The stack-probe destinations must agree, but their linkage
-is a separate obligation. The theorem concerns the target and encoding.
-It does not prove scratch-register liveness or return-stack safety for
-arbitrary calls.
+[The object reader](../object.mjs) walks the sequential index, verifies
+each block checksum and parses each declaration at its record boundary.
+It reconstructs the lazy lookup pages, bucket starts, per-item rows,
+declaration checksums and import copies. A name embedded in a recipe,
+interface or machine code cannot supply a function. The reader checks
+marked block references and the framing of waiting lists. It leaves
+the choice of those lists and general symbol resolution to the linker.
+Run `node --test test-object.mjs` for decoys, truncations and internally
+checksummed but inconsistent directories.
+
+[ObjectFile.lean](ObjectFile.lean) takes a decoded table of lengths and
+checksums and a checksum function. Every accepted sequence covers exactly
+the supplied bytes. Summing the preceding lengths gives the position of
+each block. At a supplied declaration boundary, a successful function
+parse reconstructs the exact bytes through the code and leaves the
+relocation suffix unchanged. The linked report contains both original
+records. Lean decodes their names, checks the code slices and relocation
+lists, and ties the referenced ID to the helper and the direct branch.
+The readback tests the actual load bias and rejects a flipped bit in
+the target ID. Given a matching cold build, accepted ELF and package,
+executable ranges, the checked call and a linked multiply at offset 80,
+`loadedCall` proves that the same initialized memory supplies the branch
+to the helper and the multiply. The modeled interpreter and Wasm register
+step agree at that multiply assuming matching input registers. This
+leaves the intervening instructions as a separate obligation.
+The JavaScript traversal still supplies the record boundaries, directory
+and checksum implementation. The proof assumes that the ELF reader has
+located the right symbols. Stack-probe linkage, scratch-register liveness
+and return-stack safety for arbitrary calls remain open.

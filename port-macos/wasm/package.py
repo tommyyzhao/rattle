@@ -22,7 +22,7 @@ for i in range(5):
 # the host and kit implementation private in the assembled ES module.
 imports = {}
 bodies = []
-for source in ['loops.mjs', 'scheduler.mjs', 'devices.mjs', 'proof.mjs', 'host.mjs', 'compiler.mjs', 'api.mjs', 'worker.mjs', 'self-test.mjs', 'cli.mjs']:
+for source in ['object.mjs', 'loops.mjs', 'scheduler.mjs', 'devices.mjs', 'proof.mjs', 'host.mjs', 'compiler.mjs', 'api.mjs', 'worker.mjs', 'self-test.mjs', 'cli.mjs']:
     for line in (root / source).read_text().splitlines():
         if line.startswith('import '):
             bindings, module = re.fullmatch(r"import \{(.*)\} from '([^']+)';", line).groups()
@@ -33,7 +33,7 @@ for source in ['loops.mjs', 'scheduler.mjs', 'devices.mjs', 'proof.mjs', 'host.m
             line = line.removeprefix('export ')
         if line == 'export {selfTest};':
             continue
-        if source in ('loops.mjs', 'scheduler.mjs', 'devices.mjs', 'host.mjs', 'compiler.mjs') and not line.startswith('export class CompileError'):
+        if source in ('object.mjs', 'loops.mjs', 'scheduler.mjs', 'devices.mjs', 'host.mjs', 'compiler.mjs') and not line.startswith('export class CompileError'):
             line = line.removeprefix('export ')
         bodies.append(line)
 prelude = ['// SPDX-License-Identifier: Apache-2.0']

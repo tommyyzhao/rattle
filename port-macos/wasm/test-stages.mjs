@@ -7,6 +7,8 @@ import {pathToFileURL} from 'node:url';
 import test from 'node:test';
 import {checkVersions,compareStages} from './compiler.mjs';
 
+import {stageHeader,objectChecksum} from './object.mjs';
+
 const cli=resolve(process.env.RATTLE_DIST??'.build/dist','rattle.mjs');
 const {buildStages,replayStages,runProgram,createCompiler}=await import(pathToFileURL(cli));
 const runtime=readFileSync(new URL('.build/vm.wasm',import.meta.url));
@@ -30,6 +32,12 @@ test('rebuild two modules through bodies, object, ELF and the loaded Wasm image'
     t.diagnostic(key+' '+record[key].length+' '+hash(record[key]));
   assert.throws(()=>checkVersions(bodies,object,[]),/missing library version/);
   assert.throws(()=>checkVersions(object,bodies,[]),/wrong compiler stage/);
+  const limits=Buffer.from(object), {offset}=stageHeader(limits,'object');
+  limits[offset]^=1;
+  limits.writeBigUInt64LE(objectChecksum(limits.subarray(offset,offset+4)),offset+4);
+  assert.throws(()=>checkVersions(bodies,limits,[]),/stage limits differ/);
+  assert.throws(()=>checkVersions(bodies,object,[limits]),/library limits differ/);
+  assert.throws(()=>checkVersions(bodies,Buffer.concat([object,Buffer.of(0)]),[]),/invalid object/);
   const changed=Buffer.from(bodies);
   changed[changed.indexOf(10)+10]^=1;
   assert.throws(()=>checkVersions(changed,object,[]),/versions checksum/);

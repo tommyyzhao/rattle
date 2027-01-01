@@ -79,6 +79,12 @@ def check_boundary(checker):
                                      '(Relocation.relaxed 0 134217736) = true'),
         'unaligned call': ('Relocation.accepts 0 10 3 3 Relocation.original '
                            '(Relocation.relaxed 0 10) = true'),
+        'unindexed suffix': 'ObjectFile.blocks List.length [] [9] = some []',
+        'short block': 'ObjectFile.blocks List.length [(8,0)] [0,0,0,0,0,0,0,0] ≠ none',
+        'mismatched block sum': 'ObjectFile.blocks List.length [(9,1)] [4,2,0,0,0,0,0,0,0] ≠ none',
+        'wrong checksum column': 'ObjectFile.blocks List.length [(9,2)] [4,2,0,0,0,0,0,0,0] ≠ none',
+        'truncated code': ('ObjectFile.functionBody [0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,2,0,0,0,7] '
+                           '≠ none'),
         'unmapped return': 'Calls.executable 0x1fffff',
     }
     with tempfile.TemporaryDirectory() as tmp:

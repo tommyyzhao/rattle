@@ -2,6 +2,7 @@
 // Mirror linux-arm64/compile-native.sh, with both steps inside Wasm.
 import {readFileSync as read} from 'node:fs';
 import {basename,dirname,relative} from 'node:path';
+import {stageHeader,readObject} from './object.mjs';
 import {execute,packageProgram,checkedRuntime} from './host.mjs';
 
 const library = 'core,os,access,heap,global,alloc,std';
@@ -79,6 +80,7 @@ export function session(runtime, resource, {warm = true} = {}) {
       '--output','app.object','/src/'+root);
     const object = stages && output('/app.object');
     if (stages) checkVersions(bodies,object,objects.map(resource));
+    else readObject(files.get('/app.object'));
     let wasm;
     if (!check) {
       step('link','--unproved','--output','program',...objects,'app.object');
@@ -111,72 +113,18 @@ export function compile(runtime,resource,source,modules) {
   return wasm;
 }
 
-// compiler/encoding/src/checksum.rt, for the short version envelopes.
-// The opaque version values themselves are compared byte for byte.
-function versionChecksum(payload) {
-  const initial=0x8f3ad52c69e41b7dn;
-  const word=x=>BigInt.asUintN(64,x);
-  const mix=(state,value)=>{
-    const v=state^word(value*0xd6b14c937e25a8f7n);
-    return word(((v<<29n)|(v>>35n))*initial);
-  };
-  const padded=Buffer.alloc(payload.length+32-payload.length%32);
-  payload.copy(padded);
-  const lanes=Array(4).fill(initial);
-  for(let i=0;i<padded.length;i+=8) {
-    const lane=(i/8)%4;
-    lanes[lane]=mix(lanes[lane],padded.readBigUInt64LE(i));
-  }
-  return lanes.reduce(mix,BigInt(payload.length));
-}
-
-// cli/header and backend/link/versions encode two lists of (Name,u64).
-// Keep names as bytes. Lengths use one byte or 255 followed by a u32.
-function stageHeader(bytes,kind) {
-  const end=bytes.indexOf(10);
-  if(end<0 || end+9>bytes.length) throw Error('missing '+kind+' header');
-  const match=/^rattle ([^ ]+) ([^ ]+)$/.exec(bytes.toString('latin1',0,end));
-  if(!match || match[2]!==kind) throw Error('wrong compiler stage '+kind);
-  const size=Number(bytes.readBigUInt64LE(end+1));
-  if(size<10 || size>=bytes.length-end-9) throw Error('bad versions length');
-  const body=bytes.subarray(end+9,end+9+size-8);
-  if(versionChecksum(body)!==bytes.readBigUInt64LE(end+9+body.length))
-    throw Error('bad versions checksum');
-  let at=0;
-  function length() {
-    const tag=body.readUInt8(at++);
-    if(tag<255) return tag;
-    const n=body.readUInt32LE(at);
-    at+=4;
-    if(n<255) throw Error('noncanonical version length');
-    return n;
-  }
-  function list() {
-    const rows=[];
-    const count=length();
-    for(let i=0;i<count;i++) {
-      const n=length();
-      if(at+n+8>body.length) throw Error('truncated version');
-      rows.push(body.toString('hex',at,at+n+8));
-      at+=n+8;
-    }
-    return rows;
-  }
-  const own=list(),used=list();
-  if(at!==body.length) throw Error('trailing version bytes');
-  return {compiler:match[1],own,used};
-}
-
 // front.rt adds versions for all and exported bodies after the two
 // interface versions. Only the interface versions occur in the object.
 export function checkVersions(bodies,object,dependencies) {
-  const a=stageHeader(bodies,'bodies'), b=stageHeader(object,'object');
+  const a=stageHeader(bodies,'bodies'), b=readObject(object).header;
+  if(a.depth!==b.depth) throw Error('stage limits differ');
   if(a.compiler!==b.compiler || a.own.length!==4 || b.own.length!==2 ||
      b.own.some((v,i)=>a.own[i]!==v) || a.used.length!==b.used.length ||
      a.used.some((v,i)=>b.used[i]!==v)) throw Error('body and object versions differ');
   const provided=new Set();
   for(const bytes of dependencies) {
-    const lib=stageHeader(bytes,'object');
+    const lib=readObject(bytes).header;
+    if(lib.depth!==a.depth) throw Error('library limits differ');
     if(lib.compiler!==a.compiler) throw Error('library compiler differs');
     for(const v of lib.own) provided.add(v);
   }

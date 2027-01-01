@@ -54,7 +54,9 @@ end Observation
 """
 
 
-def near_example(line):
+def near_example(line, records):
+    _, caller, helper = records.split()
+    caller, helper = list(bytes.fromhex(caller)), list(bytes.fromhex(helper))
     _, pc, target, symbol, reference, before, after = line.split()
     pc, target, symbol, reference = map(int, (pc, target, symbol, reference))
     src, dst = ([int(x) for x in words.split(',')] for words in (before, after))
@@ -62,7 +64,18 @@ def near_example(line):
             or not 0 <= symbol < 2**64 or not 0 <= reference < 2**64
             or pc != 512240 or target != 192672):
         raise ValueError('unexpected call witness')
+    wrong = caller.copy()
+    wrong[-1] ^= 1
     return (f'example : Relocation.accepts {pc} {target} {symbol} {reference} '
+            f'{src} {dst} = true := by decide +kernel\n'
+            f'set_option maxRecDepth 4096 in\n'
+            f'example : ObjectFile.call {caller} {helper} {pc+0x400000} {target+0x400000} {reference} '
+            f'{src} {dst} = true := by decide +kernel\n'
+            f'set_option maxRecDepth 4096 in\n'
+            f'example : ObjectFile.call {wrong} {helper} {pc} {target} {reference} '
+            f'{src} {dst} = false := by decide +kernel\n'
+            f'set_option maxRecDepth 4096 in\n'
+            f'example : ObjectFile.call {caller} {helper} {pc} {target} {reference} '
             f'{src} {dst} = true := by decide +kernel\n')
 
 
@@ -77,9 +90,10 @@ if __name__ == '__main__':
     line, = (s for s in lines if s.startswith('elf64 '))
     memory, = (s for s in lines if s.startswith('memory '))
     near, = (s for s in lines if s.startswith('near '))
+    records, = (s for s in lines if s.startswith('records '))
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / 'Linked.lean'
         path.write_text(boundary_model()+'\n'+examples(line, [int(x) for x in memory.split()[1:]])
-                        +near_example(near))
+                        +near_example(near, records))
         subprocess.run([args.lean, '-j1', '-DwarningAsError=true', path], check=True, timeout=90)
     print('checked linked ELF64 directory, signed startup displacement and product call')

@@ -19,7 +19,7 @@ encoded = base64.b64encode(vm.read_bytes()).decode()
 if f"const runtime = Buffer.from('{encoded}','base64');" not in cli.splitlines():
     sys.exit('rebuild CLI before archiving: interpreter mismatch')
 files['.build/vm.wasm'] = vm
-for name in ['loops.mjs', 'scheduler.mjs', 'devices.mjs', 'host.mjs']:
+for name in ['object.mjs', 'loops.mjs', 'scheduler.mjs', 'devices.mjs', 'host.mjs']:
     source = root / name
     body = '\n'.join(line.removeprefix('export ') for line in source.read_text().splitlines()
                      if not line.startswith('import ')) + '\n'
@@ -28,10 +28,11 @@ for name in ['loops.mjs', 'scheduler.mjs', 'devices.mjs', 'host.mjs']:
     files[name] = source
 files['test-scheduler.mjs'] = root / 'test-scheduler.mjs'
 files['test-layout.mjs'] = root / 'test-layout.mjs'
+files['test-object.mjs'] = root / 'test-object.mjs'
 files['test-registers.mjs'] = root / 'test-registers.mjs'
 files['test-memory.mjs'] = root / 'test-memory.mjs'
 for name in ['README.md', 'check.py', 'controls.py', 'Boundary.lean', 'Scheduler.lean',
-             'Dispatch.lean', 'Session.lean', 'Replay.lean', 'Selection.lean', 'Calls.lean', 'Registers.lean', 'Stack.lean', 'Segments.lean', 'Elf.lean', 'Relocation.lean', 'Package.lean', 'Trace.lean', 'Conditions.lean',
+             'Dispatch.lean', 'Session.lean', 'Replay.lean', 'Selection.lean', 'Calls.lean', 'Registers.lean', 'Stack.lean', 'Segments.lean', 'Elf.lean', 'Relocation.lean', 'ObjectFile.lean', 'Package.lean', 'Trace.lean', 'Conditions.lean',
              'VersionBlock.lean', 'Multiply.lean', 'VectorIO.lean', 'Memory.lean', 'Flags.lean', 'Branches.lean', 'Wasm.lean', 'Wasm.antt']:
     files['formal/' + name] = root / 'formal' / name
 files['formal/test-boundary.mjs'] = root / 'formal' / 'test-boundary.mjs'

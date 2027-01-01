@@ -8,6 +8,8 @@ import {readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {brotliDecompressSync} from 'node:zlib';
 
+import {readObject} from '../object.mjs';
+
 function core(dist) {
   const manifest=JSON.parse(readFileSync(resolve(dist,'rattle.mjs'),'utf8')
     .match(/^const manifest = (.+);$/m)[1]);
@@ -20,22 +22,6 @@ function core(dist) {
   return kit.subarray(...manifest.ranges['core.object']);
 }
 
-function definition(object,name) {
-  const entries=[];
-  for(let p=object.indexOf(name);p!==-1;p=object.indexOf(name,p+1)) {
-    if(p<10 || object[p-10]!==0 || object[p-1]!==name.length) continue;
-    const k=p+name.length;
-    const tag=k+4+object.readUInt32LE(k);
-    if(object[tag]!==0) continue;
-    const size=object.readUInt32LE(tag+1);
-    const start=tag+5, end=start+size;
-    assert.ok(size>0 && size%4===0 && end<object.length);
-    entries.push({id:object.readBigUInt64LE(p-9),bytes:object.subarray(start,end),end});
-  }
-  assert.equal(entries.length,1,name);
-  return entries[0];
-}
-
 const words=(bytes,start,n)=>Array.from({length:n},(_,j)=>bytes.readUInt32LE(start+4*j));
 const wordBytes=xs=>{
   const buf=Buffer.alloc(xs.length*4);
@@ -43,20 +29,19 @@ const wordBytes=xs=>{
   return buf;
 };
 
-function check(object,library,symbols) {
-  const caller=definition(object,'wordmath::product');
-  const helper=definition(library,'core::num::unsigned::arithmetic::impl-u64::wrapping_mul');
+function check(caller,helper,symbols) {
   const [site,code]=symbols.product, [target,body]=symbols.helper;
-  const offset=caller.end;
-  assert.deepEqual([...object.subarray(offset,offset+7)],[2,48,0,0,0,0,3]);
-  assert.deepEqual([...object.subarray(offset+8,offset+14)],[100,0,0,0,0,0]);
-  const reference=object.readBigUInt64LE(offset+14);
-  assert.equal(reference,helper.id);
-  assert.deepEqual([...library.subarray(helper.end,helper.end+7)],[1,48,0,0,0,0,3]);
-  assert.equal(library[helper.end+7],1);
-  assert.equal(object[offset+7],1);
+  for(const record of [caller,helper]) {
+    const probe=record.relocations[0];
+    assert.deepEqual([probe.offset,probe.field,probe.target],[48,0,{kind:3,runtime:1,arg:undefined}]);
+  }
+  assert.equal(helper.relocations.length,1);
+  assert.equal(caller.relocations.length,2);
+  const call=caller.relocations[1];
+  assert.deepEqual([call.offset,call.field,call.target],[100,0,helper.symbol]);
+  const reference=call.target.id;
   for(const [record,linked,pc,isCaller] of [[caller,code,site,true],[helper,body,target,false]]) {
-    const patch=Buffer.from(record.bytes);
+    const patch=Buffer.from(record.code);
     // Both have a stack-probe jump. Compare the full body, allowing
     // only this relocation and the caller's one checked call.
     assert.deepEqual(words(patch,32,5),[0x100000b0,0x98000071,0x8b110210,0xd61f0200,0]);
@@ -74,23 +59,40 @@ function check(object,library,symbols) {
     }
     assert.deepEqual(patch,image);
   }
-  assert.equal(helper.bytes.readUInt32LE(80),0x9b117c00);
-  return [site+80,target,helper.id.toString(),reference.toString(),
-    words(caller.bytes,80,6).join(','),code.slice(20,26).join(',')];
+  assert.equal(helper.code.readUInt32LE(80),0x9b117c00);
+  return [site+80,target,helper.symbol.id.toString(),reference.toString(),
+    words(caller.code,80,6).join(','),code.slice(20,26).join(',')];
 }
 
 export function checkObjects(dist,object,symbols) {
-  const library=core(dist);
-  const result=check(object,library,symbols);
-  // A signed helper has identical arithmetic. Its ID must still fail.
-  const signed=definition(library,'core::num::signed::arithmetic::impl-i64::wrapping_mul');
+  const name='wordmath::product';
+  const unsignedName='core::num::unsigned::arithmetic::impl-u64::wrapping_mul';
+  const signedName='core::num::signed::arithmetic::impl-i64::wrapping_mul';
+  const coreBytes=core(dist);
+  const library=readObject(coreBytes,[unsignedName,signedName]).functions;
+  const helper=library.get(unsignedName), signed=library.get(signedName);
+  const caller=readObject(object,[name]).functions.get(name);
+  const result=check(caller,helper,symbols);
+  const [probe,call]=caller.relocations;
   const changed=Buffer.from(object);
-  changed.writeBigUInt64LE(signed.id,definition(object,'wordmath::product').end+14);
-  assert.throws(()=>check(changed,library,symbols),assert.AssertionError);
+  changed.writeBigUInt64LE(signed.symbol.id,caller.block+call.targetAt+1);
+  assert.throws(()=>readObject(changed,[name]),/block checksum/);
+  // Also test identity independently of the checksum: signed and unsigned
+  // multiplication have the same low word.
+  const wrong={...caller,relocations:[probe,{...call,target:signed.symbol}]};
+  assert.throws(()=>check(wrong,helper,symbols),assert.AssertionError);
   for(const [name,index] of [['product',22],['product',25],['helper',20]]) {
     const [pc,words]=symbols[name], bad=words.slice();
     bad[index]=(bad[index]^1)>>>0;
-    assert.throws(()=>check(object,library,{...symbols,[name]:[pc,bad]}),assert.AssertionError);
+    assert.throws(()=>check(caller,helper,{...symbols,[name]:[pc,bad]}),assert.AssertionError);
   }
   console.log('near',...result);
+  // Return original declaration bytes through the final Near target.
+  // The Lean reader recovers names, code and IDs from these bytes.
+  const raw=(file,record,width)=>{
+    const start=record.encodedSymbol.byteOffset;
+    const end=record.block+record.relocations.at(-1).targetAt+width;
+    return file.subarray(start-file.byteOffset,end).toString('hex');
+  };
+  console.log('records',raw(object,caller,9),raw(coreBytes,helper,2));
 }

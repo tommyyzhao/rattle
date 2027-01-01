@@ -7,7 +7,7 @@ import struct
 from hashlib import sha256
 from pathlib import Path
 from verified import HERE, LEAVES
-from native_elf import layout, symbol_entries
+from native_elf import layout, layout_with_rela, symbol_entries
 from standalone import GUARD, START, check_entry, imports
 
 HEADER = """-- SPDX-License-Identifier: Apache-2.0
@@ -130,7 +130,7 @@ SCAN = (0xF84000E0, 0xD2800111, 0xAB1100E7, 0xD53B4210, 0xD2630210,
 STRING = (0xAA0603E8, 0x384000C0, 0xD2800031, 0xAB1100C6, 0xD53B4210,
           0xD2630210, 0xD51B4210, 0xD2800011, 0xEB11001F, 0x540000C0, 0x17FFFFF7)
 ENTRY_BYTES = 888  # through the adapter RET
-RUNTIME_BYTES = 1780 - 992
+RUNTIME_BYTES = 1928 - 992
 
 
 def string_model():
@@ -416,7 +416,7 @@ scan_envp xs (some s) origin env last begin mem {args} h done =
 
 def startup_objects(elf):
     """Require distinct bounds and settings objects in allocated writable BSS."""
-    layout(elf)
+    _, _, start, stop = layout_with_rela(elf)
     phoff, = struct.unpack_from("<Q", elf, 32)
     phnum, = struct.unpack_from("<H", elf, 56)
     rw, = [s for s in struct.iter_unpack("<IIQQQQQQ", elf[phoff:phoff + phnum * 56])
@@ -440,12 +440,12 @@ def startup_objects(elf):
     settings = object_address(b"_settings", 0x10000080)
     if not (dest + 48 <= settings or settings + 0x10000080 <= dest):
         raise ValueError("overlapping startup objects")
-    return dest, settings
+    return dest, settings, start, stop
 
 
 def object_controls(elf, objects):
     # Change ELF metadata alone, leaving the linked instructions intact.
-    bounds, settings = objects
+    bounds, settings, _, _ = objects
     sections, _ = symbol_entries(elf)
     table, = [section for section in sections if section[1] == 2]
     data = elf[table[4]:table[4] + table[5]]
@@ -803,6 +803,54 @@ accept_stack s initial arg last extra origin env aux buf out pos memory =
 """
 
 
+def settings_model(pc, settings, start, stop):
+    # The four literal words are data. Each ADR/LDRSW/ADD/B skips one.
+    record = "advance (" * 14 + "state" + ")" * 14
+    markers = "advance (" * 15 + "state" + ")" * 15
+    return f"""
+abbrev settings_run : Option Machine → Option Machine
+settings_run state = {record}
+
+abbrev settings_bytes : ℕ → Bytes → Bytes
+settings_bytes size mem = stored 8 {settings+16} size
+    (stored 8 {settings+8} 268435456 (stored 8 {settings} {settings+128} mem))
+
+pub record_settings : (s initial : Machine) (arg last extra origin env aux : ℕ) (buf out : Bytes) →
+    s.registers.pc ≡ {pc+1796} →
+    s.bytes ≡ limit_bytes out (response_bytes buf
+        (bounds_bytes arg last extra origin env aux (installed initial).bytes)) →
+    let result = settings_run (some s) in
+    let v = recover result s in
+    let size = selected (reg s.registers 12) (reg s.registers 14) in
+    (result ≡ some v) × (v.registers.pc ≡ {pc+1856})
+    × (reg v.registers 13 ≡ reg s.registers 3) × (reg v.registers 12 ≡ size)
+    × (reg v.registers 7 ≡ {settings}) × (v.bytes ≡ settings_bytes (reg v.registers 12) s.bytes)
+    × (reg v.registers 27 ≡ reg s.registers 27) × (reg v.registers 28 ≡ reg s.registers 28)
+unfolding load stored decode decode_more decode_richer
+record_settings s initial arg last extra origin env aux buf out pos memory =
+    rw (pos, memory, zero-bit_or (reg s.registers 3), zero-bit_or (reg s.registers 14))
+        (refl, refl, grind_qf only, grind_qf only, refl, refl, refl, refl)
+
+abbrev markers_run : Option Machine → Option Machine
+markers_run state = {markers}
+
+pub load_markers : (s initial : Machine) (arg last extra origin env aux size : ℕ) (buf out : Bytes) →
+    s.registers.pc ≡ {pc+1856} →
+    s.bytes ≡ settings_bytes size (limit_bytes out (response_bytes buf
+        (bounds_bytes arg last extra origin env aux (installed initial).bytes))) →
+    let result = markers_run (some s) in
+    let v = recover result s in
+    (result ≡ some v) × (v.registers.pc ≡ {pc+ (1928 if start == stop else 1948)})
+    × (reg v.registers 3 ≡ 0) × (reg v.registers 6 ≡ {start}) × (reg v.registers 7 ≡ {stop})
+    × (v.bytes ≡ s.bytes) × (reg v.registers 13 ≡ reg s.registers 13)
+    × (reg v.registers 12 ≡ reg s.registers 12)
+    × (reg v.registers 27 ≡ reg s.registers 27) × (reg v.registers 28 ≡ reg s.registers 28)
+unfolding load stored decode decode_more decode_richer
+load_markers s initial arg last extra origin env aux size buf out pos memory =
+    rw (pos, memory) (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl)
+"""
+
+
 def guard_model(pc):
     run = "advance (" * 19 + "state" + ")" * 19
     return f"""
@@ -979,6 +1027,8 @@ def guard_controls(checker, entry, raw, runtime, objects):
         ("abbrev retry_run", 42, "resume_probe", ((1724, 0x20), (1732, 1))),
         ("pub accept_stack", 44, "retry_stack", ((1756, 0x20), (1773, 0x10), (1776, 1))),
         ("abbrev smaller", 45, "accept_stack", ((1736, 1),)),
+        ("abbrev markers_run", 53, "record_settings", ((1809, 0x10), (1828, 8), (1832, 0x20), (1841, 1), (1853, 0x80))),
+        ("abbrev argv_test", 55, "load_markers", ((1872, 8), (1892, 8), (1912, 8), (1924, 1))),
     )
     stack_controls(checker, entry, raw, runtime, objects, groups)
 
@@ -1000,7 +1050,7 @@ def stack_controls(checker, entry, raw, runtime, objects, groups):
 
 def linked_startup(pc, start, raw, runtime, objects):
     """Compose live fetches at the compiler's unrelocated ELF entry."""
-    dest, settings = objects
+    dest, settings, start_rela, stop_rela = objects
     if len(raw) != ENTRY_BYTES or len(runtime) != RUNTIME_BYTES:
         raise ValueError("incomplete startup byte image")
     module = f"""
@@ -1065,6 +1115,7 @@ argv_prefix u stack mem pos base table host memory w0 w1 w2 w3 w4 w5 =
     module += sysinfo_reply_model(pc, settings) + clamp_model(pc)
     module += rlimit_model(pc, settings) + rlimit_reply_model(pc, settings) + stack_choice_model(pc)
     module += guard_model(pc) + signal_model(pc) + probe_model(pc) + retry_bound_model()
+    module += settings_model(pc, settings, start_rela, stop_rela)
     module += pointer_model(pc) + pointer_loop(pc + 1016, "argv")
     module += string_model() + byte_loop(pc + 1088, "string")
     module += scan_string(pc) + pointer_loop(pc + 1156, "envp")
@@ -1152,6 +1203,30 @@ stack_at limit origin candidate cap buf out mem state =
           × (reg v.registers 13 ≡ 8388608)
     ]
 
+abbrev markers_at : ℕ → ℕ → Bytes → Option Machine → Type 0
+markers_at low size mem state = elim state [
+    none ↦ ⊥
+    | some w ↦ (w.registers.pc ≡ {pc + (1928 if start_rela == stop_rela else 1948)})
+        × (reg w.registers 3 ≡ 0) × (reg w.registers 6 ≡ {start_rela}) × (reg w.registers 7 ≡ {stop_rela})
+        × (w.bytes ≡ settings_bytes size mem) × (reg w.registers 13 ≡ low)
+        × (reg w.registers 12 ≡ size) × (reg w.registers 27 ≡ 0) × (reg w.registers 28 ≡ {pc+80})
+]
+
+pub launch_settings : (s initial : Machine) (arg last extra origin env aux : ℕ) (buf out : Bytes) →
+    let mem = limit_bytes out (response_bytes buf
+        (bounds_bytes arg last extra origin env aux (installed initial).bytes)) in
+    s.registers.pc ≡ {pc+1796} → s.bytes ≡ mem →
+    reg s.registers 27 ≡ 0 → reg s.registers 28 ≡ {pc+80} →
+    markers_at (reg s.registers 3) (selected (reg s.registers 12) (reg s.registers 14))
+        mem (markers_run (settings_run (some s)))
+launch_settings s initial arg last extra origin env aux buf out pos memory host table =
+    let size = selected (reg s.registers 12) (reg s.registers 14) in
+    let t = record_settings s initial arg last extra origin env aux buf out pos memory in
+    let v = recover (settings_run (some s)) s in
+    let q = load_markers v initial arg last extra origin env aux size buf out t.1 (rw (t.5, t.3, memory) refl) in
+    rw (t.0, q.0) (q.1, q.2, q.3, q.4, rw (q.5, t.5, t.3, memory) refl,
+        rw q.6 t.2, rw q.7 t.3, rw (q.8, t.6) host, rw (q.9, t.7) table)
+
 abbrev probe_at : ℕ → ℕ → ℕ → ℕ → Bytes → Bytes → Bytes → Machine → Option Machine → Type 0
 probe_at limit origin candidate cap buf out mem s state = elim state [
     none ↦ ⊥
@@ -1165,7 +1240,9 @@ probe_at limit origin candidate cap buf out mem s state = elim state [
         × (reg v.registers 12 ≡ reg s.registers 12) × (reg v.registers 14 ≡ reg s.registers 14)
         × (reg v.registers 27 ≡ reg s.registers 27) × (reg v.registers 28 ≡ {pc+80})
         × (probe_ok status ≡ true →
-            advance (some v) ≡ some (record v {{ registers = with_pc {pc+1796} v.registers }}))
+            (advance (some v) ≡ some (record v {{ registers = with_pc {pc+1796} v.registers }}))
+            × (markers_at (reg s.registers 3) (selected candidate cap) (limit_bytes out (response_bytes buf mem))
+                (markers_run (settings_run (advance (some v))))) )
         × (probe_ok status ≡ false →
             stack_at limit origin size cap buf out mem retry)
 ]
@@ -1184,8 +1261,16 @@ finish_probe s initial (some u) limit arg last extra origin env aux candidate ca
     let r = resume_probe u initial arg last extra origin env aux status buf out h.0 h.7 (rw h.8 memory) in
     let v = recover (probe_run (some (probe_reply status u))) u in
     (r.0, r.1, rw r.2 h.8, rw r.10 h.16, rw r.3 h.11, rw r.5 h.13, rw r.8 h.9, rw r.9 h.10,
-     λ ok. accept_stack v initial arg last extra origin env aux buf out
-         (rw (r.1, ok) refl) (rw (r.2, h.8) memory),
+     λ ok.
+        let step = accept_stack v initial arg last extra origin env aux buf out
+            (rw (r.1, ok) refl) (rw (r.2, h.8) memory) in
+        let next = record v {{ registers = with_pc {pc+1796} v.registers }} in
+        let q = launch_settings next initial arg last extra origin env aux buf out refl
+            (rw (r.2, h.8) memory) (rw (r.8, h.9) host) (rw r.9 h.10) in
+        let low : reg v.registers 3 ≡ reg s.registers 3 = rw r.10 h.16 in
+        let chosen : reg v.registers 12 ≡ candidate = rw (r.3, h.11) size in
+        let capval : reg v.registers 14 ≡ cap = rw (r.5, h.13) bound in
+        (step, rw (step, sym low, sym chosen, sym capval) q),
      λ again.
         let q = retry_stack v initial arg last extra origin env aux buf out
             (rw (r.1, again) refl) (rw (r.2, h.8) memory) in
@@ -2106,7 +2191,7 @@ guarded s index first second transfer_ok fetch =
 GATE = gate(START)
 BASE_COUNT = 4
 GUARDED_COUNT = 39
-LINKED_COUNT = 123
+LINKED_COUNT = 130
 
 
 def adapter(name):

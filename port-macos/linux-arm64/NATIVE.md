@@ -572,7 +572,7 @@ The [Axon replay](startup-raw-axon.log) (`rt87-imagefull`) checked
 all four image paths and 139 shims on compiler `2c2b49850`. The
 altered branch byte and all earlier negative controls were rejected.
 
-The runtime overlay spans 788 bytes starting at entry + 992. For both
+The runtime overlay spans 936 bytes starting at entry + 992. For both
 supported page sizes, `argv_4096` and `argv_16384` compose the startup
 result with six further fetches. At entry + 1016, X3 holds the initial
 stack address, X7 and X9 point eight bytes beyond it, X2 holds the
@@ -809,11 +809,35 @@ branch destinations. Two arithmetic controls removed the halving or
 included a full alignment unit in the zero-size claim. AnTT rejected
 both in the expected declarations.
 
+On the accepted path, `record_settings` executes 14 instructions
+from +1796. X13 receives the low stack address from X3. X12 becomes
+the smaller of the unrounded candidate and X14. The proof checks
+three eight-byte stores against the ELF symbol `_settings`. Its
+first word points 128 bytes beyond the symbol, the second holds
+268435456 and the third holds the new X12. The memory equation
+retains all other bytes, including the remainder of the earlier
+syscall scratch area.
+
+`load_markers` follows fifteen instructions from +1856, skipping
+three embedded displacements. It proves X3 is zero at this image
+base and that X6 and X7 equal the start and exclusive end of the
+RELA range obtained independently from the ELF dynamic table.
+The branch at +1924 reaches +1948 for a nonempty table or +1928
+for an empty one. `launch_settings` connects this state to the
+accepted probe while preserving X12, X13, X27 and X28.
+
+The [Workpool replay](startup-settings.log) checked 139 shims and
+both supported page sizes on Moto for the standalone compiler and
+Pixel for the optimized rebuild. Both images have nonempty tables.
+Moto rejected five changes to the stack selection and settings
+writes, three changes to the linked markers and an inverted branch.
+These runs do not exercise the empty-table path.
+
 The model assumes readable, mapped stack and instruction memory. It
 does not establish loader placement, valid stack layout, termination
 on unterminated vectors, kernel behavior, the units or accuracy of the
-returned fields, absence of arithmetic wraparound, or execution at
-+1796 or +3544.
+returned fields, absence of arithmetic wraparound, the relocation
+loop body, or execution at +3544.
 
 The ARM64 `_overflow` reporter replaces the inherited x86 bytes in the
 ordinary Linux runtime. `verify-overflow.py` checks its 27 AnTT declarations

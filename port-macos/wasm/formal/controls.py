@@ -97,6 +97,18 @@ def check_boundary(checker):
         'unpaid last branch': 'TraceExit.check (TraceExit.path [(4194304,0x35000000)]) 1 1 4194308 = true',
         'lost PC high bits': ('TraceExit.check (TraceExit.path [(4194304,0xd61f0000)]) '
                               '1 1 0x100400000 = true'),
+        'inverted final branch': ('ContextExit.verify ⟨fun _ => 0,0,128⟩ 4194304 4194308 '
+                                  '[(4194304,0xb5000000)] 1 0 4194304 = true'),
+        'wrong zero flag': ('ContextExit.verify ⟨fun _ => 0,4,128⟩ 4194304 4194308 '
+                            '[(4194304,0x54000000)] 1 0 4194308 = true'),
+        'wide zero compare': 'ContextExit.taken ⟨fun _ => 0x100000000,0,128⟩ 0x35000000 = true',
+        'read register 31': 'ContextExit.taken ⟨fun _ => 1,0,128⟩ 0xb500001f = true',
+        'indirect still matches': ('ContextExit.retry ⟨fun _ => 4194304,0,128⟩ 4194304 4194308 '
+                                   '0xd61f0000 4194304 = true'),
+        'safe load retry': ('ContextExit.retry ⟨fun _ => 0x500000,0,128⟩ 4194304 4194308 '
+                            '0xf9400001 4194304 = true'),
+        'store crosses code': ('ContextExit.retry ⟨fun _ => 0x47ffff,0,128⟩ 0x480000 0x480008 '
+                               '0xf9000001 0x480004 = false'),
         'unmapped return': 'Calls.executable 0x1fffff',
     }
     with tempfile.TemporaryDirectory() as tmp:

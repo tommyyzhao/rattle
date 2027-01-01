@@ -265,6 +265,71 @@ export function traceReturn(path,words,fuel,left,pc) {
   return pc===BigInt(observed===jump ? fall : jump);
 }
 
+// A conditional branch leaves its inputs intact. A retry commits neither
+// the instruction nor its writeback. In both cases use the returned
+// context to check the decision independently of the emitted predicate.
+function traceTaken(word,view) {
+  if (word>>>24===0x54) {
+    const flags=view.readUInt32LE(0x200000+768);
+    const n=!!(flags&8), z=!!(flags&4), c=!!(flags&2), v=!!(flags&1);
+    switch (word&15) {
+      case 0: return z;
+      case 1: return !z;
+      case 2: return c;
+      case 3: return !c;
+      case 4: return n;
+      case 5: return !n;
+      case 6: return v;
+      case 7: return !v;
+      case 8: return c && !z;
+      case 9: return !c || z;
+      case 10: return n===v;
+      case 11: return n!==v;
+      case 12: return !z && n===v;
+      case 13: return z || n!==v;
+      default: return true;
+    }
+  }
+  const r=word&31;
+  const x=r===31 ? 0n : view.readBigUInt64LE(0x200000+8*r);
+  const value=word>>>31 ? x : x&0xffffffffn;
+  return word&0x1000000 ? value!==0n : value===0n;
+}
+
+function traceRetry(word,next,view,lo,hi) {
+  const r=word>>>5&31;
+  const base=r===31 ? 0n : view.readBigUInt64LE(0x200000+8*r);
+  if (word>>>24===0xd6) return base!==BigInt(next);
+  const width=1<<(word>>>30);
+  const scaled=word&0x1000000;
+  const post=!scaled && (word>>>10&3)===1;
+  const immediate=word>>>12&511;
+  const delta=scaled ? (word>>>10&4095)*width : immediate>=256 ? immediate-512 : immediate;
+  const address=post ? base : BigInt.asUintN(64,base+BigInt(delta));
+  if (address<0x400000n || address>BigInt(view.length-width)) return true;
+  return (word>>>22&3)===0 && address<BigInt(hi) && address+BigInt(width)>BigInt(lo);
+}
+
+// Check the last charged conditional on either successor, including a
+// full turn ending exactly at the guard. If the PC matches the recorded
+// successor and a whole lap still fits at the last entry, it must be a
+// genuine retry. A branch side exit cannot equal the recorded successor.
+export function checkedTraceReturn(path,words,fuel,left,view,lo,hi) {
+  const pc=view.readBigUInt64LE(0x200000+776);
+  if (!traceReturn(path,words,fuel,left,pc)) return false;
+  const n=path.length, spent=Number(fuel-left), r=spent%n;
+  if (spent) {
+    const j=(r || n)-1, word=words[j], op=word>>>24;
+    if (op===0x54 || (op&0x7e)===0x34) {
+      const field=word>>>5&0x7ffff;
+      const delta=field>=0x40000 ? field-0x80000 : field;
+      if (pc!==BigInt(path[j]+(traceTaken(word,view) ? delta*4 : 4))) return false;
+    }
+  }
+  if (pc!==BigInt(path[r]) || (!r && left<BigInt(n))) return true;
+  return traceRetry(words[r],path[r+1]??path[0],view,lo,hi);
+}
+
 export function compileLoop(memory,path) {
   // Keep the guarded addresses paired with the words used for compilation.
   path=Array.from(path);
@@ -276,13 +341,13 @@ export function compileLoop(memory,path) {
   // Return to V8 between chunks so a long first run can pick up optimized
   // machine code once tiering finishes. No guest operation crosses a chunk.
   const chunk = BigInt(path.length)*1024n;
+  const lo=Math.min(...path), hi=Math.max(...path)+4;
   const compiled = fuel=>{
     const view = Buffer.from(memory.buffer);
     if (path.some((pc,j)=>view.readUInt32LE(pc)!==words[j])) return fuel;
     const invoke = grant=>{
       const left=run(grant);
-      const pc=view.readBigUInt64LE(0x200000+776);
-      if (!traceReturn(path,words,grant,left,pc)) throw Error('invalid trace exit');
+      if (!checkedTraceReturn(path,words,grant,left,view,lo,hi)) throw Error('invalid trace exit');
       return left;
     };
     let left = fuel;

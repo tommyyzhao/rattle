@@ -111,6 +111,9 @@ def boundary_model():
     parts.append((HERE / 'Relocation.lean').read_text())
     parts.append((HERE / 'ObjectFile.lean').read_text())
     parts.append((HERE / 'TraceExit.lean').read_text())
+    parts.extend(line for line in (HERE / 'Conditions.lean').read_text().splitlines()
+                 if line != 'import Std' and not line.startswith('#print axioms '))
+    parts.append((HERE / 'ContextExit.lean').read_text())
     return '\n'.join(parts)
 
 
@@ -153,7 +156,10 @@ def audit_boundary(checker):
               'ObjectFile.append', 'ObjectFile.mixed',
               'TraceExit.complete', 'TraceExit.sound', 'TraceExit.accounting', 'TraceExit.checked',
               'TraceExit.chunks', 'TraceExit.dispatch', 'TraceExit.side',
-              'TraceExit.retryPC', 'TraceExit.branchPC')
+              'TraceExit.retryPC', 'TraceExit.branchPC',
+              'ContextExit.flags', 'ContextExit.compare', 'ContextExit.indirect', 'ContextExit.memory',
+              'ContextExit.run', 'ContextExit.last', 'ContextExit.transfer',
+              'ContextExit.position', 'ContextExit.required')
 
 
 def lean(image, checker, source):

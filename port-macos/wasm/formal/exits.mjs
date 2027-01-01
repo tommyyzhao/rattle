@@ -3,7 +3,7 @@
 // the ARM64 interpreter. Include the context PC, flags and registers.
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {emitLoop,traceReturn} from '../loops.mjs';
+import {emitLoop,traceReturn,checkedTraceReturn} from '../loops.mjs';
 
 const vm=new WebAssembly.Module(readFileSync(new URL('../.build/vm.wasm',import.meta.url)));
 const {memory,run}=new WebAssembly.Instance(vm,{env:{fault:assert.fail,syscall:assert.fail}}).exports;
@@ -34,12 +34,16 @@ for (const [words,x] of [
     const left=f(BigInt(grant)), pc=mem.readBigUInt64LE(ctx+776);
     assert.ok(traceReturn(path,words,BigInt(grant),left,pc));
     assert.equal(traceReturn(path,words,BigInt(grant),left,pc^1n),false);
+    assert.ok(checkedTraceReturn(path,words,BigInt(grant),left,mem,base,base+4*n));
+    const x0=mem.readBigUInt64LE(ctx), flags=mem.readUInt32LE(ctx+768);
+    assert.ok(x0<2n**32n);
+    assert.ok(mem.subarray(ctx+8,ctx+31*8).every(b=>b===0));
     const end=Buffer.from(mem.subarray(ctx,ctx+784));
     start.copy(mem,ctx);
     const spent=BigInt(grant)-left;
     if (spent) assert.equal(run(0,0,spent,0,3),1);
     assert.deepEqual(mem.subarray(ctx,ctx+784),end);
-    rows.push([grant,Number(left),Number(pc)]);
+    rows.push([grant,Number(left),Number(pc),Number(x0),flags,mem.length/65536]);
   }
   results.push([words,rows]);
 }

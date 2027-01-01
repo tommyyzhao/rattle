@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {compileLoop,emitLoop,traceReturn} from './loops.mjs';
+import {compileLoop,emitLoop,traceReturn,checkedTraceReturn} from './loops.mjs';
 import {schedule} from './scheduler.mjs';
 
 const base=0x480000, ctx=0x200000, nop=0xd503201f;
@@ -93,5 +93,54 @@ test('scheduler declines a recording at a different entry or full-width resume P
     assert.throws(()=>schedule({memory,context_size:()=>792,run},base,base+128,20n,true,stats),
       error=>error===stop);
     assert.equal(stats.compiled,0);
+  }
+});
+
+test('plausible but inverted final branches fail on exits and complete turns',()=>{
+  const check=(original,inverted,x,flags)=>{
+    const path=put([original]);
+    const good=emitLoop(memory,path);
+    put([inverted]);
+    const wrong=emitLoop(memory,path);
+    put([original]);
+    assert.ok(WebAssembly.validate(wrong.bytes));
+    const outcomes=[];
+    for (const image of [good,wrong]) {
+      const f=new WebAssembly.Instance(new WebAssembly.Module(image.bytes),{e:{m:memory}}).exports.f;
+      mem.fill(0,ctx,ctx+792);
+      mem.writeBigUInt64LE(x,ctx);
+      mem.writeUInt32LE(flags,ctx+768);
+      const left=f(1n);
+      const pc=mem.readBigUInt64LE(ctx+776);
+      outcomes.push(pc);
+      assert.ok(traceReturn(path,good.words,1n,left,pc));
+      assert.equal(checkedTraceReturn(path,good.words,1n,left,mem,base,base+4),image===good);
+    }
+    assert.notEqual(...outcomes);
+  };
+  for (let cond=0;cond<14;cond++) for (let flags=0;flags<16;flags++)
+    check(0x54000000+cond,0x54000000+(cond^1),0n,flags);
+  for (const op of [0x34,0x35,0xb4,0xb5]) for (const reg of [0,31])
+    for (const x of [0n,1n,1n<<32n,(1n<<64n)-1n])
+      check(op*2**24+reg,(op^1)*2**24+reg,x,0);
+});
+
+test('a retry must be explained by the uncommitted base or branch register',()=>{
+  for (const [word,x,retry] of [
+    [0xd61f0000,base+4,false], [0xd61f0000,base+8,true],
+    [0xd63f0000,base+4,false], [0xd65f0000,base+2**32+4,true],
+    [0xf9000001,base-8,false], [0xf9000001,base-7,true],
+    [0xf9000001,base+7,true], [0xf9000001,base+8,false],
+    [0xf9400001,base,false], [0xf9400001,mem.length-7,true],
+    [0xf8408401,mem.length-8,false], // post-index +8
+    [0xf8408c01,mem.length-8,true], // pre-index +8
+    [0xf85f8001,0x400000,true], [0xf9400401,0xfffffffffffffff8n,true],
+  ]) {
+    const words=[word,0x17ffffff], path=put(words);
+    assert.ok(emitLoop(memory,path));
+    mem.writeBigUInt64LE(BigInt(x),ctx);
+    mem.writeBigUInt64LE(BigInt(base),ctx+776);
+    assert.ok(traceReturn(path,words,2n,2n,BigInt(base)));
+    assert.equal(checkedTraceReturn(path,words,2n,2n,mem,base,base+8),retry,word.toString(16));
   }
 });

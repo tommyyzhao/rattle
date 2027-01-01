@@ -255,6 +255,20 @@ the supplied path and its words, the Wasm invocation and the JS
 implementation of the checker. A stale recording bypasses the Wasm
 call and consumes no fuel.
 
+[ContextExit.lean](ContextExit.lean) adds the returned registers and flags.
+The wrapper checks the last charged conditional on both outcomes,
+including a complete turn that stops for insufficient fuel. It checks
+the full X register or low W word for CBZ and CBNZ and treats register
+31 as zero. The model connects this decision to the Wasm predicate
+fragments and the branch transfer. A retry requires a different
+indirect destination, an invalid memory range or a store intersecting
+the recorded code interval. The address check uses the original base,
+including post-indexed accesses, before any narrowing or writeback.
+
+These checks assume the returned state reflects execution up to the
+decision. They cannot establish that earlier operations produced that
+state or that every earlier branch in a long trace was correct.
+
 Run from the extracted archive with the same Lean version as below.
 
 ```sh
@@ -264,8 +278,9 @@ python3 formal/exits.py exits.json --lean lean
 ```
 
 The report compares raw Wasm returns against interpreter prefixes and
-checks 48 observed handoffs and 48 changed PCs in the kernel. The Node
-suite checks two valid Wasm mutations and enumerates forward stopping
+checks 48 observed handoffs, 48 changed PCs and 28 inconsistent contexts
+in the kernel. The Node suite checks wrong charges and addresses, tests
+256 inverted predicates in valid Wasm, and enumerates forward stopping
 points independently of the remainder calculation.
 
 Run `node --test test-loops.mjs` after building the VM. The side-exit test
@@ -357,7 +372,7 @@ the predicate proof.
 
 ## Compiler, loader, loop and host composition
 
-The offline archive includes the 123-theorem audit and its 69 controls.
+The offline archive includes the 132-theorem audit and its 76 controls.
 From its root run `python3 formal/controls.py --boundary-only --lean lean`
 with Python 3.10+ and Lean 4.37.1. Run `node --test test-dispatch.mjs test-object.mjs test-scheduler.mjs test-layout.mjs test-registers.mjs test-memory.mjs formal/test-boundary.mjs`
 from the same directory. Packaging checks the VM bytes and inlined object reader, host, device, scheduler
@@ -368,13 +383,13 @@ document refer to the full checkout.
 In the repository, run the Lean and control commands above with the original leaves.wasm.
 The driver combines Package, Branches, Trace and Flags with
 [Boundary.lean](Boundary.lean), [Scheduler.lean](Scheduler.lean),
-[Dispatch.lean](Dispatch.lean), [TraceExit.lean](TraceExit.lean), [Session.lean](Session.lean),
+[Dispatch.lean](Dispatch.lean), [TraceExit.lean](TraceExit.lean), [ContextExit.lean](ContextExit.lean), [Session.lean](Session.lean),
 [Replay.lean](Replay.lean), [Selection.lean](Selection.lean), [Calls.lean](Calls.lean), [Registers.lean](Registers.lean), [Stack.lean](Stack.lean), [Segments.lean](Segments.lean), [Elf.lean](Elf.lean), [Relocation.lean](Relocation.lean), [ObjectFile.lean](ObjectFile.lean) and
 [Memory.lean](Memory.lean) plus [VectorIO.lean](VectorIO.lean) and
 [Multiply.lean](Multiply.lean) with [VersionBlock.lean](VersionBlock.lean)
 in a temporary translation unit. It
-requires 123 named theorem dependency reports, rejects unexpected axioms
-and treats warnings as errors. The negative run requires 69 separate
+requires 132 named theorem dependency reports, rejects unexpected axioms
+and treats warnings as errors. The negative run requires 76 separate
 false-proposition diagnostics at the added declarations. Crashes,
 timeouts and parse errors fail the controls.
 

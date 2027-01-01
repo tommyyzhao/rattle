@@ -130,9 +130,10 @@ export function schedule({run,memory,context_size},start,stack,budget,fast,stats
         if (event === 2) break;
         if (event <= 3) continue;
         const path = Array.from(new Uint32Array(memory.buffer,0x240000,event-3));
-        // A completed mode-5 recording starts and resumes at the same
-        // full-width PC. Decline a mismatched recording before caching it.
-        if (path[0]!==head || Buffer.from(memory.buffer).readBigUInt64LE(context+pcOffset)!==address)
+        // Mode 5 stops before recording the first return to the full
+        // entry PC. A later occurrence on tape would splice two laps.
+        if (path[0]!==head || path.includes(head,1) ||
+            Buffer.from(memory.buffer).readBigUInt64LE(context+pcOffset)!==address)
           continue;
         compiled = compileLoop(memory,path);
         if (!compiled) continue;

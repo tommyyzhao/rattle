@@ -8,6 +8,8 @@ from pathlib import Path
 import sys
 from zipfile import ZipFile, ZipInfo
 
+from verify_release import RUNTIME_FILES, verify
+
 root = Path(__file__).resolve().parent
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--require-proof', action='store_true',
@@ -27,7 +29,7 @@ encoded = base64.b64encode(vm.read_bytes()).decode()
 if f"const runtime = Buffer.from('{encoded}','base64');" not in cli.splitlines():
     sys.exit('rebuild CLI before archiving: interpreter mismatch')
 files['.build/vm.wasm'] = vm
-for name in ['object.mjs', 'trace-reader.mjs', 'loops.mjs', 'scheduler.mjs', 'devices.mjs', 'host.mjs']:
+for name in RUNTIME_FILES:
     source = root / name
     body = '\n'.join(line.removeprefix('export ') for line in source.read_text().splitlines()
                      if not line.startswith('import ')) + '\n'
@@ -46,11 +48,11 @@ files['test-registers.mjs'] = root / 'test-registers.mjs'
 files['test-memory.mjs'] = root / 'test-memory.mjs'
 for name in ['README.md', 'check.py', 'controls.py', 'Boundary.lean', 'Scheduler.lean',
              'Dispatch.lean', 'Session.lean', 'Replay.lean', 'Selection.lean', 'Calls.lean', 'Registers.lean', 'Stack.lean', 'Segments.lean', 'Elf.lean', 'Relocation.lean', 'ObjectFile.lean', 'TraceExit.lean', 'ContextExit.lean', 'BranchBytes.lean', 'TraceModule.lean', 'RegisterLoop.lean', 'MixedTrace.lean', 'LinkedTrace.lean', 'LoadedCalls.lean', 'FlagWrite.lean', 'Package.lean', 'Trace.lean', 'Conditions.lean',
-             'VersionBlock.lean', 'Multiply.lean', 'VectorIO.lean', 'Memory.lean', 'MemoryGuard.lean', 'Address.lean', 'Transfer.lean', 'Arguments.lean', 'Restart.lean', 'Prefix.lean', 'Flags.lean', 'Branches.lean', 'Wasm.lean', 'Wasm.antt']:
+             'VersionBlock.lean', 'Multiply.lean', 'VectorIO.lean', 'Memory.lean', 'MemoryGuard.lean', 'Address.lean', 'Transfer.lean', 'Arguments.lean', 'Restart.lean', 'Prefix.lean', 'Recording.lean', 'Flags.lean', 'Branches.lean', 'Wasm.lean', 'Wasm.antt']:
     files['formal/' + name] = root / 'formal' / name
 files['formal/test-boundary.mjs'] = root / 'formal' / 'test-boundary.mjs'
 files['formal/peer.mjs'] = root / 'formal' / 'peer.mjs'
-for name in ['flag-write.mjs', 'flag-write.py', 'mixed-trace.mjs', 'mixed-trace.py', 'register-loop.mjs', 'register-loop.py', 'trace-module.mjs', 'trace-module.py', 'restart.mjs', 'restart.py', 'session-edits.mjs', 'arguments.mjs', 'arguments.py', 'address.mjs', 'address.py', 'memory-guard.mjs', 'memory-guard.py', 'branch-bytes.mjs', 'branch-bytes.py', 'exits.mjs', 'exits.py', 'objects.mjs', 'elf.py', 'registers.mjs', 'registers.py', 'vector.mjs', 'vector.py', 'version-records.mjs', 'version-records.py']:
+for name in ['flag-write.mjs', 'flag-write.py', 'mixed-trace.mjs', 'mixed-trace.py', 'register-loop.mjs', 'register-loop.py', 'trace-module.mjs', 'trace-module.py', 'recording.mjs', 'recording.py', 'restart.mjs', 'restart.py', 'session-edits.mjs', 'arguments.mjs', 'arguments.py', 'address.mjs', 'address.py', 'memory-guard.mjs', 'memory-guard.py', 'branch-bytes.mjs', 'branch-bytes.py', 'exits.mjs', 'exits.py', 'objects.mjs', 'elf.py', 'registers.mjs', 'registers.py', 'vector.mjs', 'vector.py', 'version-records.mjs', 'version-records.py']:
     files['formal/' + name] = root / 'formal' / name
 files['formal/test-symbols.mjs'] = root / 'formal/test-symbols.mjs'
 for name in ['wordmath.rt', 'native_elf.py', 'invoice_workload.py']:
@@ -94,7 +96,6 @@ with ZipFile(target, 'x') as output:
         output.writestr(ZipInfo(name), data)
     output.writestr(ZipInfo('SHA256SUMS'), ''.join(sums))
 if args.require_proof:
-    from verify_release import verify
     with ZipFile(target) as staged:
         verify(staged)
     with archive.open('xb') as dest:

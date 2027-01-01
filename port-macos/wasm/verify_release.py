@@ -13,6 +13,9 @@ import re
 from zipfile import ZipFile
 
 
+RUNTIME_FILES = ('object.mjs', 'trace-reader.mjs', 'loops.mjs', 'scheduler.mjs', 'devices.mjs', 'host.mjs')
+
+
 def digest(data):
     return sha256(data).hexdigest()
 
@@ -21,7 +24,7 @@ def verify(z):
     members = z.namelist()
     if len(set(members)) != len(members):
         raise ValueError('duplicate archive member')
-    required = {'rattle.mjs', 'SHA256SUMS', '.build/vm.wasm', 'host.mjs',
+    required = {'rattle.mjs', 'SHA256SUMS', '.build/vm.wasm', *RUNTIME_FILES,
                 'test-proof.mjs', 'test-replay.mjs', 'direct/Model.antt',
                 'notices/antt/NOTICE.md', 'LICENSE', 'NOTICE', 'sum.antt'}
     for name, count in [('data', 5), ('antt', 4), ('std', 2)]:
@@ -43,13 +46,14 @@ def verify(z):
     if f"const runtime = Buffer.from('{encoded}','base64');" not in cli.splitlines():
         raise ValueError('interpreter differs from CLI')
 
-    host = Path(__file__).with_name('host.mjs').read_bytes()
-    if z.read('host.mjs') != host:
-        raise ValueError('host differs from source')
-    body = '\n'.join(s.removeprefix('export ') for s in host.decode().splitlines()
-                     if not s.startswith('import ')) + '\n'
-    if cli.count(body) != 1:
-        raise ValueError('host differs from CLI')
+    for name in RUNTIME_FILES:
+        module = Path(__file__).with_name(name).read_bytes()
+        if z.read(name) != module:
+            raise ValueError(f'{name} differs from source')
+        body = '\n'.join(s.removeprefix('export ') for s in module.decode().splitlines()
+                         if not s.startswith('import ')) + '\n'
+        if cli.count(body) != 1:
+            raise ValueError(f'{name} differs from CLI')
 
     # Preserve the exact split order even if a base64 word spans two parts.
     source = Path(__file__).with_name('proof.mjs').read_text()

@@ -590,7 +590,7 @@ the predicate proof.
 
 ## Compiler, loader, loop and host composition
 
-The offline archive includes the 233-theorem audit and its 162 controls.
+The offline archive includes the 239-theorem audit and its 168 controls.
 From its root run `python3 formal/controls.py --boundary-only --lean lean`
 with Python 3.10+ and Lean 4.37.1. Run `node --test test-mixed-trace.mjs test-register-loop.mjs test-trace-reader.mjs test-branches.mjs test-dispatch.mjs test-object.mjs test-scheduler.mjs test-layout.mjs test-registers.mjs test-memory.mjs formal/test-boundary.mjs`
 from the same directory. Packaging checks the VM bytes and inlined object reader, host, device, scheduler
@@ -606,8 +606,8 @@ The driver combines Package, Branches, Trace and Flags with
 [Memory.lean](Memory.lean) plus [VectorIO.lean](VectorIO.lean) and
 [Multiply.lean](Multiply.lean) with [VersionBlock.lean](VersionBlock.lean)
 in a temporary translation unit. It
-requires 233 named theorem dependency reports, rejects unexpected axioms
-and treats warnings as errors. The negative run requires 162 separate
+requires 239 named theorem dependency reports, rejects unexpected axioms
+and treats warnings as errors. The negative run requires 168 separate
 false-proposition diagnostics at the added declarations. Crashes,
 timeouts and parse errors fail the controls.
 
@@ -777,6 +777,35 @@ entry and composes the index equations and `Trace.Chunks` with the shared
 budget recurrence. It allows any finite sequence of interpreter segments
 and compiled chunks within a dispatch. This proves accounting conditional
 on the modeled returns, without proving the emitted instruction sequence.
+
+[Recording.lean](Recording.lean) derives the mode-5 suspension from an
+executable recorder. Given a shared step and private recording buffer,
+the charged prefix reaches the ordinary interpreter state and records
+each pre-step PC. Scheduling calls charge one step. Exhausting fuel
+stops before testing closure. With fuel left, closure takes priority
+over the 512-entry cap. A completed tape therefore contains the head
+exactly once, in slot zero, and resumes at that full-width address.
+The scheduler declines concatenated laps. `Recording.turn` composes a
+hot branch, the recording, checked trace grants, later segments and
+the remaining schedule into the process budget equation. It assumes
+the trace return history for the recorded length and head. It does not
+derive the shared step from Rust, prove that guest writes cannot alias
+the tape, or establish semantics of arbitrary compiled trace bodies.
+
+Run the following from the extracted archive.
+
+```sh
+node formal/recording.mjs > record.log
+python3 formal/recording.py record.log --lean lean
+node --test test-dispatch.mjs
+```
+
+The fixture compares 1,560 runs with ordinary execution over lengths
+1 through 513, including calls, low targets and exact exhaustion. It
+checks 518 JIT continuations, two invalid starting addresses and a
+sentinel beyond the tape. Lean replays 21 observed event, length, fuel
+and PC tuples using a straight-line transition with a final transfer.
+The executable comparisons cover register and flag bytes separately.
 
 `Monitor.singleUse` covers address and width matching and clearing.
 `Monitor.linear` proves that one shared 64-bit cell equals its initial

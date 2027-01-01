@@ -554,7 +554,10 @@ states. The illustrative ADDS/CSET theorem is separate from the emitted ADD.
 ### Composed checked addition
 
 Run the separate path checker on the same ELF and model. It does not
-consume a receipt as evidence.
+consume a receipt as evidence. It checks the full `dbm_witness.rt` digest
+against the reviewed source pin before invoking AnTT. The emitted module
+records both the source and ELF digests as comments for identification.
+The source control changes `Some(s)` to `Some(a)` and must fail the pin.
 
 ```sh
 python3 verify-dbm-paths.py dbm --checker "$CHECKER" --test --emit CheckedImage.antt

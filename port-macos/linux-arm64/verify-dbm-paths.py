@@ -227,15 +227,32 @@ def proof(words, pc):
     return module + HEADER + blocks + paths + all_paths(words, pc)
 
 
+def source_digest(source):
+    digest = sha256(source).hexdigest()
+    if digest != DBM["SOURCE_SHA"]:
+        raise ValueError("unexpected dbm_witness.rt source")
+    return digest
+
+
 def verify(checker, elf, test):
+    source = Path(__file__).with_name("dbm_witness.rt").read_bytes()
+    digest = source_digest(source)
+    elf_digest = sha256(elf).hexdigest()
     pc, words = symbols(elf, {DBM["SYMBOL"]: None})[DBM["SYMBOL"]]
     if len(words) != len(DBM["TEMPLATE"]):
         raise ValueError("unexpected checked_add_i64 extent")
-    module = proof(words, pc)
+    module = (f"-- dbm_witness.rt SHA256 {digest}\n-- ELF SHA256 {elf_digest}\n"
+              + proof(words, pc))
     leaves = DBM["LEAVES"]
     leaves["check_module"](checker, module, COUNT)
-    print(f"checked mixed, safe and overflow paths at {pc:#x}, ELF SHA256 {sha256(elf).hexdigest()}", flush=True)
+    print(f"checked mixed, safe and overflow paths at {pc:#x}, ELF SHA256 {elf_digest}", flush=True)
     if test:
+        try:
+            source_digest(source.replace(b"Some(s)", b"Some(a)", 1))
+        except ValueError:
+            print("rejected changed source payload", flush=True)
+        else:
+            raise ValueError("accepted changed source payload")
         off_by_one = module.replace("bias payload + H64 ≡", "bias payload + H64 + 1 ≡")
         leaves["expect_rejection"](checker, off_by_one, COUNT, "path_mixed")
         print("rejected off-by-one signed result in path_mixed", flush=True)

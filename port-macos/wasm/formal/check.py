@@ -116,6 +116,7 @@ def boundary_model():
     parts.append((HERE / 'ContextExit.lean').read_text())
     parts.append((HERE / 'BranchBytes.lean').read_text())
     parts.append((HERE / 'TraceModule.lean').read_text())
+    parts.append((HERE / 'RegisterLoop.lean').read_text())
     return '\n'.join(parts)
 
 
@@ -165,7 +166,9 @@ def audit_boundary(checker):
               'BranchBytes.predicate', 'BranchBytes.readback', 'BranchBytes.suffixRun',
               'BranchBytes.sound', 'BranchBytes.transfer', 'BranchBytes.covered', 'BranchBytes.link',
               'BranchBytes.guardAndLap', 'TraceModule.exactFrame', 'TraceModule.segments',
-              'TraceModule.canonical', 'TraceModule.layout', 'TraceModule.located', 'TraceModule.branch')
+              'TraceModule.canonical', 'TraceModule.layout', 'TraceModule.located', 'TraceModule.branch',
+              'RegisterLoop.arrayRun', 'RegisterLoop.resumed', 'RegisterLoop.loaded', 'RegisterLoop.target', 'RegisterLoop.execution',
+              'RegisterLoop.spill', 'RegisterLoop.literal', 'RegisterLoop.accepted')
 
 
 def lean(image, checker, source):

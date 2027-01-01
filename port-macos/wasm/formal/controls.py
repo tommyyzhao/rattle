@@ -126,6 +126,13 @@ def check_boundary(checker):
                                 'TraceModule.frame [1,3,1,36,126]) = some []'),
         'inserted byte': 'TraceModule.validate (TraceModule.envelope [1,2,3]) [1] [[]] [3] = true',
         'swapped clauses': 'TraceModule.validate (TraceModule.envelope [1,2]) [] [[2],[1]] [] = true',
+        'saved X31 consumed': 'RegisterLoop.resume (fun _ => 37) 248 = 37',
+        'cleared saved X30': 'RegisterLoop.resume (fun _ => 37) 240 = 0',
+        'trace publishes suspension fuel': 'Frame.commit (fun _ => 37) (fun _ => 0) 784 = 0',
+        'missing backedge': 'RegisterLoop.back 0x400000 1 0x14000000 = true',
+        'unexpected link': 'RegisterLoop.back 0x400000 1 0x97ffffff = true',
+        'oversize register loop': 'RegisterLoop.back 0x400000 512 0x17fffe00 = true',
+        'unaligned register loop': 'RegisterLoop.back 0x400001 1 0x17ffffff = true',
         'wrong lap charge': 'BranchBytes.readLap 512 (BranchBytes.lapBytes 512) = some 1',
         'unmapped return': 'Calls.executable 0x1fffff',
     }

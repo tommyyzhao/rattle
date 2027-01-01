@@ -229,6 +229,9 @@ fn interpret<const SCHEDULE: bool>(
     if mode == 2 || SCHEDULE {
         let saved = unsafe { ptr::read(CONTEXT) };
         x = saved.x;
+        // Rattle reserves X31 as the zero source. A saved context must
+        // never turn the padding slot into a live register on resume.
+        x[31] = 0;
         v = saved.v;
         high = saved.high;
         flags = saved.flags;

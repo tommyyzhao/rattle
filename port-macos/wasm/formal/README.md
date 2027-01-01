@@ -297,6 +297,49 @@ JavaScript reader implements the Lean definitions, the state reaching
 each predicate, or execution by V8. A common mistake in both sets of
 instruction templates can survive the runtime check.
 
+## Register loops from guest file to trace return
+
+[RegisterLoop.lean](RegisterLoop.lean) takes a guest file, byte offset,
+instruction count and complete trace module. It supports contiguous
+blocks of zero to 511 unshifted 64-bit ADD, SUB, AND, ORR, EOR, MADD,
+MSUB, UDIV and SDIV instructions followed by an unconditional B to
+the first instruction. The count excludes that final B. No branch
+offsets, instruction templates or trace boundaries come from the emitter.
+
+* `loaded` connects all little-endian fetches, including the back edge,
+  to the initialized active segment for a file that fits in memory.
+* `accepted` derives the complete image, proves the branch preserves LR
+  and reaches the head, and locates the register code in the actual bytes.
+  For every 64-bit grant, the modeled stack execution takes exactly
+  `grant / (count + 1)` turns and returns `grant % (count + 1)`. Local
+  zero is updated between turns. Only the final register bank is spilled.
+* `resumed` compares that run with direct indexing of the saved register
+  array after clearing X31, including aliasing, discarded results and
+  zero divisors. It proves the saved suspension balance at offset 784
+  stays unchanged. The scheduler reads the trace balance from the return
+  value. The interpreter instead publishes its balance in the saved slot.
+
+Run from the offline archive.
+
+```sh
+node --test test-register-loop.mjs
+node formal/register-loop.mjs > register-loop.log
+python3 formal/register-loop.py register-loop.log --lean lean
+```
+
+The report carries only three whole images. The kernel checks each
+against an independently supplied guest file and refuses a changed file.
+The runtime tests compare complete turns with the interpreter, including
+the 512-instruction limit, insufficient grants and 1024-turn chunking.
+A saved X31 of 37 previously made ORR X0, XZR, XZR yield 37 on resume.
+The regressions cover compiler restore and all three scheduler modes.
+
+This is an existence proof for the modeled execution. The fixed prologue
+and epilogue bytes are checked, with their effects modeled by `enter`
+and `commit`. It assumes the context ABI and instruction selection, and
+does not mechanize general Wasm execution, Rust compilation, host calls,
+traces with internal branches or agreement with arbitrary Rattle source.
+
 ## Trace accounting
 
 [Trace.lean](Trace.lean) models the instruction budget in [loops.mjs](../loops.mjs).
@@ -443,9 +486,9 @@ the predicate proof.
 
 ## Compiler, loader, loop and host composition
 
-The offline archive includes the 146-theorem audit and its 89 controls.
+The offline archive includes the 154-theorem audit and its 96 controls.
 From its root run `python3 formal/controls.py --boundary-only --lean lean`
-with Python 3.10+ and Lean 4.37.1. Run `node --test test-trace-reader.mjs test-branches.mjs test-dispatch.mjs test-object.mjs test-scheduler.mjs test-layout.mjs test-registers.mjs test-memory.mjs formal/test-boundary.mjs`
+with Python 3.10+ and Lean 4.37.1. Run `node --test test-register-loop.mjs test-trace-reader.mjs test-branches.mjs test-dispatch.mjs test-object.mjs test-scheduler.mjs test-layout.mjs test-registers.mjs test-memory.mjs formal/test-boundary.mjs`
 from the same directory. Packaging checks the VM bytes and inlined object reader, host, device, scheduler
 and loop bodies against the CLI. Run the linked symbol check with
 `RATTLE_DIST=. node formal/test-symbols.mjs`. The remaining Node source tests in this
@@ -459,8 +502,8 @@ The driver combines Package, Branches, Trace and Flags with
 [Memory.lean](Memory.lean) plus [VectorIO.lean](VectorIO.lean) and
 [Multiply.lean](Multiply.lean) with [VersionBlock.lean](VersionBlock.lean)
 in a temporary translation unit. It
-requires 146 named theorem dependency reports, rejects unexpected axioms
-and treats warnings as errors. The negative run requires 89 separate
+requires 154 named theorem dependency reports, rejects unexpected axioms
+and treats warnings as errors. The negative run requires 96 separate
 false-proposition diagnostics at the added declarations. Crashes,
 timeouts and parse errors fail the controls.
 

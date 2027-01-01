@@ -622,7 +622,7 @@ the predicate proof.
 
 ## Compiler, loader, loop and host composition
 
-The offline archive includes the 308-theorem audit and its 198 controls.
+The offline archive includes the 315-theorem audit and its 204 controls.
 From its root run `python3 formal/controls.py --boundary-only --lean lean`
 with Python 3.10+ and Lean 4.37.1. Run `node --test test-mixed-trace.mjs test-register-loop.mjs test-trace-reader.mjs test-branches.mjs test-dispatch.mjs test-object.mjs test-scheduler.mjs test-layout.mjs test-registers.mjs test-memory.mjs formal/test-boundary.mjs`
 from the same directory. Packaging checks the VM bytes and inlined object reader, host, device, scheduler
@@ -638,8 +638,8 @@ The driver combines Package, Branches, Trace and Flags with
 [Memory.lean](Memory.lean) plus [VectorIO.lean](VectorIO.lean) and
 [Multiply.lean](Multiply.lean) with [VersionBlock.lean](VersionBlock.lean)
 in a temporary translation unit. It
-requires 308 named theorem dependency reports, rejects unexpected axioms
-and treats warnings as errors. The negative run requires 198 separate
+requires 315 named theorem dependency reports, rejects unexpected axioms
+and treats warnings as errors. The negative run requires 204 separate
 false-proposition diagnostics at the added declarations. Crashes,
 timeouts and parse errors fail the controls.
 
@@ -1350,6 +1350,32 @@ environment. The proof assumes encoded byte strings, fresh zero-filled
 memory and the modeled frame. It does not extract the JavaScript writer,
 verify Unicode conversion, cover checkpoint restoration, or compose
 the Lean argument model with native AnTT machine execution.
+
+## From a stored MIR definition to a linked function
+
+[BodySymbol.lean](BodySymbol.lean) decodes the ID, compact name, optional
+signature and source packet at a supplied definition boundary. `identity`
+recovers the exact prefix and the corresponding object definition with
+the same ID and name. `captured` ties the selected slices to both stage
+outputs under replay. The sequential readers supply the boundaries.
+They skip packed packets by length, so an apparent symbol inside a packet
+cannot select a definition.
+
+For a non-generic binary u64 call with the baseline scratch layout,
+`binary` encodes a direct call on copies of locals 0 and 1 and a return
+of local 2. `targetUnique` proves uniqueness of the 64-bit callee ID.
+`linked` connects the ID to the caller's Near relocation, helper definition,
+linked branch and multiply word. `product` combines the captured MIR
+evaluation with the existing loaded ARM64 call proof for all u64 inputs,
+assuming the referenced helper implements wrapping multiplication.
+
+The wordmath fixture matches four retained functions by both name and
+ID and rejects a changed ID with a recomputed checksum. The ELF command
+below checks the original product record and eight mutations covering the
+ID, name, signature and source tags, packet length, target, argument and
+return. The library object, reader boundaries, helper contract and
+transcription of the packed format remain trusted inputs. No general
+MIR interpreter, optimization proof or derivation from source is implied.
 
 ## Near calls
 

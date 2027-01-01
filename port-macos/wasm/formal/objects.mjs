@@ -8,7 +8,7 @@ import {readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {brotliDecompressSync} from 'node:zlib';
 
-import {readObject} from '../object.mjs';
+import {readObject,bindFunctions,objectChecksum,stageHeader} from '../object.mjs';
 
 function core(dist) {
   const manifest=JSON.parse(readFileSync(resolve(dist,'rattle.mjs'),'utf8')
@@ -64,14 +64,23 @@ function check(caller,helper,symbols) {
     words(caller.code,80,6).join(','),code.slice(20,26).join(',')];
 }
 
-export function checkObjects(dist,object,symbols) {
+export function checkObjects(dist,object,symbols,bodies) {
   const name='wordmath::product';
   const unsignedName='core::num::unsigned::arithmetic::impl-u64::wrapping_mul';
   const signedName='core::num::signed::arithmetic::impl-i64::wrapping_mul';
   const coreBytes=core(dist);
   const library=readObject(coreBytes,[unsignedName,signedName]).functions;
   const helper=library.get(unsignedName), signed=library.get(signedName);
-  const caller=readObject(object,[name]).functions.get(name);
+  const wanted=['difference','product','larger','main'].map(n=>'wordmath::'+n);
+  const bindings=bindFunctions(bodies,object,wanted);
+  const {row,fn:caller}=bindings.get(name);
+  // Recompute the envelope after changing the actual stored ID. Leave
+  // the name, version table, dependencies and packed function intact.
+  const forged=Buffer.from(bodies), first=stageHeader(bodies,'bodies').offset+12;
+  forged[row.bytes.byteOffset-bodies.byteOffset]^=1;
+  forged.writeBigUInt64LE(objectChecksum(forged.subarray(first,-32)),forged.length-32);
+  assert.throws(()=>bindFunctions(forged,object,wanted),/body identity/);
+  console.log('definition',row.bytes.toString('hex'));
   const result=check(caller,helper,symbols);
   const [probe,call]=caller.relocations;
   const changed=Buffer.from(object);

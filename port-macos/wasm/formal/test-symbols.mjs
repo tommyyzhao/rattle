@@ -16,7 +16,7 @@ const native=fileURLToPath(existsSync(local)?local:new URL('../../linux-arm64/',
 const source=readFileSync(resolve(native,'wordmath.rt'));
 assert.equal(createHash('sha256').update(source).digest('hex'),
   '455c07608e99029e65702e8ff3065b74f1822c3d1684add725305a9a64034291');
-const {elf,wasm,object}=buildStages('wordmath.rt',{'wordmath.rt':source});
+const {elf,wasm,object,bodies}=buildStages('wordmath.rt',{'wordmath.rt':source});
 console.log('wordmath-elf',createHash('sha256').update(elf).digest('hex'));
 const symbols=JSON.parse(execFileSync('python3',['-c',`
 from native_elf import symbols
@@ -27,7 +27,7 @@ result=symbols(sys.stdin.buffer.read(),wanted,max_bytes=8192)
 print(json.dumps({wanted[k]:v for k,v in result.items()}))
 `],{input:elf,cwd:native,encoding:'utf8'}));
 
-checkObjects(process.env.RATTLE_DIST??'.build/dist',object,symbols);
+checkObjects(process.env.RATTLE_DIST??'.build/dist',object,symbols,bodies);
 const base=0x400000, ctx=0x200000, stack=0x4000000, stop=0x5000000;
 const {memory,run}=new WebAssembly.Instance(new WebAssembly.Module(wasm),{
   env:{fault:assert.fail,syscall:assert.fail}

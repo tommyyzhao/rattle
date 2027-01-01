@@ -622,7 +622,7 @@ the predicate proof.
 
 ## Compiler, loader, loop and host composition
 
-The offline archive includes the 291-theorem audit and its 192 controls.
+The offline archive includes the 308-theorem audit and its 198 controls.
 From its root run `python3 formal/controls.py --boundary-only --lean lean`
 with Python 3.10+ and Lean 4.37.1. Run `node --test test-mixed-trace.mjs test-register-loop.mjs test-trace-reader.mjs test-branches.mjs test-dispatch.mjs test-object.mjs test-scheduler.mjs test-layout.mjs test-registers.mjs test-memory.mjs formal/test-boundary.mjs`
 from the same directory. Packaging checks the VM bytes and inlined object reader, host, device, scheduler
@@ -638,8 +638,8 @@ The driver combines Package, Branches, Trace and Flags with
 [Memory.lean](Memory.lean) plus [VectorIO.lean](VectorIO.lean) and
 [Multiply.lean](Multiply.lean) with [VersionBlock.lean](VersionBlock.lean)
 in a temporary translation unit. It
-requires 291 named theorem dependency reports, rejects unexpected axioms
-and treats warnings as errors. The negative run requires 192 separate
+requires 308 named theorem dependency reports, rejects unexpected axioms
+and treats warnings as errors. The negative run requires 198 separate
 false-proposition diagnostics at the added declarations. Crashes,
 timeouts and parse errors fail the controls.
 
@@ -944,6 +944,36 @@ node formal/address.mjs > address.log
 python3 formal/address.py address.log --lean lean
 node --test test-memory.mjs
 ```
+
+### Repeated calls from the cache wrapper
+
+[LoopChunks.lean](LoopChunks.lean) extends the bounded return proof
+to arbitrary natural fuel. For an accepted memory loop and a matching
+snapshot, `refinement` proves that the modeled wrapper returns successfully
+and agrees with one uninterrupted execution of the reference interpreter
+on remaining fuel, PC, X0–X30 and all bytes at or above 4 MiB. It also
+derives the charge history and preservation of the snapshot. `execute`
+covers the stale path, which returns the original state and fuel.
+
+The proof splits execution at 1,024-lap boundaries. A retry leaves a
+positive balance, while a fully consumed chunk ends at the head. The
+next call reloads registers from the spilled bytes. Guest reads, writes
+and instruction fetches cannot observe differences in private context
+memory. This result uses the memory-loop instruction model and frame
+convention below, with a fixed memory size and no outside writes. It
+does not establish equivalence for mixed loops or machine code in V8.
+
+```sh
+node formal/chunks.mjs > observed.log
+python3 formal/chunks.py observed.log --lean lean
+```
+
+The test observes grants to the real Wasm export during 36 wrapper
+runs and compares them with raw calls and interpreter prefixes. It
+also checks 72 stale entries and six post-index stores that reach
+the code boundary. Lean replays the 36 load histories using the
+post-index address formula and return predicate, rejecting 108 changes
+to the final balance, base register or number of calls.
 
 ### Checking the return of a memory loop
 

@@ -132,6 +132,7 @@ def boundary_model():
     parts.append((HERE / 'MemoryLoop.lean').read_text())
     parts.append((HERE / 'ContextFrame.lean').read_text())
     parts.append((HERE / 'LoopReturn.lean').read_text())
+    parts.append((HERE / 'LoopChunks.lean').read_text())
     return '\n'.join(parts)
 
 
@@ -221,7 +222,12 @@ def audit_boundary(checker):
               'ContextFrame.reload', 'ContextFrame.preserved', 'ContextFrame.privateBytes', 'ContextFrame.complete',
               'LoopReturn.stopped', 'LoopReturn.residue', 'LoopReturn.order', 'LoopReturn.member',
               'LoopReturn.plain', 'LoopReturn.agree', 'LoopReturn.displacement', 'LoopReturn.reason',
-              'LoopReturn.recorded', 'LoopReturn.acceptedExit', 'LoopReturn.signed', 'LoopReturn.checked')
+              'LoopReturn.recorded', 'LoopReturn.acceptedExit', 'LoopReturn.signed', 'LoopReturn.checked',
+              'LoopChunks.stable', 'LoopChunks.step', 'LoopChunks.total', 'LoopChunks.execute',
+              'LoopChunks.readSame', 'LoopChunks.getSame', 'LoopChunks.changeSame', 'LoopChunks.effectSame',
+              'LoopChunks.pairStep', 'LoopChunks.pairRun', 'LoopChunks.pairCold', 'LoopChunks.cut',
+              'LoopChunks.reloadGuest', 'LoopChunks.spillGuest', 'LoopChunks.grant', 'LoopChunks.splitRun',
+              'LoopChunks.refinement')
 
 
 def lean(image, checker, source):

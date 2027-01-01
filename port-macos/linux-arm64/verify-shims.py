@@ -129,8 +129,8 @@ SCAN = (0xF84000E0, 0xD2800111, 0xAB1100E7, 0xD53B4210, 0xD2630210,
 # Save the maximum argument pointer, then scan through its first NUL.
 STRING = (0xAA0603E8, 0x384000C0, 0xD2800031, 0xAB1100C6, 0xD53B4210,
           0xD2630210, 0xD51B4210, 0xD2800011, 0xEB11001F, 0x540000C0, 0x17FFFFF7)
-ENTRY_BYTES = 852 + 4  # through the Linux SVC
-RUNTIME_BYTES = 1452 - 992
+ENTRY_BYTES = 888  # through the adapter RET
+RUNTIME_BYTES = 1520 - 992
 
 
 def string_model():
@@ -482,10 +482,73 @@ pub sysinfo_request : (s initial : Machine) (arg last extra origin env aux : ℕ
     × (reg v.registers 0 ≡ {settings}) × (reg v.registers 8 ≡ 179)
     × (reg v.registers 30 ≡ {pc+1452}) × (v.bytes ≡ s.bytes)
     × (reg v.registers 27 ≡ reg s.registers 27)
-    × (reg v.registers 28 ≡ {pc+80})
+    × (reg v.registers 28 ≡ {pc+80}) × (reg v.registers 7 ≡ {settings})
 unfolding load stored decode decode_more decode_richer
 sysinfo_request s initial arg last extra origin env aux pos table memory =
-    rw (pos, memory, table) (refl, refl, refl, refl, refl, refl, refl, refl, table)
+    rw (pos, memory, table) (refl, refl, refl, refl, refl, refl, refl, refl, table, refl)
+"""
+
+
+def sysinfo_reply_model(pc, settings):
+    run = "advance (" * 11 + "state" + ")" * 11
+    return f"""
+abbrev response_bytes : Bytes → Bytes → Bytes
+response_bytes buf mem = λ p.
+    cond (leb {settings} p && ltb p {settings+112}) (buf p) (mem p)
+
+abbrev reply : ℕ → Bytes → Machine → Machine
+reply status buf s = record s {{
+    registers = with_pc (wrap (s.registers.pc + 4)) (with_reg 0 status s.registers);
+    bytes = response_bytes buf s.bytes;
+}}
+
+abbrev resume_run : Option Machine → Option Machine
+resume_run state = {run}
+
+pub resume_loads : (s initial : Machine) (arg last extra origin env aux status : ℕ) (buf : Bytes) →
+    s.registers.pc ≡ {pc+852} → reg s.registers 30 ≡ {pc+1452} →
+    reg s.registers 7 ≡ {settings} →
+    s.bytes ≡ bounds_bytes arg last extra origin env aux (installed initial).bytes →
+    let result = resume_run (some (reply status buf s)) in
+    let v = recover result s in
+    (result ≡ some v) × (v.registers.pc ≡ {pc+1464})
+    × (reg v.registers 13 ≡ 8388608)
+    × (reg v.registers 14 ≡ wrap (load 8 {settings+32} buf))
+    × (reg v.registers 0 ≡ wrap (load 8 {settings+64} buf))
+    × (v.bytes ≡ response_bytes buf s.bytes)
+    × (reg v.registers 27 ≡ reg s.registers 27)
+    × (reg v.registers 28 ≡ reg s.registers 28)
+unfolding load stored decode decode_more decode_richer
+resume_loads s initial arg last extra origin env aux status buf pos link ptr memory =
+    rw (pos, memory, link, ptr) (refl, refl, refl, refl, refl, refl, refl, refl)
+"""
+
+
+def clamp_model(pc):
+    run = "advance (" * 14 + "state" + ")" * 14
+    return f"""
+abbrev clamp_run : Option Machine → Option Machine
+clamp_run state = {run}
+
+abbrev memory_target : ℕ → ℕ → ℕ → ℕ
+memory_target ram swap floor =
+    let total = wrap (ram + swap) in
+    let raised = cond (ltb total floor) floor total in
+    cond (ltb 0x1551154542aa raised) 0x1551154542aa raised
+
+pub clamp_memory : (s initial : Machine) (arg last extra origin env aux : ℕ) (buf : Bytes) →
+    s.registers.pc ≡ {pc+1464} →
+    s.bytes ≡ response_bytes buf (bounds_bytes arg last extra origin env aux (installed initial).bytes) →
+    let result = clamp_run (some s) in
+    let v = recover result s in
+    (result ≡ some v) × (v.registers.pc ≡ {pc+1520})
+    × (reg v.registers 14 ≡ memory_target (reg s.registers 14) (reg s.registers 0) (reg s.registers 13))
+    × (v.bytes ≡ s.bytes) × (reg v.registers 27 ≡ reg s.registers 27)
+    × (reg v.registers 28 ≡ reg s.registers 28)
+unfolding load stored decode decode_more decode_richer
+clamp_memory s initial arg last extra origin env aux buf pos memory =
+    rw (pos, memory, zero-bit_or (reg s.registers 0), zero-bit_or (reg s.registers 13))
+        (refl, refl, grind_qf only, refl, refl, refl)
 """
 
 
@@ -552,11 +615,29 @@ def sysinfo_control(checker, entry, raw, runtime, objects, offset, mask):
         veneer[offset] ^= mask
     else:
         body[offset - 992] ^= mask
-    prefix, sep, _ = linked_startup(entry, START, veneer, body, objects).partition("abbrev argv_test")
+    prefix, sep, _ = linked_startup(entry, START, veneer, body, objects).partition("abbrev response_bytes")
     if not sep:
         raise ValueError("missing adapter proof boundary")
     LEAVES["expect_rejection"](checker, HEADER + GATE + prefix, GUARDED_COUNT + 12, "sysinfo_request")
     print(f"rejected changed sysinfo path at entry + {offset}", flush=True)
+
+
+def reply_controls(checker, entry, raw, runtime, objects):
+    # Redirect RET, shift each field offset, then invert each CSEL condition.
+    for offset, mask in ((884, 0x20), (1457, 1), (1461, 1), (1493, 0x10), (1517, 0x10)):
+        veneer, body = bytearray(raw), bytearray(runtime)
+        if offset < ENTRY_BYTES:
+            veneer[offset] ^= mask
+        else:
+            body[offset - 992] ^= mask
+        loads = offset < 1464
+        boundary = "abbrev clamp_run" if loads else "abbrev argv_test"
+        prefix, sep, _ = linked_startup(entry, START, veneer, body, objects).partition(boundary)
+        if not sep:
+            raise ValueError("missing reply proof boundary")
+        LEAVES["expect_rejection"](checker, HEADER + GATE + prefix, GUARDED_COUNT + (16 if loads else 19),
+                                   "resume_loads" if loads else "clamp_memory")
+        print(f"rejected changed reply path at entry + {offset}", flush=True)
 
 
 def linked_startup(pc, start, raw, runtime, objects):
@@ -623,6 +704,7 @@ argv_prefix u stack mem pos base table host memory w0 w1 w2 w3 w4 w5 =
          grind_qf only, refl, refl, refl, refl)
 """
     module += bounds_model(pc, dest) + sysinfo_model(pc, settings)
+    module += sysinfo_reply_model(pc, settings) + clamp_model(pc)
     module += pointer_model(pc) + pointer_loop(pc + 1016, "argv")
     module += string_model() + byte_loop(pc + 1088, "string")
     module += scan_string(pc) + pointer_loop(pc + 1156, "envp")
@@ -647,7 +729,7 @@ sysinfo_at origin aux extra last env mem state = elim state [
       × (reg v.registers 0 ≡ {settings}) × (reg v.registers 8 ≡ 179)
       × (reg v.registers 30 ≡ {pc+1452})
       × (v.bytes ≡ bounds_bytes (wrap (load 8 origin mem)) last extra origin env aux mem)
-      × (reg v.registers 27 ≡ 0) × (reg v.registers 28 ≡ {pc+80})
+      × (reg v.registers 27 ≡ 0) × (reg v.registers 28 ≡ {pc+80}) × (reg v.registers 7 ≡ {settings})
 ]
 
 pub invoke_sysinfo : (initial : Machine) (state : Option Machine) (origin aux limit extra last env : ℕ) →
@@ -658,7 +740,38 @@ invoke_sysinfo initial none origin aux limit extra last env h = absurd h
 invoke_sysinfo initial (some s) origin aux limit extra last env h =
     let r = sysinfo_request s initial (wrap (load 8 origin (installed initial).bytes))
         last extra origin env aux h.0 h.6 h.4 in
-    rw r.0 (r.1, r.2, r.3, r.4, r.5, rw r.6 h.4, rw r.7 h.5, r.8)
+    rw r.0 (r.1, r.2, r.3, r.4, r.5, rw r.6 h.4, rw r.7 h.5, r.8, r.9)
+
+abbrev after_reply : ℕ → Bytes → Option Machine → Option Machine
+after_reply status buf none = none
+after_reply status buf (some s) = clamp_run (resume_run (some (reply status buf s)))
+
+abbrev budget_at : Bytes → Bytes → Option Machine → Type 0
+budget_at buf mem state = elim state [
+    none ↦ ⊥
+    | some v ↦ (v.registers.pc ≡ {pc+1520})
+      × (reg v.registers 14 ≡ memory_target (wrap (load 8 {settings+32} buf))
+            (wrap (load 8 {settings+64} buf)) 8388608)
+      × (v.bytes ≡ response_bytes buf mem)
+      × (reg v.registers 27 ≡ 0) × (reg v.registers 28 ≡ {pc+80})
+]
+
+pub finish_sysinfo : (initial : Machine) (state : Option Machine)
+    (origin aux extra last env status : ℕ) (buf : Bytes) →
+    let mem = (installed initial).bytes in
+    sysinfo_at origin aux extra last env mem state →
+    budget_at buf (bounds_bytes (wrap (load 8 origin mem)) last extra origin env aux mem)
+        (after_reply status buf state)
+finish_sysinfo initial none origin aux extra last env status buf h = absurd h
+finish_sysinfo initial (some s) origin aux extra last env status buf h =
+    let arg = wrap (load 8 origin (installed initial).bytes) in
+    let r = resume_loads s initial arg last extra origin env aux status buf h.0 h.4 h.8 h.5 in
+    let v = recover (resume_run (some (reply status buf s))) s in
+    let bytes : v.bytes ≡ response_bytes buf (bounds_bytes arg last extra origin env aux
+            (installed initial).bytes) = rw (r.5, h.5) refl in
+    let t = clamp_memory v initial arg last extra origin env aux buf r.1 bytes in
+    rw (r.0, t.0) (t.1, rw (t.2, r.3, r.4, r.2) refl, rw t.3 bytes,
+        rw (t.4, r.6) h.6, rw (t.5, r.7) h.7)
 
 pub handoff : (initial : Machine) (state : Option Machine) (origin aux limit extra last env : ℕ) →
     let mem = (installed initial).bytes in
@@ -964,6 +1077,9 @@ pub bounds_{size} : (xs : Env) (ys : Search) (args chars first second : Env) (in
     (bounds_at origin (aux_address xs env_base) (wrap (next_string + pointer_count second + 1))
         next_string last env_base s.bytes state)
     × (sysinfo_at origin (aux_address xs env_base) next_string last env_base s.bytes (sysinfo_run state))
+    × ((status : ℕ) (buf : Bytes) →
+        budget_at buf (bounds_bytes (wrap (load 8 origin s.bytes)) last next_string origin env_base
+            (aux_address xs env_base) s.bytes) (after_reply status buf (sysinfo_run state)))
 unfolding load
 bounds_{size} xs ys args chars first second initial term page_ok arg_ok str_ok count one two =
     let s = installed initial in
@@ -982,8 +1098,10 @@ bounds_{size} xs ys args chars first second initial term page_ok arg_ok str_ok c
     let h = handoff initial (string_walk second (advance saved)) origin (aux_address xs env_base)
         (wrap (next_string + pointer_count second + 1)) next_string last env_base
         (tail_{size} xs ys args chars first second initial term page_ok arg_ok str_ok count one two) in
-    (h, invoke_sysinfo initial state origin (aux_address xs env_base)
-        (wrap (next_string + pointer_count second + 1)) next_string last env_base h)
+    let request = invoke_sysinfo initial state origin (aux_address xs env_base)
+        (wrap (next_string + pointer_count second + 1)) next_string last env_base h in
+    (h, request, λ status buf. finish_sysinfo initial (sysinfo_run state) origin
+        (aux_address xs env_base) next_string last env_base status buf request)
 """
     return module + missing_page(pc, start)
 
@@ -1474,7 +1592,7 @@ guarded s index first second transfer_ok fetch =
 GATE = gate(START)
 BASE_COUNT = 4
 GUARDED_COUNT = 39
-LINKED_COUNT = 75
+LINKED_COUNT = 85
 
 
 def adapter(name):
@@ -1510,7 +1628,7 @@ def generate(elf, table):
     if guarded:
         entry, = struct.unpack_from("<Q", elf, 24)
         text, length, _ = layout(elf)
-        if entry + 4 * len(START) > text + length or entry + 1452 + 4 > text + length:
+        if entry + 4 * len(START) > text + length or entry + 1520 + 4 > text + length:
             raise ValueError("startup or runtime destination outside executable segment")
         header += linked_startup(entry, START, elf[entry:entry + ENTRY_BYTES],
                                  elf[entry+992:entry+992 + RUNTIME_BYTES], startup_objects(elf))
@@ -1639,6 +1757,7 @@ def controls(checker, elf, table):
         # Displacement, indirect call, translated syscall number and SVC.
         for offset, mask in ((1440, 8), (1448, 0x20), (652, 0x20), (852, 0x20)):
             sysinfo_control(checker, entry, raw, runtime, objects, offset, mask)
+        reply_controls(checker, entry, raw, runtime, objects)
         # Independently require the instruction semantics to refute a minimum.
         wrong = linked.replace("cond (ltb best value) value best", "cond (ltb value best) value best")
         LEAVES["expect_rejection"](checker, HEADER + GATE + wrong, GUARDED_COUNT + LINKED_COUNT, "argv_round")

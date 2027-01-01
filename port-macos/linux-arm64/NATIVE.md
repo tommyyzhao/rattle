@@ -559,12 +559,12 @@ of the tag and must fail at `scan_missing`.
 
 The four `image_*` theorems instantiate these paths with the 80
 startup bytes copied directly from the ELF at its unrelocated entry.
-The entry overlay now includes the following adapter through +855.
+The entry overlay now includes the following adapter through the RET at +884.
 The model overlays those bytes on an arbitrary machine and sets its PC.
 AnTT computes each little-endian fetch from the overlay. Only the
 stack predicates and page-size conditions remain as inputs to these
 theorems. A separate check requires the file-backed RX segment to
-extend through the instruction at entry + 1452. Changing
+extend through the instruction at entry + 1520. Changing
 the last byte of the runtime branch while keeping the instruction
 specification fixed must invalidate `image_4096`.
 
@@ -572,7 +572,7 @@ The [Axon replay](startup-raw-axon.log) (`rt87-imagefull`) checked
 all four image paths and 139 shims on compiler `2c2b49850`. The
 altered branch byte and all earlier negative controls were rejected.
 
-The runtime overlay spans 460 bytes starting at entry + 992. For both
+The runtime overlay spans 528 bytes starting at entry + 992. For both
 supported page sizes, `argv_4096` and `argv_16384` compose the startup
 result with six further fetches. At entry + 1016, X3 holds the initial
 stack address, X7 and X9 point eight bytes beyond it, X2 holds the
@@ -708,9 +708,31 @@ BLR register, syscall number and SVC word in `sysinfo_request`. The
 ELF checks also rejected a shortened settings object and overlap with
 the input bounds. All three earlier bounds mutations were rerun.
 
+The continuation of each `bounds_*` theorem is conditional on a modeled
+kernel reply. For any status in X0 and any resulting bytes in the first
+112 bytes of `_settings`, `reply` advances the PC past SVC and keeps all
+other registers and memory intact. The bytes are indexed by absolute
+address. This includes an unchanged buffer on error and partially
+written buffers. No successful syscall or valid memory report is assumed.
+
+`resume_loads` follows the eight adapter instructions through RET and
+then the three instructions at +1452. X13 is 8,388,608 and the two
+little-endian words at offsets 32 and 64 are in X14 and X0, independent
+of the returned status. `clamp_memory` executes the next 14 instructions.
+At +1520 X14 equals the sum of the two words modulo 2^64, raised to
+at least 8,388,608 and capped at 0x1551154542aa. The wrap happens
+before either comparison. X27 remains zero, X28 still points to +80
+and no memory outside the modeled kernel reply has changed since SVC.
+
+[Native replays](startup-reply.log) checked this continuation and all
+139 compiler shims on Axon (standalone `2c2b49850`) and Moto (optimized
+rebuild `1ba418086`). Moto also rejected a redirected return, shifted
+offsets for each field, and inversion of each conditional select.
+
 The model assumes readable, mapped stack and instruction memory. It
 does not establish loader placement, valid stack layout, termination
-on unterminated vectors, kernel behavior, or execution after the request.
+on unterminated vectors, kernel behavior, the units or accuracy of the
+returned fields, or execution starting at +1520.
 
 The ARM64 `_overflow` reporter replaces the inherited x86 bytes in the
 ordinary Linux runtime. `verify-overflow.py` checks its 27 AnTT declarations

@@ -588,6 +588,48 @@ For example, Blood's 1,500-step module run edit used 118,132 KiB in
 the first pass and 74,360 KiB in the second. These are developer
 workflows with reuse, not clean builds or isolated binary runtimes.
 
+### First project use and module replacement
+
+Run from this directory with Blood 0.0.30 and Clang 19 on PATH and a
+kit containing the direct check driver. Python 3.10 or later is required.
+
+```bash
+python3 bench-projects.py "$KIT" --rounds 7 --gate
+python3 bench-projects.py "$KIT" --rounds 7 --shared-home --gate
+```
+
+Each round starts a new project and private Rattle cache for each
+workload and mode. Initial file creation and `blood new` are outside
+the timer. The first check and first run use separate projects.
+The default also resets HOME and the XDG cache, config and data
+directories per language per round. The shared-home run retains these
+across rounds within each workload and mode. Blood uses
+`BLOOD_OFFLINE=1`. Installed libraries and the OS page cache remain
+available. Results measure developer commands, including execution
+for `run`. They exclude building either toolchain from scratch.
+
+For words, invoice and fanout, measure the first command, repeat it,
+delete a dependency, put it back with an unbound name, repair it
+with a changed rate and repeat the repaired command. Both replacements
+preserve the original byte count and modification time. Edits are
+timed. Both errors must report the relevant name and return 1. Every
+successful run must print the independent oracle's answer, which must
+change after repair. The languages alternate order by round. Discard one
+warm-up round and require each median ratio to be at most 1.10.
+
+| Workpool run | Compiler | User cache | Passed | Highest Rattle/Blood median ratio |
+| --- | --- | --- | ---: | ---: |
+| [Axon rt97-standard](bench-projects-axon.jsonl) | 2c2b49850 | fresh | 36/36 | 0.961 |
+| [Axon rt97-shared](bench-projects-shared-axon.jsonl) | 2c2b49850 | retained | 36/36 | 0.947 |
+| [Moto rt97-release](bench-projects-moto.jsonl) | 1ba418086 | fresh | 36/36 | 0.874 |
+
+All three maxima were invalid fanout module runs. The fresh-home
+logs predate the explicit `shared_home` field. On Axon, the first
+invoice run took 159.93 ms versus 3,760.42 ms with fresh homes and
+163.95 ms versus 1,317.72 ms with retained homes. User cache state
+strongly affects the comparison. Compare languages within a row.
+The two compiler versions ran on different devices.
+
 ## Standalone compiler
 
 A guarded `rattle-compiler.elf` runs directly on Linux. The standalone kit

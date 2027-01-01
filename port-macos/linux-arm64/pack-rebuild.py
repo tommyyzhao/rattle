@@ -35,7 +35,7 @@ def pack(destination):
                      "test-schedule.py", "test-cli.py", "test-overflow.py", "prepare-library.sh", "shims.txt",
                      "standalone.py", "native_elf.py", "host_id.py", "install-cli.py", "compile-native.sh", "dev.sh", "dev-check.c", "object-cache.py",
                      "stage-check-session.py", "stage-discard-mir.py", "stage-check-snapshots.py", "test-check-edits.py", "check-session.rt", "check_session.py",
-                     "test-check-session.py", "bench-edits.py", "bench-words.py", "invoice_workload.py", "fanout_workload.py", "test-check-layouts.py", "test-dev.py", "test-install-dev.py",
+                     "test-check-session.py", "bench-projects.py", "bench-edits.py", "bench-words.py", "invoice_workload.py", "fanout_workload.py", "test-check-layouts.py", "test-dev.py", "test-install-dev.py",
                      "witness.rt", "wordmath.rt", "chains.rt"):
             path = Path("port-macos/linux-arm64") / name
             files[path] = source / path

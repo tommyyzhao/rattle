@@ -33,6 +33,7 @@ export interface RunOptions {
   dir?: string;
   tcp?: Record<string, {host: string; port: number}>;
   fast?: boolean;
+  profile?: boolean;
   name?: string;
   args?: string[];
   stdin?: string | Uint8Array;
@@ -40,7 +41,7 @@ export interface RunOptions {
   maxOutput?: number;
   maxMemory?: number;
 }
-export interface Output {code: number; stdout: Uint8Array; stderr: Uint8Array}
+export interface Output {stats?: {compiled:number;entries:number;instructions:number}; code: number; stdout: Uint8Array; stderr: Uint8Array}
 export function runProgram(bytes: Uint8Array, options?: RunOptions): Output;
 export interface Control { signal?: AbortSignal; timeout?: number }
 export function createWorker(): {

@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- Execute an instruction stream after the empty local declaration vector.
-from IntegerFlags.Translation use value, first, second, plus, minus, times, choose
-from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌*◌, ◌^◌
+from IntegerFlags.Translation use value, first, second, plus, minus, times, choose, literal, and_ab, or_ab, xor_ab
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌*◌, ◌^◌
 from native.Bool use eqb, ltb
 from std.Bool use Bool, cond
 from std.List use List, [], ◌∷◌
@@ -13,6 +13,7 @@ pub data Slot : Type 0 where
 
 pub data State : Type 0 where
   stack index : List Slot → State
+  immediate : ℕ → ℕ → List Slot → State
   done : ℕ → State
   bad : State
 
@@ -25,7 +26,10 @@ binary op (word y ∷ word x ∷ s) =
   cond (eqb op 124) (stack (word ((x + y) % 2 ^ 64) ∷ s))
     (cond (eqb op 125) (stack (word ((x + 2 ^ 64 - y) % 2 ^ 64) ∷ s))
       (cond (eqb op 126) (stack (word ((x * y) % 2 ^ 64) ∷ s))
-        (cond (eqb op 84) (stack (flag (ltb x y) ∷ s)) bad)))
+        (cond (eqb op 84) (stack (flag (ltb x y) ∷ s))
+          (cond (eqb op 131) (stack (word (bit_and x y) ∷ s))
+            (cond (eqb op 132) (stack (word (bit_or x y) ∷ s))
+              (cond (eqb op 133) (stack (word (bit_xor x y) ∷ s)) bad))))))
 binary _ _ = bad
 
 unfoldable pub pick : List Slot → State
@@ -35,9 +39,17 @@ pick _ = bad
 unfoldable pub step : ℕ → ℕ → ℕ → State → State
 step a b op (index s) =
   cond (eqb op 0) (stack (word a ∷ s)) (cond (eqb op 1) (stack (word b ∷ s)) bad)
+-- Signed LEB128. Accumulate in naturals, adding the modulus before
+-- subtracting the sign extension. The envelope checker enforces canonicality.
+step a b op (immediate n scale s) =
+  cond (ltb op 128)
+    (stack (word ((cond (ltb op 64) (n + op * scale)
+      (n + op * scale + 2 ^ 64 - 128 * scale)) % 2 ^ 64) ∷ s))
+    (immediate (n + (op - 128) * scale) (scale * 128) s)
 step a b op (stack s) =
   cond (eqb op 32) (index s)
-    (cond (eqb op 11) (finish s) (cond (eqb op 27) (pick s) (binary op s)))
+    (cond (eqb op 66) (immediate 0 1 s)
+      (cond (eqb op 11) (finish s) (cond (eqb op 27) (pick s) (binary op s))))
 step _ _ _ _ = bad
 
 unfoldable pub run : ℕ → ℕ → List ℕ → State → State

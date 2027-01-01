@@ -76,7 +76,7 @@ function timeouts(state) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,delay);
 }
 
-export function schedule({run,memory,context_size},start,stack,budget,fast) {
+export function schedule({run,memory,context_size},start,stack,budget,fast,stats) {
   if (context_size() !== 792) throw Error('unsupported scheduler ABI');
   const buf = Buffer.alloc(context_size());
   buf.writeBigUInt64LE(BigInt(stack),32);
@@ -110,11 +110,16 @@ export function schedule({run,memory,context_size},start,stack,budget,fast) {
         const path = Array.from(new Uint32Array(memory.buffer,0x240000,event-3));
         compiled = compileLoop(memory,path);
         if (!compiled) continue;
+        if (stats) stats.compiled++;
         loops.set(head,compiled);
         Buffer.from(memory.buffer).writeUInt32LE(1023,slot(head));
       }
       const before = left;
       left = compiled(left);
+      if (stats && before>left) {
+        stats.entries++;
+        stats.instructions+=Number(before-left);
+      }
       // A call target can also look like a loop header. Retire paths
       // that repeatedly exit before covering two complete turns.
       if (before-left < BigInt(compiled.cost*2) && ++compiled.misses >= 8) {

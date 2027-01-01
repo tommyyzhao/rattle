@@ -1,5 +1,11 @@
 # Rattle programs under WebAssembly
 
+For import-free two-word libraries, see the [direct Wasm compiler](direct/README.md).
+Its optional AnTT check covers canonical source declarations, all-input
+body semantics and module bytes in a restricted model. Include Model.antt
+from `python3 direct/pack.py .build/dist/Model.antt` before archiving
+a proof-enabled kit to ship this check.
+
 If using the offline ZIP, extract it locally first. Use **Upload Files**
 in Vibe Work to attach the six JavaScript modules
 `rattle.mjs` and `data0.mjs` through `data4.mjs`. Ask Work to use the

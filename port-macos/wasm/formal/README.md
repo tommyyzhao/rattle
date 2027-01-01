@@ -4,6 +4,19 @@ Two different paths emit Wasm. The small direct pilot has a theorem for
 every export of one exact module. The CLI has a theorem for its active
 data segment. Neither result proves the whole CLI.
 
+The [generated library workflow](../direct/README.md) extends the AnTT
+instruction model to bitwise operations and signed LEB128 constants.
+It checks source spelling, full image serialization and per-export
+semantics for each submitted canonical library. The Lean theorem below
+still concerns the original fixed image. Run `node direct/measure.mjs`
+from port-macos/wasm for a separate 128-function arithmetic workload.
+It builds the expected results from the generator before parsing, checks
+every run, and reports median and nearest-rank p95 milliseconds over
+21 samples after five warmups. Build time includes validation and V8
+module creation. Run time includes bigint calls and storing results,
+with verification outside the timed interval. It measures warm process
+behavior on a shared host and excludes proof time.
+
 ## Reproduce the direct pilot
 
 Run from `port-macos/wasm` with Python 3.10+, Node, Lean 4.37.1 and a

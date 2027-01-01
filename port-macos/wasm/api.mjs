@@ -69,7 +69,7 @@ export function createCompiler({warm=true}={}) {
 }
 
 export function runProgram(bytes, {name='main',args=[],stdin='',instructions=100_000_000_000n,
-  maxOutput=16<<20,maxMemory=1024**3,dir,tcp,fast=true}={}) {
+  maxOutput=16<<20,maxMemory=1024**3,dir,tcp,fast=true,profile=false}={}) {
   if (!Array.isArray(args) || [name,...args].some(s=>typeof s !== 'string' || s.includes('\0')))
     throw Error('invalid argument');
   if (!(typeof stdin === 'string' || stdin instanceof Uint8Array)) throw Error('invalid stdin');
@@ -78,9 +78,10 @@ export function runProgram(bytes, {name='main',args=[],stdin='',instructions=100
   }
   if (typeof instructions !== 'bigint' || instructions <= 0 || instructions > 100_000_000_000n)
     throw Error('invalid instruction budget');
+  const stats = profile ? {compiled:0,entries:0,instructions:0} : undefined;
   const streams = [[],[],[]];
   const code = execute(new WebAssembly.Module(bytes),null,[name,...args],new Map(),Buffer.from(stdin),{
-    writeOutput:(fd,b)=>streams[fd].push(b),instructions,maxOutput,maxMemory,dir,tcp,fast,
+    writeOutput:(fd,b)=>streams[fd].push(b),instructions,maxOutput,maxMemory,dir,tcp,fast,stats,
   });
-  return {code, stdout:Buffer.concat(streams[1]), stderr:Buffer.concat(streams[2])};
+  return {code,...(stats ? {stats} : {}), stdout:Buffer.concat(streams[1]), stderr:Buffer.concat(streams[2])};
 }

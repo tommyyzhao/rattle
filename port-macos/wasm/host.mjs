@@ -281,7 +281,7 @@ export function execute(vm, image, argv, files = new Map(), input = Buffer.alloc
   if (saved) trace('restored compiler');
   try {
     if (!image && machine.context_size)
-      return schedule(machine,start,sp,instructions,options.fast !== false && !process.env.RATTLE_SLOW);
+      return schedule(machine,start,sp,instructions,options.fast !== false && !process.env.RATTLE_SLOW,options.stats);
     run(start,sp,instructions,accelerated ? BASE + 0x39d470 : 0, saved ? 2 : checkpoint ? 1 : 0);
   }
   catch (err) {

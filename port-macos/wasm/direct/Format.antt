@@ -1,0 +1,41 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Canonical format for a pure library. All byte vectors in the profile
+-- are shorter than 2^21 bytes, so lengths need at most three bytes.
+abbrev Bytes : Type 0
+Bytes = List ℕ
+
+unfoldable pub size : Bytes → ℕ
+size [] = 0
+size (_ ∷ xs) = 1 + size xs
+
+unfoldable pub leb : ℕ → Bytes
+leb n = cond (ltb n 128) [ n ]
+  (cond (ltb n 16384) [ 128 + n % 128, n / 128 ]
+    [ 128 + n % 128, 128 + (n / 128) % 128, n / 16384 ])
+
+unfoldable pub sized : Bytes → Bytes
+sized xs = leb (size xs) ++ xs
+
+unfoldable pub declaration : Bytes → Expr → Bytes
+declaration name e =
+  [ 35, 91, 105, 110, 108, 105, 110, 101, 40, 110, 101, 118, 101, 114, 41, 93, 10, 112, 117, 98, 32, 102, 110, 32 ]
+  ++ name ++ [ 40, 97, 58, 32, 117, 54, 52, 44, 32, 98, 58, 32, 117, 54, 52, 41, 32, 45, 62, 32, 117, 54, 52, 32, 123, 32 ]
+  ++ spelling e ++ [ 32, 125, 10 ]
+
+unfoldable pub entry : Bytes → ℕ → Bytes
+entry name i = sized name ++ [ 0 ] ++ leb i
+
+unfoldable pub body : Bytes → Bytes
+body code = sized (0 ∷ code)
+
+unfoldable pub zeros : ℕ → Bytes
+zeros zero = []
+zeros (suc n) = 0 ∷ zeros n
+
+unfoldable pub header : ℕ → ℕ → Bytes
+header count exports =
+  [ 0, 97, 115, 109, 1, 0, 0, 0, 1, 7, 1, 96, 2, 126, 126, 1, 126, 3 ]
+  ++ sized (leb count ++ zeros count) ++ [ 7 ] ++ leb (size (leb count) + exports) ++ leb count
+
+unfoldable pub code_header : ℕ → ℕ → Bytes
+code_header count bodies = [ 10 ] ++ leb (size (leb count) + bodies) ++ leb count

@@ -10,7 +10,13 @@ dist, kit, archive = map(Path, sys.argv[1:])
 files = {}
 for name in ['rattle.mjs', 'rattle.d.mts', 'example.mts', *(f'data{i}.mjs' for i in range(5))]:
     files[name] = dist / name
+for name in ['direct.mjs', 'lab.mjs', 'corpus.mjs', 'test.mjs', 'README.md']:
+    files['direct/' + name] = root / 'direct' / name
 if (dist / 'antt0.mjs').exists():
+    if (dist / 'Model.antt').is_file():
+        files['direct/Model.antt'] = dist / 'Model.antt'
+        for name in ['checked.mjs', 'test-checked.mjs']:
+            files['direct/' + name] = root / 'direct' / name
     for name in ['antt0', 'antt1', 'antt2', 'antt3', 'std0', 'std1']:
         files[name + '.mjs'] = dist / (name + '.mjs')
     for name in ['sum.antt', 'test-proof.mjs', 'test-replay.mjs']:

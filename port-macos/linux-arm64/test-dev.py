@@ -82,9 +82,38 @@ def test(kit, root):
     invoke()
     if invoke("run") != b"12345\n":
         raise ValueError("wrong module result")
+    old_check, old_app = record.stat(), app.stat()
+    invoke()
+    if invoke("run") != b"12345\n" or not os.path.samestat(old_app, app.stat()) or not os.path.samestat(old_check, record.stat()):
+        raise ValueError("unchanged flat module was not reused")
+    stamp = helper.stat()
+    helper.write_text("pub fn value() -> u64 { 67890 }\n")
+    os.utime(helper, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    invoke()
+    if invoke("run") != b"67890\n" or os.path.samestat(old_check, record.stat()):
+        raise ValueError("stale module after restoring timestamp")
     helper.write_text("pub fn value() -> u64 { false }\n")
     invoke(ok=False)
     invoke("run", ok=False)
+    # Every sibling participates in the key. Nested declarations bypass
+    # the cache, even when their contents have not changed.
+    source.write_text("mod helper;\nmod other;\n" + text.replace("12345", "helper::value() + other::value()"))
+    helper.write_text("pub fn value() -> u64 { 5 }\n")
+    other = root / "other.rt"
+    other.write_text("pub fn value() -> u64 { 9 }\n")
+    invoke()
+    if invoke("run") != b"14\n":
+        raise ValueError("incorrect multi-module result")
+    other.write_text("pub fn value() -> u64 { 8 }\n")
+    if invoke("run") != b"13\n":
+        raise ValueError("missed edit in second sibling")
+    previous = record.stat(), app.stat()
+    other.write_text("// mod nested;\npub fn value() -> u64 { 2 }\n")
+    invoke()
+    if invoke("run") != b"7\n" or not all(os.path.samestat(a, b) for a, b in
+                                            zip(previous, (record.stat(), app.stat()))):
+        raise ValueError("ambiguous dependency was cached")
+    print("second sibling edit and conservative bypass passed")
     print("executable reuse, damage, compiler image and library replacement, warm check, restored timestamp, invalid run, corrupt record, repair and module edit passed")
 
 

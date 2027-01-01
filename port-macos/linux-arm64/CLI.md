@@ -64,20 +64,36 @@ bytes and file metadata including inode and change time. Both modes track
 the launcher and any separate hosted compiler image. The run path
 checks source and executable hashes, tracks the installed compiler and
 library files by metadata, and uses a lock when replacing the executable.
-A hit still runs the binary. There is one entry per mode. Sources containing
-`mod`, `include`, `env!`, `path` or `macro` bypass reuse conservatively,
-even inside comments. An edited source goes back through the compiler.
+A hit still runs the binary. There is one entry per mode. Simple modules
+are eligible when the root begins with one or more lines of the exact form
+`mod helper;` and each sibling is a regular file such as `helper.rt`.
+Both modes include every sibling in the key. A second candidate directory,
+a symlink, or another occurrence of `mod`, `include`, `env!`, `path` or
+`macro` bypasses reuse conservatively, even inside comments. An edited
+source goes back through the compiler.
+
+Optionally build the Linux check helper in the kit before starting a
+session. This avoids separate shell utilities for metadata, content
+comparison and publication. The helper still invokes the same compiler
+on misses. It requires a Linux C compiler only at installation time.
+Remove the binary to restore the shell implementation.
+
+```sh
+cc -O2 -Wall -Wextra -Werror "$KIT/dev-check.c" -o "$KIT/dev-check"
+```
 
 From this repository directory, with Blood and Clang on PATH, run:
 
 ```bash
 python3 test-dev.py "$KIT"
-python3 bench-edits.py "$KIT" --sizes 1 100 500 --rounds 7 --gate
+python3 bench-edits.py "$KIT" --layout both --sizes 1 100 500 --rounds 7 --gate
 ```
 
 The benchmark uses a fresh project for each size and mode. After one warmup
 cycle it alternates language order each round. Each cycle edits the first
 helper, repeats without writing, introduces a type error and repairs it.
+With `--layout module`, only the sibling changes. The entry point stays
+fixed. The default `single` edits one file and `both` exercises both layouts.
 Every helper contributes to the printed result. Timing includes file writes
 when applicable, process startup and, for run, execution. The gate requires
 each median to be at most 1.10 times Blood's median. It excludes setup,
@@ -90,6 +106,15 @@ programs. For 500 helpers, an edit through execution took 237 ms for
 Rattle and 828 ms for Blood. This is a developer-mode comparison. It
 does not measure optimized program throughput, multi-crate invalidation,
 agent reasoning time or Blood rebuilt from a newer checkout.
+
+[Moto timings](bench-edits-moto.jsonl) record the broader gate on an
+exclusive ARM64 worker (Workpool `rt80-native`, seven measured rounds,
+one warm-up, same Blood archive, Clang version and compiler ELF as above).
+The optional helper was built with `cc -O2 -Wall -Wextra -Werror`.
+All 24 run cases and 21 of 24 check cases passed. The gate failed on
+one-function module checks for edit (1.37× Blood), reject (1.51×) and
+repair (1.39×). The worker and tool versions matter. These timings alone
+cannot establish parity for the whole development loop.
 
 ## Standalone compiler
 

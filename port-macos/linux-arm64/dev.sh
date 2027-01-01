@@ -17,7 +17,8 @@ name=${src##*/}
 name=${name%.rt}
 here=${0%/*}
 [[ $here != "$0" ]] || here=.
-kit=$(cd -- "${here:-/}" && pwd -P)
+kit=${here:-/}
+if [[ $kit != /* ]]; then kit=$(cd -- "$kit" && pwd -P); fi
 ulimit -s 65536
 common=(--target aarch64-linux --library-crates core,os,access,heap,global,alloc,std --crate-name "$name")
 # A private cache may reuse only silent successful checks. Compare the
@@ -29,38 +30,63 @@ compiler=("$kit/front")
 if [[ -f $kit/rattle-compiler.elf && ! $kit/front -ef $kit/rattle-compiler.elf ]]; then
     compiler+=("$kit/rattle-compiler.elf")
 fi
-if [[ $mode == check && -n $cache && -d $cache && -f $src && -x $kit/front ]]; then
-    export LC_ALL=C
-    if ! IFS= read -r -d '' body <"$src" && [[ ! $body =~ mod|include|env!|path|macro ]]; then
-        stamp=$(stat -Lc '%d:%i:%s:%z:%y' -- "${compiler[@]}" "$kit/core.rti" "$kit/std.rti" "$0" "$src")
-        key="$stamp:${#name}:$name:$body"
-        if [[ -f $cache/check ]] && ! IFS= read -r -d '' saved <"$cache/check" && [[ $saved == "$key" ]]; then
-            exit 0
-        fi
-        # Private output per invocation. A concurrent writer can only replace
-        # the whole entry. No generated code is ever loaded from this cache.
-        out=$cache/job.$BASHPID
-        trap 'rm -f -- "$out.mir" "$out.log" "$out.key"' EXIT
-        status=0
-        "$kit/front" mir "${common[@]}" --interface "$kit/core.rti" --interface "$kit/std.rti" \
-            --output "$out.mir" "$src" >"$out.log" 2>&1 || status=$?
-        if [[ -s $out.log ]]; then
-            cat "$out.log" >&2
-        elif (( status == 0 )); then
-            printf '%s' "$key" >"$out.key"
-            mv -fT -- "$out.key" "$cache/check"
-        fi
-        exit "$status"
+# Only cache flat modules declared at the start of the root. Every other
+# potential file dependency makes this invocation ineligible for reuse.
+sources=("$src")
+source_key() {
+    local body rest module file dir
+    local declaration=$'^mod ([A-Za-z_][A-Za-z_0-9]*);\n'
+    dir=${src%/*}
+    [[ $dir != "$src" ]] || dir=.
+    if IFS= read -r -d '' body <"$src"; then return 1; fi
+    rest=$body
+    while [[ $rest =~ $declaration ]]; do
+        module=${BASH_REMATCH[1]}
+        rest=${rest#*;$'\n'}
+        file=$dir/$module.rt
+        [[ -f $file && ! -L $file && ! -e $dir/$module ]] || return 1
+        if IFS= read -r -d '' body <"$file"; then return 1; fi
+        [[ ! $body =~ mod|include|env!|path|macro ]] || return 1
+        sources+=("$file")
+    done
+    [[ ! $rest =~ mod|include|env!|path|macro ]]
+}
+eligible=
+if [[ -n $cache && -d $cache && -f $src && ! -L $src ]] && LC_ALL=C source_key; then
+    eligible=yes
+fi
+if [[ $mode == check && -n $eligible && -x $kit/front ]]; then
+    if [[ -x $kit/dev-check ]]; then
+        exec "$kit/dev-check" "$cache" "$kit" "$name" "$0" "${sources[@]}"
     fi
+    stamp=$(stat -Lc '%d:%i:%s:%z:%y' -- "${compiler[@]}" "$kit/core.rti" "$kit/std.rti" "$0" "${sources[@]}")
+    key="$stamp:${#name}:$name:$(sha256sum -- "${sources[@]}")"
+    if [[ -f $cache/check ]] && ! IFS= read -r -d '' saved <"$cache/check" && [[ $saved == "$key" ]]; then
+        exit 0
+    fi
+    # Private output per invocation. A concurrent writer can only replace
+    # the whole entry. No generated code is ever loaded from this cache.
+    out=$cache/job.$BASHPID
+    trap 'rm -f -- "$out.mir" "$out.log" "$out.key"' EXIT
+    status=0
+    "$kit/front" mir "${common[@]}" --interface "$kit/core.rti" --interface "$kit/std.rti" \
+        --output "$out.mir" "$src" >"$out.log" 2>&1 || status=$?
+    if [[ -s $out.log ]]; then
+        cat "$out.log" >&2
+    elif (( status == 0 )); then
+        printf '%s' "$key" >"$out.key"
+        mv -fT -- "$out.key" "$cache/check"
+    fi
+    exit "$status"
 fi
 # Serialize replacement, pin the selected inode before unlocking, and
 # always execute the program again. Never cache stdout or a test result.
 run_key() {
-    stat -Lc '%d:%i:%s:%z:%y' -- "${compiler[@]}" "$kit"/{core,os,access,heap,global,alloc,std}.{rti,rtc,rto,rtb} "$0" "$src" &&
-        sha256sum -- "$src"
+    stat -Lc '%d:%i:%s:%z:%y' -- "${compiler[@]}" "$kit"/{core,os,access,heap,global,alloc,std}.{rti,rtc,rto,rtb} "$0" "${sources[@]}" &&
+        sha256sum -- "${sources[@]}"
 }
 run_cache=
-if [[ $mode == run && -n $cache && -d $cache && -f $src && -d /proc/self/fd ]]; then
+if [[ $mode == run && -n $eligible && -d /proc/self/fd ]]; then
     exec 9>"$cache/lock"
     if flock -n 9; then
         if before=$(run_key); then
@@ -70,8 +96,7 @@ if [[ $mode == run && -n $cache && -d $cache && -f $src && -d /proc/self/fd ]]; 
                 echo "note: reusing unproved developer build" >&2
                 exec /proc/self/fd/8 "$@"
             fi
-            if LC_ALL=C grep -Eq 'mod|include|env!|path|macro' -- "$src"; then :
-            elif (( $? == 1 )); then run_cache=$cache; fi
+            run_cache=$cache
         fi
     fi
     if [[ -z $run_cache ]]; then exec 9>&-; fi

@@ -30,7 +30,7 @@ def compare(kit):
     base = [kit / "front", "mir", "--target", "aarch64-linux", "--library-crates",
             "core,os,access,heap,global,alloc,std", "--crate-name", "main",
             "--interface", kit / "core.rti", "--interface", kit / "std.rti",
-            "--output", "check.mir"]
+            "--output"]
     layouts = ["--codegen-interface", kit / "core.rtc", "--codegen-interface", kit / "std.rtc"]
     total = 0
     for label, files, success in cases():
@@ -39,13 +39,15 @@ def compare(kit):
                 (Path(tmp) / name).write_text(body)
             output = Path(tmp) / "check.mir"
             results = []
-            for extra in ([], layouts):
+            for target, extra in (("check.mir", []), ("check.mir", layouts), ("/dev/null", layouts)):
                 output.unlink(missing_ok=True)
-                p = subprocess.run([*base, *extra, "main.rt"], cwd=tmp,
+                p = subprocess.run([*base, target, *extra, "main.rt"], cwd=tmp,
                                    capture_output=True, timeout=90)
-                if p.returncode != int(not success) or output.exists() != success:
+                if p.returncode != int(not success) or output.exists() != (success and target == "check.mir"):
                     raise ValueError((label, extra, p.returncode, p.stderr[-500:]))
-                results.append((p.stdout, p.stderr, output.read_bytes() if success else None))
+                results.append((p.stdout, p.stderr, output.read_bytes() if output.exists() else None))
+            if results[0][:2] != results[2][:2]:
+                raise ValueError(f"{label}: diagnostics differ on discarded output")
             if results[0] != results[1]:
                 raise ValueError(f"{label}: diagnostics or MIR differ with stored layouts")
             total += 1

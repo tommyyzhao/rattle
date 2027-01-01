@@ -413,6 +413,27 @@ fell from 20.33 to 16.53 ms, and repair from 25.43 to 23.48 ms.
 Blood's repair median varied from 20.26 to 54.36 ms across the two
 passes, so the passing repair ratio needs replication.
 
+### Experimental one-shot checks without MIR serialization
+
+On a disposable Linux rebuild tree, run
+`python3 stage-discard-mir.py rattle-rebuild` before `cli-build.py`.
+This experiment changes only the staged compiler. For `mir --output
+/dev/null` it runs the full body check, checks layout damage and renders
+errors before returning. It omits the aggregate MIR copy, foreign function
+collection and encoding. Use only for developer checks. Named outputs
+continue through the regular writer. Keep the original installation
+for comparisons. This experiment assumes the normal Linux null device.
+
+Run `python3 test-check-layouts.py "$KIT"` on a kit containing the
+rebuilt compiler to compare discarded checks against regular file
+outputs. The test compares stdout, stderr and status on all three
+routes and compares bytes for the two named-output routes. The
+baseline rebuild on Moto (`rt91-discard`) passed the original two-route
+comparisons and the direct cache and delegation tests. That unoptimized
+compiler was much slower than the optimized kit, taking about 631 ms
+to check the one-function edit. It is unsuitable for latency comparisons
+against the optimized baseline.
+
 ## Standalone compiler
 
 A guarded `rattle-compiler.elf` runs directly on Linux. The standalone kit

@@ -117,6 +117,7 @@ def boundary_model():
     parts.append((HERE / 'BranchBytes.lean').read_text())
     parts.append((HERE / 'TraceModule.lean').read_text())
     parts.append((HERE / 'RegisterLoop.lean').read_text())
+    parts.append((HERE / 'FlagWrite.lean').read_text())
     parts.append((HERE / 'MixedTrace.lean').read_text())
     return '\n'.join(parts)
 
@@ -170,6 +171,8 @@ def audit_boundary(checker):
               'TraceModule.canonical', 'TraceModule.layout', 'TraceModule.located', 'TraceModule.branch',
               'RegisterLoop.arrayRun', 'RegisterLoop.resumed', 'RegisterLoop.loaded', 'RegisterLoop.target', 'RegisterLoop.execution',
               'RegisterLoop.spill', 'RegisterLoop.literal', 'RegisterLoop.accepted',
+              'FlagWrite.immediateRead', 'FlagWrite.flags', 'FlagWrite.fits', 'FlagWrite.one',
+              'FlagWrite.expressionRun', 'FlagWrite.save', 'FlagWrite.flagRun', 'FlagWrite.arithmetic',
               'MixedTrace.plainJump', 'MixedTrace.context', 'MixedTrace.oneTurn',
               'MixedTrace.replaceFuel', 'MixedTrace.simulate', 'MixedTrace.fetched',
               'MixedTrace.writeback', 'MixedTrace.accepted', 'MixedTrace.loaded',

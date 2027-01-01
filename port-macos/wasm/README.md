@@ -381,7 +381,9 @@ module against guest memory. A mismatched byte stops compilation with
 The [register loop proof](formal/README.md#register-loops-from-guest-file-to-trace-return)
 also checks repeated turns against guest file bytes. The
 [mixed trace proof](formal/README.md#mixed-arithmetic-and-conditional-exits)
-covers internal conditional exits and their scheduler charges. When resuming a
+covers internal conditional exits and their scheduler charges, including
+[branches on fresh flags](formal/README.md#flag-writes-inside-mixed-traces)
+after ADDS, SUBS or ANDS. When resuming a
 compiler checkpoint or scheduled guest, the interpreter clears the
 reserved X31 slot to match the zero operand used by traces.
 

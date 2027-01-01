@@ -347,8 +347,9 @@ traces with internal branches or agreement with arbitrary Rattle source.
 The offsets can skip instructions or revisit them. They supply the path
 recorded by the interpreter. The checker derives the Wasm body itself,
 including each charge from the position on that path. It accepts one
-to 512 instructions from the register subset above plus B, B.cond,
-CBZ and CBNZ (W and X). The last recorded successor is the head.
+to 512 instructions from the register subset above, the flag writers
+below, B, B.cond, CBZ and CBNZ (W and X). The last recorded successor
+is the head.
 
 * `fetched` and `loaded` bind every recorded fetch to the initialized
   file. Each instruction must be aligned and entirely in bounds.
@@ -377,11 +378,45 @@ at a time until it first leaves the recorded path. It compares both
 the raw module and the chunked wrapper, including all flag values and
 condition codes on both recorded successors.
 
-Flags are fixed inputs here. The proof excludes flag-producing
-operations, memory, calls, indirect branches and retries. It establishes
+The proof excludes memory, calls, indirect branches and retries. It establishes
 a run in the fragment semantics and assumes the fixed context ABI.
 Uniqueness applies to the guest reference. Neither V8 execution nor
 general Rattle source translation is covered.
+
+## Flag writes inside mixed traces
+
+[FlagWrite.lean](FlagWrite.lean) extends the mixed model with 64-bit
+ADDS and SUBS (unshifted registers or a 12-bit immediate optionally
+shifted left by 12) and unshifted ANDS registers. CMP, CMN and TST
+use the same semantics with the result discarded. The interpreter and
+trace each carry the updated NZCV nibble through subsequent arithmetic,
+branch decisions, back edges and the final spill.
+
+* `immediateRead` proves signed LEB readback. `Prepare` models operand
+  reads and scratch assignments before writing the destination.
+* `expressionRun` evaluates the serialized flag expression with typed
+  stack operations. The carry comparison uses unsigned less-than for
+  addition and unsigned greater-than-or-equal for subtraction. ANDS
+  clears C and V and works with arbitrary old scratch values.
+* `fits` proves no higher bits are set. `flagRun` covers the flag store
+  and optional destination store. `arithmetic` connects the emitted
+  fragment to the register and flag updates used by `MixedTrace.oneTurn`.
+
+From the offline archive run
+
+```sh
+node --test test-mixed-trace.mjs
+node formal/flag-write.mjs > flags.log
+python3 formal/flag-write.py flags.log --lean lean
+```
+
+The kernel checks four complete images, rejects a changed sign mask
+in each and refuses the original images with the guest S bit cleared.
+The Node suite compares flags to unbounded arithmetic and follows each
+branch in the interpreter, raw module and chunked wrapper. A separate
+test runs a valid altered module to show the mask changes PC and fuel.
+The model excludes 32-bit flag writes, shifted register operands,
+logical immediates, ADC, SBC and explicit reads or writes of NZCV.
 
 ## Trace accounting
 
@@ -454,7 +489,7 @@ and the signed overflow rule. The subtraction proof covers the interpreter's
 complemented second operand and carry-in. The proof uses Lean's kernel
 without native evaluation.
 
-This assumes the operands have already been decoded. The theorem does
+The arithmetic lemma assumes decoded operands. The lemma does
 not cover ADC, SBC, 32-bit operations, register selection, instruction
 fetch or the correctness of the generated trace bytes. The loop tests
 exercise actual interpreter and generated trace code on 98 boundary
@@ -529,7 +564,7 @@ the predicate proof.
 
 ## Compiler, loader, loop and host composition
 
-The offline archive includes the 167-theorem audit and its 104 controls.
+The offline archive includes the 175-theorem audit and its 112 controls.
 From its root run `python3 formal/controls.py --boundary-only --lean lean`
 with Python 3.10+ and Lean 4.37.1. Run `node --test test-mixed-trace.mjs test-register-loop.mjs test-trace-reader.mjs test-branches.mjs test-dispatch.mjs test-object.mjs test-scheduler.mjs test-layout.mjs test-registers.mjs test-memory.mjs formal/test-boundary.mjs`
 from the same directory. Packaging checks the VM bytes and inlined object reader, host, device, scheduler
@@ -545,8 +580,8 @@ The driver combines Package, Branches, Trace and Flags with
 [Memory.lean](Memory.lean) plus [VectorIO.lean](VectorIO.lean) and
 [Multiply.lean](Multiply.lean) with [VersionBlock.lean](VersionBlock.lean)
 in a temporary translation unit. It
-requires 167 named theorem dependency reports, rejects unexpected axioms
-and treats warnings as errors. The negative run requires 104 separate
+requires 175 named theorem dependency reports, rejects unexpected axioms
+and treats warnings as errors. The negative run requires 112 separate
 false-proposition diagnostics at the added declarations. Crashes,
 timeouts and parse errors fail the controls.
 

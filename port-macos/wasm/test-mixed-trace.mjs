@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {compileLoop,emitLoop} from './loops.mjs';
+import {readTrace} from './trace-reader.mjs';
 
 const vm=new WebAssembly.Module(readFileSync(new URL('.build/vm.wasm',import.meta.url)));
 const {memory,run}=new WebAssembly.Instance(vm,{env:{syscall:assert.fail,fault:assert.fail}}).exports;
@@ -74,4 +75,84 @@ test('a branch may leave on either side of a signed LEB charge boundary',()=>{
     assert.equal(check(0n,0,cost).left,1n);
     assert.equal(check(1n,0,cost*2n+1n).left,1n);
   }
+});
+
+function nzcv(op,a,b) {
+  const signed=x=>BigInt.asIntN(64,x);
+  const apply=(x,y)=>op==='add'?x+y:op==='sub'?x-y:x&y;
+  const wide=apply(a,b), result=BigInt.asUintN(64,wide);
+  const overflow=op!=='and' && apply(signed(a),signed(b))!==signed(result);
+  const carry=op==='add'?wide>=1n<<64n:op==='sub' && a>=b;
+  return {result,bits:8*Number(signed(result)<0n)+4*Number(result===0n)+
+    2*Number(carry)+Number(overflow)};
+}
+
+test('ADDS, SUBS and ANDS feed every B.cond with fresh flags, including discarded results',()=>{
+  const sign=1n<<63n;
+  const edges=[0n,1n,2n,sign-1n,sign,sign+1n,2n*sign-1n];
+  for(const [baseWord,op] of [[0xab010000,'add'],[0xeb010000,'sub'],[0xea010000,'and']]) {
+    for(const d of [0,1,31]) for(let c=0;c<16;c++) {
+      const check=program([baseWord+d,0x54000040+c,0x17fffffe]);
+      for(const x of edges) {
+        const {result,bits}=nzcv(op,x,1n);
+        const out=check(x,bits^15,3n);
+        assert.equal(state.readUInt32LE(768),bits);
+        assert.equal(out.x,d===0?result:x);
+        assert.equal(state.readBigUInt64LE(8),d===1?result:1n);
+      }
+    }
+  }
+});
+
+test('immediate shifts, carry, overflow and countdown through the chunk boundary',()=>{
+  for(const shift of [0,12]) for(const n of [0,1,63,64,4095]) {
+    for(const [word,op] of [[0xb1000000,'add'],[0xf1000000,'sub']]) {
+      const check=program([word+(shift?1<<22:0)+1024*n,0x54ffffe1]);
+      for(const x of [0n,1n,1n<<63n,(1n<<63n)-1n,(1n<<64n)-1n]) {
+        const {result,bits}=nzcv(op,x,BigInt(n)<<BigInt(shift));
+        assert.equal(check(x,bits^15,2n).x,result);
+        assert.equal(state.readUInt32LE(768),bits);
+      }
+    }
+  }
+  const countdown=program([0xf1000400,0x54ffffe1]);
+  for(const x of [1n,1023n,1024n,1025n]) {
+    const out=countdown(x,15,4097n);
+    assert.equal(out.left,4097n-2n*x);
+    assert.equal(out.pc,base+8);
+    assert.equal(out.x,0n);
+    assert.equal(state.readUInt32LE(768),6);
+  }
+});
+
+test('a later flag writer supersedes the first even when both discard results',()=>{
+  const check=program([0xeb00001f,0xea00001f,0x54ffffc0]);
+  for(const x of [0n,1n,1n<<63n]) {
+    const out=check(x,15,9n);
+    assert.equal(out.left,x===0n?0n:6n);
+    assert.equal(state.readUInt32LE(768),nzcv('and',x,x).bits);
+  }
+});
+
+test('a valid wrong sign mask changes the branch and fails byte validation',()=>{
+  const words=[0xf1000400,0x54ffffe4]; // SUBS X0,X0,#1 / B.mi head
+  const path=words.map((w,i)=>{
+    mem.writeUInt32LE(w,base+4*i);
+    return base+4*i;
+  });
+  const {bytes}=emitLoop(memory,path);
+  const altered=Buffer.from(bytes);
+  const at=altered.indexOf(Buffer.from([32,35,66,60,136,66,8,131]));
+  assert.ok(at>=0);
+  altered[at+6]=4;
+  assert.ok(WebAssembly.validate(altered));
+  assert.equal(readTrace(path,words,altered),undefined);
+  function execute(image) {
+    state.fill(0);
+    state.writeBigUInt64LE(BigInt(base),776);
+    const {f}=new WebAssembly.Instance(new WebAssembly.Module(image),{e:{m:memory}}).exports;
+    return [f(4n),getPC(),state.readUInt32LE(768)];
+  }
+  assert.deepEqual(execute(bytes),[0n,base,10]);
+  assert.deepEqual(execute(altered),[2n,base+8,4]);
 });

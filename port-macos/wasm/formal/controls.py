@@ -139,11 +139,23 @@ def check_boundary(checker):
         'direct fallthrough': 'MixedTrace.validSite ⟨0x400000,0x400004,0x14000002⟩ 0 = true',
         'unexpected call': 'MixedTrace.validSite ⟨0x400000,0x400008,0x94000002⟩ 0 = true',
         'unrecorded successor': 'MixedTrace.validSite ⟨0x400000,0x40000c,0xb4000040⟩ 0 = true',
-        'wrong W predicate': ('ContextExit.taken (MixedTrace.guest (fun _ => 4294967296) 0) '
+        'wrong W predicate': ('ContextExit.taken (MixedTrace.guest ((fun _ => 4294967296),0)) '
                               '0x35000040 = true'),
-        'early exit writes suffix': ('(MixedTrace.evaluate 0 [⟨0x400000,0x400004,0xb4000040⟩,'
+        'early exit writes suffix': ('(MixedTrace.evaluate [⟨0x400000,0x400004,0xb4000040⟩,'
                                      '⟨0x400004,0x400008,0x8b010021⟩] 0 '
-                                     '(fun i => if i = 8 then 1 else 0)).1 8 = 2'),
+                                     '((fun i => if i = 8 then 1 else 0),0)).1.1 8 = 2'),
+        'stale Z after SUBS': ('(MixedTrace.evaluate [⟨0x400000,0x400004,0xf1000400⟩] 0 '
+                               '((fun _ => 1),0)).1.2.val = 0'),
+        'cleared C on equal CMP': '(FlagWrite.compiled .sub 1 1).2 = 4',
+        'missing V on signed addition': '(FlagWrite.compiled .add 0x7fffffffffffffff 1).2 = 8',
+        'preserved C on ANDS': '(FlagWrite.compiled .band 0 1).2 = 6',
+        'ignored shifted immediate': '(FlagWrite.immediate 0xb17fffe0).val = 4095',
+        'discarded compare flags': ('(MixedTrace.evaluate [⟨0x400000,0x400004,0xeb00001f⟩] 0 '
+                                    '((fun _ => 17),1)).1.2.val = 1'),
+        'wrong flag operand type': '(FlagWrite.evalFlags 0 0 0 [32,35,173] []).isSome = true',
+        'fresh branch reads old flags': ('(MixedTrace.evaluate [⟨0x400000,0x400004,0xf1000400⟩,'
+                                         '⟨0x400004,0x400000,0x54ffffe1⟩] 0 '
+                                         '((fun _ => 1),0)).2 = none'),
         'wrong lap charge': 'BranchBytes.readLap 512 (BranchBytes.lapBytes 512) = some 1',
         'unmapped return': 'Calls.executable 0x1fffff',
     }

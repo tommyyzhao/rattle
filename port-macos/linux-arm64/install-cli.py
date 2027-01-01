@@ -3,7 +3,9 @@
 """Assemble a relocatable ARM64 CLI from a compiler stage and its library."""
 import argparse
 from pathlib import Path
+import platform
 import shutil
+import sys
 import subprocess
 import tempfile
 
@@ -38,7 +40,27 @@ def reuse_library(kit, source):
             raise ValueError(f"optimized library {manifest} mismatch")
 
 
-def install(stage, library, output, optimize=False, llvm=False, standalone=False, *, reuse=None):
+def install_dev_check(kit):
+    # A relocatable standalone kit must not gain a host dynamic linker
+    # dependency. Keep the shell fallback if static linking is unavailable.
+    cc = shutil.which("cc")
+    if not cc or sys.platform != "linux" or platform.machine() != "aarch64":
+        return
+    with tempfile.TemporaryDirectory(dir=kit.parent) as tmp:
+        binary = Path(tmp) / "dev-check"
+        try:
+            subprocess.run([cc, "-O2", "-static", "-s", "-Wall", "-Wextra", "-Werror",
+                            kit / "dev-check.c", "-o", binary], check=True, timeout=60)
+            if subprocess.check_output([binary, "--probe"], timeout=5) != b"rattle-dev-check-v1\n":
+                raise ValueError("unexpected helper response")
+        except (OSError, subprocess.SubprocessError, ValueError) as error:
+            print(f"using shell checks because dev-check was unavailable ({error})", file=sys.stderr)
+            return
+        binary.rename(kit / "dev-check")
+
+
+def install(stage, library, output, optimize=False, llvm=False, standalone=False, *, reuse=None,
+            dev_check=True):
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         kit = Path(tmp) / "cli"
         kit.mkdir()
@@ -93,6 +115,8 @@ def install(stage, library, output, optimize=False, llvm=False, standalone=False
         if optimize or reuse is not None:
             for name in LIBRARY.split(","):
                 (kit / f"{name}.rts").symlink_to(f"optimized/{name}.object")
+        if dev_check:
+            install_dev_check(kit)
         kit.rename(output)
 
 
@@ -111,10 +135,12 @@ if __name__ == "__main__":
                        help="install the guarded compiler without a proof host")
     modes.add_argument("--llvm", action="store_true",
                         help="stage is the single executable linked by llvm-seed.py --shims")
+    parser.add_argument("--no-dev-check", action="store_true",
+                        help="keep shell-only developer checks without invoking cc")
     args = parser.parse_args()
     if args.destination.exists() or args.destination.is_symlink():
         parser.error("choose a new destination")
     if args.reuse_optimized and not args.standalone:
         parser.error("--reuse-optimized requires --standalone")
     install(args.stage.resolve(), args.library.resolve(), args.destination.resolve(), args.optimize,
-            args.llvm, args.standalone, reuse=args.reuse_optimized)
+            args.llvm, args.standalone, reuse=args.reuse_optimized, dev_check=not args.no_dev_check)

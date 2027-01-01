@@ -73,7 +73,15 @@ def edits(n):
     yield "input", new, new, 2*n+2, data + "end", None
 
 
-def measure(root, kit, mode, rounds, compiler):
+def oracle(data, bonus):
+    return sum(len(w)**2 + bonus for w in data.split())
+
+
+def measure(root, kit, mode, rounds, compiler, workload="words"):
+    render, sequence, expected_value = sources, edits, oracle
+    if workload == "invoice":
+        import invoice_workload as invoice
+        render, sequence, expected_value = invoice.sources, invoice.edits, invoice.oracle
     sample = root / "sample"
     subprocess.run(["blood", "new", "sample"], cwd=root, check=True, capture_output=True)
     cache = root / "cache"
@@ -86,11 +94,13 @@ def measure(root, kit, mode, rounds, compiler):
     context = CheckSession(compiler, kit, root) if mode == "check" and compiler else nullcontext()
     with context as session:
         for n in range(rounds + 1):
-            for case, name, caller, bonus, data, error in edits(n):
+            for case, name, caller, bonus, data, error in sequence(n):
                 for lang in list(commands)[::1 if n % 2 else -1]:
                     cwd, cmd = commands[lang]
-                    files = sources(lang, name, caller, bonus, data)
+                    files = render(lang, name, caller, bonus, data)
                     changed = {k: v for k, v in files.items() if previous[lang].get(k) != v}
+                    if n and len(changed) != int(case != "unchanged"):
+                        raise ValueError((lang, case, "unexpected changed files", list(changed)))
                     previous[lang] = files
                     start = time.perf_counter_ns()
                     for path, text in changed.items():
@@ -105,7 +115,7 @@ def measure(root, kit, mode, rounds, compiler):
                     else:
                         valid = result.returncode == 0
                         if mode == "run":
-                            expected = sum(len(w)**2 + bonus for w in data.split())
+                            expected = expected_value(data, bonus)
                             valid &= result.stdout == f"{expected}\n".encode()
                     if not valid:
                         raise ValueError((lang, mode, case, result.returncode, result.stdout[-600:], result.stderr[-900:]))
@@ -115,7 +125,7 @@ def measure(root, kit, mode, rounds, compiler):
     for case, pair in samples.items():
         ratio = median(pair["rattle"]) / median(pair["blood"])
         passed &= ratio <= 1.10
-        print(json.dumps(dict(mode=mode, session=session is not None, case=case, ms=pair,
+        print(json.dumps(dict(workload=workload, mode=mode, session=session is not None, case=case, ms=pair,
                               ratio=ratio, within_10_percent=ratio <= 1.10)), flush=True)
     return passed
 
@@ -124,6 +134,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("kit", type=Path)
     parser.add_argument("--session-compiler", type=Path)
+    parser.add_argument("--workload", choices=("words", "invoice"), default="words")
     parser.add_argument("--rounds", type=int, default=7)
     parser.add_argument("--gate", action="store_true")
     args = parser.parse_args()
@@ -132,6 +143,6 @@ if __name__ == "__main__":
     passed = True
     for mode in ("check", "run"):
         with tempfile.TemporaryDirectory() as directory:
-            passed &= measure(Path(directory), args.kit.resolve(), mode, args.rounds, args.session_compiler)
+            passed &= measure(Path(directory), args.kit.resolve(), mode, args.rounds, args.session_compiler, args.workload)
     if args.gate and not passed:
-        raise SystemExit("word statistics latency target missed")
+        raise SystemExit(f"{args.workload} latency target missed")

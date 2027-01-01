@@ -72,14 +72,17 @@ a symlink, or another occurrence of `mod`, `include`, `env!`, `path` or
 `macro` bypasses reuse conservatively, even inside comments. An edited
 source goes back through the compiler.
 
-Optionally build the Linux check helper in the kit before starting a
-session. This avoids separate shell utilities for metadata, content
-comparison and publication. The helper still invokes the same compiler
-on misses. It requires a Linux C compiler only at installation time.
-Remove the binary to restore the shell implementation.
+On Linux ARM64, `install-cli.py` now builds and probes a static
+`dev-check` helper when `cc` is available. This avoids separate shell
+utilities for metadata, content comparison and publication. The helper
+still invokes the same compiler on misses. Missing static libraries,
+a failed build or a failed probe leave the shell implementation in place.
+Pass `--no-dev-check` to avoid invoking the C compiler, or remove the
+helper before starting a session to use the shell implementation.
+To add the helper to an older kit containing the current C source:
 
 ```sh
-cc -O2 -Wall -Wextra -Werror "$KIT/dev-check.c" -o "$KIT/dev-check"
+cc -O2 -static -s -Wall -Wextra -Werror "$KIT/dev-check.c" -o "$KIT/dev-check"
 ```
 
 From this repository directory, with Blood and Clang on PATH, run:
@@ -262,6 +265,39 @@ and 32.14 ms with a new Blood CLI process. Run mode still used the
 ordinary standalone kit. Its largest ratio was 0.466 for type rejection.
 The different hardware precludes inferring a session speedup from the
 Axon and Moto timings.
+
+### Four-file invoice workload
+
+`python3 bench-words.py "$KIT" --workload invoice --rounds 7 --gate`
+uses a root, invoice scanner, decimal digit decoder and pricing module.
+The scanner consumes 257 semicolon-terminated quantity/price records,
+computes integer discounts and rejects a malformed final record.
+A separate Python oracle splits the records and calculates the expected
+output for each run. The eight cases per mode include both a public
+rename that breaks a dependent module and a repair in that dependent
+module. Each measured change must modify exactly one source file, and
+the unchanged case must modify none. The timed interval includes the
+edit and diagnostic or program execution. The input is embedded in the
+source. This is a small fixed-format workload, without full CSV quoting,
+database access or disk ingestion.
+
+The [shell baseline](bench-invoice-moto.jsonl) on Moto (`rt82-invoice`)
+passed 13 of 16 medians. Pricing body edits, type rejection and type
+repair took 1.246, 1.202 and 1.248 times Blood respectively. The
+[native helper trial](bench-invoice-native-moto.jsonl) on the same worker
+(`rt82-native-invoice`, dynamically linked helper) passed all 16. Both
+used fresh CLI processes, Blood 0.0.30 at `a0f93d20`, Clang 19.1.7,
+the `2c2b49850` standalone compiler and seven measured rounds after
+one warm-up. The trial used a separate worker allocation from the
+baseline. Only check mode uses the helper.
+
+The [static installer configuration](bench-invoice-static-moto.jsonl)
+also passed all 16 on Moto (`rt82-static-invoice`). Its highest ratio
+was 1.0093 for the type repair, 28.93 ms versus 28.67 ms. To test the
+installer with a standalone kit containing the matching interfaces and
+MIR, run `python3 test-install-dev.py "$KIT"` on Linux ARM64 with a static
+C toolchain. It exercises both drivers and a failed link leaving a
+partial output. The shell fallback retains the earlier performance caveat.
 
 ## Standalone compiler
 

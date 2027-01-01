@@ -55,6 +55,10 @@ static int matches(const char *path, const char *key, size_t len) {
 }
 
 int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "--probe")) {
+        puts("rattle-dev-check-v1");
+        return 0;
+    }
     if (argc < 6) return 2;
     char *cache = argv[1], *kit = argv[2], *name = argv[3];
     char *front = join(kit, "front"), *image = join(kit, "rattle-compiler.elf");

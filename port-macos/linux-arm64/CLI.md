@@ -299,6 +299,17 @@ MIR, run `python3 test-install-dev.py "$KIT"` on Linux ARM64 with a static
 C toolchain. It exercises both drivers and a failed link leaving a
 partial output. The shell fallback retains the earlier performance caveat.
 
+On exclusive Axon, Workpool `rt83-app` reproduced the optimized session
+compiler digest above and ran the same invoice workload twice. Both the
+[fresh-process helper](bench-invoice-native-axon.jsonl) and the
+[persistent checker](bench-invoice-session-axon.jsonl) passed 16 of 16
+cases. The first used the dynamically linked helper. Only the second
+kept the Rattle process warm for checks. Both ran the ordinary standalone
+kit for run cases. The largest check ratios were 0.937 and 0.035
+respectively. These are separate seven-round trials on one worker,
+with the same Blood and Clang versions as on Moto. Neither includes
+compiler installation, proof checking or agent inference time.
+
 ## Standalone compiler
 
 A guarded `rattle-compiler.elf` runs directly on Linux. The standalone kit
